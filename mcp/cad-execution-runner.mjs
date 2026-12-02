@@ -3,6 +3,7 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { callRevit } from './bridge.mjs';
 import { validateOperations } from './workflows.mjs';
+import { normalizeOpeningCategory, normalizeOpeningCode } from './cad-opening-types.mjs';
 
 const levelFields = new Set([
   'levelId', 'baseLevelId', 'topLevelId', 'bottomLevelId', 'hostLevelId', 'roofLevelId', 'beamLevelId'
@@ -15,7 +16,6 @@ const auditFields = [
 ];
 const nativeId = value => Number.isSafeInteger(value) && value > 0;
 const closeElevation = (a, b) => Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) <= 50;
-const openingCode = value => typeof value === 'string' ? value.normalize('NFKC').trim().replace(/#\d+x?$/i, '').toUpperCase() : '';
 
 function readOpeningBindings(manifest, batches) {
   const bindings = new Map();
@@ -30,14 +30,23 @@ function readOpeningBindings(manifest, batches) {
   }
   const placements = new Map();
   for (const binding of manifest.openingTypeBindings ?? []) {
+    const code = normalizeOpeningCode(binding?.code);
+    const sameCode = placements.get(code) ?? [];
+    if (!code || !['OST_Doors', 'OST_Windows'].includes(binding.category) ||
+        sameCode.some(row => row.category === binding.category || row.sourceTypeId === binding.sourceTypeId)) {
+      throw new Error('Opening type binding does not match a unique opening schedule code.');
+    }
+    if (binding.symbolId !== undefined) {
+      if (!nativeId(binding.symbolId) || binding.sourceTypeId !== binding.symbolId || binding.opId !== undefined) {
+        throw new Error('Existing opening type binding must identify one native symbol.');
+      }
+      placements.set(code, [...sameCode, binding]);
+      continue;
+    }
     const matches = copies.get(binding?.opId);
     const { op, batchId } = matches?.[0] ?? {};
-    const code = openingCode(binding?.code);
-    const sameCode = placements.get(code) ?? [];
-    if (matches?.length !== 1 || !code || bindings.has(op.id) ||
-        sameCode.some(row => row.sourceTypeId === binding.sourceTypeId || row.category === binding.category) ||
-        op.sourceTypeId !== binding.sourceTypeId || op.name !== binding.typeName || op.category !== binding.category ||
-        !['OST_Doors', 'OST_Windows'].includes(binding.category)) {
+    if (matches?.length !== 1 || bindings.has(op.id) || op.sourceTypeId !== binding.sourceTypeId ||
+        op.name !== binding.typeName || op.category !== binding.category) {
       throw new Error('Opening type binding does not match a unique architecture type copy.');
     }
     const row = { ...binding, batchId };
@@ -309,6 +318,12 @@ export async function runStagedExecution({
         return block('blocked_resume_state_mismatch', 'The checkpoint contains an unverified opening type binding.');
       }
     }
+    const symbolCategories = new Map((ctx.familyTypes ?? []).map(row => [row.id, normalizeOpeningCategory(row.category)]));
+    for (const rows of openingPlacements.values()) {
+      for (const binding of rows) {
+        if (!symbolCategories.get(binding.sourceTypeId)) symbolCategories.set(binding.sourceTypeId, binding.category);
+      }
+    }
     for (const [id, binding] of syntheticLevelMap) {
       const liveId = matchLevel(ctx.levels ?? [], binding);
       if (!levelIdMap.has(id) && nativeId(liveId)) levelIdMap.set(id, liveId);
@@ -359,17 +374,18 @@ export async function runStagedExecution({
           row.status = 'blocked_unresolved_opening_type';
           for (const op of operations) {
             if (op.operationType !== 'create_family_instance') continue;
-            const candidates = (openingPlacements.get(openingCode(op.symbolCode ?? op.mark)) ?? [])
-              .filter(binding => !op.category || op.category === binding.category);
+            const category = normalizeOpeningCategory(op.category) ?? symbolCategories.get(op.symbolId);
+            const candidates = (openingPlacements.get(normalizeOpeningCode(op.symbolCode ?? op.mark)) ?? [])
+              .filter(binding => !category || category === binding.category);
             const binding = candidates.find(row => row.sourceTypeId === op.symbolId) ??
-              (op.symbolCode && candidates.length === 1 ? candidates[0] : null);
+              (candidates.length === 1 ? candidates[0] : null);
             if (!binding && op.symbolCode) throw new Error('Could not match the opening type code ' + op.symbolCode + '.');
             if (!binding) continue;
-            const id = openingTypeIdMap.get(binding.opId);
+            const id = binding.symbolId ?? openingTypeIdMap.get(binding.opId);
             if (!nativeId(id)) throw new Error('Missing committed opening type ID for ' + binding.code + '.');
+            if (id !== op.symbolId) row.remappedCount++;
             op.symbolId = id;
             delete op.symbolCode;
-            row.remappedCount++;
           }
         }
         row.status = 'failed_validation';

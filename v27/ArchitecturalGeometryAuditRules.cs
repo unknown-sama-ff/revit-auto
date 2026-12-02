@@ -1,3 +1,5 @@
+using System.Text.RegularExpressions;
+
 namespace RevitAutoV27;
 
 internal readonly record struct AuditWallGeometry(
@@ -5,7 +7,7 @@ internal readonly record struct AuditWallGeometry(
     double StartXMm, double StartYMm, double EndXMm, double EndYMm, string TypeName = "",
     bool IsCurtainWall = false, int CurtainPanelCount = 0, int CurtainMullionCount = 0,
     (double X, double Y, double NormalX, double NormalY)? ExteriorFace = null,
-    bool? IsFacadeCandidate = null);
+    bool? IsFacadeCandidate = null, bool IsInteriorFunction = false, bool IsFinishedExteriorType = false);
 
 internal readonly record struct CurtainWallAxisPoint(double XMm, double YMm, double ZMm);
 internal sealed record CurtainWallAuditGeometry(
@@ -13,7 +15,8 @@ internal sealed record CurtainWallAuditGeometry(
     double? AxisLengthMm, CurtainWallAxisPoint? AxisStart, CurtainWallAxisPoint? AxisEnd);
 
 internal readonly record struct AuditCurtainWall(
-    long ElementId, string TypeName, int PanelCount, int MullionCount, CurtainWallAuditGeometry? Geometry = null);
+    long ElementId, string TypeName, int PanelCount, int MullionCount, CurtainWallAuditGeometry? Geometry = null,
+    double? MeasuredHeightMm = null, double? MeasuredLengthMm = null);
 
 internal readonly record struct AuditBeamGeometry(
     long ElementId, double StartXMm, double StartYMm, double EndXMm, double EndYMm,
@@ -31,7 +34,8 @@ internal readonly record struct ExteriorInteriorWallFinding(
 internal readonly record struct AuditHorizontalSurface(
     long ElementId, string Kind, long LevelId, double BaseZMm, double TopZMm,
     double MinXMm, double MinYMm, double MaxXMm, double MaxYMm,
-    bool? IsStructural = null, string TypeName = "", double? NativeAreaM2 = null);
+    bool? IsStructural = null, string TypeName = "", double? NativeAreaM2 = null,
+    string StructuralMaterialName = "", bool HasStructuralDeck = false);
 
 internal readonly record struct AuditColumnGeometry(
     long ElementId, double BaseZMm, double TopZMm,
@@ -96,7 +100,7 @@ internal readonly record struct RoofMissingParapetFinding(
     long RoofId, double RoofBaseZMm);
 
 internal readonly record struct AuditStructuralMemberFamily(
-    long ElementId, string Category, string FamilyName, string TypeName);
+    long ElementId, string Category, string FamilyName, string TypeName, bool HasConcreteStructuralMaterial = false);
 
 internal readonly record struct StructuralFamilyMismatchFinding(
     long ElementId, string Category, string FamilyName, string TypeName, string Reason);
@@ -418,7 +422,7 @@ internal static class ArchitecturalGeometryAuditRules
         else if (walls.Count >= 100 && doorCount < Math.Max(5, walls.Count / 40))
             openingWarnings.Add($"low_door_count_relative_to_walls (doors={doorCount}, walls={walls.Count})");
 
-        var (structuralFamilyMismatches, structuralFamilyWarnings) = CheckStructuralFamilyMismatches(structuralMembers);
+        var (structuralFamilyMismatches, structuralFamilyWarnings) = CheckStructuralFamilyMismatches(structuralMembers, floors);
         var (floatingHostedWalls, openingCollisions) = CheckHostedOpeningAlignment(walls, columns, openings);
         var (isolatedShortStubs, closeParallelWalls) = CheckWallStubsAndDoubleBoxes(walls, columns, openings);
         var wallToWallGaps = CheckWallToWallEndpointGaps(walls, columns);
@@ -430,7 +434,9 @@ internal static class ArchitecturalGeometryAuditRules
         var nonStructuralMainFloors = CheckNonStructuralMainFloors(floors, walls);
         var exposedFacadeColumns = CheckExposedFacadeColumns(walls, columns);
         var curtainInventory = curtainWalls ?? walls.Where(w => w.IsCurtainWall)
-            .Select(w => new AuditCurtainWall(w.ElementId, w.TypeName, w.CurtainPanelCount, w.CurtainMullionCount)).ToArray();
+            .Select(w => new AuditCurtainWall(w.ElementId, w.TypeName, w.CurtainPanelCount, w.CurtainMullionCount,
+                MeasuredHeightMm: w.TopZMm - w.BaseZMm,
+                MeasuredLengthMm: double.Hypot(w.EndXMm - w.StartXMm, w.EndYMm - w.StartYMm))).ToArray();
         var curtainWallsMissingMullions = CheckCurtainWallsMissingMullions(curtainInventory);
         var undersizedGuardrails = CheckUndersizedStandaloneGuardrails(stairsAndRailings, floorsAndRoofs);
         var wideSingleLeafDoors = CheckWideSingleLeafDoors(doors);
@@ -790,9 +796,12 @@ internal static class ArchitecturalGeometryAuditRules
 
     private static readonly string[] SteelTemplateFamilyMarkers =
     [
-        "UC-", "UB-", "热轧H型钢", "H型钢", "Wide Flange", "W-Wide", "I-Beam",
-        "Universal Column", "Universal Beam", "M_W-Wide", "H-Section"
+        "型钢", "工字钢", "钢梁", "钢柱", "Wide Flange", "W-Wide", "I-Beam",
+        "Universal Column", "Universal Beam", "H-Section"
     ];
+
+    private static readonly Regex SteelSectionDesignation = new(
+        @"(?<![A-Z0-9])(?:UC|UB|HW|HM|HN)(?![A-Z])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     private static readonly string[] ExplicitSteelTypeMarkers =
     [
@@ -804,32 +813,62 @@ internal static class ArchitecturalGeometryAuditRules
         "KZ", "GZ", "TZ", "XZ", "Z_", "KL", "WKL", "JKL", "JL", "LL", "DL", "QL", "L_", "RC_", "CONCRETE", "混凝土", "砼"
     ];
 
+    private static readonly string[] AuxiliarySteelMemberMarkers =
+        ["塔吊", "雨篷", "雨棚", "夹层", "Crane", "Mast", "Canopy", "Mezzanine"];
+
+    private static readonly string[] CompositeOrPrecastFloorMarkers =
+        ["组合", "楼承板", "压型钢板", "预制", "叠合", "Composite", "Metal Deck", "Steel Deck", "Precast", "Hollow Core", "Hollowcore"];
+
+    private static bool HasConcreteName(string name) =>
+        name.Contains("混凝土", StringComparison.OrdinalIgnoreCase) ||
+        name.Contains("Concrete", StringComparison.OrdinalIgnoreCase) || name.Contains('砼');
+
+    private static bool IsTemplateSteelSection(string name) =>
+        !HasConcreteName(name) && (SteelSectionDesignation.IsMatch(name) ||
+            SteelTemplateFamilyMarkers.Any(m => name.Contains(m, StringComparison.OrdinalIgnoreCase)));
+
+    private static bool IsCastInPlaceStructuralFloor(AuditHorizontalSurface floor)
+    {
+        if (floor.IsStructural != true || floor.HasStructuralDeck || floor.LevelId <= 0) return false;
+        var typeName = floor.TypeName ?? string.Empty;
+        var material = floor.StructuralMaterialName ?? string.Empty;
+        return (HasConcreteName(typeName) || HasConcreteName(material)) &&
+            !CompositeOrPrecastFloorMarkers.Any(m => typeName.Contains(m, StringComparison.OrdinalIgnoreCase) ||
+                material.Contains(m, StringComparison.OrdinalIgnoreCase)) &&
+            !NonStructuralFloorNameMarkers.Any(m => typeName.Contains(m, StringComparison.OrdinalIgnoreCase));
+    }
+
     private static (List<StructuralFamilyMismatchFinding> Findings, List<string> Warnings) CheckStructuralFamilyMismatches(
-        IReadOnlyList<AuditStructuralMemberFamily>? members)
+        IReadOnlyList<AuditStructuralMemberFamily>? members, IReadOnlyList<AuditHorizontalSurface> floors)
     {
         var findings = new List<StructuralFamilyMismatchFinding>();
         var warnings = new List<string>();
         if (members is null || members.Count == 0) return (findings, warnings);
 
+        var defaultSteelMembers = new List<AuditStructuralMemberFamily>();
+        var hasConcreteMember = false;
+        var frameMemberCount = 0;
         foreach (var member in members)
         {
             var family = (member.FamilyName ?? string.Empty).Trim();
             var typeName = (member.TypeName ?? string.Empty).Trim();
-            if (family.Length == 0 || typeName.Length == 0) continue;
+            var isSteelTemplateFamily = IsTemplateSteelSection(family);
+            var isConcreteMember = member.HasConcreteStructuralMaterial || HasConcreteName(family) ||
+                (!isSteelTemplateFamily && HasConcreteName(typeName));
+            hasConcreteMember |= isConcreteMember;
+            if (!AuxiliarySteelMemberMarkers.Any(m => family.Contains(m, StringComparison.OrdinalIgnoreCase) ||
+                typeName.Contains(m, StringComparison.OrdinalIgnoreCase)))
+            {
+                frameMemberCount++;
+                if (!isConcreteMember && (isSteelTemplateFamily || IsTemplateSteelSection(typeName)))
+                    defaultSteelMembers.Add(member);
+            }
 
-            var isSteelTemplateFamily = SteelTemplateFamilyMarkers.Any(m =>
-                family.Contains(m, StringComparison.OrdinalIgnoreCase));
-            if (!isSteelTemplateFamily) continue;
-
-            var upperType = typeName.ToUpperInvariant();
-            if (ExplicitSteelTypeMarkers.Any(m => upperType.Contains(m, StringComparison.OrdinalIgnoreCase)))
+            if (!isSteelTemplateFamily || ExplicitSteelTypeMarkers.Any(m => typeName.Contains(m, StringComparison.OrdinalIgnoreCase)))
                 continue;
 
-            var looksLikeConcreteMember = ConcreteMemberTypePrefixes.Any(p =>
-                upperType.StartsWith(p, StringComparison.OrdinalIgnoreCase) ||
-                upperType.Contains("混凝土", StringComparison.OrdinalIgnoreCase) ||
-                upperType.Contains("CONCRETE", StringComparison.OrdinalIgnoreCase) ||
-                upperType.Contains("砼", StringComparison.OrdinalIgnoreCase));
+            var looksLikeConcreteMember = HasConcreteName(typeName) ||
+                ConcreteMemberTypePrefixes.Any(p => typeName.StartsWith(p, StringComparison.OrdinalIgnoreCase));
 
             if (looksLikeConcreteMember)
             {
@@ -846,6 +885,17 @@ internal static class ArchitecturalGeometryAuditRules
                 .Select(g => $"{g.Key} (count={g.Count()})")
                 .ToArray();
             warnings.Add($"steel_template_family_mismatch_on_concrete_members: {string.Join(", ", grouped)} — load true rectangular concrete families (e.g. 混凝土-矩形-柱 / 混凝土-矩形梁) matching CAD drawings instead of Revit template default steel families.");
+        }
+
+        if (!hasConcreteMember && defaultSteelMembers.Count > 0 && defaultSteelMembers.Count >= 0.8 * frameMemberCount &&
+            floors.Where(IsCastInPlaceStructuralFloor).Select(f => f.LevelId).Distinct().Take(2).Count() == 2)
+        {
+            const string reason = "steel_structural_family_on_concrete_slab_building";
+            var alreadyReported = findings.Select(f => f.ElementId).ToHashSet();
+            foreach (var member in defaultSteelMembers.Where(m => !alreadyReported.Contains(m.ElementId)))
+                findings.Add(new(member.ElementId, member.Category, member.FamilyName, member.TypeName, reason));
+            warnings.Add($"{reason} (steelSectionMembers={defaultSteelMembers.Count}, frameMembers={frameMemberCount}): " +
+                "Cast-in-place concrete structural slabs occur on multiple levels and no concrete beams or columns were identified. Verify the framing families against the structural drawings.");
         }
 
         return (findings, warnings);
@@ -905,16 +955,16 @@ internal static class ArchitecturalGeometryAuditRules
     }
 
     private static readonly string[] InteriorWallUseMarkers =
-        ["内部", "内墙", "隔墙", "Interior", "Partition"];
+        ["内部", "内墙", "隔墙", "隔断", "Interior", "Partition"];
 
     private static readonly string[] InteriorPartitionTypeMarkers =
     [
-        ..InteriorWallUseMarkers, "Gypsum", "Drywall", "Plaster"
+        ..InteriorWallUseMarkers, "Gypsum", "Drywall", "Plaster", "石膏板"
     ];
 
-    private static readonly string[] ExteriorOrGenericWallMarkers =
+    private static readonly string[] ExteriorWallTypeMarkers =
     [
-        "外墙", "Exterior", "Concrete", "混凝土", "Curtain", "幕墙", "店面", "Storefront"
+        "外墙", "Exterior", "Curtain", "幕墙", "店面", "Storefront", "女儿墙", "Parapet", "挡土墙", "Retaining"
     ];
 
     private static List<UncoveredBeamFinding> CheckUncoveredStructuralBeams(
@@ -1106,46 +1156,31 @@ internal static class ArchitecturalGeometryAuditRules
         var findings = new List<ExteriorInteriorWallFinding>();
         if (walls.Count == 0) return findings;
 
-        var finiteWalls = walls.Where(FiniteWall).ToArray();
-        if (finiteWalls.Length == 0) return findings;
-        var globalMinX = finiteWalls.Min(w => Math.Min(w.StartXMm, w.EndXMm));
-        var globalMaxX = finiteWalls.Max(w => Math.Max(w.StartXMm, w.EndXMm));
-        var globalMinY = finiteWalls.Min(w => Math.Min(w.StartYMm, w.EndYMm));
-        var globalMaxY = finiteWalls.Max(w => Math.Max(w.StartYMm, w.EndYMm));
+        var enclosureWalls = walls.Where(w => FiniteWall(w) && w.TopZMm - w.BaseZMm >= 400.0).ToArray();
 
-        var hasDedicatedExteriorWalls = finiteWalls.Count(w =>
+        var hasDedicatedExteriorWalls = enclosureWalls.Count(w =>
             !string.IsNullOrWhiteSpace(w.TypeName) &&
             (w.TypeName.Contains("外墙", StringComparison.OrdinalIgnoreCase) || w.TypeName.Contains("Exterior", StringComparison.OrdinalIgnoreCase))) >= 3;
+        var wallsByProbeElevation = new Dictionary<double, AuditWallGeometry[]>();
 
-        foreach (var w in finiteWalls)
+        foreach (var w in enclosureWalls)
         {
             var typeName = w.TypeName ?? string.Empty;
-            if (string.IsNullOrWhiteSpace(typeName)) continue;
-            var isInteriorMarker = InteriorPartitionTypeMarkers.Any(m => typeName.Contains(m, StringComparison.OrdinalIgnoreCase));
-            var isExteriorMarker = ExteriorOrGenericWallMarkers.Any(m => typeName.Contains(m, StringComparison.OrdinalIgnoreCase));
-            var isGenericDefaultWall = hasDedicatedExteriorWalls && !isExteriorMarker && !isInteriorMarker &&
+            if (w.IsCurtainWall || w.IsFinishedExteriorType ||
+                ExteriorWallTypeMarkers.Any(m => typeName.Contains(m, StringComparison.OrdinalIgnoreCase))) continue;
+
+            var isInteriorType = w.IsInteriorFunction || InteriorPartitionTypeMarkers.Any(m => typeName.Contains(m, StringComparison.OrdinalIgnoreCase));
+            var isGenericDefaultWall = !isInteriorType && hasDedicatedExteriorWalls && w.BaseZMm >= -100.0 &&
                 (typeName.Contains("常规", StringComparison.OrdinalIgnoreCase) || typeName.Contains("Generic", StringComparison.OrdinalIgnoreCase) ||
                  typeName.Contains("砌块", StringComparison.OrdinalIgnoreCase) || typeName.Contains("加气", StringComparison.OrdinalIgnoreCase));
 
-            if ((!isInteriorMarker || isExteriorMarker) && !isGenericDefaultWall) continue;
+            if (!isInteriorType && !isGenericDefaultWall) continue;
 
             var height = w.TopZMm - w.BaseZMm;
             var midX = (w.StartXMm + w.EndXMm) * 0.5;
             var midY = (w.StartYMm + w.EndYMm) * 0.5;
 
-            if (isGenericDefaultWall)
-            {
-                if (w.BaseZMm < -100.0 || height < 400.0) continue;
-                var onOuterEnvelope = finiteWalls.Length >= 8 &&
-                    (Math.Abs(midX - globalMinX) <= 300.0 || Math.Abs(midX - globalMaxX) <= 300.0 ||
-                     Math.Abs(midY - globalMinY) <= 300.0 || Math.Abs(midY - globalMaxY) <= 300.0);
-                if (onOuterEnvelope)
-                    findings.Add(new ExteriorInteriorWallFinding(w.ElementId, typeName, Math.Round(w.BaseZMm, 1), Math.Round(height, 1), "unmapped_generic_wall_on_exterior_perimeter"));
-                continue;
-            }
-
-            var onRooftop = w.BaseZMm >= MinUpperRoofParapetCheckZMm - 200.0 &&
-                height >= 400.0 && height <= 2600.0 &&
+            var onRooftop = isInteriorType && w.BaseZMm >= MinUpperRoofParapetCheckZMm - 200.0 && height <= 2600.0 &&
                 roofs.Any(r =>
                     r.BaseZMm >= MinUpperRoofParapetCheckZMm - 200.0 &&
                     (Math.Abs(w.BaseZMm - r.BaseZMm) <= 450.0 || Math.Abs(w.BaseZMm - r.TopZMm) <= 350.0) &&
@@ -1156,13 +1191,23 @@ internal static class ArchitecturalGeometryAuditRules
                 continue;
             }
 
-            var isLowOuterBalustrade = finiteWalls.Length >= 8 &&
-                w.BaseZMm >= MinUpperRoofParapetCheckZMm - 200.0 &&
-                height >= 400.0 && height <= 1800.0 &&
-                (Math.Abs(midX - globalMinX) <= 300.0 || Math.Abs(midX - globalMaxX) <= 300.0 ||
-                 Math.Abs(midY - globalMinY) <= 300.0 || Math.Abs(midY - globalMaxY) <= 300.0);
-            if (isLowOuterBalustrade)
-                findings.Add(new ExteriorInteriorWallFinding(w.ElementId, typeName, Math.Round(w.BaseZMm, 1), Math.Round(height, 1), "interior_partition_type_on_exterior_perimeter"));
+            var dx = w.EndXMm - w.StartXMm;
+            var dy = w.EndYMm - w.StartYMm;
+            var length = double.Hypot(dx, dy);
+            if (length < 300.0) continue;
+            var probeZ = w.BaseZMm + height * 0.5;
+            if (!wallsByProbeElevation.TryGetValue(probeZ, out var sameStoryWalls))
+                wallsByProbeElevation[probeZ] = sameStoryWalls = enclosureWalls.Where(o => o.BaseZMm < probeZ && o.TopZMm > probeZ).ToArray();
+
+            // Repeated one-sided escape separates a perimeter from enclosed bays and free-standing partitions.
+            var escape = MeasureWallEscape(w, dx, dy, -dy / length, dx / length, sameStoryWalls, faceClearanceMm: 50.0);
+            var onPerimeter = (escape.PlusLeadStations >= 3 && escape.PlusTotal >= 2 * escape.MinusTotal + 5) ||
+                (escape.MinusLeadStations >= 3 && escape.MinusTotal >= 2 * escape.PlusTotal + 5);
+            if (onPerimeter)
+            {
+                var reason = isGenericDefaultWall ? "unmapped_generic_wall_on_exterior_perimeter" : "interior_partition_type_on_exterior_perimeter";
+                findings.Add(new(w.ElementId, typeName, Math.Round(w.BaseZMm, 1), Math.Round(height, 1), reason));
+            }
         }
         return findings;
     }
@@ -1262,6 +1307,29 @@ internal static class ArchitecturalGeometryAuditRules
         return escapes;
     }
 
+    private readonly record struct WallEscape(
+        int PlusTotal, int MinusTotal, int PlusMax, int MinusMax, int PlusLeadStations, int MinusLeadStations);
+
+    private static WallEscape MeasureWallEscape(
+        AuditWallGeometry wall, double dx, double dy, double nx, double ny, IReadOnlyList<AuditWallGeometry> sameStoryWalls,
+        double faceClearanceMm = 250.0)
+    {
+        ReadOnlySpan<double> stations = [0.15, 0.35, 0.50, 0.65, 0.85];
+        var offset = wall.ThicknessMm * 0.5 + faceClearanceMm;
+        WallEscape escape = default;
+        foreach (var station in stations)
+        {
+            var x = wall.StartXMm + station * dx;
+            var y = wall.StartYMm + station * dy;
+            var plus = CountEscapingRays(x + nx * offset, y + ny * offset, sameStoryWalls);
+            var minus = CountEscapingRays(x - nx * offset, y - ny * offset, sameStoryWalls);
+            escape = new(escape.PlusTotal + plus, escape.MinusTotal + minus,
+                Math.Max(escape.PlusMax, plus), Math.Max(escape.MinusMax, minus),
+                escape.PlusLeadStations + (plus > minus ? 1 : 0), escape.MinusLeadStations + (minus > plus ? 1 : 0));
+        }
+        return escape;
+    }
+
     private static int? MeasureBeyondOpposingWallEscape(
         AuditWallGeometry wall, AuditColumnGeometry column, double ux, double uy, double dirX, double dirY, double probeOffset,
         IReadOnlyList<AuditWallGeometry> sameStoryWalls)
@@ -1323,25 +1391,12 @@ internal static class ArchitecturalGeometryAuditRules
             return list;
         }
 
-        var wallEscapeCache = new Dictionary<long, (int PlusTotal, int MinusTotal, int PlusMax, int MinusMax)>();
-        (int PlusTotal, int MinusTotal, int PlusMax, int MinusMax) GetWallEscape(
+        var wallEscapeCache = new Dictionary<long, WallEscape>();
+        WallEscape GetWallEscape(
             AuditWallGeometry wall, double dx, double dy, double nx, double ny, AuditWallGeometry[] sameStoryWalls)
         {
             if (wallEscapeCache.TryGetValue(wall.ElementId, out var cached)) return cached;
-            ReadOnlySpan<double> stations = [0.15, 0.35, 0.50, 0.65, 0.85];
-            var offset = wall.ThicknessMm * 0.5 + 250.0;
-            (int PlusTotal, int MinusTotal, int PlusMax, int MinusMax) escape = default;
-            foreach (var station in stations)
-            {
-                var x = wall.StartXMm + station * dx;
-                var y = wall.StartYMm + station * dy;
-                var plus = CountEscapingRays(x + nx * offset, y + ny * offset, sameStoryWalls);
-                var minus = CountEscapingRays(x - nx * offset, y - ny * offset, sameStoryWalls);
-                escape.PlusTotal += plus;
-                escape.MinusTotal += minus;
-                escape.PlusMax = Math.Max(escape.PlusMax, plus);
-                escape.MinusMax = Math.Max(escape.MinusMax, minus);
-            }
+            var escape = MeasureWallEscape(wall, dx, dy, nx, ny, sameStoryWalls);
             wallEscapeCache[wall.ElementId] = escape;
             return escape;
         }
@@ -1621,14 +1676,23 @@ internal static class ArchitecturalGeometryAuditRules
 
     private static List<CurtainWallMissingMullionsFinding> CheckCurtainWallsMissingMullions(IReadOnlyList<AuditCurtainWall> walls)
     {
+        const double minDimensionMm = 1000.0;
         var findings = new List<CurtainWallMissingMullionsFinding>();
         foreach (var w in walls)
         {
             var typeName = w.TypeName ?? string.Empty;
-            if (FireShutterCurtainNameMarkers.Any(m => typeName.Contains(m, StringComparison.OrdinalIgnoreCase)))
+            if (w.MullionCount != 0 || FireShutterCurtainNameMarkers.Any(m => typeName.Contains(m, StringComparison.OrdinalIgnoreCase)))
                 continue;
-            if (w.PanelCount > 1 && w.MullionCount == 0)
-                findings.Add(new CurtainWallMissingMullionsFinding(w.ElementId, typeName, w.PanelCount, w.MullionCount, w.Geometry));
+
+            var length = w.MeasuredLengthMm ?? w.Geometry?.AxisLengthMm;
+            var height = w.MeasuredHeightMm ?? w.Geometry?.HeightParameterMm;
+            var hasLength = length is double l && double.IsFinite(l);
+            var hasHeight = height is double h && double.IsFinite(h);
+            if ((hasLength && length < minDimensionMm) || (hasHeight && height < minDimensionMm)) continue;
+
+            // Retain panel-based findings for inventories that do not provide both dimensions.
+            if ((hasLength && hasHeight) || w.PanelCount > 1)
+                findings.Add(new(w.ElementId, typeName, w.PanelCount, w.MullionCount, w.Geometry));
         }
         return findings;
     }

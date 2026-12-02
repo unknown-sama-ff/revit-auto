@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { parseExecuteCliArgs, runExecuteCli } from '../cad-execute-cli.mjs';
 import { remapBatchOperations, runStagedExecution } from '../cad-execution-runner.mjs';
+import { buildOpeningTypeCopyPlan } from '../cad-opening-types.mjs';
 
 const projectPath = path.win32.join('X:/', 'Models', 'Example.rvt');
 const stageKeys = ['01_datums', '02_structure', '03_architecture', '04_stairs_and_shafts', '05_rooms'];
@@ -30,15 +31,19 @@ const floor = {
   boundary: [point(0, 0), point(4000, 0), point(4000, 4000)]
 };
 
-async function fixture(t, { catalogMode = 'live_revit_catalog', batches = [[datums], [[column]], [[wall, floor]]] } = {}) {
+async function fixture(t, { catalogMode = 'live_revit_catalog', batches = [[datums], [[column]], [[wall, floor]]],
+  openingTypePlan } = {}) {
   const artifactDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cad-runner-test-'));
   t.after(() => fs.rm(artifactDir, { force: true, recursive: true }));
   await fs.mkdir(path.join(artifactDir, 'stages'));
   const stages = [];
   for (const [index, stageKey] of stageKeys.entries()) {
     const metadata = [];
-    for (const [batchIndex, operations] of (batches[index] ?? []).entries()) {
-      const batchId = stageKey + '_batch_' + String(batchIndex + 1).padStart(2, '0');
+    const stageBatches = (batches[index] ?? []).map((operations, batchIndex) => ({
+      batchId: stageKey + '_batch_' + String(batchIndex + 1).padStart(2, '0'), operations
+    }));
+    if (stageKey === '03_architecture' && openingTypePlan) stageBatches.push(...openingTypePlan.batches);
+    for (const { batchId, operations } of stageBatches) {
       const meta = { batchId, operationCount: operations.length, valid: true };
       await fs.writeFile(path.join(artifactDir, 'stages', batchId + '.json'),
         JSON.stringify({ ...meta, stageKey, operations }));
@@ -48,6 +53,7 @@ async function fixture(t, { catalogMode = 'live_revit_catalog', batches = [[datu
   }
   await fs.writeFile(path.join(artifactDir, 'manifest.json'), JSON.stringify({
     catalogBinding: { catalogMode, boundLevels, boundLevelCount: boundLevels.length },
+    ...(openingTypePlan && { openingTypeBindings: openingTypePlan.typeBindings }),
     executionPlan: { stages, summary: { allValid: true } }
   }));
   return artifactDir;
@@ -148,6 +154,74 @@ test('remapping is pure and preserves verified catalog IDs', () => {
   assert.deepEqual(result.unmappedSyntheticIds, [900002]);
   assert.deepEqual(result.operations, [{ ...ops[0], hostLevelId: 501, nested: { beamLevelId: 501 } }]);
   assert.equal(ops[0].hostLevelId, 900001);
+});
+
+test('opening placement remaps normalized marks to committed and existing symbols across resume', async t => {
+  const dimensions = { width: { parameterId: -21, name: 'Width' }, height: { parameterId: -22, name: 'Height' } };
+  const openings = [
+    { code: 'm1021 (1000x2100)', category: 'door', widthMm: 1000, heightMm: 2100 },
+    { code: 'GFMY1123', category: 'fire_door', widthMm: 1100, heightMm: 2300 },
+    { code: 'C 1518', category: 'window', widthMm: 1500, heightMm: 1800 },
+    { code: 'FM甲1021', category: 'fire_door', widthMm: 1000, heightMm: 2100 },
+    { code: 'C1212', category: 'window', widthMm: 1200, heightMm: 1200 }
+  ];
+  const openingTypePlan = buildOpeningTypeCopyPlan({
+    semanticReport: { openings }, revitCatalog: {
+      defaultDoorSymbolId: 21, fireDoorSymbolId: 22, defaultWindowSymbolId: 23,
+      doorDimensionParams: dimensions, windowDimensionParams: dimensions,
+      existingOpeningTypeNames: [{ name: 'C1212 (1200x1200)', category: 'OST_Windows', symbolId: 24 }]
+    }, options: { maxOpsPerBatch: 2 }
+  });
+  assert.equal(openingTypePlan.batches.length, 2);
+  const created = Object.fromEntries(openingTypePlan.operations.map((op, index) => [op.id, 71 + index]));
+  const placements = [
+    ['M1021#2x', 21, 71], ['door_m1021_1', 21, 71], ['GFMY1123#3x', 21, 72],
+    ['C-1518', 23, 73], ['win_C1518_2', 23, 73], ['C 1518', 23, 73],
+    ['FM甲1021 (1000x2100)', 21, 74], ['c1212#2', 23, 24],
+    ['C1212', 24, 24], ['C-1518', 25, 25], ['M1021-D', 21, 21]
+  ];
+  const operations = placements.map(([mark, symbolId], index) => ({
+    operationType: 'create_family_instance', id: 'placement_' + index, symbolId,
+    mark, levelId: nativeLevels[0].id, xMm: index * 500, yMm: 0, zMm: 0
+  }));
+  const artifactDir = await fixture(t, {
+    batches: [[], [], [operations.slice(0, 4), operations.slice(4)]], openingTypePlan
+  });
+  const { callRevitImpl, state } = mockRevit({ levels: nativeLevels });
+  const modelPath = path.join(artifactDir, 'Example.rvt');
+  state.path = modelPath;
+  let pendingOperations, copyCommits = 0, interrupt = true;
+  const actualSymbols = [];
+  const request = { artifactDir, mode: 'execute', allowDocumentPath: modelPath, auditAfter: false,
+    async callRevitImpl(method, params) {
+      if (method === 'revit.context.get') {
+        return { ...await callRevitImpl(method, params), familyTypes: [{ id: 25, category: 'Furniture' }] };
+      }
+      if (method === 'revit.plan.create') {
+        pendingOperations = params.operations;
+        if (pendingOperations[0].operationType === 'create_family_instance') {
+          actualSymbols.push(pendingOperations.map(op => op.symbolId));
+          if (interrupt) { interrupt = false; throw new Error('mock placement preview interruption'); }
+        }
+      }
+      const response = await callRevitImpl(method, params);
+      if (method === 'revit.plan.confirm' && pendingOperations[0].operationType === 'duplicate_architecture_type') {
+        copyCommits++;
+        const references = Object.fromEntries(pendingOperations.map(op => [op.id, created[op.id]]));
+        return { ...response, references, createdElementIds: Object.values(references) };
+      }
+      return response;
+    }
+  };
+  const first = await runStagedExecution(request);
+  assert.equal(first.status, 'failed_preview');
+  assert.deepEqual(JSON.parse(await fs.readFile(first.checkpointPath, 'utf8')).createdOpeningTypes, created);
+  const resumed = await runStagedExecution({ ...request, resume: true });
+  assert.equal(resumed.status, 'completed');
+  assert.equal(resumed.batchesSkipped, 2);
+  assert.equal(copyCommits, 2);
+  const expected = placements.map(([, , id]) => id);
+  assert.deepEqual(actualSymbols, [expected.slice(0, 4), expected.slice(0, 4), expected.slice(4)]);
 });
 
 test('execute binds stage-one native levels, pins all batches and reports the read-only audit', async t => {

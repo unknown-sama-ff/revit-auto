@@ -17,6 +17,13 @@ const systemClasses = {
   OST_Stairs: 'StairsType', OST_StairsRailing: 'RailingType'
 };
 const curtain = /幕墙|curtain/i;
+const curtainWall = /幕墙|curtain|storefront|店面/i;
+const curtainGrid = /店面|storefront|竖挺|竖梃|横梃|mullion|grid|网格/i;
+const bareCurtainWall = /^(?:幕墙|curtain wall)$/i;
+const interiorWall = /内部|内墙|隔断|隔墙|Interior|Partition|石膏板|Gypsum/i;
+const steelSection = /热轧H型钢|H型钢|工字钢|型钢|钢梁|钢柱|\b(?:UC|UB|HW|HM|HN)\b|steel|wide[ _-]?flange|universal[ _-]?(?:beam|column)/i;
+const concreteSection = /混凝土|concrete/i;
+const rectangularSection = /矩形|rectangular/i;
 const stacked = /叠层|stacked/i;
 const shutter = /卷帘|shutter/i;
 const validId = id => Number.isSafeInteger(id) && id > 0;
@@ -85,12 +92,13 @@ export function parseSectionDimensionsFromName(name) {
 /** Decode opening labels. Leaf count requires explicit family/type wording. */
 export function parseOpeningTypeMetadata(entry) {
   const labels = [entry.type, entry.name, entry.family].filter(Boolean);
-  const rawCode = labels.map(label => normalized(label).match(
-    /(?<![a-z0-9])(?:GFMY|GFMJ|GFMB|FJM|FM[甲乙丙]?|LBY|MQ|MC|FC|M|C)[ _]*\d{4}(?![a-z0-9])/i
-  )?.[0]).find(Boolean) ?? null;
-  const code = rawCode?.replace(/[ _]/g, '').toUpperCase() ?? null;
+  const match = labels.map(label => normalized(label).match(
+    /(?<![a-z0-9])(GFMY|GFMJ|GFMB|FJM|FM[甲乙丙]?|LBY|MQ|MC|FC|M|C)[\s_-]*(\d{4,5})((?:-[\p{L}\d]+)?)(?![a-z0-9])/iu
+  )).find(Boolean);
+  const [rawCode = null, prefix, digits, suffix] = match ?? [];
+  const code = match ? (prefix + digits + suffix).toUpperCase() : null;
   const pair = labels.map(label => readPair(label, 100, 10000)).find(Boolean)
-    ?? (code ? [Number(code.slice(-4, -2)) * 100, Number(code.slice(-2)) * 100] : null);
+    ?? (digits ? [Number(digits.slice(0, -2)) * 100, Number(digits.slice(-2)) * 100] : null);
   const [widthMm, heightMm] = pair ?? [];
   const label = normalized(description(entry));
   const isDoubleLeaf = /双扇|双开|对开|子母|\bdouble(?:[ _-]?(?:leaf|door|swing)\b|\b(?![ _-]*(?:glaz|pane|glass|insulat)))/i.test(label);
@@ -116,14 +124,28 @@ function rankEntries(entries, score) {
 
 function structuralBindings(entries) {
   const ranked = rankEntries(entries, name =>
-    4 * Number(/混凝土|concrete/i.test(name)) + Number(/矩形|rectangular/i.test(name))
-    - 5 * Number(/型钢|钢柱|钢梁|steel|wide[ _-]?flange/i.test(name)));
+    4 * Number(concreteSection.test(name)) + Number(rectangularSection.test(name))
+    - 5 * Number(steelSection.test(name)));
   const sections = new Map();
   for (const entry of ranked) {
     const section = parseSectionDimensionsFromName(typeName(entry)) ?? parseSectionDimensionsFromName(entry.family);
     if (section && !sections.has(section.key)) sections.set(section.key, entry.id);
   }
-  return { defaultId: ranked[0]?.id ?? null, map: Object.fromEntries(sections) };
+  return {
+    defaultId: ranked[0]?.id ?? null, map: Object.fromEntries(sections),
+    defaultIsSteel: ranked.length > 0 && steelSection.test(description(ranked[0])),
+    steelOnly: ranked.length > 0 && ranked.every(entry => steelSection.test(description(entry))),
+    hasConcreteFamily: ranked.some(entry => {
+      const name = description(entry);
+      return !steelSection.test(name) && (concreteSection.test(name) || rectangularSection.test(name));
+    })
+  };
+}
+
+function exteriorWallScore(name) {
+  if (interiorWall.test(name)) return -6;
+  if (/外墙|exterior/i.test(name)) return 6;
+  return /常规|普通|通用|基本|generic|basic|混凝土|concrete/i.test(name) ? 3 : 0;
 }
 
 function openingBindings(entries, isDoor) {
@@ -178,18 +200,48 @@ export function synthesizeRevitCatalogFromSnapshot(snapshot = {}) {
   for (const entries of Object.values(groups)) entries.sort((a, b) => a.id - b.id);
 
   const walls = groups.OST_Walls.filter(entry => !shutter.test(description(entry)));
-  const curtainTypes = walls.filter(entry => entry.wallKind ? entry.wallKind === 'Curtain' : curtain.test(description(entry)));
-  const wallTypes = walls.flatMap(entry => {
-    if ((entry.wallKind && entry.wallKind !== 'Basic') || curtain.test(description(entry)) || stacked.test(description(entry))) return [];
-    const name = typeName(entry);
-    const widthMm = parseWallWidthFromTypeName(name);
-    return widthMm ? [{ id: entry.id, name, widthMm }] : [];
-  }).sort((a, b) => a.widthMm - b.widthMm || a.id - b.id);
-  const near200 = wallTypes.filter(wall => Math.abs(wall.widthMm - 200) <= 25);
-  const defaultWall = rankEntries(near200, name => /内墙|普通|基本|通用|interior|generic|basic/i.test(name) ? 1 : 0)[0]
-    ?? wallTypes[Math.floor(wallTypes.length / 2)];
+  const curtainTypes = walls.filter(entry => entry.wallKind ? entry.wallKind === 'Curtain' : curtainWall.test(description(entry)));
+  const curtainType = rankEntries(curtainTypes, name =>
+    curtainGrid.test(name) ? 6 : /斜窗|sloped/i.test(name) ? -2 : 0)[0];
+  const basicWalls = walls.filter(entry => entry.wallKind ? entry.wallKind === 'Basic'
+    : !curtainTypes.includes(entry) && !stacked.test(description(entry)))
+    .map(entry => {
+      const name = typeName(entry);
+      return { id: entry.id, name, widthMm: parseWallWidthFromTypeName(name.replace(/幕墙外墙/g, '外墙')) };
+    });
+  const interiorWalls = basicWalls.filter(wall => interiorWall.test(wall.name));
+  const nonInteriorWalls = basicWalls.filter(wall => !interiorWall.test(wall.name));
+  const defaultWall = [...(nonInteriorWalls.length ? nonInteriorWalls : interiorWalls)].sort((a, b) =>
+    exteriorWallScore(b.name) - exteriorWallScore(a.name) ||
+    (a.widthMm === null ? Infinity : Math.abs(a.widthMm - 200)) -
+      (b.widthMm === null ? Infinity : Math.abs(b.widthMm - 200)) || a.id - b.id)[0];
+  const interiorWallType = [...interiorWalls].sort((a, b) =>
+    Number(b.widthMm !== null && b.widthMm <= 150) - Number(a.widthMm !== null && a.widthMm <= 150) || a.id - b.id)[0];
+  // The pipeline takes the first thickness match. Only thin buckets may select partitions when other types exist.
+  const thicknessScore = wall => interiorWall.test(wall.name) && wall.widthMm <= 150 ? 7 : exteriorWallScore(wall.name);
+  const wallTypes = basicWalls.filter(wall => wall.widthMm !== null &&
+    (!nonInteriorWalls.length || !interiorWall.test(wall.name) || wall.widthMm <= 150))
+    .sort((a, b) => thicknessScore(b) - thicknessScore(a) || a.widthMm - b.widthMm || a.id - b.id);
   const column = structuralBindings(groups.OST_StructuralColumns);
   const beam = structuralBindings(groups.OST_StructuralFraming);
+  const catalogDiagnostics = {
+    beamSteelOnlyFallback: beam.steelOnly, beamDefaultIsSteel: beam.defaultIsSteel,
+    hasConcreteBeamFamily: beam.hasConcreteFamily,
+    columnSteelOnlyFallback: column.steelOnly, columnDefaultIsSteel: column.defaultIsSteel,
+    hasConcreteColumnFamily: column.hasConcreteFamily,
+    curtainWallBareDefault: Boolean(curtainType && bareCurtainWall.test(normalized(typeName(curtainType))) &&
+      !curtainGrid.test(description(curtainType))),
+    interiorWallOnlyFallback: !nonInteriorWalls.length && interiorWalls.length > 0
+  };
+  const warnings = [...(snapshot.warnings ?? [])];
+  if (beam.steelOnly) warnings.push('当前 Revit 目录仅有型钢梁。请载入矩形混凝土梁 .rfa 族后重新获取目录。');
+  if (column.steelOnly) warnings.push('当前 Revit 目录仅有型钢柱。请载入矩形混凝土柱 .rfa 族后重新获取目录。');
+  if (catalogDiagnostics.interiorWallOnlyFallback) {
+    warnings.push('当前 Revit 目录仅有内墙类型，默认墙和外墙已回退到内墙类型。请添加外墙或常规墙类型。');
+  }
+  if (catalogDiagnostics.curtainWallBareDefault) {
+    warnings.push('默认幕墙为无网格、无竖梃类型。请添加店面或带网格和竖梃的幕墙类型。');
+  }
   const foundation = foundationBindings(groups.OST_StructuralFoundation);
   const door = openingBindings(groups.OST_Doors, true);
   const window = openingBindings(groups.OST_Windows, false);
@@ -230,9 +282,10 @@ export function synthesizeRevitCatalogFromSnapshot(snapshot = {}) {
     if (type) deliveryViewTypes[key] = type.id;
   }
   return {
-    levels, grids, wallTypes, defaultWallTypeId: defaultWall?.id ?? null,
+    levels, grids, wallTypes, defaultWallTypeId: defaultWall?.id ?? null, exteriorWallTypeId: defaultWall?.id ?? null,
+    interiorWallTypeId: interiorWallType?.id ?? null, catalogDiagnostics,
     ...deliveryViewTypes,
-    curtainWallTypeId: rankEntries(curtainTypes, name => /竖梃|横梃|网格|mullion|grid/i.test(name) ? 1 : 0)[0]?.id ?? null,
+    curtainWallTypeId: curtainType?.id ?? null,
     floorTypeId: rankEntries(groups.OST_Floors, name =>
       2 * Number(/结构|混凝土|通用|structural|concrete|generic|slab/i.test(name))
       - 4 * Number(/雨篷|雨棚|占位|铺装|装饰|placeholder|canopy|paving|finish/i.test(name)))[0]?.id ?? null,
@@ -247,6 +300,9 @@ export function synthesizeRevitCatalogFromSnapshot(snapshot = {}) {
     ...(door.singleIds.length && { singleLeafDoorSymbolIds: door.singleIds }),
     fireDoorSymbolId: door.fireId, doorSymbolMap: door.map,
     defaultWindowSymbolId: window.defaultId, louverWindowSymbolId: window.louverId, windowSymbolMap: window.map,
+    existingOpeningTypeNames: ['OST_Doors', 'OST_Windows'].flatMap(category => groups[category]
+      .filter(entry => normalized(typeName(entry)))
+      .map(entry => ({ category, name: typeName(entry), symbolId: entry.id }))),
     ...(snapshot.doorDimensionParams !== undefined && { doorDimensionParams: snapshot.doorDimensionParams }),
     ...(snapshot.windowDimensionParams !== undefined && { windowDimensionParams: snapshot.windowDimensionParams }),
     louverMaterialId, louverMaterialHasModelPattern,
@@ -257,7 +313,7 @@ export function synthesizeRevitCatalogFromSnapshot(snapshot = {}) {
       documentIdentity: snapshot.document?.identity ?? null,
       gridCount: grids.length,
       countsByCategory: Object.fromEntries(Object.entries(groups).map(([key, entries]) => [key, entries.length])),
-      warnings: [...(snapshot.warnings ?? [])]
+      warnings
     }
   };
 }

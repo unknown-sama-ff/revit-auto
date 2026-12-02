@@ -393,9 +393,10 @@ export function extractStairFlightsFromLines(frameRecords, options = {}) {
     const rx = -ty, ry = tx; // run travel direction (normal to tread line)
     const u1 = s.x1 * tx + s.y1 * ty;
     const u2 = s.x2 * tx + s.y2 * ty;
-    const vCoord = s.x1 * rx + s.y1 * ry;
+    const vCoord = ((s.x1 + s.x2) * rx + (s.y1 + s.y2) * ry) * 0.5;
     return {
       idx,
+      ...s,
       tx, ty, rx, ry,
       uMin: Math.min(u1, u2),
       uMax: Math.max(u1, u2),
@@ -408,18 +409,24 @@ export function extractStairFlightsFromLines(frameRecords, options = {}) {
   const groups = [];
   for (const s of segs) {
     let target = null;
+    let projected = s;
     for (const g of groups) {
       const ref = g.ref;
       if (Math.abs(ref.tx * s.tx + ref.ty * s.ty) < 0.998) continue; // within ~3.5 deg
       if (Math.abs(ref.lenMm - s.lenMm) > Math.max(180, ref.lenMm * 0.12)) continue;
-      const overlap = Math.min(ref.uMax, s.uMax) - Math.max(ref.uMin, s.uMin);
-      const minSpan = Math.min(ref.uMax - ref.uMin, s.uMax - s.uMin);
+      const u1 = s.x1 * ref.tx + s.y1 * ref.ty;
+      const u2 = s.x2 * ref.tx + s.y2 * ref.ty;
+      const uMin = Math.min(u1, u2), uMax = Math.max(u1, u2);
+      const overlap = Math.min(ref.uMax, uMax) - Math.max(ref.uMin, uMin);
+      const minSpan = Math.min(ref.uMax - ref.uMin, uMax - uMin);
       if (minSpan <= 0 || overlap / minSpan < 0.7) continue;
       target = g;
+      const vCoord = ((s.x1 + s.x2) * ref.rx + (s.y1 + s.y2) * ref.ry) * 0.5;
+      projected = { ...s, uMin, uMax, vCoord, tx: ref.tx, ty: ref.ty, rx: ref.rx, ry: ref.ry };
       break;
     }
     if (target) {
-      target.items.push(s);
+      target.items.push(projected);
     } else {
       groups.push({ ref: s, items: [s] });
     }
@@ -482,8 +489,8 @@ export function extractStairFlightsFromLines(frameRecords, options = {}) {
         runLengthMm: round2((vEnd - vStart) * scale),
         startPt,
         endPt,
-        dir: [round2(rx), round2(ry)],
-        treadAxis: [round2(tx), round2(ty)],
+        dir: [rx, ry],
+        treadAxis: [tx, ty],
         bbox: { minX: round2(minX), minY: round2(minY), maxX: round2(maxX), maxY: round2(maxY) },
         center: [round2((startPt[0] + endPt[0]) * 0.5), round2((startPt[1] + endPt[1]) * 0.5)],
         directionSource: 'default'
@@ -524,7 +531,7 @@ export function extractStairFlightsFromLines(frameRecords, options = {}) {
     const tmp = f.startPt;
     f.startPt = f.endPt;
     f.endPt = tmp;
-    f.dir = [round2(-f.dir[0]), round2(-f.dir[1])];
+    f.dir = [-f.dir[0], -f.dir[1]];
   };
 
   for (const f of flights) {
@@ -923,6 +930,104 @@ function resolveBaseAndTopLevels(frame, archLevels = []) {
   return { base: levels[baseIdx], top: levels[baseIdx + 1] };
 }
 
+const stairTurnTolerance = 3 * Math.PI / 180;
+const stairwellGapMm = 50;
+const stairNormal = ([x, y]) => [-y, x];
+const stairDot = ([x, y], [u, v]) => x * u + y * v;
+const stairDelta = (a, b) => [a.xMm - b.xMm, a.yMm - b.yMm];
+const stairMove = (point, [x, y], mm) => ({ ...point, xMm: point.xMm + x * mm, yMm: point.yMm + y * mm });
+
+function snapStairDirection([x, y]) {
+  const axis = Math.abs(x) >= Math.abs(y) ? [Math.sign(x), 0] : [0, Math.sign(y)];
+  return stairDot([x, y], axis) >= Math.cos(stairTurnTolerance) ? axis : [x, y];
+}
+
+function normalizeStairRuns(flights, toModel, baseZ, riserHeight, treadDepth) {
+  const runs = [], turns = [];
+  let previousDirection = null;
+  let precedingRisers = 0;
+  for (const [index, flight] of flights.entries()) {
+    let direction = snapStairDirection(flight.dir);
+    const [xMm, yMm] = toModel(flight.startPt);
+    let start = { xMm, yMm, zMm: baseZ + precedingRisers * riserHeight };
+    let widthMm = flight.runWidthMm;
+    const previous = runs[index - 1];
+    if (previous) {
+      const delta = stairDelta(start, previous.end);
+      const dot = stairDot(previousDirection, direction);
+      const normal = stairNormal(previousDirection);
+      if (dot <= -Math.cos(stairTurnTolerance)) {
+        const lateral = stairDot(delta, normal);
+        const availableWidth = Math.abs(lateral) - stairwellGapMm;
+        const widthScale = Math.min(1, availableWidth / ((previous.widthMm + widthMm) / 2));
+        if (widthScale < 1) {
+          const lowerWidth = Math.floor(previous.widthMm * widthScale * 100) / 100;
+          widthMm = Math.floor(widthMm * widthScale * 100) / 100;
+          if (lowerWidth <= 0 || widthMm <= 0) return { runs: [], turns: [], blockedFlight: index };
+          previous.widthMm = lowerWidth;
+        }
+        direction = previousDirection.map(axis => -axis);
+        start = { ...stairMove(previous.end, normal, lateral), zMm: start.zMm };
+        turns.push({ kind: 'dog_leg_u_turn', direction: previousDirection });
+      } else if (Math.abs(dot) <= Math.sin(stairTurnTolerance)) {
+        direction = stairDot(direction, normal) > 0 ? normal : normal.map(axis => -axis);
+        const forward = Math.max(stairDot(delta, previousDirection), widthMm / 2 + stairwellGapMm);
+        const side = Math.max(stairDot(delta, direction), previous.widthMm / 2 + stairwellGapMm);
+        start = {
+          ...stairMove(stairMove(previous.end, previousDirection, forward), direction, side),
+          zMm: start.zMm
+        };
+        turns.push({ kind: 'l_turn', direction: previousDirection, outward: direction });
+      } else {
+        turns.push(null);
+      }
+    }
+
+    // Native CreateStraightRun derives risers from the horizontal path and configured tread depth.
+    const length = (flight.riserCount - 1) * treadDepth;
+    runs.push({ start, end: stairMove(start, direction, length), widthMm, risersNumber: flight.riserCount });
+    previousDirection = direction;
+    precedingRisers += flight.riserCount;
+  }
+  return { runs, turns, blockedFlight: null };
+}
+
+function normalizedLanding(turn, lower, upper) {
+  if (!turn) return null;
+  const edge = { ...lower.end, zMm: upper.start.zMm };
+  const delta = stairDelta(upper.start, edge);
+  if (turn.kind === 'dog_leg_u_turn') {
+    const normal = stairNormal(turn.direction);
+    const offset = stairDot(delta, normal);
+    const min = Math.min(-lower.widthMm / 2, offset - upper.widthMm / 2);
+    const max = Math.max(lower.widthMm / 2, offset + upper.widthMm / 2);
+    const depth = Math.max(1200, Math.min(lower.widthMm, upper.widthMm));
+    const a = stairMove(edge, normal, min);
+    const b = stairMove(edge, normal, max);
+    return [a, b, stairMove(b, turn.direction, depth), stairMove(a, turn.direction, depth)];
+  }
+  const length = stairDot(delta, turn.direction) + upper.widthMm / 2;
+  const a = stairMove(edge, turn.outward, -lower.widthMm / 2);
+  const b = stairMove(edge, turn.outward, stairDot(delta, turn.outward));
+  return [a, stairMove(a, turn.direction, length), stairMove(b, turn.direction, length), b];
+}
+
+function encloseStairFootprints(opening, runs, landings, baseZ) {
+  const points = [...opening, ...landings.filter(Boolean).flat()];
+  for (const run of runs) {
+    const [dx, dy] = stairDelta(run.end, run.start);
+    const length = Math.hypot(dx, dy);
+    const normal = stairNormal([dx / length, dy / length]);
+    for (const p of [run.start, run.end]) {
+      points.push(stairMove(p, normal, -run.widthMm / 2), stairMove(p, normal, run.widthMm / 2));
+    }
+  }
+  const xs = points.map(p => p.xMm), ys = points.map(p => p.yMm);
+  const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
+  return [[minX, minY], [maxX, minY], [maxX, maxY], [minX, maxY]]
+    .map(([xMm, yMm]) => ({ xMm, yMm, zMm: baseZ }));
+}
+
 function buildCodeChecks(flights, baseZMm, topZMm, landingPolygonModel) {
   const issues = [];
   const totalRisers = flights.reduce((s, f) => s + f.riserCount, 0);
@@ -1005,6 +1110,8 @@ export async function solveStairDetails(input = {}) {
   const referenceGrids = input.referenceGrids || null;
   const archLevels = Array.isArray(input.archLevels) ? input.archLevels : [];
   const stairTypeId = Number.isSafeInteger(input.stairTypeId) && input.stairTypeId > 0 ? input.stairTypeId : null;
+  const requestedMinTread = input.minTreadDepthMm ?? 260;
+  const minTreadDepthMm = Number.isFinite(requestedMinTread) ? Math.max(250, Math.min(400, requestedMinTread)) : 260;
   const geometryToleranceMm = Number.isFinite(input.geometryToleranceMm) ? input.geometryToleranceMm : 20;
   const hostToleranceMm = Number.isFinite(input.hostToleranceMm) ? input.hostToleranceMm : 20;
   const preferredLandingMode = input.landingMode || 'sketched';
@@ -1047,58 +1154,43 @@ export async function solveStairDetails(input = {}) {
     totalFlights += geom.flights.length;
 
     const levelPair = resolveBaseAndTopLevels(frame, archLevels);
-    const baseZMm = levelPair ? round2(levelPair.base.elevationMm) : (Number.isFinite(frame.elevationMm) ? frame.elevationMm : 0);
-    const topZMm = levelPair ? round2(levelPair.top.elevationMm) : null;
+    const baseZMm = levelPair?.base.elevationMm ?? frame.elevationMm ?? 0;
+    const topZMm = levelPair?.top.elevationMm ?? null;
 
     const selectedFlights = geom.flights.slice(0, 8);
-    const landingZMm = geom.landingElevationMm !== null && topZMm !== null && geom.landingElevationMm > baseZMm + 200 && geom.landingElevationMm < topZMm - 200
-      ? round2(geom.landingElevationMm)
-      : (topZMm !== null ? round2((baseZMm + topZMm) * 0.5) : round2(baseZMm + 1800));
-
-    // Convert flights and landing/opening polygons into model coordinates when aligned
-    const modelRuns = [];
-    let runningZ = baseZMm;
     const totalRisers = selectedFlights.reduce((s, f) => s + f.riserCount, 0);
     const storeyH = (topZMm !== null && topZMm > baseZMm) ? (topZMm - baseZMm) : null;
+    const treadDepthMm = selectedFlights.length
+      ? Math.max(minTreadDepthMm, Math.min(400, round2(median(selectedFlights.map(f => f.treadDepthMm)))))
+      : null;
+    const { runs: modelRuns, turns, blockedFlight } = normalizeStairRuns(
+      selectedFlights, toModel, baseZMm, totalRisers ? (storeyH ?? 0) / totalRisers : 0, treadDepthMm
+    );
+    const landings = turns.map((turn, i) => normalizedLanding(turn, modelRuns[i], modelRuns[i + 1]));
+    const openingBoundaryModel = cal && geom.openingPolygonCad && modelRuns.length
+      ? encloseStairFootprints(
+          geom.openingPolygonCad.map(pt => {
+            const [xMm, yMm] = toModel(pt);
+            return { xMm, yMm, zMm: baseZMm };
+          }), modelRuns, landings, baseZMm
+        )
+      : null;
 
-    for (let fi = 0; fi < selectedFlights.length; fi++) {
-      const f = selectedFlights[fi];
-      const [sx, sy] = cal ? toModel(f.startPt) : f.startPt;
-      const [ex, ey] = cal ? toModel(f.endPt) : f.endPt;
-      const runZ = fi === 0 ? baseZMm : (fi === 1 ? landingZMm : round2(runningZ));
-      modelRuns.push({
-        start: { xMm: sx, yMm: sy, zMm: runZ },
-        end: { xMm: ex, yMm: ey, zMm: runZ },
-        widthMm: round2(f.runWidthMm),
-        risersNumber: f.riserCount
-      });
-      if (storeyH && totalRisers > 0) {
-        runningZ = baseZMm + storeyH * (selectedFlights.slice(0, fi + 1).reduce((s, x) => s + x.riserCount, 0) / totalRisers);
-      }
+    const runWidthsMm = selectedFlights.map((f, i) => modelRuns[i]?.widthMm ?? f.runWidthMm);
+    const codeChecks = buildCodeChecks(selectedFlights.map((f, i) => ({
+      ...f, runWidthMm: runWidthsMm[i], treadDepthMm
+    })), baseZMm, topZMm, landings[0]);
+    if (blockedFlight !== null) {
+      codeChecks.issues.push({ code: 'insufficient_stairwell_spacing', flightIndex: blockedFlight, minimumGapMm: stairwellGapMm });
+      codeChecks.passed = false;
     }
-
-    const landingBoundaryModel = (geom.landingPolygonCad && cal)
-      ? geom.landingPolygonCad.map(pt => {
-          const [mx, my] = toModel(pt);
-          return { xMm: mx, yMm: my, zMm: landingZMm };
-        })
-      : null;
-
-    const openingBoundaryModel = (geom.openingPolygonCad && cal)
-      ? geom.openingPolygonCad.map(pt => {
-          const [mx, my] = toModel(pt);
-          return { xMm: mx, yMm: my, zMm: baseZMm };
-        })
-      : null;
-
-    const codeChecks = buildCodeChecks(selectedFlights, baseZMm, topZMm, landingBoundaryModel);
 
     let stairOp = null;
     let openingOp = null;
 
-    if (cal && stairTypeId && levelPair && modelRuns.length >= 1 && totalRisers >= 1) {
-      const avgTreadMm = round2(median(selectedFlights.map(f => f.treadDepthMm)));
-      const useSketched = modelRuns.length >= 2 && preferredLandingMode === 'sketched' && landingBoundaryModel && landingBoundaryModel.length >= 3;
+    if (cal && stairTypeId && levelPair && storeyH && modelRuns.length >= 1 && totalRisers <= 1000) {
+      const useSketched = modelRuns.length >= 2 && preferredLandingMode === 'sketched'
+        && turns.every(turn => turn?.kind === 'dog_leg_u_turn');
       const landingMode = modelRuns.length === 1
         ? 'none'
         : (useSketched ? 'sketched' : 'automaticBetweenRuns');
@@ -1110,13 +1202,13 @@ export async function solveStairDetails(input = {}) {
         baseLevelId: levelPair.base.levelId,
         topLevelId: levelPair.top.levelId,
         desiredRisersNumber: totalRisers,
-        treadDepthMm: avgTreadMm,
+        treadDepthMm,
         geometryToleranceMm,
         landingMode,
         runs: modelRuns
       };
       if (landingMode === 'sketched') {
-        stairOp.landings = [{ elevationMm: landingZMm, boundary: landingBoundaryModel }];
+        stairOp.landings = landings.map(boundary => ({ elevationMm: boundary[0].zMm, boundary }));
       }
       operations.push(stairOp);
       emittedStairCount++;
@@ -1157,12 +1249,12 @@ export async function solveStairDetails(input = {}) {
         topLevelId: levelPair.top.levelId,
         topElevationMm: levelPair.top.elevationMm
       } : null,
-      layoutKind: geom.layoutKind,
+      layoutKind: turns[0]?.kind ?? geom.layoutKind,
       flightCount: selectedFlights.length,
       totalRisers,
-      treadDepthMm: selectedFlights.length > 0 ? round2(median(selectedFlights.map(f => f.treadDepthMm))) : null,
-      runWidthsMm: selectedFlights.map(f => f.runWidthMm),
-      landingElevationMm: modelRuns.length >= 2 ? landingZMm : null,
+      treadDepthMm,
+      runWidthsMm,
+      landingElevationMm: storeyH ? (modelRuns[1]?.start.zMm ?? null) : geom.landingElevationMm,
       codeChecks,
       emittedStairOpId: stairOp?.id || null,
       emittedOpeningOpId: openingOp?.id || null

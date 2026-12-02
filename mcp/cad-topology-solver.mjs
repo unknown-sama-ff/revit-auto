@@ -1,7 +1,9 @@
 import {readCadText, spreadsheetCsvCell, writeNewArtifact} from './local-files.mjs';
 import {classifyOpeningCode} from './cad-semantic-extractor.mjs';
+import {extractPlanarOuterContours} from './cad-slab-roof-closure.mjs';
 
 const DEG = Math.PI / 180;
+const OPENING_HOST_ANGLE = Math.acos(0.96);
 const explicitOpeningTypes = new Set(['fire_shutter', 'fire_door', 'fire_window', 'curtain_wall', 'louver', 'door_window_combo']);
 
 function round2(v) {
@@ -333,7 +335,9 @@ function extractOpenings(primitives, openingLayers, kind, xform, crop, fixOffAxi
       const attrCode = Array.isArray(prim.a) && prim.a.length > 0
         ? String(prim.a.find(at => at?.val || at?.value)?.val ?? prim.a.find(at => at?.val || at?.value)?.value ?? '').trim().toUpperCase()
         : '';
-      const tagCode = /^[A-Za-z]{1,4}\d{2,5}/i.test(attrCode) ? attrCode : null;
+      const nameCode = name.toUpperCase().match(/(?:^|[^A-Z0-9])([A-Z]{1,4}\d{4,5}(?:-[A-Z0-9]+)?)(?=$|[^A-Z0-9])/)?.[1];
+      const tagCode = /^[A-Za-z]{1,4}\d{2,5}/i.test(attrCode) ? attrCode :
+        classifyOpeningCode(nameCode).heightMm ? nameCode : null;
       const widthHint = classifyOpeningCode(tagCode).widthMm ?? inferWidthFromTag(tagCode || name) ??
         (sx >= 400 && sx <= 5000 ? Math.round(sx) : (sy >= 400 && sy <= 5000 ? Math.round(sy) : null));
       openings.push({
@@ -346,6 +350,8 @@ function extractOpenings(primitives, openingLayers, kind, xform, crop, fixOffAxi
         cx: round2(pt.x),
         cy: round2(pt.y),
         widthMm: widthHint || (kind === 'door' ? 900 : 1500),
+        ...(Number.isFinite(prim.heightMm) && { heightMm: prim.heightMm }),
+        ...(Number.isFinite(prim.sillHeightMm) && { sillHeightMm: prim.sillHeightMm }),
         angleRad: angle
       });
     } else if (t === 'LINE' && Array.isArray(prim.p1) && Array.isArray(prim.p2)) {
@@ -569,6 +575,7 @@ function pairDoubleLines(wallSegments, thicknessRules, minPairOverlapMm = 80) {
         for (const otherIdx of cellBucket) {
           if (otherIdx === c.aIdx || otherIdx === c.bIdx) continue;
           const o = states[otherIdx].seg;
+          if (rule.layers && !matchLayer(o.layer, rule.layers)) continue;
           if (angleDiffRad(o.angle, stA.seg.angle) > angleTolRad) continue;
           const oPerp = (o.x1 - stA.seg.x1) * nx + (o.y1 - stA.seg.y1) * ny;
           const frac = oPerp / c.perpSigned;
@@ -613,7 +620,8 @@ function pairDoubleLines(wallSegments, thicknessRules, minPairOverlapMm = 80) {
   return paired;
 }
 
-function mergeCollinearWalls(walls, { bridgeGapRangeMm = [0, 1500], noBridgeZones = [], bridgeMode = 'bimify_range', columns = [], openings = [] } = {}) {
+function mergeCollinearWalls(walls, { bridgeGapRangeMm = [0, 1500], noBridgeZones = [], bridgeMode = 'bimify_range',
+  columns = [], openings = [], bridgeWideOpeningGaps = false } = {}) {
   if (walls.length <= 1) return walls.map(w => ({ ...w }));
   const [minGap, maxGap] = bridgeGapRangeMm;
   const groups = [];
@@ -667,13 +675,24 @@ function mergeCollinearWalls(walls, { bridgeGapRangeMm = [0, 1500], noBridgeZone
       const prev = acc[acc.length - 1];
       const gap = cur.u0 - prev.u1;
       let shouldBridge = gap <= 2;
-      if (!shouldBridge && gap >= minGap && gap <= maxGap) {
+      if (!shouldBridge && gap >= minGap && (gap <= maxGap || bridgeWideOpeningGaps)) {
         const midU = (prev.u1 + cur.u0) * 0.5;
         const midX = g.ox + midU * g.ux - prev.v * g.uy;
         const midY = g.oy + midU * g.uy + prev.v * g.ux;
         const blockedByNoBridge = noBridgeZones.some(z => pointInBox(midX, midY, z));
         if (!blockedByNoBridge) {
-          if (bridgeMode === 'bimify_range') {
+          if (gap > maxGap) {
+            shouldBridge = openings.some(o => {
+              const tolerance = Math.max(150, Math.min(300, o.widthMm * 0.15));
+              const dx = o.cx - midX;
+              const dy = o.cy - midY;
+              return Math.abs(gap - o.widthMm) <= tolerance &&
+                angleDiffRad(o.angleRad, g.angle) <= OPENING_HOST_ANGLE &&
+                Math.abs(dx * g.ux + dy * g.uy) <= tolerance &&
+                Math.abs(-dx * g.uy + dy * g.ux) <= Math.max(250, g.thicknessMm * 1.1) &&
+                !['curtain_wall', 'fire_shutter'].includes(classifyOpeningCode(o.tagCode).category);
+            });
+          } else if (bridgeMode === 'bimify_range') {
             shouldBridge = true;
           } else {
             // Evidence-only mode: bridge only when a door/window/column sits inside the gap.
@@ -912,39 +931,165 @@ export function orderWallsTopologically(walls) {
   });
 }
 
-function bindOpeningsToWalls(openings, orderedWalls) {
-  const bound = [];
-  const unbound = [];
-  for (const op of openings) {
-    let best = null;
-    for (let i = 0; i < orderedWalls.length; i++) {
-      const w = orderedWalls[i];
-      // Force same-orientation host match (horizontal opening -> horizontal wall, vertical -> vertical).
-      const cosDiff = Math.abs(Math.cos(op.angleRad) * w.ux + Math.sin(op.angleRad) * w.uy);
-      if (cosDiff < 0.96) continue;
-      const dist = pointToSegDist(op.cx, op.cy, w.x1, w.y1, w.x2, w.y2);
-      if (dist > w.thicknessMm * 0.5 + 220) continue;
-      const along = (op.cx - w.x1) * w.ux + (op.cy - w.y1) * w.uy;
-      if (along < op.widthMm * 0.35 || along > w.len - op.widthMm * 0.35) continue;
-      if (!best || dist < best.dist) {
-        best = {
-          wallIdx: i,
-          wallId: w.opId,
-          dist,
-          projX: round2(w.x1 + along * w.ux),
-          projY: round2(w.y1 + along * w.uy),
-          along: round2(along),
-          cornerClearanceOk: along >= op.widthMm * 0.5 + 100 && along <= w.len - op.widthMm * 0.5 - 100
-        };
+const wallAlong = (wall, x, y) => (x - wall.x1) * wall.ux + (y - wall.y1) * wall.uy;
+const wallAcross = (wall, x, y) => -(x - wall.x1) * wall.uy + (y - wall.y1) * wall.ux;
+
+function openingHostProjection(opening, wall) {
+  if (wall.curtain || angleDiffRad(opening.angleRad, wall.angle) > OPENING_HOST_ANGLE) return null;
+  const tolerance = Math.max(250, wall.thicknessMm * 1.1);
+  const dist = Math.abs(wallAcross(wall, opening.cx, opening.cy));
+  if (dist > tolerance) return null;
+  const along = wallAlong(wall, opening.cx, opening.cy);
+  const half = opening.widthMm / 2;
+  const min = half + 100;
+  const max = wall.len - min;
+  if (min > max || along < 0 || along > wall.len || along < min - tolerance || along > max + tolerance) return null;
+  return { along, dist, min, max, covers: along >= half && along <= wall.len - half };
+}
+
+function wallCrossingInterval(host, other) {
+  const half = other.thicknessMm / 2;
+  const points = [[other.x1, other.y1, -1], [other.x2, other.y2, -1],
+    [other.x2, other.y2, 1], [other.x1, other.y1, 1]].map(([x, y, side]) => {
+    x -= side * half * other.uy;
+    y += side * half * other.ux;
+    return { along: wallAlong(host, x, y), across: wallAcross(host, x, y) };
+  });
+  const band = host.thicknessMm / 2 + 50;
+  const stations = points.filter(p => Math.abs(p.across) <= band).map(p => p.along);
+  for (const [i, a] of points.entries()) {
+    const b = points[(i + 1) % points.length];
+    for (const edge of [-band, band]) {
+      if ((a.across - edge) * (b.across - edge) < 0) {
+        stations.push(a.along + (b.along - a.along) * (edge - a.across) / (b.across - a.across));
       }
     }
+  }
+  return stations.length ? [Math.min(...stations), Math.max(...stations)] : null;
+}
+
+function clearanceIntervals(host, walls) {
+  return walls.flatMap(other => {
+    if (other === host || angleDiffRad(host.angle, other.angle) <= 2 * DEG) return [];
+    const interval = wallCrossingInterval(host, other);
+    return interval && interval[1] > 0 && interval[0] < host.len ? [interval] : [];
+  });
+}
+
+function clearOpeningCenter(projection, width, crossings) {
+  const { along, min, max } = projection;
+  const center = Math.max(min, Math.min(max, along));
+  const half = width / 2;
+  const nearby = crossings.filter(([start, end]) => start < max + half + 50 && end > min - half - 50);
+  if (nearby.some(([start, end]) => Math.min(end, center + half) - Math.max(start, center - half) > 400)) return null;
+  const cuts = nearby.map(([start, end]) => [start - half - 50.01, end + half + 50.01]);
+  const candidates = [center, min, max, ...cuts.flat()];
+  // A center can move out of a local conflict, but cannot jump across a
+  // separate wall or move to an unrelated bay of the host wall.
+  const maxShift = half + 450;
+  return candidates.filter(at => at >= min && at <= max && Math.abs(at - center) <= maxShift &&
+    !cuts.some(([start, end]) => at > start && at < end ||
+      (center <= start && at >= end) || (center >= end && at <= start)))
+    .sort((a, b) => Math.abs(a - center) - Math.abs(b - center) || a - b)[0] ?? null;
+}
+
+function bindOpeningsToWalls(openings, orderedWalls, curtainWalls) {
+  const bound = [];
+  const unbound = [];
+  const walls = [...orderedWalls, ...curtainWalls];
+  const crossingsByWall = new Map();
+  for (const op of openings) {
+    let best = null;
+    let hasCandidate = false;
+    for (let i = 0; i < orderedWalls.length; i++) {
+      const w = orderedWalls[i];
+      const projection = openingHostProjection(op, w);
+      if (!projection) continue;
+      hasCandidate = true;
+      if (best && ((best.covers && !projection.covers) ||
+          (best.covers === projection.covers && best.dist <= projection.dist))) continue;
+      if (!crossingsByWall.has(w)) crossingsByWall.set(w, clearanceIntervals(w, walls));
+      const along = clearOpeningCenter(projection, op.widthMm, crossingsByWall.get(w));
+      if (along === null) continue;
+      best = { ...projection, along, wallIdx: i, wall: w };
+    }
     if (best) {
-      bound.push({ ...op, hostWallId: best.wallId, hostWallIdx: best.wallIdx, xMm: best.projX, yMm: best.projY, cornerClearanceOk: best.cornerClearanceOk });
+      const { wall: w, along } = best;
+      bound.push({ ...op, hostWallId: w.opId, hostWallIdx: best.wallIdx,
+        xMm: round2(w.x1 + along * w.ux), yMm: round2(w.y1 + along * w.uy),
+        cornerClearanceOk: true, hostShiftMm: round2(along - wallAlong(w, op.cx, op.cy)) });
     } else {
-      unbound.push({ ...op, reason: 'no_same_orientation_host_wall_within_tolerance' });
+      unbound.push({ ...op, reason: hasCandidate ? 'no_collision_free_host_span' : 'no_same_orientation_host_wall_within_tolerance' });
     }
   }
   return { bound, unbound };
+}
+
+function overlappingWallLength(a, b) {
+  if (angleDiffRad(a.angle, b.angle) > 2 * DEG) return 0;
+  const lateralLimit = Math.max(80, (a.thicknessMm + b.thicknessMm) * 0.45);
+  const from = wallAlong(a, b.x1, b.y1);
+  const to = wallAlong(a, b.x2, b.y2);
+  const start = Math.max(0, Math.min(from, to));
+  const end = Math.min(a.len, Math.max(from, to));
+  if (end - start < 0.75 * Math.min(a.len, b.len)) return 0;
+  const offsetAt = station => {
+    const t = (station - from) / (to - from);
+    return Math.abs(wallAcross(a, b.x1 + t * (b.x2 - b.x1), b.y1 + t * (b.y2 - b.y1)));
+  };
+  return Math.max(offsetAt(start), offsetAt(end)) <= lateralLimit ? end - start : 0;
+}
+
+function cleanWallSegments(regularWalls, curtainWalls, columns, openings) {
+  const walls = [...regularWalls, ...curtainWalls];
+  const remaining = new Set(walls);
+  const claims = new Map(regularWalls.map(w => [w, openings.filter(o => openingHostProjection(o, w))]));
+  const preferred = walls.slice().sort((a, b) => Number(Boolean(b.structural)) - Number(Boolean(a.structural)) ||
+    Number(Boolean(b.curtain)) - Number(Boolean(a.curtain)) || b.thicknessMm - a.thicknessMm || b.len - a.len);
+  const canReplace = (drop, keep) => {
+    const hosted = claims.get(drop) ?? [];
+    if (!hosted.length) return true;
+    const others = [...remaining].filter(w => w !== drop);
+    const crossings = clearanceIntervals(keep, others);
+    return hosted.every(opening => {
+      const projection = openingHostProjection(opening, keep);
+      return projection && clearOpeningCenter(projection, opening.widthMm, crossings) !== null;
+    });
+  };
+  let duplicateCount = 0;
+  for (const [i, keep] of preferred.entries()) {
+    if (!remaining.has(keep)) continue;
+    for (let j = i + 1; j < preferred.length; j++) {
+      const other = preferred[j];
+      if (!remaining.has(other)) continue;
+      const overlap = overlappingWallLength(keep, other);
+      const drop = overlap >= other.len * 0.75 && canReplace(other, keep) ? other :
+        overlap >= keep.len * 0.75 && canReplace(keep, other) ? keep : null;
+      if (!drop) continue;
+      const retained = drop === keep ? other : keep;
+      if (claims.get(drop)?.length) {
+        claims.set(retained, [...new Set([...(claims.get(retained) ?? []), ...claims.get(drop)])]);
+      }
+      remaining.delete(drop);
+      duplicateCount++;
+      if (drop === keep) break;
+    }
+  }
+  const survivors = [...remaining];
+  let stubCount = 0;
+  for (const wall of survivors) {
+    if (wall.len >= 450 || claims.get(wall)?.length) continue;
+    const connected = [[wall.x1, wall.y1], [wall.x2, wall.y2]].some(([x, y]) =>
+      survivors.some(other => other !== wall &&
+        pointToSegDist(x, y, other.x1, other.y1, other.x2, other.y2) <= 250) ||
+      columns.some(c => hypot(Math.max(0, Math.abs(x - c.cx) - c.halfX),
+        Math.max(0, Math.abs(y - c.cy) - c.halfY)) <= 250));
+    if (connected) continue;
+    remaining.delete(wall);
+    stubCount++;
+  }
+  return { walls: regularWalls.filter(w => remaining.has(w)),
+    curtainWalls: curtainWalls.filter(w => remaining.has(w)), duplicateCount, stubCount };
 }
 
 function analyzeConnectivity(orderedWalls, columns) {
@@ -1148,6 +1293,8 @@ export function buildComponentTable(orderedWalls, columns, boundOpenings, ordere
       category: o.kind === 'door' ? 'OST_Doors' : 'OST_Windows',
       type: o.blockName || `${o.kind}_${o.widthMm}`,
       tagCode: o.tagCode || null,
+      sillHeightMm: o.sillHeightMm ?? 0,
+      hostShiftMm: o.hostShiftMm,
       widthMm: o.widthMm,
       hostWallId: o.hostWallId,
       position: `${o.xMm},${o.yMm}`,
@@ -1225,7 +1372,19 @@ function foundationContainsColumn(foundation, column) {
     Math.abs(depthOffset) <= foundation.depthMm / 2 + 1;
 }
 
-function collapseDoubleLineRailingSegments(segments, minGapMm = 10, maxGapMm = 120) {
+function railingPairOffset(a, b, minGapMm, maxGapMm) {
+  if (angleDiffRad(a.angle, b.angle) > 3 * DEG || Math.abs(a.len - b.len) > 250) return Infinity;
+  const offset1 = (b.y1 - a.y1) * a.ux - (b.x1 - a.x1) * a.uy;
+  const offset2 = (b.y2 - a.y1) * a.ux - (b.x2 - a.x1) * a.uy;
+  const gap = Math.abs((offset1 + offset2) / 2);
+  if (gap < minGapMm - 1e-6 || gap > maxGapMm + 1e-6 || offset1 * offset2 <= 0) return Infinity;
+  const p1 = (b.x1 - a.x1) * a.ux + (b.y1 - a.y1) * a.uy;
+  const p2 = (b.x2 - a.x1) * a.ux + (b.y2 - a.y1) * a.uy;
+  const overlap = Math.min(a.len, Math.max(p1, p2)) - Math.max(0, Math.min(p1, p2));
+  return overlap >= Math.min(a.len, b.len) * 0.6 ? gap : Infinity;
+}
+
+function collapseDoubleLineRailingSegments(segments, minGapMm = 10, maxGapMm = 180) {
   const used = new Set();
   const collapsed = [];
   for (let i = 0; i < segments.length; i++) {
@@ -1236,18 +1395,7 @@ function collapseDoubleLineRailingSegments(segments, minGapMm = 10, maxGapMm = 1
     for (let j = i + 1; j < segments.length; j++) {
       if (used.has(j)) continue;
       const b = segments[j];
-      if (angleDiffRad(a.angle, b.angle) > (3 * Math.PI) / 180) continue;
-      const ux = Math.cos(a.angle);
-      const uy = Math.sin(a.angle);
-      const nx = -uy;
-      const ny = ux;
-      const perp = Math.abs((b.x1 - a.x1) * nx + (b.y1 - a.y1) * ny);
-      if (perp < minGapMm || perp > maxGapMm) continue;
-      const p1 = (b.x1 - a.x1) * ux + (b.y1 - a.y1) * uy;
-      const p2 = (b.x2 - a.x1) * ux + (b.y2 - a.y1) * uy;
-      const ov = Math.min(a.len, Math.max(p1, p2)) - Math.max(0, Math.min(p1, p2));
-      const minLen = Math.min(a.len, b.len);
-      if (ov < minLen * 0.6 || Math.abs(a.len - b.len) > 250) continue;
+      const perp = railingPairOffset(a, b, minGapMm, maxGapMm);
       if (perp < bestPerp) {
         bestPerp = perp;
         bestJ = j;
@@ -1257,11 +1405,10 @@ function collapseDoubleLineRailingSegments(segments, minGapMm = 10, maxGapMm = 1
       used.add(i);
       used.add(bestJ);
       const b = segments[bestJ];
-      const ux = Math.cos(a.angle);
-      const uy = Math.sin(a.angle);
+      const { ux, uy } = a;
       const nx = -uy;
       const ny = ux;
-      const sOff = ((b.x1 - a.x1) * nx + (b.y1 - a.y1) * ny) * 0.5;
+      const sOff = ((b.x1 + b.x2 - 2 * a.x1) * nx + (b.y1 + b.y2 - 2 * a.y1) * ny) * 0.25;
       const p1 = (b.x1 - a.x1) * ux + (b.y1 - a.y1) * uy;
       const p2 = (b.x2 - a.x1) * ux + (b.y2 - a.y1) * uy;
       const tStart = Math.max(0, Math.min(p1, p2));
@@ -1384,15 +1531,173 @@ function chainRailingSegments(segments, snapTolMm = 30) {
   return chains;
 }
 
+function treadArrays(segments, continuous) {
+  const angleStep = 5 * DEG;
+  const buckets = Array.from({ length: 36 }, () => []);
+  for (const s of segments) {
+    if (!continuous.has(s) && s.len >= 350 && s.len <= 6000) buckets[Math.floor(s.angle / angleStep)].push(s);
+  }
+  const treads = new Set();
+  const arrays = [];
+  for (const [index, bucket] of buckets.entries()) {
+    if (!bucket.length) continue;
+    const angle = bucket[0].angle;
+    const ux = Math.cos(angle);
+    const uy = Math.sin(angle);
+    const along = (x, y) => x * ux + y * uy;
+    const across = (x, y) => y * ux - x * uy;
+    const seeds = new Set(bucket);
+    const rows = [buckets[(index + 35) % 36], bucket, buckets[(index + 1) % 36]].flat().map(s => {
+      const first = along(s.x1, s.y1);
+      const last = along(s.x2, s.y2);
+      return { s, start: Math.min(first, last), end: Math.max(first, last),
+        offset: across((s.x1 + s.x2) / 2, (s.y1 + s.y2) / 2) };
+    }).sort((a, b) => a.offset - b.offset || a.start - b.start || a.end - b.end);
+    // A close pair below the minimum step spacing is strong guardrail evidence.
+    const closePairs = new Set();
+    for (const [i, first] of rows.entries()) {
+      for (let j = i + 1; j < rows.length && rows[j].offset - first.offset < 220; j++) {
+        const second = rows[j];
+        if (railingPairOffset(first.s, second.s, 20, 140 - 1e-4) < Infinity) {
+          closePairs.add(first.s);
+          closePairs.add(second.s);
+        }
+      }
+    }
+    const overlaps = (a, b) => Math.min(a.end, b.end) - Math.max(a.start, b.start) >=
+      0.45 * Math.min(a.end - a.start, b.end - b.start);
+    // Each length admits a range of cluster medians under the 300 mm / 30% rule.
+    const medianRange = length => [Math.min(length - 300, length / 1.3), Math.max(length + 300, length / 0.7)];
+    const record = run => {
+      if (run.length < 3 || run.every(({ s }) => treads.has(s))) return;
+      const lengths = run.map(({ s }) => s.len).sort((a, b) => a - b);
+      const median = (lengths[Math.floor((lengths.length - 1) / 2)] + lengths[Math.floor(lengths.length / 2)]) / 2;
+      if (lengths.some(length => Math.abs(length - median) > Math.max(300, 0.3 * median))) return;
+      const members = run.map(({ s }) => s);
+      for (const s of members) treads.add(s);
+      const offsets = members.flatMap(s => [across(s.x1, s.y1), across(s.x2, s.y2)]);
+      const minAlong = Math.min(...run.map(row => row.start));
+      const maxAlong = Math.max(...run.map(row => row.end));
+      const minAcross = Math.min(...offsets);
+      const maxAcross = Math.max(...offsets);
+      arrays.push({ members, contains(x, y, margin = 0) {
+        const u = along(x, y);
+        const v = across(x, y);
+        return u >= minAlong - margin && u <= maxAlong + margin &&
+          v >= minAcross - margin && v <= maxAcross + margin;
+      } });
+    };
+    for (const [i, seed] of rows.entries()) {
+      if (!seeds.has(seed.s) || closePairs.has(seed.s) || treads.has(seed.s)) continue;
+      const runs = [[seed]];
+      let last = seed;
+      let standardGaps = 0;
+      let [minMedian, maxMedian] = medianRange(seed.s.len);
+      let minAngle = 0;
+      let maxAngle = 0;
+      for (let j = i + 1; j < rows.length; j++) {
+        const next = rows[j];
+        const gap = next.offset - last.offset;
+        if (gap > 900 + 1e-6) break;
+        if (gap < 140 - 1e-6 || closePairs.has(next.s) || !overlaps(seed, next) || !overlaps(last, next)) continue;
+        const [low, high] = medianRange(next.s.len);
+        const angleOffset = (next.s.angle - seed.s.angle + 1.5 * Math.PI) % Math.PI - Math.PI / 2;
+        if (high < minMedian || low > maxMedian ||
+            Math.max(maxAngle, angleOffset) - Math.min(minAngle, angleOffset) > angleStep + 1e-9) continue;
+        if (gap > 450 + 1e-6) {
+          if (runs.length > 1 && runs.at(-1).length === 1) break;
+          runs.push([]);
+        } else {
+          standardGaps++;
+        }
+        minMedian = Math.max(minMedian, low);
+        maxMedian = Math.min(maxMedian, high);
+        minAngle = Math.min(minAngle, angleOffset);
+        maxAngle = Math.max(maxAngle, angleOffset);
+        runs.at(-1).push(next);
+        last = next;
+      }
+      if (standardGaps >= 3) record(runs.flat());
+      else runs.forEach(record);
+    }
+  }
+  return { treads, arrays };
+}
+
+function filterRailingDrafting(segments, options, diagnostics) {
+  const connected = (a, b) => [[a.x1, a.y1], [a.x2, a.y2]].some(([x, y]) =>
+    Math.min(hypot(x - b.x1, y - b.y1), hypot(x - b.x2, y - b.y2)) <= (options.chainToleranceMm ?? 30));
+  const continuous = new Set(segments.filter(s => s.longPolyline));
+  const visited = new Set();
+  for (const seed of segments) {
+    if (visited.has(seed)) continue;
+    const run = [seed];
+    visited.add(seed);
+    for (const s of run) {
+      for (const other of segments) {
+        if (visited.has(other) || angleDiffRad(s.angle, other.angle) > 2 * DEG || !connected(s, other)) continue;
+        run.push(other);
+        visited.add(other);
+      }
+    }
+    if (run.length >= 3 && run.reduce((length, s) => length + s.len, 0) > 5000) {
+      for (const s of run) continuous.add(s);
+    }
+  }
+  const { treads, arrays } = treadArrays(segments, continuous);
+  diagnostics.filteredTreadSegments = treads.size;
+  const remaining = segments.filter(s => !treads.has(s));
+  const paired = s => remaining.some(other => other !== s && railingPairOffset(s, other, 20, 180) < Infinity);
+  const afterArrows = remaining.filter(s => {
+    if (s.len > 5000) return true;
+    const x = (s.x1 + s.x2) / 2;
+    const y = (s.y1 + s.y2) / 2;
+    let hasPair;
+    const isDrafting = arrays.some(array => {
+      // A perimeter rail can meet the ends of the treads without crossing the flight.
+      const isPerimeter = () => !array.contains(x, y, -1e-6) && (continuous.has(s) || (hasPair ??= paired(s)));
+      let intersections = 0;
+      for (const tread of array.members) {
+        const hit = intersectLines2D(s, tread);
+        if (!hit || hit.t < 0 || hit.t > 1 || hit.u < 0 || hit.u > 1) continue;
+        if ((hit.u <= 1e-9 || hit.u >= 1 - 1e-9) && isPerimeter()) continue;
+        if (++intersections === 2) return true;
+      }
+      if (isPerimeter()) return false;
+      if (array.contains(x, y, 150)) return true;
+      const insideMargin = edge => array.contains(edge.x1, edge.y1, 250) && array.contains(edge.x2, edge.y2, 250);
+      if (s.len > 1800 || !insideMargin(s)) return false;
+      const neighbors = remaining.filter(other => other !== s && connected(s, other));
+      if (neighbors.length !== 1) return false;
+      const [neighbor] = neighbors;
+      return s.len + neighbor.len <= 1800 && insideMargin(neighbor) && !continuous.has(neighbor) && !paired(neighbor) &&
+        !remaining.some(other => other !== s && other !== neighbor && connected(neighbor, other));
+    });
+    if (isDrafting) diagnostics.filteredArrowSegments++;
+    return !isDrafting;
+  });
+  if (!Array.isArray(options.stairBBoxes) || !options.stairBBoxes.length) return afterArrows;
+  const strictlyInside = (x, y, box) => x > box.minX + 100 && x < box.maxX - 100 &&
+    y > box.minY + 100 && y < box.maxY - 100;
+  return afterArrows.filter(s => {
+    const isolatedInterior = s.len <= 5000 && options.stairBBoxes.some(box => box &&
+      strictlyInside(s.x1, s.y1, box) && strictlyInside(s.x2, s.y2, box)) &&
+      !afterArrows.some(other => other !== s && connected(s, other)) && !paired(s);
+    if (isolatedInterior) diagnostics.filteredStairInteriorSegments++;
+    return !isolatedInterior;
+  });
+}
+
 function extractRailingPaths(primitives, railingLayers, xform, crop, options = {}) {
-  if (!railingLayers || railingLayers.length === 0) return [];
+  const diagnostics = { filteredTreadSegments: 0, filteredArrowSegments: 0, filteredStairInteriorSegments: 0 };
+  if (!railingLayers || railingLayers.length === 0) return { paths: [], diagnostics };
   const minLengthMm = options.minLengthMm ?? 300;
   const collapseDoubleLines = options.collapseDoubleLineRailings !== false;
   const chainSegments = options.chainRailingSegments !== false;
   const rawSegs = [];
-  const pushSeg = (a, b, layer) => {
+  const pushSeg = (a, b, layer, longPolyline = false) => {
     if (!segmentInCrop(a.x, a.y, b.x, b.y, crop)) return;
-    const c = canonicalizeSegment({ x1: a.x, y1: a.y, x2: b.x, y2: b.y, layer });
+    const c = canonicalizeSegment({ x1: a.x, y1: a.y, x2: b.x, y2: b.y, layer, longPolyline });
     if (c && c.len >= 100) rawSegs.push(c);
   };
   for (const prim of primitives) {
@@ -1405,7 +1710,12 @@ function extractRailingPaths(primitives, railingLayers, xform, crop, options = {
       const pts = prim.pts.map(xform);
       const closed = prim.c === true || prim.closed === true;
       const count = closed ? pts.length : pts.length - 1;
-      for (let i = 0; i < count; i++) pushSeg(pts[i], pts[(i + 1) % pts.length], layer);
+      let length = 0;
+      for (let i = 0; i < count; i++) {
+        const next = pts[(i + 1) % pts.length];
+        length += hypot(pts[i].x - next.x, pts[i].y - next.y);
+      }
+      for (let i = 0; i < count; i++) pushSeg(pts[i], pts[(i + 1) % pts.length], layer, length > 5000);
     }
   }
   const deduped = [];
@@ -1414,18 +1724,21 @@ function extractRailingPaths(primitives, railingLayers, xform, crop, options = {
     const key = `${Math.round(s.x1)}:${Math.round(s.y1)}:${Math.round(s.x2)}:${Math.round(s.y2)}`;
     if (!seen.has(key)) { seen.add(key); deduped.push(s); }
   }
-  const working = collapseDoubleLines ? collapseDoubleLineRailingSegments(deduped) : deduped;
+  deduped.sort((a, b) => a.x1 - b.x1 || a.y1 - b.y1 || a.x2 - b.x2 || a.y2 - b.y2);
+  const filtered = options.filterStairTreadsAndArrows === false ? deduped : filterRailingDrafting(deduped, options, diagnostics);
+  const working = collapseDoubleLines ? collapseDoubleLineRailingSegments(filtered) : filtered;
   const chains = chainSegments
     ? chainRailingSegments(working, options.chainToleranceMm ?? 30)
     : working.map(s => ({ layer: s.layer, points: [{ xMm: round2(s.x1), yMm: round2(s.y1) }, { xMm: round2(s.x2), yMm: round2(s.y2) }] }));
 
-  return chains.filter(ch => {
+  const paths = chains.filter(ch => {
     let totalLen = 0;
     for (let i = 0; i < ch.points.length - 1; i++) {
       totalLen += hypot(ch.points[i + 1].xMm - ch.points[i].xMm, ch.points[i + 1].yMm - ch.points[i].yMm);
     }
     return totalLen >= minLengthMm;
   });
+  return { paths, diagnostics };
 }
 
 function extractCurtainWallSegments(primitives, curtainWallLayers, xform, crop, fixOffAxisDegrees, minLengthMm = 300) {
@@ -1617,17 +1930,26 @@ export function planSlopedWallProfile(spec) {
   };
 }
 
-function resolveOpeningSillMm(o, input) {
+function resolveOpeningSillMm(o, input, decomposedWindow = false) {
+  if (o.kind !== 'window') return 0;
+  if (Number.isFinite(o.sillHeightMm)) return o.sillHeightMm;
+  const tag = classifyOpeningCode(o.tagCode);
   const sillMap = input.openingSillMap;
   if (sillMap && typeof sillMap === 'object') {
     if (o.tagCode && Number.isFinite(sillMap[o.tagCode])) return Number(sillMap[o.tagCode]);
-    const pfx = o.tagCode?.match(/^[A-Za-z]+/)?.[0]?.toUpperCase();
-    if (pfx && Number.isFinite(sillMap[pfx])) return Number(sillMap[pfx]);
-    const cat = classifyOpeningCode(o.tagCode).category;
-    if (cat && Number.isFinite(sillMap[cat])) return Number(sillMap[cat]);
-    if (Number.isFinite(sillMap[o.kind])) return Number(sillMap[o.kind]);
   }
-  return o.kind === 'window' ? (input.defaultWindowSillMm ?? 900) : 0;
+  // A separately placed side window is an independent family, not a full-height combo.
+  if (decomposedWindow) return input.defaultWindowSillMm ?? 900;
+  const windowHeight = o.heightMm ?? tag.heightMm ?? 1500;
+  if (windowHeight >= 2400 || ['curtain_wall', 'door_window_combo'].includes(tag.category) ||
+      /落地窗|(?:^|[^A-Z0-9])(?:LC|MQ)(?=$|[^A-Z]|\d)/i.test(`${o.tagCode ?? ''} ${o.blockName ?? ''}`)) return 0;
+  for (const key of [tag.prefix, tag.category, o.kind]) {
+    if (Number.isFinite(sillMap?.[key])) return sillMap[key];
+  }
+  if (Number.isFinite(input.defaultWindowSillMm)) return input.defaultWindowSillMm;
+  const storyHeight = input.storyHeightMm ?? input.heightMm ?? input.defaultStoryHeightMm ?? 3000;
+  const centered = Math.round((storyHeight - windowHeight) / 100) * 50;
+  return Math.max(0, Math.min(900, centered));
 }
 
 function resolveColumnSymbol(col, input, requireExactMap) {
@@ -2038,6 +2360,36 @@ function wallOverlapsPolygonEdge(wall, polygon, padMm = 80) {
     if (ov >= 250) return true;
   }
   return false;
+}
+
+function roofParapetWalls(walls, roofs, floors, openings, input) {
+  if (input.isRoof !== true) return new Set();
+  const { contours } = extractPlanarOuterContours(walls, {
+    snapToleranceMm: 60, maxBridgeGapMm: 0, minAreaSqM: 0, mergeAdjacentContours: false, includeInteriorContours: true
+  });
+  const hasOpening = new Set(openings.map(o => o.hostWallId));
+  const elevation = input.levelElevationMm ?? 0;
+  const above = roofs.filter(roof => roof.boundary[0].zMm > elevation + 1500);
+  const deckProfiles = [...floors, ...roofs.filter(roof => Math.abs(roof.boundary[0].zMm - elevation) <= 150)];
+  const midpoint = w => ({ xMm: (w.x1 + w.x2) / 2, yMm: (w.y1 + w.y2) / 2 });
+  const isInside = (p, contour) => pointInPolygon2D(p.xMm, p.yMm, contour.boundary);
+  const exteriorDecks = contours.filter(contour => {
+    if (contours.some(other => other.areaSqM > contour.areaSqM && contour.boundary.every(p => isInside(p, other)))) return false;
+    const inner = contours.filter(other => other.areaSqM < contour.areaSqM && other.boundary.every(p => isInside(p, contour)));
+    if (input.roomLabels?.some(room => isInside(room, contour) && !inner.some(core => isInside(room, core)))) return false;
+    return inner.length > 0;
+  });
+  const exteriorProfiles = [...deckProfiles, ...exteriorDecks];
+  return new Set(walls.filter(wall => {
+    if (wall.curtain || hasOpening.has(wall.opId)) return false;
+    if (/女儿墙|PARAPET/i.test(wall.layer ?? '')) return true;
+    if (above.some(roof => isInside(midpoint(wall), roof) || wallOverlapsPolygonEdge(wall, roof, 150))) return false;
+    if (exteriorProfiles.some(deck => wallOverlapsPolygonEdge(wall, deck, 150))) return true;
+    if (contours.some(contour => wallOverlapsPolygonEdge(wall, contour, 150) || isInside(midpoint(wall), contour))) return false;
+    const signedOffsets = walls.flatMap(other => [wallAcross(wall, other.x1, other.y1), wallAcross(wall, other.x2, other.y2)]);
+    const tolerance = wall.thicknessMm / 2 + 150;
+    return !signedOffsets.some(offset => offset < -tolerance) || !signedOffsets.some(offset => offset > tolerance);
+  }));
 }
 
 function solveStructuralBeams(primitives, beamLayers, columns, options) {
@@ -2469,11 +2821,14 @@ export async function solveCadTopology(input) {
   const pileSymbols = mappedFamilySymbols(pileCountsByDiameter, input.pileSymbolMap, input.pileSymbolId);
   const pileMappingIssues = distinctPileDiametersMm.filter(diameterMm => !pileSymbols.has(diameterMm))
     .map(diameterMm => ({ diameterMm, count: pileCountsByDiameter.get(diameterMm), reason: 'pile_symbol_required_for_diameter' }));
-  const railingPaths = extractRailingPaths(primitives, railingLayers, xform, crop, {
+  const railingResult = extractRailingPaths(primitives, railingLayers, xform, crop, {
+    filterStairTreadsAndArrows: input.filterStairTreadsAndArrows,
+    stairBBoxes: input.stairBBoxes,
     collapseDoubleLineRailings: input.collapseDoubleLineRailings,
     chainRailingSegments: input.chainRailingSegments,
     chainToleranceMm: input.railingChainToleranceMm
-  }).map((r, idx) => ({ ...r, opId: `rail_${idx + 1}` }));
+  });
+  const railingPaths = railingResult.paths.map((r, idx) => ({ ...r, opId: `rail_${idx + 1}` }));
 
   const rawFloors = extractClosedFloorPolygons(primitives, floorLayers, xform, crop, levelElevationMm);
   const explicitFloorOpenings = extractClosedFloorPolygons(primitives, floorOpeningLayers, xform, crop, levelElevationMm, { minAreaM2: 0.1, prefix: 'void' });
@@ -2481,8 +2836,13 @@ export async function solveCadTopology(input) {
 
   const roofElevationMm = input.roofElevationMm ?? levelElevationMm;
   const roofs = extractClosedFloorPolygons(primitives, roofLayers, xform, crop, roofElevationMm, { prefix: 'roof' });
-  const curtainWallSegs = extractCurtainWallSegments(primitives, curtainWallLayers, xform, crop, fixOffAxisDegrees, minWallLengthMm)
-    .map((s, idx) => ({ ...s, opId: `cw_${idx + 1}` }));
+  const canRouteCurtainWall = Number.isSafeInteger(input.curtainWallTypeId) && input.curtainWallTypeId > 0;
+  const detectedCurtainWalls = extractCurtainWallSegments(primitives, curtainWallLayers, xform, crop, fixOffAxisDegrees, minWallLengthMm);
+  const curtainThicknessMm = Number.isFinite(input.curtainWallThicknessMm) && input.curtainWallThicknessMm > 0
+    ? input.curtainWallThicknessMm : 200;
+  const rawCurtainWalls = canRouteCurtainWall
+    ? detectedCurtainWalls.map(s => canonicalizeSegment({ ...s, curtain: true, thicknessMm: curtainThicknessMm }))
+    : [];
 
   const rawDoors = extractOpenings(primitives, doorLayers, 'door', xform, crop, fixOffAxisDegrees);
   const rawWindows = extractOpenings(primitives, windowLayers, 'window', xform, crop, fixOffAxisDegrees);
@@ -2507,7 +2867,10 @@ export async function solveCadTopology(input) {
     if (o.handle && seenOpeningHandles.has(o.handle)) continue;
     if (allOpenings.some(e => hypot(e.cx - o.cx, e.cy - o.cy) <= 120 && Math.abs((e.widthMm || 0) - (o.widthMm || 0)) <= 100)) continue;
     if (o.handle) seenOpeningHandles.add(o.handle);
-    allOpenings.push({ ...o, kind: inferOpeningKind(o) });
+    const scheduled = input.openingDimensionsByCode?.[o.tagCode];
+    allOpenings.push({ ...o, kind: inferOpeningKind(o),
+      widthMm: scheduled?.widthMm > 0 ? scheduled.widthMm : o.widthMm,
+      ...(scheduled?.heightMm > 0 && { heightMm: scheduled.heightMm }) });
   }
 
   const pairedWalls = wallThicknessRules.length > 0 ? pairDoubleLines(dedupedWallSegs, wallThicknessRules, minPairOverlapMm) : [];
@@ -2516,7 +2879,8 @@ export async function solveCadTopology(input) {
     noBridgeZones,
     bridgeMode,
     columns,
-    openings: allOpenings
+    openings: allOpenings,
+    bridgeWideOpeningGaps: input.bridgeGapRangeMm === undefined
   }) : [];
   const cornerResult = mergedWalls.length > 0 ? solveCornerGraph(mergedWalls, columns, {
     cornerExtendMaxMm,
@@ -2524,12 +2888,14 @@ export async function solveCadTopology(input) {
     minWallLengthMm
   }) : { walls: [], columnJoins: [], wallJoins: [] };
 
+  const wallCleanup = cleanWallSegments(cornerResult.walls, rawCurtainWalls, columns, allOpenings);
+  const cornerIndices = new Map(cornerResult.walls.map((wall, i) => [wall, i]));
   const oldToNew = new Map();
-  const orderedWalls = orderWallsTopologically(cornerResult.walls).map((w, idx) => {
-    const oldIdx = cornerResult.walls.indexOf(w);
-    oldToNew.set(oldIdx, idx);
+  const orderedWalls = orderWallsTopologically(wallCleanup.walls).map((w, idx) => {
+    oldToNew.set(cornerIndices.get(w), idx);
     return { ...w, opId: `wall_${idx + 1}` };
   });
+  const curtainWallSegs = wallCleanup.curtainWalls.map((w, idx) => ({ ...w, opId: `cw_${idx + 1}` }));
 
   const beamResult = solveStructuralBeams(primitives, beamLayers, columns, {
     xform,
@@ -2546,12 +2912,17 @@ export async function solveCadTopology(input) {
   });
   const orderedBeams = beamResult.beams;
 
-  const { bound: boundOpenings, unbound: unboundOpenings } = bindOpeningsToWalls(allOpenings, orderedWalls);
-  boundOpenings.forEach((o, idx) => { o.opId = `${o.kind}_${idx + 1}`; });
+  const { bound: boundOpenings, unbound: unboundOpenings } = bindOpeningsToWalls(allOpenings, orderedWalls, curtainWallSegs);
+  boundOpenings.forEach((o, idx) => {
+    o.opId = `${o.kind}_${idx + 1}`;
+    if (o.kind === 'window') o.sillHeightMm = resolveOpeningSillMm(o, input);
+  });
+  const parapets = roofParapetWalls([...orderedWalls, ...curtainWallSegs], roofs, floors, boundOpenings, input);
+  const semanticParapetHeight = input.semanticParapetHeightMm;
+  const parapetHeightMm = semanticParapetHeight >= 900 && semanticParapetHeight <= 1500 ? semanticParapetHeight : 1200;
 
   const connectivity = analyzeConnectivity(orderedWalls, columns);
   const table = buildComponentTable(orderedWalls, columns, boundOpenings, orderedBeams, foundations, floors);
-  const canRouteCurtainWall = Number.isSafeInteger(input.curtainWallTypeId) && input.curtainWallTypeId > 0;
   const canRouteFireShutter = (Number.isSafeInteger(input.fireShutterSymbolId) && input.fireShutterSymbolId > 0) ||
     (Number.isSafeInteger(input.fireShutterWallTypeId) && input.fireShutterWallTypeId > 0);
   const comboDoorSym = input.doorSymbolMap?.['M'] ?? input.doorSymbolId;
@@ -2579,7 +2950,7 @@ export async function solveCadTopology(input) {
   // foundations -> columns -> walls (+ curtain/sloped) -> beams (primary first) -> slabs/roofs/curbs -> join_geometry -> facade finish -> openings -> rooms.
   const levelId = input.levelId;
   const topLevelId = input.topLevelId;
-  const heightMm = input.heightMm ?? 3000;
+  const heightMm = input.heightMm ?? input.storyHeightMm ?? input.defaultStoryHeightMm ?? (input.isRoof ? 3600 : 3000);
   const baseOffsetMm = input.baseOffsetMm ?? 0;
   const topOffsetMm = input.topOffsetMm ?? 0;
   const emitJoinGeometry = input.emitJoinGeometry !== false;
@@ -2668,9 +3039,8 @@ export async function solveCadTopology(input) {
         id: w.opId,
         wallTypeId: w.wallTypeId,
         levelId,
-        ...(Number.isSafeInteger(topLevelId) && topLevelId > 0
-          ? { topLevelId, topOffsetMm }
-          : { heightMm }),
+        ...(parapets.has(w) ? { heightMm: parapetHeightMm }
+          : Number.isSafeInteger(topLevelId) && topLevelId > 0 ? { topLevelId, topOffsetMm } : { heightMm }),
         ...(baseOffsetMm !== 0 ? { offsetMm: baseOffsetMm } : {}),
         ...(w.structural ? { structural: true } : {}),
         ...(input.wallLocationLine ? { locationLine: input.wallLocationLine } : {}),
@@ -3015,7 +3385,7 @@ export async function solveCadTopology(input) {
       const halfSpan = spanW * 0.5;
 
       if (Number.isSafeInteger(symbolId) && symbolId > 0) {
-        const sillMm = resolveOpeningSillMm(o, input);
+        const sillMm = o.kind === 'window' ? o.sillHeightMm : 0;
         operations.push({
           operationType: 'create_family_instance',
           id: o.opId,
@@ -3079,7 +3449,7 @@ export async function solveCadTopology(input) {
         const winW = spanW - doorW;
         const doorOffset = -halfSpan + doorW * 0.5;
         const winOffset = halfSpan - winW * 0.5;
-        const winSillMm = resolveOpeningSillMm({ ...o, kind: 'window' }, input);
+        const winSillMm = resolveOpeningSillMm({ ...o, kind: 'window' }, input, true);
         const doorOpId = `${o.opId}_door`;
         const winOpId = `${o.opId}_win`;
         operations.push({
@@ -3185,7 +3555,10 @@ export async function solveCadTopology(input) {
       pairedWallCount: pairedWalls.length,
       mergedWallCount: mergedWalls.length,
       solvedWallCount: orderedWalls.length,
-      curtainWallSegmentCount: curtainWallSegs.length,
+      deduplicatedWallCount: wallCleanup.duplicateCount,
+      isolatedWallStubCount: wallCleanup.stubCount,
+      parapetWallCount: parapets.size,
+      curtainWallSegmentCount: canRouteCurtainWall ? curtainWallSegs.length : detectedCurtainWalls.length,
       emittedCurtainWallCount,
       emittedFireShutterWallCount,
       comboDecomposedCount: comboDecompositions.length,
@@ -3199,6 +3572,7 @@ export async function solveCadTopology(input) {
       pileCount: piles.length,
       distinctPileDiametersMm,
       railingPathCount: railingPaths.length,
+      ...railingResult.diagnostics,
       railingCurbCount: emittedCurbCount,
       floorCount: floors.length,
       floorInnerLoopCount: floors.reduce((sum, fl) => sum + (fl.innerLoops?.length ?? 0), 0),
@@ -3209,6 +3583,7 @@ export async function solveCadTopology(input) {
       facadeBeamPaintCount: facadeFinishPlan.beamPaintCount,
       facadeBeamSoffitPaintCount: facadeFinishPlan.soffitPaintCount,
       boundOpeningCount: boundOpenings.length,
+      shiftedOpeningCount: boundOpenings.filter(o => Math.abs(o.hostShiftMm) >= 0.01).length,
       unboundOpeningCount: unboundOpenings.length,
       untaggedBoundOpeningCount,
       boundOpeningCountsByCode,

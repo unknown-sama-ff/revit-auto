@@ -11,6 +11,7 @@ import {
   extractLevelTableFromElevations,
   buildDatumOperations,
   buildLouverPatternOperations,
+  buildStagedExecutionPlan,
   resolveCatalogBindings,
   renderBuildPipelineMarkdownReport,
   runCadBuildPipeline
@@ -388,6 +389,50 @@ test('pipeline exports validated foundation and opening pre-batches before depen
     .some(op => op.operationType === 'create_family_instance' && op.mark === 'M1521'), false);
 });
 
+test('instance Marks are deduplicated across stages and floors with non-digit suffixes', () => {
+  const instance = id => ({
+    id, operationType: 'create_family_instance', symbolId: 1, mark: 'FIXTURE',
+    point: { xMm: 0, yMm: 0, zMm: 0 }
+  });
+  const plan = buildStagedExecutionPlan({
+    foundationStage: { batches: [{ operations: [instance('base_fixture')] }] },
+    orchestrationResult: {
+      floors: ['LOWER', 'UPPER'].map(key => ({
+        floorKey: key,
+        stagedBatches: [{ operations: [instance(`fixture_${key}`)] }]
+      }))
+    }
+  });
+  assert.ok(plan.stages.every(stage => stage.allBatchesValid));
+  const marks = plan.stages.flatMap(stage => stage.batches.flatMap(batch => batch.operations.map(op => op.mark)));
+  assert.deepEqual(marks, ['FIXTURE', 'FIXTURE#2x', 'FIXTURE#3x']);
+});
+
+test('Stage 4 isolates each stair from other stairs and shaft openings', () => {
+  const point = (xMm, yMm) => ({ xMm, yMm, zMm: 0 });
+  const stair = id => ({
+    id, operationType: 'create_stair', stairTypeId: 3, baseLevelId: 1, topLevelId: 2,
+    desiredRisersNumber: 11, treadDepthMm: 260, geometryToleranceMm: 20, landingMode: 'none',
+    runs: [{ start: point(0, 0), end: point(2600, 0), widthMm: 1200, risersNumber: 11 }]
+  });
+  const shaft = {
+    id: 'shaft', operationType: 'create_opening', openingKind: 'shaft', baseLevelId: 1, topLevelId: 2,
+    hostToleranceMm: 20, boundary: [point(0, 0), point(2800, 0), point(2800, 1400), point(0, 1400)]
+  };
+  const plan = buildStagedExecutionPlan({
+    orchestrationResult: { stairReport: { stagedBatches: [{ operations: [stair('stair_a'), shaft, stair('stair_b')] }] } }
+  });
+  const stage = plan.stages.find(item => item.stageKey === '04_stairs_and_shafts');
+  assert.equal(stage.allBatchesValid, true);
+  assert.deepEqual(stage.batches.map(batch => batch.operations.map(op => op.id)), [['stair_a'], ['stair_b'], ['shaft']]);
+});
+
+test('pipeline solver defaults disallow wall and beam joins', () => {
+  const { solverDefaults } = resolveCatalogBindings({}, {}, []);
+  assert.equal(solverDefaults.wallDisallowJoin, true);
+  assert.equal(solverDefaults.beamDisallowJoin, true);
+});
+
 test('runCadBuildPipeline preserves all five building stages when MEP has no sources', async () => {
   const result = await runCadBuildPipeline({
     sourceRecords: [
@@ -438,6 +483,87 @@ test('runCadBuildPipeline preserves all five building stages when MEP has no sou
   assert.match(md, /1 × A/);
   assert.match(md, /01_datums/);
   assert.match(md, /04_stairs_and_shafts/);
+});
+
+test('Stage 3 uses a curtain wall and same-level Stage 2 beams in one synthesized floor plate', async () => {
+  const base = 50000;
+  const width = 12000;
+  const depth = 8000;
+  const line = (l, p1, p2) => ({ t: 'LINE', l, p1, p2 });
+  const architecture = makeSyntheticArchPlanRecords().filter(record => record.l !== 'A-WALL' || record.p1[0] < base);
+  for (const shift of [0, 200]) {
+    architecture.push(line('A-WALL', [base + shift, 0], [base + shift, depth]));
+    architecture.push(line('A-WALL', [base, shift], [base + 4300, shift]));
+    architecture.push(line('A-WALL', [base + 5700, shift], [base + width, shift]));
+  }
+  architecture.push(line('A-CURTAIN', [base + width, 0], [base + width, depth]));
+  const framing = makeSyntheticStructRecords().filter(record =>
+    record.l !== 'BEAM' || (record.p1[1] === record.p2[1] && record.p1[1] > 25000) ||
+      (record.p1[0] === record.p2[0] && Math.abs(record.p1[0] - 106000) <= 150));
+  for (const x of [100000, 106000, 112000]) {
+    for (const y of [20000, 28000]) {
+      framing.push({ t: 'LWPOLYLINE', l: 'COLU', c: true,
+        pts: [[x - 200, y - 200], [x + 200, y - 200], [x + 200, y + 200], [x - 200, y + 200]] });
+    }
+  }
+  const result = await runCadBuildPipeline({
+    sourceRecords: [
+      { role: 'arch_plan', records: architecture },
+      { role: 'struct_framing', records: framing },
+      { role: 'arch_elev_sec', records: makeSyntheticElevationRecords() }
+    ],
+    solverDefaults: { curtainWallLayers: ['A-CURTAIN'] },
+    autoPlaceRooms: false
+  });
+  const stage = key => result.executionPlan.stages.find(item => item.stageKey === key);
+  const operations = key => stage(key).batches.filter(batch => batch.floorKey === '2F').flatMap(batch => batch.operations);
+  const structure = operations('02_structure');
+  assert.equal(structure.filter(op => op.operationType === 'create_structural_beam').length, 2);
+  const arch = operations('03_architecture');
+  assert.ok(arch.some(op => op.operationType === 'create_wall' && op.id.startsWith('cw_')));
+  const slabs = arch.filter(op => op.operationType === 'create_floor');
+  assert.equal(slabs.length, 1);
+  const loop = slabs[0].boundary;
+  const area = loop.reduce((sum, p, i) => {
+    const q = loop[(i + 1) % loop.length];
+    return sum + p.xMm * q.yMm - q.xMm * p.yMm;
+  }, 0) / 2;
+  assert.ok(area > 0.85 * width * depth);
+  assert.equal(result.summary.validationPassRatePct, 100);
+});
+
+test('roof plan batches distinguish perimeter parapets from a closed penthouse core', async () => {
+  const offset = 50000;
+  const architecture = makeSyntheticArchPlanRecords().filter(record => /A-GRID/.test(record.l) &&
+    (record.p?.[0] ?? record.p1?.[0]) >= offset - 2000);
+  architecture.push(
+    { t: 'TEXT', l: 'A-TEXT', p: [offset + 6000, -4500], v: '屋面层平面图' },
+    ...makeRectWallBox(offset + 4000, 3000, offset + 7500, 5600, 200)
+  );
+  const perimeter = makeRectWallBox(offset, 0, offset + 12000, 8000, 200);
+  for (const [roofPerimeter, semanticHeight, expectedHeight, expectedWallCount] of [
+    [perimeter, undefined, 1200, 4],
+    [perimeter, 1350, 1350, 4],
+    [perimeter.slice(0, 2), 1350, 1350, 1],
+    [[], 1350, undefined, 0]
+  ]) {
+    const elevation = makeSyntheticElevationRecords();
+    if (semanticHeight) elevation.push({ t: 'TEXT', l: 'A-TEXT', p: [0, 9600], v: `女儿墙高${semanticHeight}mm` });
+    const result = await runCadBuildPipeline({
+      sourceRecords: [{ role: 'arch_plan', records: [...architecture, ...roofPerimeter] },
+        { role: 'arch_elev_sec', records: elevation }],
+      solverDefaults: { wallLayers: ['A-WALL'] }, autoPlaceRooms: false
+    });
+    const stage = result.executionPlan.stages.find(item => item.stageKey === '03_architecture');
+    const batches = stage.batches.filter(batch => batch.floorKey === 'RF');
+    const walls = batches.flatMap(batch => batch.operations).filter(op => op.operationType === 'create_wall');
+    assert.equal(walls.length, expectedWallCount + 4, JSON.stringify(result.blockers));
+    const outer = walls.filter(wall => Math.hypot(wall.end.xMm - wall.start.xMm, wall.end.yMm - wall.start.yMm) > 6000);
+    assert.equal(outer.length, expectedWallCount);
+    assert.ok(outer.every(wall => wall.heightMm === expectedHeight));
+    assert.ok(walls.filter(wall => !outer.includes(wall)).every(wall => wall.heightMm === 3600));
+    for (const batch of batches) validateOperations(batch.operations);
+  }
 });
 
 test('facade zoning reaches each floor solver and packages valid exterior face paint', async () => {
@@ -629,6 +755,47 @@ test('live_revit_catalog mode binds real native IDs and missing-elevation fallba
   assert.equal(noElevRes.levelTable.status, 'levels_synthesized_fallback');
   assert.ok(noElevRes.blockers.some(b => b.severity === 'P0' && b.category === 'missing_elevation_drawings'));
   assert.equal(noElevRes.summary.allBatchesValid, true);
+});
+
+test('manifest surfaces live catalog material and wall gaps for the operations being planned', async t => {
+  const outputDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cad-catalog-gaps-'));
+  t.after(() => fs.rm(outputDir, { recursive: true, force: true }));
+  const curtainLayer = 'A-CURTAIN';
+  const curtain = { t: 'LINE', l: curtainLayer, p1: [12000, 1000], p2: [12000, 7000] };
+  const liveCatalog = {
+    defaultBeamSymbolId: 1, defaultColumnSymbolId: 2, defaultWallTypeId: 3, curtainWallTypeId: 4,
+    catalogDiagnostics: {
+      beamSteelOnlyFallback: true, columnSteelOnlyFallback: true,
+      curtainWallBareDefault: true, interiorWallOnlyFallback: true
+    }
+  };
+  const input = {
+    sourceRecords: [
+      { role: 'arch_plan', records: [...makeSyntheticArchPlanRecords(), curtain] },
+      { role: 'arch_elev_sec', records: makeSyntheticElevationRecords() }
+    ],
+    solverDefaults: { curtainWallLayers: [curtainLayer] }
+  };
+  const result = await runCadBuildPipeline({ ...input, liveCatalog, outputDir }, { allowArbitraryOutputDir: true });
+  const manifest = JSON.parse(await fs.readFile(result.writtenArtifacts.manifestPath, 'utf8'));
+  assert.equal(manifest.catalogBinding.catalogMode, 'live_revit_catalog');
+  assert.equal(manifest.catalogBinding.readyForLiveRevitExecution, false);
+  const mismatch = manifest.blockers.filter(item => item.category === 'revit_catalog_material_mismatch');
+  assert.equal(mismatch.length, 1);
+  assert.equal(mismatch[0].severity, 'P1');
+  assert.match(mismatch[0].message, /矩形混凝土梁 \.rfa/);
+  assert.match(mismatch[0].message, /矩形混凝土柱 \.rfa/);
+  const gaps = manifest.blockers.filter(item => item.severity === 'P1' && item.category === 'revit_catalog_gap');
+  assert.ok(gaps.some(item => /没有网格和竖梃/.test(item.message)));
+  assert.ok(gaps.some(item => /外墙已回退到内墙/.test(item.message)));
+
+  const steel = await runCadBuildPipeline({
+    ...input, revitCatalog: liveCatalog, solveFloors: false,
+    solverDefaults: { ...input.solverDefaults, structuralMaterial: 'steel' }
+  });
+  assert.ok(steel.blockers.some(item => /外墙已回退到内墙/.test(item.message)));
+  assert.ok(steel.blockers.every(item => item.category !== 'revit_catalog_material_mismatch' &&
+    !/没有网格和竖梃/.test(item.message)));
 });
 
 test('revit.cad.build_pipeline is registered in live MCP stdio server tool list', async () => {

@@ -679,6 +679,7 @@ export function resolveCatalogBindings(mappingSpec, semanticReport, levels, revi
     if (!levelId) levelId = allocSynthetic();
     boundLevels.push({
       ...lv,
+      ...((lv.isRoof ?? /^(?:RF|ROOF|屋面|屋顶|MRF)/i.test(lv.floorKey)) && { isRoof: true }),
       levelId,
       isSyntheticLevelId: !isLiveCatalog || !existingLevels.some(el => el?.id === levelId)
     });
@@ -817,6 +818,7 @@ export function resolveCatalogBindings(mappingSpec, semanticReport, levels, revi
     decomposeDoorWindowCombos: true,
     emitJoinGeometry: options.emitJoinGeometry !== false,
     wallDisallowJoin: options.wallDisallowJoin !== false,
+    beamDisallowJoin: options.beamDisallowJoin !== false,
     ...(options.solverDefaults || {}),
     facadeFinishZones: facadeOption('facadeFinishZones'),
     exteriorColumnFinishMaterialId: facadeOption('facadeDefaultColumnMaterialId', 'exteriorColumnFinishMaterialId'),
@@ -826,10 +828,17 @@ export function resolveCatalogBindings(mappingSpec, semanticReport, levels, revi
   };
 
   // Build per-floor configs from bound levels
+  const parapetHeights = [...new Set((semanticReport?.guardrailsAndParapets?.heightCallouts ?? [])
+    .filter(callout => callout.kind === 'parapet' && callout.heightMm >= 900 && callout.heightMm <= 1500)
+    .map(callout => callout.heightMm))];
+  const semanticParapetHeightMm = options.semanticParapetHeightMm ??
+    options.solverDefaults?.semanticParapetHeightMm ?? (parapetHeights.length === 1 ? parapetHeights[0] : undefined);
   const floorConfigs = {};
   for (const lv of boundLevels) {
     floorConfigs[lv.floorKey] = {
       levelId: lv.levelId,
+      ...(lv.isRoof !== undefined && { isRoof: lv.isRoof }),
+      ...(lv.isRoof && Number.isFinite(semanticParapetHeightMm) && { semanticParapetHeightMm }),
       ...(lv.topLevelId ? { topLevelId: lv.topLevelId } : {}),
       levelElevationMm: lv.elevationMm,
       heightMm: lv.heightToNextMm && lv.heightToNextMm >= 1800 && lv.heightToNextMm <= 12000
@@ -1045,7 +1054,7 @@ export function buildStagedExecutionPlan({
   }
 
   // Ensure every create_family_instance mark is globally unique across all stages/floors
-  // (Revit enforces project-wide uniqueness on instance Mark; suffix duplicates as CODE#2, CODE#3...).
+  // Keep the suffix non-numeric so Revit's Mark increment does not collide with it.
   const globalUsedMarks = new Set();
   for (const st of stageBuckets) {
     for (const b of st.batches) {
@@ -1450,7 +1459,7 @@ export async function runCadBuildPipeline(input = {}, internalOptions = {}) {
   }
 
   // Load optional external Revit catalog JSON
-  let revitCatalog = input.revitCatalog || null;
+  let revitCatalog = input.revitCatalog ?? input.liveCatalog ?? null;
   if (!revitCatalog && typeof input.revitCatalogPath === 'string' && input.revitCatalogPath.trim()) {
     const rawCat = allowLocalFs
       ? await fs.readFile(path.resolve(input.revitCatalogPath.trim()), 'utf8')
@@ -1494,6 +1503,23 @@ export async function runCadBuildPipeline(input = {}, internalOptions = {}) {
     });
   }
 
+  const catalogDiagnostics = revitCatalog?.catalogDiagnostics;
+  const structuralMaterial = input.structuralMaterial ?? input.solverDefaults?.structuralMaterial;
+  const explicitSteel = /^(?:pure[-_ ]?)?steel$/i.test(String(structuralMaterial ?? '').trim());
+  const steelOnlyMembers = [
+    ...(catalogDiagnostics?.beamSteelOnlyFallback === true ? ['矩形混凝土梁 .rfa'] : []),
+    ...(catalogDiagnostics?.columnSteelOnlyFallback === true ? ['矩形混凝土柱 .rfa'] : [])
+  ];
+  if (!explicitSteel && steelOnlyMembers.length) {
+    const message = `当前 Revit 目录仅有型钢备选族。提交前请载入${steelOnlyMembers.join('、')}族，然后重新获取目录。`;
+    blockers.push({ severity: 'P1', category: 'revit_catalog_material_mismatch', message });
+    catalogBinding.readyForLiveRevitExecution = false;
+  }
+  if (catalogDiagnostics?.interiorWallOnlyFallback === true) {
+    const message = '当前 Revit 目录仅有内墙类型，外墙已回退到内墙类型。请载入适用的外墙类型并重新绑定。';
+    blockers.push({ severity: 'P1', category: 'revit_catalog_gap', message });
+  }
+
   // Step 6: Run unified multi-story Arch + Struct + Stair orchestration (zero manual calibration!)
   const structRecords = byRole.struct_framing.flatMap(s => s.records);
   const stairRecords = byRole.arch_stair_detail.flatMap(s => s.records);
@@ -1508,14 +1534,19 @@ export async function runCadBuildPipeline(input = {}, internalOptions = {}) {
 
   // Pre-merge schedule opening sill heights into solverDefaults so orchestrator applies them even when primitives are passed inline
   const scheduleAutoSillMap = {};
+  const openingDimensionsByCode = {};
   for (const item of (semanticReport.openings?.inventory || [])) {
-    if (item.code && Number.isFinite(item.sillHeightMm)) {
-      scheduleAutoSillMap[item.code] = item.sillHeightMm;
-    }
+    if (!item.code) continue;
+    const code = item.code.toUpperCase();
+    if (Number.isFinite(item.sillHeightMm)) scheduleAutoSillMap[code] = item.sillHeightMm;
+    openingDimensionsByCode[code] = { widthMm: item.widthMm, heightMm: item.heightMm };
   }
   const mergedSolverDefaults = {
     ...catalogBinding.solverDefaults,
+    ...(input.filterStairTreadsAndArrows !== undefined && { filterStairTreadsAndArrows: input.filterStairTreadsAndArrows }),
+    ...(input.stairBBoxes !== undefined && { stairBBoxes: input.stairBBoxes }),
     openingSillMap: { ...scheduleAutoSillMap, ...(catalogBinding.solverDefaults.openingSillMap || {}) },
+    openingDimensionsByCode: { ...openingDimensionsByCode, ...catalogBinding.solverDefaults.openingDimensionsByCode },
     plannedOpeningTypes: Object.fromEntries(openingTypePlan.typeBindings.map(binding =>
       [`${binding.category}:${binding.code}`, binding.sourceTypeId]))
   };
@@ -1553,6 +1584,15 @@ export async function runCadBuildPipeline(input = {}, internalOptions = {}) {
     blockers.push({ severity: 'P0', category: 'missing_arch_plans', message: '未识别到建筑平面图，无法建立建筑主体墙柱与全局定位轴网。' });
   }
 
+  const curtainTypeId = revitCatalog?.curtainWallTypeId;
+  if (catalogDiagnostics?.curtainWallBareDefault === true && Number.isSafeInteger(curtainTypeId) &&
+      orchestrationResult.floors.some(floor => floor.stagedBatches?.some(batch => batch.operations?.some(op =>
+        op.operationType === 'create_wall' && op.wallTypeId === curtainTypeId)))) {
+    const message = '当前模板的默认幕墙类型没有网格和竖梃。提交幕墙前请载入带网格和竖梃的幕墙类型并重新绑定。';
+    blockers.push({ severity: 'P1', category: 'revit_catalog_gap', message });
+    catalogBinding.readyForLiveRevitExecution = false;
+  }
+
   const foundationStage = buildFoundationStageOperations({
     structRecordGroups: byRole.struct_framing.map(source => source.records),
     globalGridTable: orchestrationResult.globalGridTable,
@@ -1578,17 +1618,24 @@ export async function runCadBuildPipeline(input = {}, internalOptions = {}) {
     const archFloorOperations = new Map();
     const structFloorOperations = new Map();
     const floorOpeningCandidatesByFloor = new Map();
+    const floorByLevelId = new Map(catalogBinding.boundLevels.map(({ levelId, floorKey }) => [levelId, floorKey]));
     for (const floor of orchestrationResult.floors ?? []) {
       const operations = (floor.stagedBatches ?? []).flatMap(batch => batch.operations ?? []);
       const key = floor.floorKey;
       // Stage 3 packages the generated sketch with the first frame. Later
       // frames contribute geometry but cannot supply aliases to that batch.
       const preceding = archFloorOperations.get(key);
+      // Curtain walls use the same create_wall contract as solid walls.
       const architecture = operations.filter(op => op.operationType !== 'create_structural_beam');
       archFloorOperations.set(key, [...(preceding ?? []), ...architecture.map(op =>
         preceding && op.operationType === 'create_wall' ? { ...op, id: undefined } : op)]);
-      structFloorOperations.set(key, [...(structFloorOperations.get(key) ?? []),
-        ...operations.filter(op => op.operationType === 'create_structural_beam')]);
+      const beams = operations.filter(op => op.operationType === 'create_structural_beam');
+      beams.push(...(floor.beams ?? []).map(beam => ({ ...beam, operationType: 'create_structural_beam' })));
+      for (const beam of beams) {
+        const beamFloor = floorByLevelId.get(beam.levelId) ?? key;
+        if (!structFloorOperations.has(beamFloor)) structFloorOperations.set(beamFloor, []);
+        structFloorOperations.get(beamFloor).push(beam);
+      }
       floorOpeningCandidatesByFloor.set(key, [...(floorOpeningCandidatesByFloor.get(key) ?? []),
         ...(floor.floorOpeningCandidates ?? [])]);
     }

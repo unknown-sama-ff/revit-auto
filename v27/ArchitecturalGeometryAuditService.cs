@@ -1,5 +1,6 @@
 using Autodesk.Revit.DB;
 using Autodesk.Revit.DB.Architecture;
+using Autodesk.Revit.DB.Structure;
 
 namespace RevitAutoV27;
 
@@ -17,6 +18,7 @@ internal static class ArchitecturalGeometryAuditService
         var activeMaterialIds = new HashSet<long>();
         var reviewedHostTypeIds = new HashSet<ElementId>();
         var finishedFacadeTypeIds = new HashSet<ElementId>();
+        var floorTypeMaterials = new Dictionary<ElementId, (string? MaterialName, bool HasStructuralDeck)>();
         void CollectHostTypeMaterials(ElementType? elemType)
         {
             if (elemType is not HostObjAttributes host || !reviewedHostTypeIds.Add(host.Id)) return;
@@ -26,6 +28,17 @@ internal static class ArchitecturalGeometryAuditService
             {
                 foreach (var layer in layers)
                     if (layer.MaterialId != ElementId.InvalidElementId) activeMaterialIds.Add(layer.MaterialId.Value);
+            }
+            if (elemType is FloorType && cs is not null && layers is not null)
+            {
+                var index = cs.StructuralMaterialIndex;
+                var structuralLayer = index >= 0 && index < layers.Count ? layers[index] :
+                    layers.FirstOrDefault(layer => layer.Function == MaterialFunctionAssignment.Structure &&
+                        layer.MaterialId != ElementId.InvalidElementId);
+                var material = structuralLayer is not null && structuralLayer.MaterialId != ElementId.InvalidElementId
+                    ? doc.GetElement(structuralLayer.MaterialId) as Material : null;
+                floorTypeMaterials[host.Id] = (material is null ? null : $"{material.Name} {material.MaterialClass}",
+                    layers.Any(layer => layer.Function == MaterialFunctionAssignment.StructuralDeck));
             }
             if (elemType is WallType { Kind: WallKind.Basic } wallType)
             {
@@ -45,30 +58,34 @@ internal static class ArchitecturalGeometryAuditService
             var typeName = type?.Name ?? string.Empty;
             var isCurtain = type?.Kind == WallKind.Curtain;
             var axis = (wall.Location as LocationCurve)?.Curve;
+            var bb = wall.get_BoundingBox(null);
             if (isCurtain)
             {
                 var grid = wall.CurtainGrid;
                 var panels = grid?.GetPanelIds().Count ?? 0;
                 var mullions = grid?.GetMullionIds().Count ?? 0;
+                double? measuredHeight = bb is null ? null : Mm(bb.Max.Z - bb.Min.Z);
                 curtainWalls.Add(new(wall.Id.Value, typeName, panels, mullions,
-                    panels > 1 && mullions == 0 ? ReadCurtainGeometry(wall, axis) : null));
+                    mullions == 0 ? ReadCurtainGeometry(wall, axis) : null,
+                    MeasuredHeightMm: measuredHeight is > 0.0 and < double.PositiveInfinity ? measuredHeight : null));
             }
             CollectHostTypeMaterials(type);
-            if (axis is not Line line || !line.IsBound) continue;
-            var bb = wall.get_BoundingBox(null);
-            if (bb is null) continue;
+            if (axis is not Line line || !line.IsBound || bb is null) continue;
             var start = line.GetEndPoint(0);
             var end = line.GetEndPoint(1);
             var baseLevelId = wall.get_Parameter(BuiltInParameter.WALL_BASE_CONSTRAINT)?.AsElementId().Value ?? -1;
+            var isFinishedExteriorType = type is not null && finishedFacadeTypeIds.Contains(type.Id);
             var exteriorFace = type is { Kind: WallKind.Basic } && wall.CrossSection == WallCrossSection.Vertical &&
                 Mm(bb.Max.Z - bb.Min.Z) > ArchitecturalGeometryAuditRules.MaxParapetWallHeightMm &&
-                finishedFacadeTypeIds.Contains(type.Id)
+                isFinishedExteriorType
                 ? ReadExteriorFace(wall) : null;
             var wallGeom = new AuditWallGeometry(
                 wall.Id.Value, baseLevelId,
                 Mm(bb.Min.Z), Mm(bb.Max.Z), Mm(wall.Width),
                 Mm(start.X), Mm(start.Y), Mm(end.X), Mm(end.Y),
-                typeName, isCurtain, ExteriorFace: exteriorFace, IsFacadeCandidate: exteriorFace.HasValue);
+                typeName, isCurtain, ExteriorFace: exteriorFace, IsFacadeCandidate: exteriorFace.HasValue,
+                IsInteriorFunction: type is { Kind: WallKind.Basic, Function: WallFunction.Interior },
+                IsFinishedExteriorType: isFinishedExteriorType && type is { Function: WallFunction.Exterior });
             walls.Add(wallGeom);
             if (!isCurtain && type is not null &&
                 (finishedFacadeTypeIds.Contains(type.Id) || (wallGeom.TopZMm - wallGeom.BaseZMm) <= ArchitecturalGeometryAuditRules.MaxParapetWallHeightMm))
@@ -84,14 +101,17 @@ internal static class ArchitecturalGeometryAuditService
             var isStructParam = floor.get_Parameter(BuiltInParameter.FLOOR_PARAM_IS_STRUCTURAL);
             bool? isStruct = isStructParam is { HasValue: true, StorageType: StorageType.Integer } ? isStructParam.AsInteger() != 0 : null;
             var area = floor.get_Parameter(BuiltInParameter.HOST_AREA_COMPUTED);
-            CollectHostTypeMaterials(floor.FloorType);
+            var type = floor.FloorType;
+            CollectHostTypeMaterials(type);
+            var floorMaterial = type is null ? default : floorTypeMaterials.GetValueOrDefault(type.Id);
             surfaces.Add(new AuditHorizontalSurface(
                 floor.Id.Value, "Floor", floor.LevelId.Value,
                 Mm(bb.Min.Z), Mm(bb.Max.Z),
                 Mm(bb.Min.X), Mm(bb.Min.Y), Mm(bb.Max.X), Mm(bb.Max.Y),
-                isStruct, floor.FloorType?.Name ?? string.Empty,
+                isStruct, type?.Name ?? string.Empty,
                 area is { HasValue: true, StorageType: StorageType.Double }
-                    ? UnitUtils.ConvertFromInternalUnits(area.AsDouble(), UnitTypeId.SquareMeters) : null));
+                    ? UnitUtils.ConvertFromInternalUnits(area.AsDouble(), UnitTypeId.SquareMeters) : null,
+                floorMaterial.MaterialName ?? string.Empty, floorMaterial.HasStructuralDeck));
         }
         foreach (var roof in new FilteredElementCollector(doc).OfClass(typeof(RoofBase)).WhereElementIsNotElementType().Cast<RoofBase>())
         {
@@ -112,7 +132,8 @@ internal static class ArchitecturalGeometryAuditService
         foreach (var col in new FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_StructuralColumns).WhereElementIsNotElementType())
         {
             if (col is FamilyInstance colInst && colInst.Symbol is { } colSym)
-                structuralMembers.Add(new AuditStructuralMemberFamily(col.Id.Value, "OST_StructuralColumns", colSym.FamilyName, colSym.Name));
+                structuralMembers.Add(new AuditStructuralMemberFamily(col.Id.Value, "OST_StructuralColumns", colSym.FamilyName, colSym.Name,
+                    colInst.StructuralMaterialType is StructuralMaterialType.Concrete or StructuralMaterialType.PrecastConcrete));
             var structMatId = col.get_Parameter(BuiltInParameter.STRUCTURAL_MATERIAL_PARAM)?.AsElementId() ?? ElementId.InvalidElementId;
             if (structMatId != ElementId.InvalidElementId)
                 activeMaterialIds.Add(structMatId.Value);
@@ -144,7 +165,8 @@ internal static class ArchitecturalGeometryAuditService
         foreach (var beam in new FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_StructuralFraming).WhereElementIsNotElementType().OfType<FamilyInstance>())
         {
             if (beam.Symbol is { } beamSym)
-                structuralMembers.Add(new AuditStructuralMemberFamily(beam.Id.Value, "OST_StructuralFraming", beamSym.FamilyName, beamSym.Name));
+                structuralMembers.Add(new AuditStructuralMemberFamily(beam.Id.Value, "OST_StructuralFraming", beamSym.FamilyName, beamSym.Name,
+                    beam.StructuralMaterialType is StructuralMaterialType.Concrete or StructuralMaterialType.PrecastConcrete));
             if (beam.get_Parameter(BuiltInParameter.STRUCTURAL_MATERIAL_PARAM)?.AsElementId() is { } bm && bm != ElementId.InvalidElementId)
                 activeMaterialIds.Add(bm.Value);
             if (beam.Location is LocationCurve bLoc && bLoc.Curve is Line bLine && bLine.IsBound)
@@ -447,7 +469,12 @@ internal static class ArchitecturalGeometryAuditService
         var height = heightParameter is { HasValue: true, StorageType: StorageType.Double }
             ? FiniteMm(heightParameter.AsDouble()) : null;
         if (axis is not { IsBound: true })
-            return new(baseLevel?.Id.Value, elevation, height, null, null, null, null);
+        {
+            var lengthParameter = wall.get_Parameter(BuiltInParameter.CURVE_ELEM_LENGTH);
+            var length = lengthParameter is { HasValue: true, StorageType: StorageType.Double }
+                ? FiniteMm(lengthParameter.AsDouble()) : null;
+            return new(baseLevel?.Id.Value, elevation, height, null, length, null, null);
+        }
         return new(baseLevel?.Id.Value, elevation, height, axis.GetType().Name, FiniteMm(axis.Length),
             AxisPoint(axis.GetEndPoint(0)), AxisPoint(axis.GetEndPoint(1)));
     }

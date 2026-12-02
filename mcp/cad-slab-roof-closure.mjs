@@ -1,8 +1,13 @@
 ﻿import { validateHorizontalProfile } from './ceiling-creation.mjs';
 
 import polygonClipping from 'polygon-clipping';
+import { validateOperations } from './workflows.mjs';
 
 const EPS = 1e-5;
+const MAX_PROFILE_VERTICES = 128;
+const MIN_SKETCH_EDGE_MM = 1.5;
+const DEFAULT_MIN_AREA_SQ_M = 6;
+const round2 = value => Math.round(value * 100) / 100;
 const xy = (x, y) => ({ xMm: x, yMm: y });
 const sub = (a, b) => xy(a.xMm - b.xMm, a.yMm - b.yMm);
 const cross = (a, b) => a.xMm * b.yMm - a.yMm * b.xMm;
@@ -11,6 +16,7 @@ const distance = (a, b) => Math.hypot(a.xMm - b.xMm, a.yMm - b.yMm);
 const compare = (a, b) => a.xMm - b.xMm || a.yMm - b.yMm;
 const interpolate = (a, b, t) => xy(a.xMm + (b.xMm - a.xMm) * t, a.yMm + (b.yMm - a.yMm) * t);
 const edgesOf = points => points.map((p, i) => [p, points[(i + 1) % points.length]]);
+const perimeter = loop => edgesOf(loop).reduce((sum, edge) => sum + distance(...edge), 0);
 const area = points => edgesOf(points).reduce((sum, [a, b]) =>
   sum + cross(sub(a, points[0]), sub(b, points[0])), 0) / 2;
 const projection = (p, a, b) => {
@@ -194,7 +200,9 @@ function buildGraph(segments) {
 
 function connect(a, b, source) {
   const sources = a.neighbors.get(b) ?? new Set();
-  if (source !== undefined) sources.add(source);
+  if (source instanceof Set) {
+    for (const id of source) sources.add(id);
+  } else if (source !== undefined) sources.add(source);
   a.neighbors.set(b, sources);
   b.neighbors.set(a, sources);
 }
@@ -223,12 +231,19 @@ function bridgePath(a, b, maxGap) {
   return [pa, corner, pb].filter((p, i, path) => i === 0 || !same(path[i - 1], p));
 }
 
+function planarEdges(vertices) {
+  const edges = [];
+  for (const a of vertices.values()) {
+    for (const [b, sources] of a.neighbors) {
+      if (compare(a.point, b.point) < 0) edges.push([a.point, b.point, sources]);
+    }
+  }
+  return edges;
+}
+
 function bridgeGaps({ vertices, intern }, maxGap) {
   if (!(maxGap > 0)) return 0;
-  const graphEdges = [];
-  for (const a of vertices.values()) {
-    for (const b of a.neighbors.keys()) if (compare(a.point, b.point) < 0) graphEdges.push([a.point, b.point]);
-  }
+  const graphEdges = planarEdges(vertices);
   const ends = [...vertices.values()].filter(v => v.neighbors.size === 1).sort((a, b) => compare(a.point, b.point));
   const candidates = [];
   forNearbyPairs(ends.map(v => [v.point, v.point]), maxGap, (i, j) => {
@@ -257,6 +272,35 @@ function bridgeGaps({ vertices, intern }, maxGap) {
     count++;
   }
   return count;
+}
+
+function extendTJunctions(graph, maxGap) {
+  if (!(maxGap > 0)) return { graph, count: 0 };
+  const edges = planarEdges(graph.vertices);
+  const rays = [...graph.vertices.values()].filter(v => v.neighbors.size === 1).map(v => {
+    const other = v.neighbors.keys().next().value.point;
+    return [v.point, interpolate(other, v.point, 1 + maxGap / distance(other, v.point))];
+  });
+  const stops = new Map();
+  forNearbyPairs([...edges, ...rays], EPS, (i, j) => {
+    if ((i < edges.length) === (j < edges.length)) return;
+    const ray = Math.max(i, j) - edges.length;
+    const [p, q] = rays[ray];
+    const [a, b] = edges[Math.min(i, j)];
+    const hit = lineIntersection(p, q, a, b);
+    if (!hit || hit[0] * maxGap <= EPS || hit[0] > 1 ||
+        hit[1] < -EPS / distance(a, b) || hit[1] > 1 + EPS / distance(a, b)) return;
+    const angle = Math.abs(cross(sub(q, p), sub(b, a))) / (maxGap * distance(a, b));
+    const stop = stops.get(ray);
+    if (!stop || hit[0] < stop.t - EPS / maxGap || (Math.abs(hit[0] - stop.t) * maxGap <= EPS && angle > stop.angle)) {
+      const end = hit[1] <= 0 ? a : hit[1] >= 1 ? b : interpolate(a, b, hit[1]);
+      stops.set(ray, { t: hit[0], angle, end });
+    }
+  });
+  // Stop at the first obstruction. Only a transverse edge can close a T.
+  const extensions = [...stops].filter(([, stop]) => stop.angle >= Math.SQRT1_2)
+    .map(([ray, stop]) => [rays[ray][0], stop.end]);
+  return { graph: extensions.length ? buildGraph([...edges, ...extensions]) : graph, count: extensions.length };
 }
 
 function pruneSpurs(vertices) {
@@ -291,6 +335,95 @@ function simplify(loop, minEdge, collinearTolerance = 5) {
     }
   }
   return loop;
+}
+
+function sanitizePolygonLoop(points, zMm) {
+  const z = round2(zMm);
+  const loop = points.map(p => ({ xMm: p.xMm, yMm: p.yMm, zMm: z }));
+  for (let changed = true; changed && loop.length >= 3;) {
+    changed = false;
+    for (let i = 0; i < loop.length; i++) {
+      const prev = loop[(i + loop.length - 1) % loop.length];
+      const a = loop[i];
+      const b = loop[(i + 1) % loop.length];
+      const chord = sub(b, prev);
+      if (distance(prev, a) < MIN_SKETCH_EDGE_MM || distance(prev, b) < MIN_SKETCH_EDGE_MM ||
+          Math.abs(cross(sub(a, prev), sub(b, a))) < 1e-4 ||
+          Math.abs(cross(chord, sub(a, prev))) < Math.hypot(chord.xMm, chord.yMm)) {
+        loop.splice(i, 1);
+        changed = true;
+        break;
+      }
+    }
+  }
+  return loop;
+}
+
+// The CAD envelope can exceed the operation limit before it is partitioned.
+function validateCadBoundary(boundary) {
+  if (boundary.length <= MAX_PROFILE_VERTICES) return validateHorizontalProfile(boundary);
+  const z = boundary[0].zMm;
+  for (const [i, [a, b]] of edgesOf(boundary).entries()) {
+    const prev = boundary[(i + boundary.length - 1) % boundary.length];
+    if ([a.xMm, a.yMm, a.zMm].some(v => !Number.isFinite(v) || Math.abs(v) > 1e8) ||
+        Math.abs(a.zMm - z) > 0.01 || distance(a, b) < 1 ||
+        Math.abs(cross(sub(a, prev), sub(b, a))) < 1e-8) throw new Error('invalid_cad_boundary');
+    for (let j = i + 2; j < boundary.length; j++) {
+      const next = (j + 1) % boundary.length;
+      if (next !== i && intersects(a, b, boundary[j], boundary[next])) throw new Error('self_intersecting_cad_boundary');
+    }
+  }
+  if (Math.abs(area(boundary)) < 1) throw new Error('insufficient_cad_boundary_area');
+  return boundary;
+}
+
+function simplifyDraftingJogs(boundary) {
+  const loop = boundary.slice();
+  for (let changed = true; changed && loop.length > 3;) {
+    changed = false;
+    for (let i = 0; i < loop.length; i++) {
+      const a = loop[(i + loop.length - 1) % loop.length];
+      const b = loop[i];
+      const c = loop[(i + 1) % loop.length];
+      const first = sub(b, a);
+      const second = sub(c, b);
+      const nearCollinear = dot(first, second) > 0 &&
+        (pointDistance(b, a, c) <= 15 || Math.abs(cross(first, second)) <=
+          distance(a, b) * distance(b, c) * Math.sin(Math.PI / 120));
+      const microJog = distance(a, b) < 80 && distance(b, c) < 80;
+      if ((!nearCollinear && !microJog) || distance(a, c) < 50) continue;
+      const crosses = edgesOf(loop).some(([p, q]) => p !== a && p !== b && p !== c &&
+        q !== a && q !== b && q !== c && intersects(a, c, p, q));
+      if (crosses) continue;
+      loop.splice(i, 1);
+      changed = true;
+      break;
+    }
+  }
+  return loop;
+}
+
+function simplifyClosedByDistance(loop, tolerance) {
+  // Two open chains with distinct anchors avoid a degenerate closing chord.
+  const farthest = loop.reduce((best, p, i) => distance(loop[0], p) > distance(loop[0], loop[best]) ? i : best, 0);
+  const simplifyChain = chain => {
+    const keep = new Set([0, chain.length - 1]);
+    const ranges = [[0, chain.length - 1]];
+    while (ranges.length) {
+      const [start, end] = ranges.pop();
+      let far = tolerance;
+      let split;
+      for (let i = start + 1; i < end; i++) {
+        const deviation = pointDistance(chain[i], chain[start], chain[end]);
+        if (deviation > far) { far = deviation; split = i; }
+      }
+      if (split === undefined) continue;
+      keep.add(split);
+      ranges.push([start, split], [split, end]);
+    }
+    return chain.filter((_, i) => i < chain.length - 1 && keep.has(i));
+  };
+  return [...simplifyChain(loop.slice(0, farthest + 1)), ...simplifyChain([...loop.slice(farthest), loop[0]])];
 }
 
 // Iterative Tarjan DFS keeps large CAD graphs off the JavaScript call stack.
@@ -379,6 +512,7 @@ function snapToAnchors(lines, anchorPoints, tolerance, fixed) {
 
 const clippingRing = loop => [...loop, loop[0]].map(({ xMm, yMm }) => [xMm, yMm]);
 const fromClippingRing = ring => ring.slice(0, -1).map(([x, y]) => xy(x, y));
+const clippingPolygon = ({ boundary, innerHoles = [] }) => [boundary, ...innerHoles].map(clippingRing);
 const clippingArea = polygons => polygons.reduce((sum, rings) => sum + rings.reduce((net, ring, i) =>
   net + (i ? -1 : 1) * Math.abs(area(fromClippingRing(ring))), 0), 0);
 
@@ -387,20 +521,22 @@ function sharedSeam([a, b], [c, d], tolerance, minLength) {
   const cd = sub(d, c);
   const length = distance(a, b);
   const otherLength = distance(c, d);
-  if (dot(ab, cd) >= 0 || Math.abs(cross(ab, cd)) > EPS * Math.min(length, otherLength)) return null;
-  const start = Math.max(0, projection(d, a, b));
-  const end = Math.min(1, projection(c, a, b));
+  if (dot(ab, cd) > -Math.cos(3 * Math.PI / 180) * length * otherLength) return null;
+  const cAlong = projection(c, a, b);
+  const dAlong = projection(d, a, b);
+  const start = Math.max(0, dAlong);
+  const end = Math.min(1, cAlong);
   if (end <= start || (end - start) * length + EPS < minLength) return null;
 
   const first = start === 0 ? a : interpolate(a, b, start);
   const last = end === 1 ? b : interpolate(a, b, end);
-  const onOther = p => interpolate(c, d, Math.max(0, Math.min(1, projection(p, c, d))));
-  const oppositeFirst = onOther(first);
-  const oppositeLast = onOther(last);
+  const onOther = position => interpolate(c, d, (position - cAlong) / (dAlong - cAlong));
+  const oppositeFirst = onOther(start);
+  const oppositeLast = onOther(end);
   const gaps = [oppositeFirst, oppositeLast].map((p, i) => -cross(ab, sub(p, i ? last : first)) / length);
   if (gaps.some(gap => Math.abs(gap) > tolerance + EPS)) return null;
   // The rings are CCW. Fill only the measured strip between their facing edges.
-  if (gaps.every(gap => gap > EPS)) {
+  if (gaps.every(gap => gap >= -EPS) && gaps.some(gap => gap > EPS)) {
     // Make the strip cross each seam by a numerical epsilon so that projecting
     // onto a rotated edge cannot leave a microscopic gap in the Boolean input.
     const [nearStart, farStart] = extendStripEnd(first, oppositeFirst, gaps[0]);
@@ -411,28 +547,187 @@ function sharedSeam([a, b], [c, d], tolerance, minLength) {
 }
 
 function extendStripEnd(near, far, gap) {
+  if (gap <= EPS) return [near, far];
   const extension = EPS / gap;
   return [interpolate(near, far, -extension), interpolate(near, far, 1 + extension)];
 }
 
+function orderedBoundary(loop, z, clockwise = false) {
+  loop = sanitizePolygonLoop(loop, z);
+  return orderSimpleBoundary(loop, clockwise);
+}
+
+function orderSimpleBoundary(loop, clockwise) {
+  validateCadBoundary(loop);
+  if ((area(loop) < 0) !== clockwise) loop.reverse();
+  const start = loop.reduce((best, point, i) => compare(point, loop[best]) < 0 ? i : best, 0);
+  return loop.slice(start).concat(loop.slice(0, start));
+}
+
+function splitAtPinch(loop) {
+  for (let i = 0; i < loop.length; i++) {
+    const point = loop[i];
+    for (let j = i + 2; j < loop.length; j++) {
+      if (i === 0 && j === loop.length - 1) continue;
+      if (distance(point, loop[j]) < MIN_SKETCH_EDGE_MM) {
+        return [loop.slice(i, j), [point, ...loop.slice(j + 1), ...loop.slice(0, i)]];
+      }
+    }
+    for (let j = 0; j < loop.length; j++) {
+      const next = (j + 1) % loop.length;
+      if (j === i || next === i || pointDistance(point, loop[j], loop[next]) >= 1) continue;
+      const walk = loop.slice(i).concat(loop.slice(0, i));
+      const cut = (j - i + loop.length) % loop.length + 1;
+      if (cut >= 3 && cut <= walk.length - 2) return [walk.slice(0, cut), [point, ...walk.slice(cut)]];
+    }
+  }
+  return null;
+}
+
+function simpleBoundaries(points, z, clockwise, minAreaSqM) {
+  const loop = sanitizePolygonLoop(points, z);
+  try {
+    return [orderSimpleBoundary(loop, clockwise)];
+  } catch (error) {
+    const pinch = splitAtPinch(loop);
+    if (!pinch) throw error;
+    const sign = Math.sign(area(loop));
+    const retained = pinch.map(piece => sanitizePolygonLoop(piece, z))
+      .filter(piece => Math.abs(area(piece)) >= Math.max(1, minAreaSqM * 1e6));
+    if (!retained.length || retained.some(piece => Math.sign(area(piece)) !== sign)) throw error;
+    const boundaries = retained.flatMap(piece => simpleBoundaries(piece, z, clockwise, minAreaSqM));
+    if (boundaries.some((boundary, i) => boundaries.slice(0, i).some(other =>
+      clippingArea(polygonClipping.intersection([clippingRing(boundary)], [clippingRing(other)])) > 1))) throw error;
+    return boundaries;
+  }
+}
+
+function sketchPolygons(polygon, z, minAreaSqM) {
+  const [outer, ...holes] = polygon;
+  const profiles = simpleBoundaries(fromClippingRing(outer), z, false, minAreaSqM).map(boundary => [boundary]);
+  for (const ring of holes) {
+    for (const hole of simpleBoundaries(fromClippingRing(ring), z, true, 0)) {
+      const owner = profiles.find(([boundary]) => containsContour(boundary, hole));
+      if (!owner) throw new Error('inner_loop_outside_sketch');
+      owner.push(hole);
+    }
+  }
+  return profiles;
+}
+
+function holesFit(boundary, holes) {
+  return holes.every((loop, i) => inside(loop[0], boundary) && polygonDistance(loop, boundary) > EPS &&
+    holes.slice(0, i).every(other => polygonDistance(loop, other) > EPS &&
+      !inside(loop[0], other) && !inside(other[0], loop)));
+}
+
+function safeSmallerBoundary(candidate, original, holes) {
+  try {
+    const boundary = orderedBoundary(simplify(candidate, 1, 2 * EPS), original[0].zMm);
+    if (boundary.length >= original.length || edgesOf(boundary).some(edge => distance(...edge) < 50)) return null;
+    const netArea = area(original) + holes.reduce((sum, loop) => sum + area(loop), 0);
+    if (Math.abs(area(boundary) - area(original)) > 0.05 * netArea || !holesFit(boundary, holes)) return null;
+    return boundary;
+  } catch {
+    return null;
+  }
+}
+
+// Partition the net polygon so a seam either misses a hole or exposes the
+// clipped parts of that void on the adjacent outer boundaries.
+function splitSketchPolygon(polygon, elevationMm, maxHoles, minAreaSqM, depth = 0) {
+  return sketchPolygons(polygon, elevationMm, minAreaSqM).flatMap(loops =>
+    splitSketchProfile(loops, elevationMm, maxHoles, minAreaSqM, depth));
+}
+
+function splitSketchProfile(loops, elevationMm, maxHoles, minAreaSqM, depth) {
+  if (loops.length - 1 <= maxHoles && loops.every(loop => loop.length <= MAX_PROFILE_VERTICES) &&
+      holesFit(loops[0], loops.slice(1))) {
+    return [loops];
+  }
+  if (depth === 24) throw new Error('sketch_split_depth_exceeded');
+  const polygon = loops.map(clippingRing);
+  const expectedArea = clippingArea([polygon]);
+  const areaTolerance = Math.max(1, expectedArea * 1e-9);
+  const [outer, ...holes] = polygon;
+  const ranges = [0, 1].map(axis => outer.map(p => p[axis]).sort((a, b) => a - b));
+  const cuts = ranges.flatMap((values, axis) => {
+    // Try the median gaps first, favoring cuts that keep openings intact.
+    const coordinates = [...values, ...holes.flatMap(ring => ring.map(p => p[axis]))];
+    const distinct = [...new Set(coordinates)].sort((a, b) => a - b);
+    return distinct.slice(1).map((end, i) => {
+      const cut = (distinct[i] + end) / 2;
+      const splitsHole = holes.some(ring => ring.some(p => p[axis] < cut) && ring.some(p => p[axis] > cut));
+      const before = values.findIndex(value => value > cut);
+      const holePenalty = holes.length && splitsHole === (maxHoles > 0) ? 1 : 0;
+      return { axis, cut, score: Math.abs(before / values.length - 0.5) + holePenalty };
+    });
+  }).sort((a, b) => a.score - b.score);
+  for (const { axis, cut } of cuts) {
+    const lower = ranges.map(values => values[0]);
+    const upper = ranges.map(values => values.at(-1));
+    const leftUpper = upper.slice();
+    const rightLower = lower.slice();
+    leftUpper[axis] = rightLower[axis] = cut;
+    const clip = ([x0, y0], [x1, y1]) => polygonClipping.intersection(polygon,
+      [[[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]]]);
+    try {
+      const pieces = [...clip(lower, leftUpper), ...clip(rightLower, upper)];
+      if (pieces.length < 2 || pieces.some(piece => clippingArea([piece]) >= expectedArea) ||
+          Math.abs(clippingArea(pieces) - expectedArea) > areaTolerance) continue;
+      // Both sides must keep the same cut line when a nearby short edge collapses.
+      const snapToCut = point => {
+        if (Math.abs(point[axis] - cut) >= MIN_SKETCH_EDGE_MM) return point;
+        return axis === 0 ? [cut, point[1]] : [point[0], cut];
+      };
+      return pieces.flatMap(piece => splitSketchPolygon(
+        piece.map(ring => ring.map(snapToCut)), elevationMm, maxHoles, minAreaSqM, depth + 1));
+    } catch {
+      // A cut can leave a degenerate edge near a corner. Try the next gap.
+    }
+  }
+  throw new Error('no_valid_sketch_partition');
+}
+
+function floorProfiles(boundary, innerLoops, minAreaSqM) {
+  if (innerLoops.length > 32 || innerLoops.some(loop => loop.length > MAX_PROFILE_VERTICES) || !holesFit(boundary, innerLoops)) {
+    return splitSketchProfile([boundary, ...innerLoops], boundary[0].zMm, 32, minAreaSqM, 0);
+  }
+  if (boundary.length <= MAX_PROFILE_VERTICES) return [[boundary, ...innerLoops]];
+  const original = boundary;
+  const simplified = safeSmallerBoundary(simplifyDraftingJogs(original), original, innerLoops) ?? original;
+  if (simplified.length <= MAX_PROFILE_VERTICES) return [[simplified, ...innerLoops]];
+  for (const tolerance of [25, 50, 80, 120]) {
+    const candidate = safeSmallerBoundary(simplifyClosedByDistance(simplified, tolerance), original, innerLoops);
+    if (candidate?.length <= MAX_PROFILE_VERTICES) return [[candidate, ...innerLoops]];
+  }
+  try {
+    return splitSketchProfile([original, ...innerLoops], original[0].zMm, 32, minAreaSqM, 0);
+  } catch (error) {
+    const candidate = safeSmallerBoundary(simplifyClosedByDistance(simplified, 180), original, innerLoops);
+    if (candidate?.length <= MAX_PROFILE_VERTICES) return [[candidate, ...innerLoops]];
+    throw error;
+  }
+}
+
 export function mergeAdjacentCoplanarContours(contours, options = {}) {
-  const { mergeToleranceMm = 20, minSharedEdgeMm = 100, minEdgeLengthMm = 50, elevationMm } = options;
+  const { mergeToleranceMm = 150, minSharedEdgeMm = 100, elevationMm,
+    preserveMergedHoles = false, minAreaSqM = DEFAULT_MIN_AREA_SQ_M } = options;
   const result = { contours, mergedGroupCount: 0, preMergeCount: contours.length, postMergeCount: contours.length };
   if (contours.length < 2) return result;
 
   const inputs = contours.flatMap((contour, index) => {
-    if (contour.innerHoles?.length) return [];
+    if (!preserveMergedHoles && contour.innerHoles?.length) return [];
     const z = contour.boundary[0]?.zMm ?? elevationMm ?? 0;
-    const loop = contour.boundary.map(p => ({ ...p, zMm: p.zMm ?? z }));
+    let loop;
     try {
-      validateHorizontalProfile(loop);
+      loop = orderedBoundary(contour.boundary, z);
     } catch {
       return [];
     }
-    if (area(loop) < 0) loop.reverse();
     const xs = loop.map(p => p.xMm);
     const ys = loop.map(p => p.yMm);
-    return [{ index, contour, z, loop, ring: [clippingRing(loop)], edges: edgesOf(loop),
+    return [{ index, contour, z, loop, ring: clippingPolygon({ boundary: loop, innerHoles: contour.innerHoles }), edges: edgesOf(loop),
       bounds: [xy(Math.min(...xs), Math.min(...ys)), xy(Math.max(...xs), Math.max(...ys))], links: [] }];
   });
 
@@ -485,27 +780,30 @@ export function mergeAdjacentCoplanarContours(contours, options = {}) {
       let union = [input.ring];
       let expectedArea = clippingArea(union);
       let maximumArea = expectedArea;
-      for (const polygon of [...group.slice(1).map(member => member.ring), ...seams]) {
+      const additions = [...group.slice(1).map(member => member.ring), ...seams];
+      // Keep the Boolean area accounting on the source coordinates. Moving
+      // seam vertices between operations would change the overlap measurement.
+      for (const polygon of additions) {
         const polygonArea = clippingArea([polygon]);
         maximumArea += polygonArea;
         expectedArea += polygonArea - clippingArea(polygonClipping.intersection(union, polygon));
         union = polygonClipping.union(union, polygon);
       }
-      // Preserve the original pieces when the roof/floor outline needs a hole or multiple rings.
-      if (union.length !== 1 || union[0].length !== 1) continue;
-      const loop = simplify(fromClippingRing(union[0][0]), minEdgeLengthMm, 2 * EPS);
-      if (area(loop) < 0) loop.reverse();
-      const start = loop.reduce((best, point, i) => compare(point, loop[best]) < 0 ? i : best, 0);
-      const boundary = [...loop.slice(start), ...loop.slice(0, start)].map(p => ({ ...p, zMm: z }));
-      validateHorizontalProfile(boundary);
-      const mergedArea = area(boundary);
-      const areaTolerance = Math.max(1, maximumArea * 1e-9);
-      if (Math.abs(mergedArea - expectedArea) > areaTolerance || mergedArea > maximumArea + areaTolerance ||
-          group.some(member => !containsContour(boundary, member.loop, 2 * EPS))) continue;
+      if (union.length !== 1 || (!preserveMergedHoles && union[0].length !== 1)) continue;
+      const profiles = sketchPolygons(union[0], z, minAreaSqM);
+      if (profiles.length !== 1) continue;
+      const [boundary, ...innerHoles] = profiles[0];
+      const mergedArea = area(boundary) + innerHoles.reduce((sum, loop) => sum + area(loop), 0);
+      const areaTolerance = Math.max(1, maximumArea * 1e-9,
+        profiles[0].reduce((sum, loop) => sum + perimeter(loop), 0) * MIN_SKETCH_EDGE_MM);
+      if (!holesFit(boundary, innerHoles) ||
+          Math.abs(mergedArea - expectedArea) > areaTolerance || mergedArea > maximumArea + areaTolerance ||
+          group.some(member => !containsContour(boundary, member.loop, MIN_SKETCH_EDGE_MM))) continue;
 
       replacements.set(input.index, {
         boundary, areaSqM: mergedArea / 1e6,
-        perimeterMm: edgesOf(boundary).reduce((sum, edge) => sum + distance(...edge), 0),
+        ...(innerHoles.length && { innerHoles }),
+        perimeterMm: perimeter(boundary),
         vertexCount: boundary.length,
         sourceSegmentCount: group.reduce((sum, member) => sum + member.contour.sourceSegmentCount, 0)
       });
@@ -524,7 +822,7 @@ export function mergeAdjacentCoplanarContours(contours, options = {}) {
 
 export function extractPlanarOuterContours(segments, options = {}) {
   const {
-    snapToleranceMm = 120, maxBridgeGapMm = 650, minAreaSqM = 6,
+    snapToleranceMm = 120, maxBridgeGapMm = 1500, minAreaSqM = DEFAULT_MIN_AREA_SQ_M,
     minEdgeLengthMm = 50, elevationMm = 0, anchorPoints = [], anchorSnapMm = 350
   } = options;
   const lines = segments
@@ -535,11 +833,13 @@ export function extractPlanarOuterContours(segments, options = {}) {
   const fixed = new Set();
   const anchored = snapToAnchors(lines, anchorPoints, anchorSnapMm, fixed);
   const snapped = snapEndpoints(anchored, snapToleranceMm, fixed);
-  const graph = buildGraph(snapJunctions(snapped, snapToleranceMm, fixed));
-  const bridgedGapCount = bridgeGaps(graph, maxBridgeGapMm);
+  const noded = buildGraph(snapJunctions(snapped, snapToleranceMm, fixed));
+  const bridgedGapCount = bridgeGaps(noded, maxBridgeGapMm);
+  const { graph, count: bridgedJunctionCount } = extendTJunctions(noded, maxBridgeGapMm);
   const prunedSpurCount = pruneSpurs(graph.vertices);
   const diagnostics = {
-    inputSegmentCount: segments.length, prunedSpurCount, bridgedGapCount, componentCount: 0, rejectedReasons: []
+    inputSegmentCount: segments.length, prunedSpurCount, bridgedGapCount, bridgedJunctionCount,
+    componentCount: 0, rejectedReasons: []
   };
   const contours = [];
   const discovered = new Map();
@@ -556,63 +856,58 @@ export function extractPlanarOuterContours(segments, options = {}) {
       continue;
     }
     const raw = outline.map(([v]) => v.point);
-    const simple = simplify(raw.slice(), minEdgeLengthMm);
+    const simple = simplify(raw.slice(), minEdgeLengthMm, raw.length > MAX_PROFILE_VERTICES ? 2 * EPS : 5);
     // If approximate collinear simplification invalidates a narrow feature,
     // try the original walk.
-    let contour;
+    let boundaries;
     let rejection;
     for (const loop of [simple, raw]) {
-      const areaSqM = Math.abs(area(loop)) / 1e6;
-      if (loop.length < 3 || areaSqM < minAreaSqM) {
-        rejection = 'insufficient_area';
-        continue;
-      }
-      const ccw = area(loop) > 0 ? loop : [loop[0], ...loop.slice(1).reverse()];
-      const boundary = ccw.map(p => ({ ...p, zMm: elevationMm }));
       try {
-        validateHorizontalProfile(boundary);
+        boundaries = simpleBoundaries(loop, elevationMm, false, minAreaSqM);
+        break;
       } catch (error) {
         rejection = error.message.replace(/^Ceiling /, 'Contour ');
-        continue;
       }
-      const sources = new Set(outline.flatMap(([a, b]) => [...a.neighbors.get(b)]));
-      contour = {
-        boundary, areaSqM, perimeterMm: edgesOf(boundary).reduce((sum, edge) => sum + distance(...edge), 0),
-        vertexCount: boundary.length, sourceSegmentCount: sources.size
-      };
-      break;
     }
-    if (contour) contours.push(contour);
-    else diagnostics.rejectedReasons.push(rejection);
+    if (boundaries) {
+      const sources = new Set(outline.flatMap(([a, b]) => [...a.neighbors.get(b)]));
+      contours.push(...boundaries.map(boundary => ({
+        boundary, areaSqM: area(boundary) / 1e6, perimeterMm: perimeter(boundary),
+        vertexCount: boundary.length, sourceSegmentCount: sources.size
+      })));
+    } else diagnostics.rejectedReasons.push(rejection);
   }
   if (!diagnostics.componentCount) diagnostics.rejectedReasons.push('no_closed_perimeter');
-  const outer = contours.filter(contour => !contours.some(other =>
+  const outer = options.includeInteriorContours ? contours : contours.filter(contour => !contours.some(other =>
     other.areaSqM > contour.areaSqM && containsContour(other.boundary, contour.boundary)));
   diagnostics.ignoredInteriorContourCount = contours.length - outer.length;
   outer.sort((a, b) => compare(a.boundary[0], b.boundary[0]) || b.areaSqM - a.areaSqM);
   const merged = options.mergeAdjacentContours === false
     ? { contours: outer, preMergeCount: outer.length, postMergeCount: outer.length, mergedGroupCount: 0 }
     : mergeAdjacentCoplanarContours(outer, { ...options, elevationMm });
+  const accepted = merged.contours.filter(contour => {
+    if (contour.areaSqM >= minAreaSqM) return true;
+    diagnostics.rejectedReasons.push('insufficient_area');
+    return false;
+  });
   diagnostics.preMergeContourCount = merged.preMergeCount;
   diagnostics.postMergeContourCount = merged.postMergeCount;
   diagnostics.mergedGroupCount = merged.mergedGroupCount;
-  return { contours: merged.contours, diagnostics };
+  return { contours: accepted, diagnostics };
 }
 
 export function nestInnerOpeningsInContour(outerBoundary, candidateOpenings, options = {}) {
   const {
-    minOpeningAreaSqM = 1, minClearanceFromOuterMm = 100, elevationMm = outerBoundary[0]?.zMm ?? 0
+    minOpeningAreaSqM = 1, minClearanceFromOuterMm = 100, elevationMm = outerBoundary[0]?.zMm ?? 0,
+    existingInnerLoops = []
   } = options;
-  const innerLoops = [];
+  const innerLoops = [...existingInnerLoops];
   const rejected = [];
   for (const { id, polygon } of candidateOpenings) {
-    const loop = (polygon ?? []).map(p => ({ xMm: p.xMm, yMm: p.yMm, zMm: elevationMm }));
-    if (loop.length > 3 && same(loop[0], loop.at(-1))) loop.pop();
+    let loop;
     let reason;
-    // Validate the input loop before any reversal so self-touching loops
-    // cannot be silently repaired into a different opening.
     try {
-      validateHorizontalProfile(loop);
+      loop = orderedBoundary(polygon ?? [], elevationMm, true);
     } catch {
       reason = 'invalid_opening_polygon';
     }
@@ -621,9 +916,9 @@ export function nestInnerOpeningsInContour(outerBoundary, candidateOpenings, opt
         polygonDistance(loop, outerBoundary) < Math.max(EPS, minClearanceFromOuterMm))) reason = 'outside_or_too_close_to_outer_boundary';
     if (!reason && innerLoops.some(other => polygonDistance(loop, other) <= EPS ||
         inside(loop[0], other) || inside(other[0], loop))) reason = 'overlapping_inner_opening';
-    if (!reason && innerLoops.length === 32) reason = 'floor_inner_loop_limit';
+    if (!reason && innerLoops.length >= 32) reason = 'floor_inner_loop_limit';
     if (reason) rejected.push({ id, reason });
-    else innerLoops.push(area(loop) < 0 ? loop : loop.reverse());
+    else innerLoops.push(loop);
   }
   return { innerLoops, acceptedCount: innerLoops.length, rejected };
 }
@@ -633,8 +928,49 @@ const floorEntries = (collection, key) => (collection instanceof Map ? collectio
 const totalArea = contours => contours.reduce((sum, contour) => sum + contour.areaSqM, 0);
 const validPoint = p => Number.isFinite(p?.xMm) && Number.isFinite(p?.yMm);
 
-function boundariesMeet(a, b) {
-  return inside(a[0], b) || inside(b[0], a) || polygonDistance(a, b) <= EPS;
+function framedRoofPerimeter(contours, beams) {
+  return contours.some(({ boundary, perimeterMm }) => {
+    let supported = 0;
+    for (const [a, b] of edgesOf(boundary)) {
+      const length = distance(a, b);
+      const intervals = [];
+      for (const { start, end } of beams) {
+        if ([start, end].some(p => Math.abs(cross(sub(b, a), sub(p, a))) > 150 * length)) continue;
+        const [first, last] = [projection(start, a, b), projection(end, a, b)].sort((x, y) => x - y);
+        if (first < 1 && last > 0) intervals.push([Math.max(0, first), Math.min(1, last)]);
+      }
+      let coveredThrough = 0;
+      for (const [first, last] of intervals.sort(([x], [y]) => x - y)) {
+        supported += Math.max(0, last - Math.max(first, coveredThrough)) * length;
+        coveredThrough = Math.max(coveredThrough, last);
+      }
+    }
+    return supported >= 0.5 * perimeterMm;
+  });
+}
+
+function roofProfiles(contours, elevationMm, diagnostics, minAreaSqM) {
+  const profiles = [];
+  const covered = [];
+  for (const contour of contours) {
+    try {
+      const polygon = clippingPolygon(contour);
+      const pieces = covered.length ? polygonClipping.difference(polygon, covered) : [polygon];
+      for (const piece of pieces) {
+        try {
+          for (const [boundary] of splitSketchPolygon(piece, elevationMm, 0, minAreaSqM)) {
+            profiles.push(boundary);
+            covered.push([clippingRing(boundary)]);
+          }
+        } catch (error) {
+          diagnostics.rejectedReasons.push(`invalid_roof_profile: ${error.message}`);
+        }
+      }
+    } catch (error) {
+      diagnostics.rejectedReasons.push(`invalid_roof_profile: ${error.message}`);
+    }
+  }
+  return profiles;
 }
 
 function shaftOpeningsAtLevel(operations, elevationMm, elevationById) {
@@ -646,6 +982,21 @@ function shaftOpeningsAtLevel(operations, elevationMm, elevationById) {
   }).map(op => ({ id: op.id, kind: 'shaft', polygon: op.boundary }));
 }
 
+function validateSketchOperation(operation, diagnostics) {
+  try {
+    // The floor operation validator also accepts sketches without native profile checks.
+    if (operation.operationType === 'create_floor') {
+      validateHorizontalProfile(operation.boundary);
+      for (const hole of operation.innerLoops ?? []) validateHorizontalProfile(hole);
+    }
+    validateOperations([operation]);
+    return true;
+  } catch (error) {
+    diagnostics.rejectedReasons.push(`${operation.id}: ${error.message}`);
+    return false;
+  }
+}
+
 export function synthesizeBuildingSlabsAndRoofs({
   boundLevels = [], archFloorOperations, structFloorOperations, stairOpeningOperations = [],
   floorOpeningCandidatesByFloor, floorTypeId, roofTypeId, floorStructural = true,
@@ -654,6 +1005,7 @@ export function synthesizeBuildingSlabsAndRoofs({
   const floorOpsByFloor = new Map();
   const roofOpsByFloor = new Map();
   const joinOpsByFloor = new Map();
+  const minAreaSqM = options.minAreaSqM ?? DEFAULT_MIN_AREA_SQ_M;
   const levels = [...boundLevels].sort((a, b) => a.elevationMm - b.elevationMm);
   const elevationById = new Map(levels.map(level => [level.levelId, level.elevationMm]));
   const summary = {
@@ -666,12 +1018,14 @@ export function synthesizeBuildingSlabsAndRoofs({
   for (const [index, level] of levels.entries()) {
     const { floorKey, levelId, elevationMm } = level;
     if (options.floorsFilter && !options.floorsFilter.has(floorKey.toUpperCase())) continue;
-    const isRoof = level.isRoof === true || /^(?:RF|ROOF|屋面|屋顶|机房|MRF)/i.test(floorKey) || index === levels.length - 1;
+    const isRoof = level.isRoof ?? (/^(?:RF|ROOF|屋面|屋顶|机房|MRF)/i.test(floorKey) || index === levels.length - 1);
     const arch = floorEntries(archFloorOperations, floorKey);
     const walls = arch.filter(op => {
       const height = op.heightMm ?? (elevationById.get(op.topLevelId) - elevationMm +
         (op.topOffsetMm ?? 0) - (op.offsetMm ?? 0));
-      return op.operationType === 'create_wall' && height >= 1000 && validPoint(op.start) && validPoint(op.end);
+      const roofParapet = isRoof && height > 0 && !op.id?.startsWith('curb_');
+      return op.operationType === 'create_wall' && (height >= 1000 || roofParapet) &&
+        validPoint(op.start) && validPoint(op.end);
     });
     const structural = floorEntries(structFloorOperations, floorKey);
     const beams = structural.filter(op =>
@@ -683,8 +1037,12 @@ export function synthesizeBuildingSlabsAndRoofs({
       x1: op.start.xMm, y1: op.start.yMm, x2: op.end.xMm, y2: op.end.yMm
     }));
     const { contours: outer, diagnostics } = extractPlanarOuterContours(segments,
-      { ...options, elevationMm, anchorPoints });
+      { preserveMergedHoles: true, ...options, elevationMm, anchorPoints });
     const explicit = arch.filter(op => op.operationType === (isRoof ? 'create_footprint_roof' : 'create_floor'));
+    // A small roof outline framed at this elevation can be a setback. The
+    // lower envelope is evidence for the main deck when local closure is weak.
+    const useBelowRoofEnvelope = isRoof && !explicit.length && segments.length > 0 && occupiedContours.length > 0 &&
+      (!outer.length || (totalArea(outer) < totalArea(occupiedContours) * 0.5 && !framedRoofPerimeter(outer, beams)));
     const row = {
       floorKey, isRoof, explicitOperationCount: explicit.length, contourCount: outer.length,
       ignoredInteriorContourCount: diagnostics.ignoredInteriorContourCount, diagnostics,
@@ -692,10 +1050,12 @@ export function synthesizeBuildingSlabsAndRoofs({
       rejectedOpenings: []
     };
     summary.perFloor.push(row);
-    if (outer.length) summary.floorsClosedCount++;
-    if (!outer.length && !explicit.length) summary.unclosedFloors.push({ floorKey, reasons: diagnostics.rejectedReasons });
+    if (outer.length || useBelowRoofEnvelope) summary.floorsClosedCount++;
+    if (!outer.length && !explicit.length && !useBelowRoofEnvelope) {
+      summary.unclosedFloors.push({ floorKey, reasons: diagnostics.rejectedReasons });
+    }
     const typeId = isRoof ? roofTypeId : floorTypeId;
-    if (outer.length && !explicit.length && (!nativeId(typeId) || !nativeId(levelId))) {
+    if ((outer.length || useBelowRoofEnvelope) && !explicit.length && (!nativeId(typeId) || !nativeId(levelId))) {
       row.skippedReason = 'missing_type_or_level_id';
     }
 
@@ -712,57 +1072,69 @@ export function synthesizeBuildingSlabsAndRoofs({
           ...floorEntries(floorOpeningCandidatesByFloor, floorKey),
           ...shaftOpeningsAtLevel(stairOpeningOperations, elevationMm, elevationById)
         ];
-        const floorOps = outer.map(({ boundary, areaSqM }, i) => {
+        const floorOps = outer.flatMap(({ boundary, innerHoles = [] }, i) => {
           const { innerLoops, acceptedCount, rejected } = nestInnerOpeningsInContour(boundary, openingCandidates,
-            { ...options, elevationMm });
-          row.innerOpeningsNested += acceptedCount;
+            { ...options, elevationMm, existingInnerLoops: innerHoles });
           row.rejectedOpenings.push(...rejected);
-          summary.totalFloorAreaSqM += areaSqM - innerLoops.reduce((sum, loop) => sum + Math.abs(area(loop)) / 1e6, 0);
-          return {
-            id: `auto_floor_${prefix}_${i + 1}`, operationType: 'create_floor', floorTypeId, levelId,
-            structural: floorStructural !== false, boundary, ...(innerLoops.length && { innerLoops })
-          };
+          let profiles;
+          try {
+            profiles = floorProfiles(boundary, innerLoops, minAreaSqM);
+          } catch (error) {
+            diagnostics.rejectedReasons.push(`invalid_floor_profile: ${error.message}`);
+            return [];
+          }
+          row.innerOpeningsNested += acceptedCount;
+          return profiles.flatMap(([outline, ...holes], j) => {
+            const operation = {
+              id: `auto_floor_${prefix}_${i + 1}${j ? `_${j + 1}` : ''}`, operationType: 'create_floor', floorTypeId, levelId,
+              structural: floorStructural !== false, boundary: outline, ...(holes.length && { innerLoops: holes })
+            };
+            if (!validateSketchOperation(operation, diagnostics)) return [];
+            summary.totalFloorAreaSqM += (area(outline) + holes.reduce((sum, loop) => sum + area(loop), 0)) / 1e6;
+            return [operation];
+          });
         });
         if (floorOps.length) floorOpsByFloor.set(floorKey, floorOps);
         row.floorSlabsEmitted = floorOps.length;
       }
       // A setback comparison uses the nearest occupied level beneath the roof,
       // including an explicitly modeled slab when plans lack a wall/beam loop.
-      occupiedContours = outer.length ? outer : explicit.map(({ boundary }) => ({
-        boundary, areaSqM: Math.abs(area(boundary)) / 1e6
-      }));
-    } else if (!explicit.length && outer.length && nativeId(typeId) && nativeId(levelId)) {
+      occupiedContours = explicit.length ? explicit.map(({ boundary, innerLoops }) => ({
+        boundary, innerHoles: innerLoops,
+        areaSqM: Math.abs(area(boundary)) / 1e6 -
+          (innerLoops ?? []).reduce((sum, loop) => sum + Math.abs(area(loop)) / 1e6, 0)
+      })) : outer;
+    } else if (!explicit.length && (outer.length || useBelowRoofEnvelope) && nativeId(typeId) && nativeId(levelId)) {
       const mainDecks = [];
-      if (totalArea(outer) < totalArea(occupiedContours) * 0.5) {
+      if (useBelowRoofEnvelope) {
         for (const contour of occupiedContours) {
-          const ordered = contour.boundary.slice();
-          const start = ordered.reduce((best, point, i) => compare(point, ordered[best]) < 0 ? i : best, 0);
-          const rotated = ordered.slice(start).concat(ordered.slice(0, start));
-          const ccw = area(rotated) > 0 ? rotated : [rotated[0], ...rotated.slice(1).reverse()];
-          const boundary = ccw.map(p => ({ xMm: p.xMm, yMm: p.yMm, zMm: elevationMm }));
           try {
-            validateHorizontalProfile(boundary);
-          } catch {
-            row.diagnostics.rejectedReasons.push('invalid_main_roof_deck_boundary');
-            continue;
+            for (const [boundary, ...innerHoles] of sketchPolygons(clippingPolygon(contour), elevationMm, minAreaSqM)) {
+              mainDecks.push({ ...contour, boundary, innerHoles, perimeterMm: perimeter(boundary),
+                areaSqM: (area(boundary) + innerHoles.reduce((sum, hole) => sum + area(hole), 0)) / 1e6 });
+            }
+          } catch (error) {
+            row.diagnostics.rejectedReasons.push(`invalid_main_roof_deck_boundary: ${error.message}`);
           }
-          mainDecks.push({ ...contour, boundary });
         }
       }
-      const roofContours = outer.filter(contour => {
-        if (!mainDecks.some(deck => boundariesMeet(contour.boundary, deck.boundary))) return true;
+      const remainingRoofContours = outer.filter(contour => {
+        if (!mainDecks.some(deck => !deck.innerHoles?.length && containsContour(deck.boundary, contour.boundary))) return true;
         (row.suppressedPenthouseContours ??= []).push(contour);
         return false;
       });
       if (mainDecks.length) row.isMainDeckFallback = true;
-      roofContours.push(...mainDecks);
-      const roofOps = roofContours.map(({ boundary }, i) => ({
+      const combinedRoofContours = [...remainingRoofContours, ...mainDecks];
+      const roofContours = mainDecks.length && options.mergeAdjacentContours !== false
+        ? mergeAdjacentCoplanarContours(combinedRoofContours, { preserveMergedHoles: true, ...options, elevationMm }).contours
+        : combinedRoofContours;
+      const roofOps = roofProfiles(roofContours, elevationMm, diagnostics, minAreaSqM).map((boundary, i) => ({
         id: `auto_roof_${prefix}_${i + 1}`, operationType: 'create_footprint_roof', roofTypeId, levelId,
         boundary, edgeSlopes: boundary.map(() => 0)
-      }));
-      roofOpsByFloor.set(floorKey, roofOps);
+      })).filter(operation => validateSketchOperation(operation, diagnostics));
+      if (roofOps.length) roofOpsByFloor.set(floorKey, roofOps);
       row.roofsEmitted = roofOps.length;
-      summary.totalRoofAreaSqM += totalArea(roofContours);
+      summary.totalRoofAreaSqM += roofOps.reduce((sum, op) => sum + area(op.boundary) / 1e6, 0);
 
       if (emitJoinGeometry) {
         const joins = [];

@@ -1,6 +1,10 @@
 import { readCadText } from './local-files.mjs';
 import { extractClosedRects } from './cad-topology-solver.mjs';
 
+const groundBeamTitle = /基础梁|地梁|(?:GROUND|GRADE|FOUNDATION)[\s_-]*BEAMS?/iu;
+const genericBasementTitle = /地下室|BASEMENT/iu;
+const defaultBeamLayer = /BEAM|结构梁|框架梁|基础梁|地梁/i;
+
 const pileLayer = /(?:^|[-_ ])PILE(?:$|[-_ ])|桩/i;
 const capLayer = /^BASE(?:[-_](?:DE|DASH))?$|承台|独基|基础|foundation|footing|pile[-_ ]cap/i;
 const stripFootingLayer = /条(?:形)?基|wall[-_ ]foundation|strip[-_ ]footing/i;
@@ -432,20 +436,27 @@ function parseCnNum(tok) {
   return Object.hasOwn(CN_NUM, s) ? CN_NUM[s] : null;
 }
 
+function basementFloorKey(text) {
+  const match = /(?:地下|负)([一二三四五六七八九十两\d]+)层|(?<![A-Z0-9])(?:B(?:ASEMENT)?\s*(\d+)\s*F?|-(\d+)\s*F)(?![A-Z0-9])/iu.exec(text);
+  const number = match && parseCnNum(match[1] || match[2] || match[3]);
+  return number > 0 ? `B${number}` : null;
+}
+
 export function parseStructuralTitle(rawText) {
   const text = cleanStructCadText(rawText);
   if (!text || text.length < 3 || text.length > 60) return null;
   if (/[。；]|总说明|设计说明|专篇|目录|详图汇总|修改|移动/u.test(text)) return null;
 
   // Require an explicit drawing/plan/schedule keyword so stray revision notes ("悬挑楼梯h=250mm", "加梁加柱") never masquerade as plan titles.
-  const hasDrawingKeyword = /平面|配筋|施工图|模板|结构图|剖面|柱表|平法|PLAN|SECTION|FRAMING|SLAB|COLUMN|FOUNDATION|PILE|FOOTING/i.test(text);
+  const hasDrawingKeyword = /平面|配筋|施工图|布置图|模板|结构图|剖面|柱表|平法|PLAN|SECTION|FRAMING|SLAB|COLUMN|FOUNDATION|PILE|FOOTING/i.test(text);
   if (!hasDrawingKeyword) return null;
 
   let planKind = 'unknown';
   if (/楼梯|STAIR/i.test(text)) planKind = 'stair_struct';
+  else if (groundBeamTitle.test(text)) planKind = 'beam_plan';
   else if (/桩位|承台|基础|底板|FOUNDATION|PILE|FOOTING/i.test(text)) planKind = 'foundation_plan';
   else if (/柱平法|柱布置|柱表|墙柱平法|COLUMN/i.test(text)) planKind = 'column_plan';
-  else if (/梁平法|梁配筋|FRAMING|BEAM/i.test(text)) planKind = 'beam_plan';
+  else if (/梁平法|梁配筋|梁(?:结构)?(?:平面|布置)|FRAMING|BEAM/i.test(text)) planKind = 'beam_plan';
   else if (/板配筋|模板|结构平面布置|SLAB/i.test(text)) planKind = 'slab_plan';
   else if (/结构平面/u.test(text)) planKind = 'framing_plan';
   else return null;
@@ -475,21 +486,17 @@ export function parseStructuralTitle(rawText) {
     }
   }
   if (!floorKey) {
-    if (/(?:地下|负)([一二三四五六七八九\d]+)层|\bB([1-9])F?\b/iu.test(text)) {
-      const bm = /(?:地下|负)([一二三四五六七八九\d]+)层|\bB([1-9])F?\b/iu.exec(text);
-      const n = parseCnNum(bm[1] || bm[2]) || 1;
-      floorKey = `B${n}`;
+    const basementKey = basementFloorKey(text);
+    if (basementKey) {
+      floorKey = basementKey;
       floors = [floorKey];
-    } else if (/地下室/u.test(text)) {
-      floorKey = 'B1';
-      floors = ['B1'];
     } else if (/机房顶|屋顶机房/u.test(text)) {
       floorKey = 'ROOF_MR';
       floors = ['ROOF_MR'];
     } else if (/屋面|屋顶|ROOF|\bRF\b/iu.test(text)) {
       floorKey = 'RF';
       floors = ['RF'];
-    } else {
+    } else if (!genericBasementTitle.test(text)) {
       const sm = /([一二三四五六七八九十首底\d]+)\s*层|\b(\d{1,2})\s*F\b/iu.exec(text);
       if (sm) {
         const n = parseCnNum(sm[1] || sm[2]);
@@ -501,7 +508,9 @@ export function parseStructuralTitle(rawText) {
     }
   }
 
-  return { rawTitle: text, planKind, floorKey, floors, elevRangeMm, minElevationMm };
+  const datum = /[（(]([+-]?\d+\.\d{2,3})[）)]|([+-]?\d+\.\d{2,3})\s*标高(?!以上)|标高\s*([+-]?\d+\.\d{2,3})/u.exec(text);
+  const titleElevationMm = datum ? Math.round(Number(datum[1] || datum[2] || datum[3]) * 1000) : null;
+  return { rawTitle: text, planKind, floorKey, floors, elevRangeMm, minElevationMm, titleElevationMm };
 }
 
 /**
@@ -511,7 +520,7 @@ export function parseStructuralTitle(rawText) {
  */
 export function detectStructuralFrames(records, options = {}) {
   const mergeGapMm = Number.isFinite(options.mergeGapMm) ? options.mergeGapMm : 10000;
-  const beamLayerRe = options.beamLayerRegex || /BEAM|结构梁|框架梁/i;
+  const beamLayerRe = options.beamLayerRegex || defaultBeamLayer;
   const colLayerRe = options.columnLayerRegex || /^COLU?$|^COL_|结构柱|S-COLS/i;
   const axisLayerRe = options.axisLayerRegex || (options.includeFoundation
     ? /AXIS|GRID|轴线|轴号|DOTE/i : /AXIS|轴线|DOTE/i);
@@ -746,8 +755,8 @@ export function detectStructuralFrames(records, options = {}) {
     if (planKind === 'unknown') continue;
 
     // Dominant structural elevation (median of distinct/sorted spot elevations avoids rooftop machine-room outliers)
-    let inferredElevationMm = null;
-    if (spotElevationsMm.length > 0) {
+    let inferredElevationMm = bestTitle?.titleElevationMm ?? null;
+    if (inferredElevationMm === null && spotElevationsMm.length > 0) {
       const sorted = [...spotElevationsMm].sort((a, b) => a - b);
       inferredElevationMm = sorted[Math.floor(sorted.length * 0.5)];
     }
@@ -913,10 +922,31 @@ export function matchStructuralFrameToFloors(frame, archLevels = []) {
     .filter(l => l && l.floorKey && Number.isFinite(l.elevationMm))
     .sort((a, b) => a.elevationMm - b.elevationMm);
   const byKey = new Map(levels.map(l => [String(l.floorKey).toUpperCase(), l]));
+  const byBasementKey = new Map(levels.flatMap(l =>
+    [l.name, l.floorKey].map(basementFloorKey).filter(Boolean).map(key => [key, l])
+  ));
+  const unnumberedBasement = levels.find(l =>
+    !basementFloorKey(l.floorKey) && !basementFloorKey(l.name)
+    && (genericBasementTitle.test(l.floorKey) || genericBasementTitle.test(l.name))
+  );
+  const basementLevels = levels.filter(l =>
+    l.elevationMm < -10 || basementFloorKey(l.floorKey) || basementFloorKey(l.name)
+    || genericBasementTitle.test(l.floorKey) || genericBasementTitle.test(l.name)
+  );
+  const title = frame.rawTitle ?? '';
+  const explicitFloors = Array.isArray(frame.floors) && frame.floors.length
+    ? frame.floors
+    : [basementFloorKey(frame.floorKey) ?? basementFloorKey(title)].filter(Boolean);
 
   // 1) Explicit floorKey(s) from title
-  if (Array.isArray(frame.floors) && frame.floors.length > 0) {
-    const matched = frame.floors.map(k => String(k).toUpperCase());
+  if (explicitFloors.length > 0) {
+    const matched = explicitFloors.map(key => {
+      const k = String(key).toUpperCase();
+      const basementKey = basementFloorKey(k);
+      const level = byKey.get(k) ?? byBasementKey.get(basementKey)
+        ?? (basementKey === 'B1' ? unnumberedBasement ?? (basementLevels.length === 1 ? basementLevels[0] : null) : null);
+      return level ? String(level.floorKey).toUpperCase() : k;
+    });
     return {
       floorKeys: matched,
       primaryFloorKey: matched[0],
@@ -956,11 +986,15 @@ export function matchStructuralFrameToFloors(frame, archLevels = []) {
 
   // 3) Structural spot elevation -> architectural level matching
   // Standard structural top of beam/slab sits 0..150 mm below architectural finish level.
-  if (Number.isFinite(frame.inferredElevationMm) && levels.length > 0) {
+  const isBasement = genericBasementTitle.test(title);
+  const isGroundBeam = groundBeamTitle.test(title);
+  const spotLevels = isBasement || (isGroundBeam && basementLevels.length > 0) ? basementLevels : levels;
+  const elevation = frame.inferredElevationMm ?? frame.titleElevationMm ?? parseStructuralTitle(title)?.titleElevationMm;
+  if (Number.isFinite(elevation) && spotLevels.length > 0) {
     let best = null;
     let bestScore = Infinity;
-    for (const lv of levels) {
-      const diff = frame.inferredElevationMm - lv.elevationMm; // typically -50 mm
+    for (const lv of spotLevels) {
+      const diff = elevation - lv.elevationMm; // typically -50 mm
       // Prefer diff in [-250, +80] mm; heavily penalize larger offsets
       const score = (diff >= -250 && diff <= 80) ? Math.abs(diff + 50) : Math.abs(diff) + 1000;
       if (score < bestScore) {
@@ -979,8 +1013,15 @@ export function matchStructuralFrameToFloors(frame, archLevels = []) {
     }
   }
 
-  if (frame.floorKey && byKey.has(String(frame.floorKey).toUpperCase())) {
-    const k = String(frame.floorKey).toUpperCase();
+  const lowest = basementLevels[0] ?? (isGroundBeam ? levels[0] : null);
+  if ((isBasement || isGroundBeam) && lowest) {
+    const k = String(lowest.floorKey).toUpperCase();
+    return { floorKeys: [k], primaryFloorKey: k, matchMethod: 'basement_title', elevationDiffMm: null };
+  }
+
+  const explicitLevel = byKey.get(String(frame.floorKey).toUpperCase());
+  if (explicitLevel) {
+    const k = String(explicitLevel.floorKey).toUpperCase();
     return { floorKeys: [k], primaryFloorKey: k, matchMethod: 'explicit_title', elevationDiffMm: 0 };
   }
 
@@ -996,7 +1037,7 @@ export function matchStructuralFrameToFloors(frame, archLevels = []) {
  * merge collinear touching spans, and bind nearby beam callouts / section sizes.
  */
 export function extractStructuralBeams(frameRecords, options = {}) {
-  const beamLayerRe = options.beamLayerRegex || /BEAM|结构梁|框架梁/i;
+  const beamLayerRe = options.beamLayerRegex || defaultBeamLayer;
   const excludeLayerRe = options.excludeBeamLayerRegex || /TEXT|DIM|STEEL/i;
   const minWidthMm = options.minWidthMm ?? 120;
   const maxWidthMm = options.maxWidthMm ?? 1200;
@@ -1161,6 +1202,8 @@ export function extractStructuralBeams(frameRecords, options = {}) {
         const pDiffMm = Math.abs(cur.pCoord - o.pCoord) * scale;
         if (pDiffMm > 50) continue;
         if (cur.geometricWidthMm && o.geometricWidthMm && Math.abs(cur.geometricWidthMm - o.geometricWidthMm) > 60) continue;
+        const overlap = Math.min(cur.tMax, o.tMax) - Math.max(cur.tMin, o.tMin);
+        if (overlap >= 0.8 * Math.min(cur.tMax - cur.tMin, o.tMax - o.tMin)) continue;
         const gapMm = Math.max(cur.tMin - o.tMax, o.tMin - cur.tMax) * scale;
         if (gapMm <= 150) {
           cur.tMin = Math.min(cur.tMin, o.tMin);
@@ -1306,10 +1349,10 @@ export function extractStructuralColumns(frameRecords, options = {}) {
     }
   }
 
-  // Deduplicate nearly identical column centers (within 120 mm)
+  // Deduplicate nearly identical column centers (within 100 mm)
   const deduped = [];
   for (const col of columns) {
-    if (!deduped.some(e => Math.hypot(e.cx - col.cx, e.cy - col.cy) * scale <= 120)) {
+    if (!deduped.some(e => Math.hypot(e.cx - col.cx, e.cy - col.cy) * scale <= 100)) {
       deduped.push(col);
     }
   }
@@ -1545,6 +1588,150 @@ function resolveSectionSymbol(widthMm, depthMm, symbolMap, defaultSymbolId) {
   return null;
 }
 
+const beamEnds = ['start', 'end'];
+const beamParallelSin = Math.sin(3 * Math.PI / 180);
+const beamSnapTan = Math.tan(2 * Math.PI / 180);
+
+const xyDelta = (a, b) => ({ x: a.xMm - b.xMm, y: a.yMm - b.yMm });
+const dotXY = (a, b) => a.x * b.x + a.y * b.y;
+const crossXY = (a, b) => a.x * b.y - a.y * b.x;
+const moveXY = (p, axis, distance) => ({ ...p, xMm: p.xMm + axis.x * distance, yMm: p.yMm + axis.y * distance });
+
+function beamAxis(beam) {
+  const delta = xyDelta(beam.end, beam.start);
+  const length = Math.hypot(delta.x, delta.y);
+  return { x: delta.x / length, y: delta.y / length, length };
+}
+
+function deduplicateBeams(beams) {
+  const ranked = beams.map(beam => ({ beam, axis: beamAxis(beam) }));
+  ranked.sort((a, b) => b.axis.length - a.axis.length);
+  const kept = new Set();
+  const primaries = [];
+  for (const { beam, axis } of ranked) {
+    if (axis.length < 200) continue;
+    const duplicate = primaries.some(({ beam: primary, axis: dir }) => {
+      if (beam.levelId !== primary.levelId || Math.abs(beam.start.zMm - primary.start.zMm) > 50) return false;
+      if (Math.abs(crossXY(dir, axis)) > beamParallelSin) return false;
+
+      const start = xyDelta(beam.start, primary.start);
+      const end = xyDelta(beam.end, primary.start);
+      const a = dotXY(start, dir), b = dotXY(end, dir);
+      const lo = Math.max(0, Math.min(a, b)), hi = Math.min(dir.length, Math.max(a, b));
+      if (hi - lo < 0.8 * Math.min(dir.length, Math.abs(b - a))) return false;
+      const lateralAt = t => crossXY(dir, start) + (t - a) * crossXY(dir, axis) / dotXY(dir, axis);
+      return Math.max(Math.abs(lateralAt(lo)), Math.abs(lateralAt(hi))) <= 60;
+    });
+    if (!duplicate) {
+      kept.add(beam);
+      primaries.push({ beam, axis });
+    }
+  }
+  return beams.filter(beam => kept.has(beam));
+}
+
+function snapBeamEndpoints(beams, columns, maxSnapMm) {
+  const entries = beams.map(beam => ({ beam, originalAxis: beamAxis(beam), supported: new Set() }));
+  const ray = (axis, key) => key === 'end' ? axis : { x: -axis.x, y: -axis.y };
+  const canMove = (entry, key, point) => {
+    const delta = key === 'end' ? xyDelta(point, entry.beam.start) : xyDelta(entry.beam.end, point);
+    const along = dotXY(delta, entry.originalAxis);
+    return along > 0 && Math.hypot(delta.x, delta.y) >= 200
+      && Math.abs(crossXY(delta, entry.originalAxis)) <= along * beamSnapTan;
+  };
+
+  for (const entry of entries) {
+    const { beam, originalAxis, supported } = entry;
+    for (const key of beamEnds) {
+      const point = beam[key];
+      const outward = ray(originalAxis, key);
+      const candidates = [];
+      for (const column of columns) {
+        const delta = xyDelta(column, point);
+        const along = dotXY(delta, outward);
+        const lateral = Math.abs(crossXY(outward, delta));
+        const angle = column.rotationDegrees * Math.PI / 180;
+        const widthAxis = { x: Math.cos(angle), y: Math.sin(angle) };
+        const halfWidth = (Math.abs(crossXY(outward, widthAxis)) * column.widthMm
+          + Math.abs(dotXY(outward, widthAxis)) * column.depthMm) / 2;
+        if (along >= -150 && along <= maxSnapMm && lateral <= Math.max(250, halfWidth)) {
+          candidates.push({ column, along, lateral, distance: Math.hypot(along, lateral) });
+        }
+      }
+      candidates.sort((a, b) => a.distance - b.distance);
+      for (const { column, along, lateral } of candidates) {
+        const center = { ...point, xMm: column.xMm, yMm: column.yMm };
+        const target = lateral <= 120 && canMove(entry, key, center) ? center : moveXY(point, outward, along);
+        if (!canMove(entry, key, target)) continue;
+        beam[key] = target;
+        supported.add(key);
+        break;
+      }
+    }
+  }
+
+  const supports = () => entries.map(({ beam }) => ({ beam, start: beam.start, axis: beamAxis(beam) }));
+  function crossBeamTarget(entry, key, axes) {
+    const point = entry.beam[key];
+    const outward = ray(beamAxis(entry.beam), key);
+    let best = null, distance = Infinity;
+    for (const { beam, axis, start } of axes) {
+      if (beam === entry.beam) continue;
+      const crossing = crossXY(outward, axis);
+      if (Math.abs(crossing) <= beamParallelSin) continue;
+      const delta = xyDelta(start, point);
+      const along = crossXY(delta, axis) / crossing;
+      const onSupport = crossXY(delta, outward) / crossing;
+      if (along < 0 || along > maxSnapMm || along >= distance || onSupport < -100 || onSupport > axis.length + 100) continue;
+      const target = moveXY(point, outward, along);
+      if (!canMove(entry, key, target)) continue;
+      best = target;
+      distance = along;
+    }
+    return best;
+  }
+
+  // Reserve the cross-beam endpoints before pairing unsupported collinear ends.
+  const axes = supports();
+  const free = entries.flatMap(entry => beamEnds
+    .filter(key => !entry.supported.has(key) && !crossBeamTarget(entry, key, axes))
+    .map(key => ({ entry, key, outward: ray(beamAxis(entry.beam), key) })));
+  const joints = [];
+  for (let i = 0; i < free.length; i++) {
+    const a = free[i];
+    for (let j = i + 1; j < free.length; j++) {
+      const b = free[j];
+      if (a.entry === b.entry || dotXY(a.outward, b.outward) >= 0
+        || Math.abs(crossXY(a.outward, b.outward)) > beamParallelSin) continue;
+      const p = a.entry.beam[a.key], q = b.entry.beam[b.key];
+      const delta = xyDelta(q, p);
+      if ([a, b].some(end => Math.abs(dotXY(delta, end.outward)) > 300
+        || Math.abs(crossXY(delta, end.outward)) > 60)) continue;
+      const distance = Math.hypot(delta.x, delta.y);
+      if (distance > 2 * maxSnapMm || Math.abs(p.zMm - q.zMm) > 50) continue;
+      const midpoint = moveXY(p, delta, 0.5);
+      joints.push({ a, b, midpoint, distance });
+    }
+  }
+  joints.sort((a, b) => a.distance - b.distance);
+  for (const { a, b, midpoint } of joints) {
+    if ([a, b].some(({ entry, key }) => entry.supported.has(key) || !canMove(entry, key, midpoint))) continue;
+    for (const { entry, key } of [a, b]) {
+      entry.beam[key] = { ...midpoint, zMm: entry.beam[key].zMm };
+      entry.supported.add(key);
+    }
+  }
+
+  const finalAxes = supports();
+  for (const entry of entries) {
+    for (const key of beamEnds) {
+      if (entry.supported.has(key)) continue;
+      const target = crossBeamTarget(entry, key, finalAxes);
+      if (target) entry.beam[key] = target;
+    }
+  }
+}
+
 async function loadStructuralRecords(input) {
   if (Array.isArray(input.primitives)) {
     return { records: input.primitives, sources: [{ label: 'inline_struct', count: input.primitives.length }] };
@@ -1593,6 +1780,7 @@ export async function alignAndSolveStructuralCad(input = {}) {
   const columnSymbolMap = input.columnSymbolMap || {};
   const defaultColumnSymbolId = input.defaultColumnSymbolId ?? null;
   const emitStructuralColumns = input.emitStructuralColumns === true;
+  const maxSnapMm = input.beamEndpointSnapMm ?? 450;
 
   const detectedFrames = detectStructuralFrames(records, {
     mergeGapMm: input.mergeGapMm,
@@ -1604,7 +1792,8 @@ export async function alignAndSolveStructuralCad(input = {}) {
   });
 
   const frameReports = [];
-  const perFloorFusion = new Map(); // floorKey -> { beams: [], columns: [], slabs: [], operations: [], sourceFrames: [] }
+  const perFloorFusion = new Map();
+  const operationSources = new Map();
 
   const ensureFloor = (fk) => {
     const key = String(fk).toUpperCase();
@@ -1641,18 +1830,17 @@ export async function alignAndSolveStructuralCad(input = {}) {
     const scale = cal?.scaleMmPerUnit ?? 1;
 
     const beamRes = (frame.planKind === 'beam_plan' || frame.planKind === 'framing_plan')
-      ? extractStructuralBeams(frame.records, { scaleMmPerUnit: scale })
+      ? extractStructuralBeams(frame.records, { scaleMmPerUnit: scale, beamLayerRegex: input.beamLayerRegex })
       : { beams: [], calloutCount: 0, boundCalloutCount: 0 };
     const colRes = (frame.planKind === 'column_plan' || frame.planKind === 'beam_plan' || frame.planKind === 'framing_plan')
-      ? extractStructuralColumns(frame.records, { scaleMmPerUnit: scale })
+      ? extractStructuralColumns(frame.records, { scaleMmPerUnit: scale, columnLayerRegex: input.columnLayerRegex })
       : { columns: [], calloutCount: 0, boundCalloutCount: 0 };
     const slabRes = extractStructuralSlabs(frame.records);
 
     totalBeamsExtracted += beamRes.beams.length;
     totalColumnsExtracted += colRes.columns.length;
 
-    let emittedBeams = 0;
-    let emittedCols = 0;
+    const emitted = { beamOperations: 0, columnOperations: 0 };
 
     if (alignment.aligned && floorMatch.floorKeys.length > 0) {
       const ox = cal.origin.x, oy = cal.origin.y;
@@ -1704,7 +1892,7 @@ export async function alignAndSolveStructuralCad(input = {}) {
             if (levelInfo && Number.isSafeInteger(levelInfo.levelId) && levelInfo.levelId > 0) {
               const sym = resolveSectionSymbol(b.widthMm, b.depthMm, beamSymbolMap, defaultBeamSymbolId);
               if (sym) {
-                bucket.operations.push({
+                const op = {
                   id: `struct_beam_${fk.toLowerCase()}_${bucket.beams.length}`,
                   operationType: 'create_structural_beam',
                   symbolId: sym.symbolId,
@@ -1712,9 +1900,9 @@ export async function alignAndSolveStructuralCad(input = {}) {
                   start: beamRecord.start,
                   end: beamRecord.end,
                   ...(input.beamDisallowJoin !== false ? { disallowJoin: true } : {})
-                });
-                emittedBeams++;
-                totalBeamsEmitted++;
+                };
+                bucket.operations.push(op);
+                operationSources.set(op, emitted);
               } else if (b.widthMm && b.depthMm) {
                 bucket.unmappedBeamSizes.add(`${b.widthMm}x${b.depthMm}`);
               }
@@ -1722,45 +1910,19 @@ export async function alignAndSolveStructuralCad(input = {}) {
           }
         }
 
-        // Store structural column specs (and optionally emit create_structural_column)
-        if (frame.planKind === 'column_plan' || (frame.planKind === 'beam_plan' && bucket.columns.length === 0)) {
-          for (const col of colRes.columns) {
-            const [mx, my] = toModel(col.cx, col.cy);
-            const colRec = {
-              code: col.code || null,
-              xMm: mx,
-              yMm: my,
-              widthMm: col.calloutWidthMm ?? col.widthMm,
-              depthMm: col.calloutDepthMm ?? col.depthMm,
-              rotationDegrees: col.rotationDegrees,
-              topElevationMm: col.topElevationMm ?? null
-            };
-            if (!bucket.columns.some(e => Math.hypot(e.xMm - mx, e.yMm - my) <= 150)) {
-              bucket.columns.push(colRec);
-              if (emitStructuralColumns && levelInfo && Number.isSafeInteger(levelInfo.levelId) && levelInfo.levelId > 0 && Number.isSafeInteger(levelInfo.topLevelId) && levelInfo.topLevelId > 0 && levelInfo.topLevelId !== levelInfo.levelId) {
-                const sym = resolveSectionSymbol(colRec.widthMm, colRec.depthMm, columnSymbolMap, defaultColumnSymbolId);
-                if (sym) {
-                  const op = {
-                    id: `struct_col_${fk.toLowerCase()}_${bucket.columns.length}`,
-                    operationType: 'create_structural_column',
-                    symbolId: sym.symbolId,
-                    baseLevelId: levelInfo.levelId,
-                    topLevelId: levelInfo.topLevelId,
-                    baseOffsetMm: 0,
-                    topOffsetMm: 0,
-                    point: { xMm: mx, yMm: my }
-                  };
-                  const rot = (colRec.rotationDegrees + (sym.rotated90 ? 90 : 0)) % 360;
-                  if (Math.abs(rot) > 0.01) op.rotationDegrees = round2(rot);
-                  bucket.operations.push(op);
-                  emittedCols++;
-                  totalColumnsEmitted++;
-                } else {
-                  bucket.unmappedColumnSizes.add(`${colRec.widthMm}x${colRec.depthMm}`);
-                }
-              }
-            }
-          }
+        // All registered column outlines can support beams, including columns modeled by another workflow.
+        for (const col of colRes.columns) {
+          const [mx, my] = toModel(col.cx, col.cy);
+          const colRec = {
+            code: col.code || null,
+            xMm: mx,
+            yMm: my,
+            widthMm: col.calloutWidthMm ?? col.widthMm,
+            depthMm: col.calloutDepthMm ?? col.depthMm,
+            rotationDegrees: col.rotationDegrees,
+            topElevationMm: col.topElevationMm ?? null
+          };
+          bucket.columns.push({ spec: colRec, primary: frame.planKind === 'column_plan', emitted });
         }
       }
     }
@@ -1783,21 +1945,81 @@ export async function alignAndSolveStructuralCad(input = {}) {
         defaultSlabThicknessMm: slabRes.defaultThicknessMm,
         dropSlabCount: slabRes.dropCallouts.length
       },
-      emitted: {
-        beamOperations: emittedBeams,
-        columnOperations: emittedCols
-      }
+      emitted
     });
   }
 
   const floorFusions = {};
+  const beamsByLevel = new Map();
+  const columnsByLevelSpan = new Map();
+  for (const [fk, bucket] of perFloorFusion) {
+    const level = levelByFloorKey.get(fk);
+    if (!level || !Number.isSafeInteger(level.levelId) || level.levelId <= 0) continue;
+    if (!beamsByLevel.has(level.levelId)) beamsByLevel.set(level.levelId, { beams: [], columns: [] });
+    const levelGeometry = beamsByLevel.get(level.levelId);
+    for (const op of bucket.operations) levelGeometry.beams.push(op);
+    levelGeometry.columns.push(...bucket.columns);
+  }
+  const sameCenter = (a, b) => Math.hypot(a.xMm - b.xMm, a.yMm - b.yMm) <= 100;
+  const prioritizeColumns = (a, b) => Number(b.primary) - Number(a.primary);
+  const keptBeams = new Set();
+  for (const { beams, columns } of beamsByLevel.values()) {
+    const unique = deduplicateBeams(beams);
+    if (maxSnapMm > 0) {
+      const supports = [];
+      columns.sort(prioritizeColumns);
+      for (const { spec } of columns) {
+        if (!supports.some(other => sameCenter(other, spec))) supports.push(spec);
+      }
+      snapBeamEndpoints(unique, supports, maxSnapMm);
+    }
+    for (const beam of maxSnapMm > 0 ? deduplicateBeams(unique) : unique) keptBeams.add(beam);
+  }
+
   for (const [fk, bucket] of perFloorFusion.entries()) {
+    bucket.operations = bucket.operations.filter(op => keptBeams.has(op));
+    for (const op of bucket.operations) operationSources.get(op).beamOperations++;
+    totalBeamsEmitted += bucket.operations.length;
+
+    const level = levelByFloorKey.get(fk);
+    const canEmitColumn = emitStructuralColumns && Number.isSafeInteger(level?.levelId) && level.levelId > 0
+      && Number.isSafeInteger(level.topLevelId) && level.topLevelId > 0 && level.topLevelId !== level.levelId;
+    const levelSpan = canEmitColumn ? `${level.levelId}:${level.topLevelId}` : null;
+    if (canEmitColumn && !columnsByLevelSpan.has(levelSpan)) columnsByLevelSpan.set(levelSpan, []);
+    const emittedColumns = columnsByLevelSpan.get(levelSpan);
+    const specs = [];
+    bucket.columns.sort(prioritizeColumns);
+    for (const [i, { spec, emitted }] of bucket.columns.entries()) {
+      if (!specs.some(other => sameCenter(other, spec))) specs.push(spec);
+      if (!canEmitColumn || emittedColumns.some(other => sameCenter(other, spec))) continue;
+      const sym = resolveSectionSymbol(spec.widthMm, spec.depthMm, columnSymbolMap, defaultColumnSymbolId);
+      if (!sym) {
+        bucket.unmappedColumnSizes.add(`${spec.widthMm}x${spec.depthMm}`);
+        continue;
+      }
+      const op = {
+        id: `struct_col_${fk.toLowerCase()}_${i + 1}`,
+        operationType: 'create_structural_column',
+        symbolId: sym.symbolId,
+        baseLevelId: level.levelId,
+        topLevelId: level.topLevelId,
+        baseOffsetMm: 0,
+        topOffsetMm: 0,
+        point: { xMm: spec.xMm, yMm: spec.yMm }
+      };
+      const rotation = (spec.rotationDegrees + (sym.rotated90 ? 90 : 0)) % 360;
+      if (Math.abs(rotation) > 0.01) op.rotationDegrees = round2(rotation);
+      bucket.operations.push(op);
+      emittedColumns.push(spec);
+      emitted.columnOperations++;
+      totalColumnsEmitted++;
+    }
     floorFusions[fk] = {
       floorKey: bucket.floorKey,
       sourceFrames: bucket.sourceFrames,
       beamCount: bucket.beams.length,
-      columnCount: bucket.columns.length,
-      columnSpecs: bucket.columns,
+      columnCount: specs.length,
+      columnSpecs: specs,
       slabInfo: bucket.slabInfo,
       emittedOperationCount: bucket.operations.length,
       unmappedBeamSizes: [...bucket.unmappedBeamSizes].sort(),

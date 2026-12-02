@@ -9,6 +9,7 @@ import { buildStagedExecutionPlan, runCadBuildPipeline } from '../cad-build-pipe
 import { parseCliArgs, runCli } from '../cad-build-cli.mjs';
 import { validateOperations } from '../workflows.mjs';
 import { validateHorizontalProfile } from '../ceiling-creation.mjs';
+import polygonClipping from 'polygon-clipping';
 
 const rect = [[0, 0], [8000, 0], [8000, 6000], [0, 6000]];
 const ell = [[0, 0], [8000, 0], [8000, 3000], [4000, 3000], [4000, 6000], [0, 6000]];
@@ -31,6 +32,67 @@ function rectangle(x1, y1, x2, y2, zMm = 0) {
   };
 }
 
+function solveLargeSlab(loop, openings = []) {
+  const floorKey = 'TEST_FLOOR';
+  const wallOps = edges(loop).map(({ x1, y1, x2, y2 }) => ({ operationType: 'create_wall', heightMm: 3000,
+    start: { xMm: x1, yMm: y1 }, end: { xMm: x2, yMm: y2 } }));
+  const result = synthesizeBuildingSlabsAndRoofs({
+    boundLevels: [{ floorKey, levelId: 1, elevationMm: 0, isRoof: false }], floorTypeId: 2,
+    archFloorOperations: { [floorKey]: wallOps }, floorOpeningCandidatesByFloor: { [floorKey]: openings }
+  });
+  const ops = result.floorOpsByFloor.get(floorKey) ?? [];
+  assert.ok(loop.length > 150);
+  assert.ok(result.summary.perFloor[0].contourCount >= 1);
+  assert.ok(ops.length > 0, result.summary.perFloor[0].diagnostics.rejectedReasons.join(', '));
+  validateOperations(ops);
+  for (const { boundary, innerLoops = [] } of ops) {
+    validateHorizontalProfile(boundary);
+    assert.ok(signedArea(boundary) > 0);
+    for (const hole of innerLoops) {
+      validateHorizontalProfile(hole);
+      assert.ok(signedArea(hole) < 0);
+    }
+  }
+  return ops;
+}
+
+test('a densely sampled closed floor is simplified within the native vertex and area limits', () => {
+  const loop = Array.from({ length: 192 }, (_, i) => {
+    const angle = i * Math.PI / 96;
+    return [18000 * Math.cos(angle), 18000 * Math.sin(angle)];
+  });
+  const [slab, ...extra] = solveLargeSlab(loop);
+  assert.equal(extra.length, 0);
+  assert.ok(slab.boundary.length <= 128);
+  assert.ok(Math.abs(signedArea(slab.boundary) / signedArea(profile(loop)) - 1) <= 0.05);
+  assert.ok(edges(slab.boundary.map(({ xMm, yMm }) => [xMm, yMm]))
+    .every(({ x1, y1, x2, y2 }) => Math.hypot(x2 - x1, y2 - y1) >= 50));
+});
+
+test('an over-limit winged slab splits exactly and keeps its atrium void in one piece', () => {
+  const bays = 44;
+  const loop = [[0, 0], [bays * 1400, 0], [bays * 1400, 6000]];
+  for (let i = bays - 1; i >= 0; i--) {
+    const x = i * 1400;
+    loop.push([x + 1050, 6000], [x + 1050, 6650], [x + 350, 6650], [x + 350, 6000]);
+  }
+  loop.push([0, 6000]);
+  const atrium = profile([[1000, 1500], [3000, 1500], [3000, 3500], [1000, 3500]]);
+  const ops = solveLargeSlab(loop, [{ id: 'atrium', polygon: atrium }]);
+  assert.ok(ops.length > 1);
+  assert.equal(ops.flatMap(op => op.innerLoops ?? []).length, 1);
+  const expectedArea = signedArea(profile(loop)) - signedArea(atrium);
+  const area = ops.reduce((sum, op) => sum + signedArea(op.boundary) + (op.innerLoops ?? []).reduce(
+    (holes, hole) => holes + signedArea(hole), 0), 0);
+  assert.ok(Math.abs(area - expectedArea) < 1e-6);
+  const ring = boundary => [...boundary, boundary[0]].map(({ xMm, yMm }) => [xMm, yMm]);
+  const polygons = ops.map(op => [ring(op.boundary), ...(op.innerLoops ?? []).map(ring)]);
+  for (const [i, polygon] of polygons.entries()) {
+    for (const other of polygons.slice(i + 1)) assert.deepEqual(polygonClipping.intersection(polygon, other), []);
+  }
+  assert.deepEqual(polygonClipping.xor([ring(profile(loop)), ring(atrium)], polygonClipping.union(...polygons)), []);
+});
+
 test('rectangles that share a 3 m edge merge into one area-preserving rectangle', () => {
   const first = rectangle(0, 0, 4000, 3000, 1200);
   const second = rectangle(4000, 0, 7000, 3000, 1200);
@@ -41,6 +103,19 @@ test('rectangles that share a 3 m edge merge into one area-preserving rectangle'
     mergedGroupCount: 1, preMergeCount: 2, postMergeCount: 1 });
   assert.equal(result.contours[0].areaSqM, first.areaSqM + second.areaSqM);
   validateHorizontalProfile(result.contours[0].boundary);
+});
+
+test('coplanar union removes a submillimeter step without losing either plate', () => {
+  const a = rectangle(0, 0, 6000, 4000, 123.456);
+  const b = rectangle(3000, 0.6, 9000, 4000, 123.456);
+  const { contours, mergedGroupCount } = mergeAdjacentCoplanarContours([a, b]);
+  assert.equal(mergedGroupCount, 1);
+  const [{ boundary }] = contours;
+  assert.equal(boundary.length, 4);
+  assert.ok(boundary.every(p => p.zMm === 123.46));
+  assert.ok(Math.abs(signedArea(boundary) - 36) < 0.004);
+  validateHorizontalProfile(boundary);
+  validateOperations([{ operationType: 'create_floor', floorTypeId: 1, levelId: 2, boundary }]);
 });
 
 test('point contact, short shared edges, separated wings and separate planes keep their original contours', () => {
@@ -164,6 +239,171 @@ const levels = [
 const wall = ({ x1, y1, x2, y2 }, i, levelId = 3) => ({
   id: `wall_${i + 1}`, operationType: 'create_wall', wallTypeId: 4, levelId, heightMm: 3200,
   start: { xMm: x1, yMm: y1 }, end: { xMm: x2, yMm: y2 }
+});
+const segment = (x1, y1, x2, y2) => ({ x1, y1, x2, y2 });
+const beam = (line, i, levelId = 2) => ({
+  ...wall(line, i, levelId), operationType: 'create_structural_beam'
+});
+
+test('split floor heals short cut edges on both sides and keeps the cleaned atrium loop', () => {
+  const bays = 40;
+  const width = bays * 1500;
+  const cut = width / 2;
+  const loop = [[0, 0], [cut + 0.4, 1000], [width, 0], [width, 7000]];
+  for (let i = bays - 1; i >= 0; i--) {
+    const x = i * 1500;
+    const right = i === bays / 2 - 1 ? cut - 0.4 : x + 1100;
+    loop.push([right, 7000], [right, 7800], [x + 400, 7800], [x + 400, 7000]);
+  }
+  loop.push([0, 7000]);
+  const hole = profile([[1000, 1000], [1000, 1000.5], [2000, 1000.3], [3000, 1000], [3000, 3000],
+    [2000, 3000], [2000, 3150], [2000, 3000], [1000, 3000], [1000.2, 1000]]);
+  const ops = solveLargeSlab(loop, [{ id: 'void', polygon: hole }]);
+  assert.equal(ops.length, 2);
+  assert.equal(Math.max(...ops[0].boundary.map(p => p.xMm)), cut);
+  assert.equal(Math.min(...ops[1].boundary.map(p => p.xMm)), cut);
+  const openings = ops.flatMap(op => op.innerLoops ?? []);
+  assert.equal(openings.length, 1);
+  assert.equal(openings[0].length, 4);
+  const netArea = ops.reduce((sum, op) => sum + signedArea(op.boundary), signedArea(openings[0]));
+  assert.ok(Math.abs(netArea - (signedArea(profile(loop)) - 4)) < 0.002);
+});
+
+test('roof fallback decomposes a point-pinched footprint and applies the area threshold to its lobes', () => {
+  const base = { floorKey: 'LOWER', levelId: 1, elevationMm: 0, isRoof: false };
+  const roof = { floorKey: 'UPPER', levelId: 2, elevationMm: 3500.126, isRoof: true };
+  const footprint = profile([[0, 0], [4000, 0], [4000, 4000], [0, 4000], [0, 0],
+    [-2000, 0], [-2000, -1000], [0, -1000]]);
+  const input = {
+    boundLevels: [base, roof], roofTypeId: 3,
+    archFloorOperations: {
+      LOWER: [{ operationType: 'create_floor', boundary: footprint }],
+      UPPER: [wall(segment(0, 0, 4000, 0), 0, roof.levelId)]
+    }
+  };
+  for (const [minAreaSqM, expectedAreas] of [[6, [16]], [1, [2, 16]]]) {
+    const { roofOpsByFloor, summary } = synthesizeBuildingSlabsAndRoofs({ ...input, options: { minAreaSqM } });
+    const ops = roofOpsByFloor.get(roof.floorKey) ?? [];
+    assert.deepEqual(ops.map(op => signedArea(op.boundary)).sort((a, b) => a - b), expectedAreas,
+      summary.perFloor.at(-1).diagnostics.rejectedReasons.join(', '));
+    assert.ok(ops.every(op => op.boundary.every(p => p.zMm === 3500.13)));
+    validateOperations(ops);
+  }
+});
+
+test('roof Boolean difference clears a sliver at the cut without dropping the main deck', () => {
+  const base = { floorKey: 'LOWER', levelId: 1, elevationMm: 0, isRoof: false };
+  const roof = { floorKey: 'UPPER', levelId: 2, elevationMm: 3500, isRoof: true };
+  const main = rectangle(0, 0, 9000, 7000).boundary;
+  const wing = [[6000, 0.6], [9500, 0.6], [9500, 3500], [6000, 3500]];
+  const { roofOpsByFloor, summary } = synthesizeBuildingSlabsAndRoofs({
+    boundLevels: [base, roof], roofTypeId: 3,
+    archFloorOperations: {
+      LOWER: [{ operationType: 'create_floor', boundary: main }],
+      UPPER: edges(wing).map((edge, i) => wall(edge, i, roof.levelId))
+    },
+    options: { mergeAdjacentContours: false }
+  });
+  const ops = roofOpsByFloor.get(roof.floorKey) ?? [];
+  assert.equal(ops.length, 2, summary.perFloor.at(-1).diagnostics.rejectedReasons.join(', '));
+  validateOperations(ops);
+  assert.ok(Math.abs(ops.reduce((sum, op) => sum + signedArea(op.boundary), 0) - 64.75) < 0.005);
+});
+
+test('mixed walls, curtain wall and cross beams close a gapped floor as one plate around an atrium', () => {
+  const masonry = [segment(0, 0, 4400, 0), segment(5800, 0, 12000, 0), segment(0, 0, 0, 8000)];
+  const curtain = segment(12000, 0, 12000, 7200);
+  const framing = [segment(0, 8000, 12400, 8000), segment(6000, -400, 6000, 8400),
+    segment(-400, 4000, 12400, 4000)];
+  const atrium = profile([[4500, 2600], [7500, 2600], [7500, 4600], [4500, 4600]]);
+  const result = synthesizeBuildingSlabsAndRoofs({
+    boundLevels: levels, floorTypeId: 5,
+    archFloorOperations: { '2F': [...masonry, curtain].map((line, i) => wall(line, i, 2)) },
+    structFloorOperations: { '2F': framing.map((line, i) => beam(line, i)) },
+    floorOpeningCandidatesByFloor: { '2F': [{ id: 'atrium', polygon: atrium }] }
+  });
+  const [floor, ...extra] = result.floorOpsByFloor.get('2F');
+  assert.deepEqual(extra, []);
+  assert.equal(signedArea(floor.boundary), 96);
+  assert.deepEqual(floor.innerLoops.map(signedArea), [-6]);
+  assert.equal(result.summary.totalFloorAreaSqM, 90);
+  assert.ok(result.summary.totalFloorAreaSqM / 96 > 0.85);
+  const diagnostics = result.summary.perFloor.find(row => row.floorKey === '2F').diagnostics;
+  assert.equal(diagnostics.bridgedGapCount, 1);
+  assert.ok(diagnostics.bridgedJunctionCount > 0);
+  assert.doesNotThrow(() => validateOperations([floor]));
+});
+
+test('facing bay contours merge across a narrow skewed seam and keep a separate wing', () => {
+  const first = rectangle(0, 0, 4000, 3200);
+  const second = { ...rectangle(4120, 0, 8200, 3200),
+    boundary: profile([[4110, 0], [8200, 0], [8200, 3200], [4130, 3200]]) };
+  const wing = rectangle(8900, 0, 12000, 3200);
+  const result = mergeAdjacentCoplanarContours([first, second, wing]);
+  assert.equal(result.mergedGroupCount, 1);
+  assert.equal(result.postMergeCount, 2);
+  assert.ok(Math.abs(signedArea(result.contours[0].boundary) - 26.24) < 1e-6);
+  assert.deepEqual(result.contours[1], wing);
+  result.contours.forEach(({ boundary }) => validateHorizontalProfile(boundary));
+});
+
+test('floor and roof contour unions preserve a courtyard opening in native sketch profiles', () => {
+  const bays = [rectangle(0, 0, 6000, 1000), rectangle(0, 5000, 6000, 6000),
+    rectangle(0, 1040, 1000, 4960), rectangle(5000, 1040, 6000, 4960)];
+  const operations = bays.flatMap(({ boundary }) => edges(boundary.map(({ xMm, yMm }) => [xMm, yMm])))
+    .map((line, i) => wall(line, i, 2));
+  const result = synthesizeBuildingSlabsAndRoofs({
+    boundLevels: levels, archFloorOperations: {
+      '2F': operations, RF: operations.map(op => ({ ...op, levelId: 3 }))
+    },
+    floorTypeId: 5, roofTypeId: 6,
+    options: { snapToleranceMm: 1, maxBridgeGapMm: 0 }
+  });
+  const floors = result.floorOpsByFloor.get('2F');
+  assert.equal(floors.length, 1);
+  assert.equal(result.summary.mergedFloorGroupCount, 1);
+  assert.equal(result.summary.totalInnerOpeningsNested, 1);
+  assert.ok(Math.abs(signedArea(floors[0].boundary) - 36) < 1e-6);
+  assert.ok(Math.abs(signedArea(floors[0].innerLoops[0]) + 16) < 1e-6);
+  assert.ok(Math.abs(result.summary.totalFloorAreaSqM - 20) < 1e-6);
+  assert.doesNotThrow(() => validateOperations(floors));
+  const roofs = result.roofOpsByFloor.get('RF');
+  assert.equal(roofs.length, 2);
+  assert.ok(roofs.every(roof => Math.abs(signedArea(roof.boundary) - 10) < 1e-6));
+  assert.ok(Math.abs(result.summary.totalRoofAreaSqM - 20) < 1e-6);
+  assert.doesNotThrow(() => validateOperations(roofs));
+});
+
+test('a framed roof closes with a low parapet and retains a supported setback from the lower floor', () => {
+  const setBack = [[1800, 1200], [6400, 1200], [6400, 4700], [1800, 4700]];
+  const [parapet, ...frame] = edges(setBack);
+  const result = synthesizeBuildingSlabsAndRoofs({
+    boundLevels: [...levels.slice(0, -1), { ...levels.at(-1), isRoof: true }], floorTypeId: 5, roofTypeId: 6,
+    archFloorOperations: {
+      '2F': edges(rect).map((line, i) => wall(line, i, 2)),
+      RF: [{ ...wall(parapet, 0), heightMm: 760 }]
+    },
+    structFloorOperations: { RF: [...frame, segment(4100, 1200, 4100, 4700)].map((line, i) => beam(line, i, 3)) }
+  });
+  const roofs = result.roofOpsByFloor.get('RF');
+  assert.deepEqual(roofs.map(op => op.boundary), [profile(setBack, 6400)]);
+  assert.equal(result.summary.totalRoofAreaSqM, 16.1);
+  assert.equal(result.summary.perFloor.at(-1).isMainDeckFallback, undefined);
+  assert.doesNotThrow(() => validateOperations(roofs));
+});
+
+test('an open roof outline uses the closed upper-story envelope when local closure is insufficient', () => {
+  const result = synthesizeBuildingSlabsAndRoofs({
+    boundLevels: levels, floorTypeId: 5, roofTypeId: 6,
+    archFloorOperations: {
+      '2F': edges(ell).map((line, i) => wall(line, i, 2)),
+      RF: [{ ...wall(edges(ell)[0], 0), heightMm: 760 }]
+    },
+    structFloorOperations: { RF: [beam(segment(4000, 0, 4000, 3000), 0, 3)] }
+  });
+  assert.equal(result.summary.perFloor.at(-1).isMainDeckFallback, true);
+  assert.deepEqual(result.roofOpsByFloor.get('RF').map(op => op.boundary), [profile(ell, 6400)]);
+  assert.doesNotThrow(() => validateOperations(result.roofOpsByFloor.get('RF')));
 });
 
 test('open chains do not produce fabricated footprints', () => {

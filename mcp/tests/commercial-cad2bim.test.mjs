@@ -33,6 +33,94 @@ import {
   solveStairDetails
 } from '../cad-stair-solver.mjs';
 
+function wallFaces(start, end, thickness, layer = 'A-WALL') {
+  const [dx, dy] = [end[0] - start[0], end[1] - start[1]];
+  const length = Math.hypot(dx, dy);
+  const offset = ([x, y], sign) => [x - sign * thickness * dy / length / 2, y + sign * thickness * dx / length / 2];
+  return [-1, 1].map(sign => ({ t: 'LINE', l: layer, p1: offset(start, sign), p2: offset(end, sign) }));
+}
+
+const openingInsert = (code, x, y, layer = 'A-WINDOW') => ({
+  t: 'INSERT', l: layer, p: [x, y], a: [{ tag: 'CODE', val: code }]
+});
+
+test('window sill evidence agrees with absolute native placement for standard, tall, explicit and floor-level openings', async () => {
+  const levelElevationMm = 4200;
+  const result = await solveCadTopology({
+    primitives: [...wallFaces([0, 0], [15000, 0], 200),
+      openingInsert('C1518', 1500, 0), openingInsert('C1523', 3900, 0), openingInsert('C1524', 6300, 0),
+      openingInsert('LC1518', 8700, 0), openingInsert('C1215', 11000, 0), openingInsert('M0921', 13400, 0, 'A-DOOR')],
+    wallLayers: ['A-WALL'], windowLayers: ['A-WINDOW'], doorLayers: ['A-DOOR'],
+    levelId: 1, levelElevationMm, heightMm: 3600, wallThicknessRules: [{ cadWidthMm: 200, wallTypeId: 2 }],
+    openingSillMap: { C1215: 0, M0921: 600 }, windowSymbolId: 3, doorSymbolId: 4
+  });
+  const expected = { C1518: 900, C1523: 650, C1524: 0, LC1518: 0, C1215: 0, M0921: 0 };
+  assert.deepEqual(Object.fromEntries(result.componentTableRows.filter(row => row.tagCode)
+    .map(row => [row.tagCode, row.sillHeightMm])), expected);
+  assert.deepEqual(Object.fromEntries(result.operations.filter(op => op.operationType === 'create_family_instance')
+    .map(op => [op.mark, op.zMm - levelElevationMm])), expected);
+  validateOperations(result.operations);
+});
+
+test('host projection reaches offset CAD symbols, shifts away from a T-wall, and skips a short host', async () => {
+  const result = await solveCadTopology({
+    primitives: [...wallFaces([0, 0], [8200, 0], 500, 'A-OUTER'),
+      ...wallFaces([3200, 0], [3200, 2800], 300), ...wallFaces([9200, 0], [10200, 0], 300),
+      openingInsert('C1215', 2760, 500), openingInsert('M0921', 9700, 0, 'A-DOOR')],
+    wallLayers: ['A-WALL', 'A-OUTER'], windowLayers: ['A-WINDOW'], doorLayers: ['A-DOOR'],
+    levelId: 1, wallThicknessRules: [{ cadWidthMm: 500, wallTypeId: 2, layers: ['A-OUTER'] },
+      { cadWidthMm: 300, wallTypeId: 3, layers: ['A-WALL'] }], windowSymbolId: 4, doorSymbolId: 5,
+    bridgeGapRangeMm: [0, 0]
+  });
+  const placed = result.operations.find(op => op.mark === 'C1215');
+  assert.ok(placed, JSON.stringify(result.unboundOpenings));
+  assert.equal(placed.yMm, 0);
+  assert.ok(placed.xMm + 600 <= 3200 - 150 - 50);
+  assert.ok(placed.xMm - 600 >= 100);
+  assert.equal(result.summary.shiftedOpeningCount, 1);
+  assert.ok(result.unboundOpenings.some(o => o.tagCode === 'M0921'));
+  assert.equal(result.operations.some(op => op.mark === 'M0921'), false);
+  validateOperations(result.operations);
+});
+
+test('wall cleanup migrates openings to a retained duplicate and removes detached solid and curtain stubs', async () => {
+  const result = await solveCadTopology({
+    primitives: [...wallFaces([0, 0], [5200, 0], 300, 'A-OUTER'),
+      ...wallFaces([100, 120], [5100, 120], 200), ...wallFaces([7200, 0], [7560, 0], 200),
+      ...wallFaces([0, 2200], [4500, 2200], 200),
+      { t: 'LINE', l: 'A-GLAZING', p1: [0, 2260], p2: [4500, 2260] },
+      { t: 'LINE', l: 'A-GLAZING', p1: [7200, 2200], p2: [7560, 2200] },
+      openingInsert('C1215', 2600, 120)],
+    wallLayers: ['A-WALL', 'A-OUTER'], curtainWallLayers: ['A-GLAZING'], windowLayers: ['A-WINDOW'],
+    levelId: 1, wallThicknessRules: [{ cadWidthMm: 300, wallTypeId: 2, layers: ['A-OUTER'] },
+      { cadWidthMm: 200, wallTypeId: 3, layers: ['A-WALL'] }], curtainWallTypeId: 4, windowSymbolId: 5,
+    bridgeGapRangeMm: [0, 0]
+  });
+  const walls = result.operations.filter(op => op.operationType === 'create_wall');
+  assert.deepEqual(walls.map(op => op.wallTypeId), [2, 4]);
+  assert.equal(result.summary.deduplicatedWallCount, 2);
+  assert.equal(result.summary.isolatedWallStubCount, 2);
+  assert.equal(result.operations.find(op => op.mark === 'C1215')?.hostElementId, `@${walls[0].id}`);
+  validateOperations(result.operations);
+});
+
+test('a matching wide window bridges its CAD wall gap while explicit no-bridge zones still block it', async () => {
+  const input = {
+    primitives: [...wallFaces([0, 0], [3000, 0], 200), ...wallFaces([4800, 0], [7800, 0], 200),
+      openingInsert('C1815', 3900, 200)],
+    wallLayers: ['A-WALL'], windowLayers: ['A-WINDOW'], levelId: 1,
+    wallThicknessRules: [{ cadWidthMm: 200, wallTypeId: 2 }], windowSymbolId: 3
+  };
+  const placed = await solveCadTopology(input);
+  assert.equal(placed.summary.solvedWallCount, 1);
+  assert.equal(placed.operations.find(op => op.mark === 'C1815')?.xMm, 3900);
+  validateOperations(placed.operations);
+  const blocked = await solveCadTopology({ ...input,
+    noBridgeZones: [{ min: { xMm: 3500, yMm: -300 }, max: { xMm: 4300, yMm: 300 } }] });
+  assert.equal(blocked.summary.solvedWallCount, 2);
+  assert.equal(blocked.summary.unboundOpeningCount, 1);
+});
+
 test('hosted opening replacement accepts only explicit existing element and type IDs', () => {
   const operation = {operationType:'change_hosted_opening_type', elementId:20, typeId:21};
   assert.deepEqual(validateOperations([operation]), [operation]);

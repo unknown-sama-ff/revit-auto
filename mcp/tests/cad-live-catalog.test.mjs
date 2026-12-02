@@ -37,6 +37,8 @@ test('parse rectangular sections and opening codes, dimensions and explicit leaf
   for (const code of ['M1523', 'C1824', 'FM1221', 'LBY2431', 'MQ3030']) {
     assert.equal(parseOpeningTypeMetadata({ name: code }).code, code);
   }
+  assert.equal(parseOpeningTypeMetadata({ name: 'win_C-1518_2' }).code, 'C1518');
+  assert.equal(parseOpeningTypeMetadata({ name: 'M1021-A' }).code, 'M1021-A');
   const single = parseOpeningTypeMetadata({ family: 'Single-Leaf', name: '1800×2400 mm' });
   assert.equal(single.dimensions.sizeKey, '1800x2400');
   assert.equal(single.isSingleLeaf, true);
@@ -116,6 +118,90 @@ test('synthesize all catalog categories with native wall kind and specialty gaps
   data.typesByCategory.OST_Doors.push({ id: 21, family: 'Double Leaf', name: 'M1624' });
   const complete = synthesizeRevitCatalogFromSnapshot(data);
   assert.equal(resolveCatalogBindings({}, semanticReport, [], complete).solverDefaults.doubleDoorSymbolId, 21);
+});
+
+test('steel-only framing and columns retain fallback IDs with concrete-family gaps', () => {
+  const steelFraming = ['热轧H型钢', 'UB', 'Wide Flange', 'HW', 'HM', 'HN', 'Universal Beam'];
+  const steelColumns = ['UC-普通柱-柱', 'Universal Column'];
+  const typesByCategory = {
+    OST_StructuralFraming: steelFraming.map((family, i) => ({ id: i + 1, family, type: '300x500' })),
+    OST_StructuralColumns: steelColumns.map((family, i) => ({ id: i + 10, family, type: '400x400' }))
+  };
+  const fallback = synthesizeRevitCatalogFromSnapshot({ typesByCategory });
+  assert.equal(fallback.defaultBeamSymbolId, 1);
+  assert.equal(fallback.defaultColumnSymbolId, 10);
+  for (const member of ['Beam', 'Column']) {
+    const prefix = member.toLowerCase();
+    assert.equal(fallback.catalogDiagnostics[prefix + 'SteelOnlyFallback'], true);
+    assert.equal(fallback.catalogDiagnostics[prefix + 'DefaultIsSteel'], true);
+    assert.equal(fallback.catalogDiagnostics['hasConcrete' + member + 'Family'], false);
+  }
+  assert.equal(fallback.metadata.warnings.length, 2);
+  assert.match(fallback.metadata.warnings[0], /矩形混凝土梁 \.rfa/);
+  assert.match(fallback.metadata.warnings[1], /矩形混凝土柱 \.rfa/);
+
+  typesByCategory.OST_StructuralFraming.push({ id: 21, family: '矩形混凝土梁', type: '300x500' });
+  typesByCategory.OST_StructuralColumns.push({ id: 22, family: 'Concrete Rectangular Column', type: '400x400' });
+  const concrete = synthesizeRevitCatalogFromSnapshot({ typesByCategory });
+  assert.equal(concrete.defaultBeamSymbolId, 21);
+  assert.equal(concrete.defaultColumnSymbolId, 22);
+  assert.deepEqual(concrete.beamSymbolMap, { '300x500': 21 });
+  assert.deepEqual(concrete.columnSymbolMap, { '400x400': 22 });
+  for (const member of ['Beam', 'Column']) {
+    const prefix = member.toLowerCase();
+    assert.equal(concrete.catalogDiagnostics[prefix + 'SteelOnlyFallback'], false);
+    assert.equal(concrete.catalogDiagnostics[prefix + 'DefaultIsSteel'], false);
+    assert.equal(concrete.catalogDiagnostics['hasConcrete' + member + 'Family'], true);
+  }
+  assert.deepEqual(concrete.metadata.warnings, []);
+});
+
+const wallCatalog = (...names) => synthesizeRevitCatalogFromSnapshot({
+  elementTypes: names.map((name, i) => ({ id: i + 1, name, className: 'WallType' }))
+});
+
+test('generic and exterior walls outrank thick interior types in catalog and pipeline thickness bindings', () => {
+  const names = ['内部 - 砌块墙 190', '常规 - 200mm', '常规 - 300mm', 'Generic 150mm', 'Partition 150mm'];
+  const generic = wallCatalog(...names);
+  assert.equal(generic.defaultWallTypeId, 2);
+  assert.equal(generic.exteriorWallTypeId, 2);
+  assert.equal(generic.interiorWallTypeId, 5);
+
+  const exterior = wallCatalog(...names, '外墙 200mm');
+  assert.equal(exterior.defaultWallTypeId, 6);
+  assert.equal(exterior.exteriorWallTypeId, 6);
+  const rules = resolveCatalogBindings({ suggestedWallThicknessRules: [150, 180, 200, 300].map(cadWidthMm => ({ cadWidthMm })) },
+    {}, [], exterior).solverDefaults.wallThicknessRules;
+  assert.deepEqual(rules.map(({ cadWidthMm, wallTypeId }) => [cadWidthMm, wallTypeId]),
+    [[150, 5], [180, 6], [200, 6], [300, 3]]);
+  assert.deepEqual(exterior.metadata.warnings, []);
+});
+
+test('an interior-only basic wall catalog warns when used as the exterior or default fallback', () => {
+  const catalog = wallCatalog('内部 - 砌块墙 190', '幕墙 网格');
+  assert.equal(catalog.defaultWallTypeId, 1);
+  assert.equal(catalog.exteriorWallTypeId, 1);
+  assert.equal(catalog.catalogDiagnostics.interiorWallOnlyFallback, true);
+  assert.match(catalog.metadata.warnings[0], /仅有内墙类型/);
+  const unlabelledWidth = wallCatalog('内部 - 砌块墙 190', 'Generic');
+  assert.equal(unlabelledWidth.defaultWallTypeId, 2);
+  assert.equal(unlabelledWidth.catalogDiagnostics.interiorWallOnlyFallback, false);
+});
+
+test('curtain selection prefers storefront and grid types, then bare types over sloped glazing', () => {
+  for (const grid of ['店面', 'Storefront', '幕墙 竖挺', '幕墙 竖梃', 'Curtain Wall Grid']) {
+    const catalog = wallCatalog('幕墙', '外玻璃斜窗 幕墙', grid);
+    assert.equal(catalog.curtainWallTypeId, 3);
+    assert.equal(catalog.catalogDiagnostics.curtainWallBareDefault, false);
+    assert.deepEqual(catalog.metadata.warnings, []);
+  }
+  for (const bare of ['幕墙', ' curtain wall ']) {
+    assert.equal(wallCatalog(bare).catalogDiagnostics.curtainWallBareDefault, true);
+    const catalog = wallCatalog('Sloped Curtain Wall', bare);
+    assert.equal(catalog.curtainWallTypeId, 2);
+    assert.equal(catalog.catalogDiagnostics.curtainWallBareDefault, true);
+    assert.match(catalog.metadata.warnings[0], /无网格、无竖梃/);
+  }
 });
 
 test('synthesize deduplicates grid names and keeps the lowest valid ID and its display name', () => {

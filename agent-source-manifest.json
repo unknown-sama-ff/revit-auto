@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "kind": "reusable-agent-source",
-  "generatedAtUtc": "2026-12-02T15:06:34.157Z",
+  "generatedAtUtc": "2026-12-02T17:00:21.127Z",
   "publicationPerformed": false,
   "counts": {
     "files": 376,
@@ -208,8 +208,8 @@
     {
       "path": "mcp/cad-build-pipeline.mjs",
       "source": "mcp/cad-build-pipeline.mjs",
-      "bytes": 84681,
-      "sha256": "69271bacbfd5283ac736036581e0aa2a33278a1c1677c6ae4cba03687378d434"
+      "bytes": 88182,
+      "sha256": "3b56bea429385bb29e5c2d6c79dbb3f3177668465e0da4b50d703cd506a9b741"
     },
     {
       "path": "mcp/cad-delivery-stage.mjs",
@@ -226,8 +226,8 @@
     {
       "path": "mcp/cad-execution-runner.mjs",
       "source": "mcp/cad-execution-runner.mjs",
-      "bytes": 24632,
-      "sha256": "2722490c44e41e42801ac286afba2035e019df7ca2c3089c9093f6b3433fc33a"
+      "bytes": 25511,
+      "sha256": "882f419e6e316ba5f2d5ca5cf0bf4439c474877e0050f3115a7e84627e9461e0"
     },
     {
       "path": "mcp/cad-foundation-stage.mjs",
@@ -238,8 +238,8 @@
     {
       "path": "mcp/cad-live-catalog.mjs",
       "source": "mcp/cad-live-catalog.mjs",
-      "bytes": 19297,
-      "sha256": "ad545009ea6c5ec5fa21b6cf4366b4fa2027124864c7ddfd55034e16d8837ed4"
+      "bytes": 22960,
+      "sha256": "e3dbfe24c9c84ef0d71b0440cbd20b96332bb4a04d01d75d0c22bf6e51a5eade"
     },
     {
       "path": "mcp/cad-mapping-spec.mjs",
@@ -262,8 +262,8 @@
     {
       "path": "mcp/cad-opening-types.mjs",
       "source": "mcp/cad-opening-types.mjs",
-      "bytes": 5283,
-      "sha256": "d546cd7f80bcfdb0c60a5b596fe702ebb6fed79274d6ff3431f9f50124031333"
+      "bytes": 8830,
+      "sha256": "78cb0c0f60379b03d5f5a7bcc644bb47984815c94beeb223c67a965857c75827"
     },
     {
       "path": "mcp/cad-preflight.mjs",
@@ -280,26 +280,26 @@
     {
       "path": "mcp/cad-slab-roof-closure.mjs",
       "source": "mcp/cad-slab-roof-closure.mjs",
-      "bytes": 35143,
-      "sha256": "5a0882ad4f94d5c5be1085f791c0632983e1a1dd6332dcf57ac81be118433eb6"
+      "bytes": 52449,
+      "sha256": "df29d0522928e1dd3be25d8f956668a882810aa48d65e94b4a66e38a37bddc76"
     },
     {
       "path": "mcp/cad-stair-solver.mjs",
       "source": "mcp/cad-stair-solver.mjs",
-      "bytes": 46716,
-      "sha256": "53db64326259a78c46e369048caa492c6ac8dbef76090df24a81d77e8a6ee17e"
+      "bytes": 51406,
+      "sha256": "24ba30e4389c9cb2141dac6c1f13eef5963127f6409e7ccd3745c094c218abdb"
     },
     {
       "path": "mcp/cad-structural-solver.mjs",
       "source": "mcp/cad-structural-solver.mjs",
-      "bytes": 72093,
-      "sha256": "9783ba28cc2247439b6e6c65f9293b4a0d2252b0cbb776d842208e9415f6318e"
+      "bytes": 82667,
+      "sha256": "0ea293a422bd864d8d973d81045d7cb20a0348dbd61fe9b6d811a1002ab79540"
     },
     {
       "path": "mcp/cad-topology-solver.mjs",
       "source": "mcp/cad-topology-solver.mjs",
-      "bytes": 137448,
-      "sha256": "f39b97e125eaeee8bff2faa9839364d96ce9de42c03b6ec4e0adc30ca4bdbed0"
+      "bytes": 157768,
+      "sha256": "41e741ac50ba279f8fbc94d52ec1f2a05a55cd8df23bb1212a761194e2e4dca7"
     },
     {
       "path": "mcp/candidate-planning.mjs",
@@ -677,8 +677,8 @@
     {
       "path": "mcp/tests/cad-build-pipeline.test.mjs",
       "source": "mcp/tests/cad-build-pipeline.test.mjs",
-      "bytes": 33369,
-      "sha256": "9e21b38541de1c8ec65eb23d3b1c40e4831eac872b05726271820f29ca5ee25c"
+      "bytes": 42302,
+      "sha256": "ab77b3fc3e905f0073d17dfcb78d1c99fd75b81f4ad7ed5ba4e69b75cbf79ba6"
     },
     {
       "path": "mcp/tests/cad-delivery-stage.test.mjs",
@@ -689,8 +689,8 @@
     {
       "path": "mcp/tests/cad-execution-runner.test.mjs",
       "source": "mcp/tests/cad-execution-runner.test.mjs",
-      "bytes": 13285,
-      "sha256": "96646dbb63f6ef4a69981a8840118f105699bc532f8d68da327e308fcbdd698d"
+      "bytes": 17406,
+      "sha256": "5d49b6e99bd488bf0fcd489f5ab75f9f09cb2ed7547f7fd42f210efa68597ae7"
     },
     {
       "path": "mcp/tests/cad-foundation-stage.test.mjs",
@@ -701,8 +701,8 @@
     {
       "path": "mcp/tests/cad-live-catalog.test.mjs",
       "source": "mcp/tests/cad-live-catalog.test.mjs",
-      "bytes": 19188,
-      "sha256": "a3f81340bc71312f30760efc5d1a3388bfdba5912ef32242d511072388181837"
+      "bytes": 24101,
+      "sha256": "da0f5a35b4a49e4fc3330edf97e9e0b3945ecee31c03bf7fefafbee63aef2764"
     },
     {
       "path": "mcp/tests/cad-mep-stage.test.mjs",
@@ -713,8 +713,8 @@
     {
       "path": "mcp/tests/cad-opening-types.test.mjs",
       "source": "mcp/tests/cad-opening-types.test.mjs",
-      "bytes": 9049,
-      "sha256": "aeff891286c4304064d31f2b0566b24e7fc67755b5bda9d4cb61dc85818b3512"
+      "bytes": 11779,
+      "sha256": "90250f8fb6286a4a97557b3e803be68b3320f32575bd2860344ac5ac358b8b17"
     },
     {
       "path": "mcp/tests/cad-preflight.test.mjs",
@@ -725,8 +725,8 @@
     {
       "path": "mcp/tests/cad-slab-roof-closure.test.mjs",
       "source": "mcp/tests/cad-slab-roof-closure.test.mjs",
-      "bytes": 18125,
-      "sha256": "3ca5b0fd63db8a0da7497f5e5f3737b294c3c04dbd6a6477996a3aa2528b79b8"
+      "bytes": 30564,
+      "sha256": "2c2cf0dd6e137a554912266ac8b6ec15615207fd5eefb92e280e2d01795d1dc0"
     },
     {
       "path": "mcp/tests/cad-topology-upgrade.test.mjs",
@@ -761,8 +761,8 @@
     {
       "path": "mcp/tests/commercial-cad2bim.test.mjs",
       "source": "mcp/tests/commercial-cad2bim.test.mjs",
-      "bytes": 71066,
-      "sha256": "78c7b3eef34260115627118cdc889785176344d89a1e5af41a924847fe0c034f"
+      "bytes": 76223,
+      "sha256": "5a599a5ac25b11e72e30c114a02a8479545058d029b8e83b79c4aa42c148ae92"
     },
     {
       "path": "mcp/tests/connector-selection.test.mjs",
@@ -1031,8 +1031,8 @@
     {
       "path": "tests/CoreTests/CommercialCadToBimRulesTests.cs",
       "source": "tests/CoreTests/CommercialCadToBimRulesTests.cs",
-      "bytes": 43062,
-      "sha256": "6af3454c7e38ac80f79d97008d84e7f00932b8e24c2178de72450ea04edb8b81"
+      "bytes": 54900,
+      "sha256": "fe642e1d7a2bae39e724f445a79256421c59cbea67f4afd6bd6a80a1763d9405"
     },
     {
       "path": "tests/CoreTests/CoreTests.csproj",
@@ -1385,14 +1385,14 @@
     {
       "path": "v27/ArchitecturalGeometryAuditRules.cs",
       "source": "v27/ArchitecturalGeometryAuditRules.cs",
-      "bytes": 92654,
-      "sha256": "d83018c66f0c751c3a394aa789289cf3a7e4f21cfc60c0bbae5a215e0ce48956"
+      "bytes": 96806,
+      "sha256": "53bac6b84712de19897f81ace41ea527594c82d9ec7a666d04df532cb1a180ff"
     },
     {
       "path": "v27/ArchitecturalGeometryAuditService.cs",
       "source": "v27/ArchitecturalGeometryAuditService.cs",
-      "bytes": 25773,
-      "sha256": "9eae55fb38e75de1a411eb231c20b74e5a8d4212d55c906bf2563c269732e036"
+      "bytes": 27984,
+      "sha256": "4ae473f06f351c27571027840e7054e27c3594dedc0784936ed34a18653fd843"
     },
     {
       "path": "v27/ArchitecturePlacementReadbackRules.cs",

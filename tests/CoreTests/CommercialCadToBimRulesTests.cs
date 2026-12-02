@@ -280,6 +280,170 @@ internal static class CommercialCadToBimRulesTests
             MaterialCreationRules.Require(dupInput, "Dup", act, src);
         });
 
+        AuditHorizontalSurface[] ConcreteStructuralFloors() =>
+        [
+            new(1, "Floor", 1, -225, 0, 0, 0, 6000, 8000, IsStructural: true, TypeName: "现场浇注混凝土 225mm"),
+            new(2, "Floor", 2, 3775, 4000, 0, 0, 6000, 8000, IsStructural: true, TypeName: "现场浇注混凝土 225mm")
+        ];
+        AuditStructuralMemberFamily[] TemplateSteelFrame() =>
+        [
+            new(3, "OST_StructuralFraming", "热轧H型钢", "HN300x150"),
+            new(4, "OST_StructuralColumns", "UC-普通柱-柱", "UC 254x254"),
+            new(5, "OST_StructuralFraming", "Rolled Sections", "UB305x165"),
+            new(6, "OST_StructuralColumns", "Wide Flange", "W 250x58")
+        ];
+
+        test("native audit flags a completely replaced frame on multiple cast-in-place concrete slab levels", () =>
+        {
+            var frame = TemplateSteelFrame();
+            var report = ArchitecturalGeometryAuditRules.Analyze([], ConcreteStructuralFloors(), [], [], 0, 0, structuralMembers: frame);
+            const string reason = "steel_structural_family_on_concrete_slab_building";
+            if (report.StructuralFamilyMismatchTotalCount != frame.Length ||
+                !report.StructuralFamilyMismatches.Select(f => f.ElementId).SequenceEqual(frame.Select(m => m.ElementId)) ||
+                report.StructuralFamilyMismatches.Any(f => f.Reason != reason) ||
+                !report.StructuralFamilyWarnings.Any(w => w.StartsWith(reason, StringComparison.Ordinal)))
+                throw new Exception("Expected a concrete slab fallback finding for each template beam/column and an explanatory warning.");
+        });
+
+        test("native audit recognizes structural floor material and predominant template sections without matching fragments of words", () =>
+        {
+            var floors = ConcreteStructuralFloors().Select(f => f with { TypeName = "Structural slab", StructuralMaterialName = "Cast-in-Place Concrete" }).ToArray();
+            var frame = TemplateSteelFrame();
+            AuditStructuralMemberFamily unclassified = new(7, "OST_StructuralFraming", "Ductile Section", "Custom");
+            var report = ArchitecturalGeometryAuditRules.Analyze([], floors, [], [], 0, 0, structuralMembers: [.. frame, unclassified]);
+            if (report.StructuralFamilyMismatchTotalCount != frame.Length || report.StructuralFamilyMismatches.Any(f => f.ElementId == unclassified.ElementId))
+                throw new Exception("Only the predominant template steel sections should be flagged for concrete slab material on multiple levels.");
+
+            var singleMember = ArchitecturalGeometryAuditRules.Analyze([], floors, [], [], 0, 0, structuralMembers: [new(3, "OST_StructuralColumns", "UC", "254x254")]);
+            if (singleMember.StructuralFamilyMismatchTotalCount != 1)
+                throw new Exception("Expected the isolated beam/column inventory to recognize a standalone UC designation.");
+        });
+
+        test("native audit accepts concrete frames and concrete frames with localized steel", () =>
+        {
+            AuditStructuralMemberFamily[] concrete =
+            [
+                new(7, "OST_StructuralFraming", "混凝土-矩形梁", "KL_300x600"),
+                new(8, "OST_StructuralColumns", "Rectangular column", "400x400", HasConcreteStructuralMaterial: true)
+            ];
+            foreach (var frame in new[] { concrete, [concrete[1], .. TemplateSteelFrame()] })
+            {
+                var report = ArchitecturalGeometryAuditRules.Analyze([], ConcreteStructuralFloors(), [], [], 0, 0, structuralMembers: frame);
+                if (report.StructuralFamilyMismatchTotalCount != 0 || report.StructuralFamilyWarnings.Length != 0)
+                    throw new Exception("Concrete members, including native concrete families with neutral names, should prevent the all-steel fallback.");
+            }
+        });
+
+        test("native audit accepts steel framing without repeated cast-in-place structural concrete slabs", () =>
+        {
+            var concrete = ConcreteStructuralFloors();
+            AuditHorizontalSurface[][] floorsToCheck =
+            [
+                [],
+                [concrete[0], concrete[1] with { LevelId = concrete[0].LevelId, BaseZMm = concrete[0].BaseZMm, TopZMm = concrete[0].TopZMm }],
+                concrete.Select(f => f with { IsStructural = false }).ToArray(),
+                concrete.Select(f => f with { HasStructuralDeck = true }).ToArray(),
+                concrete.Select(f => f with { TypeName = "Composite Concrete on Steel Deck" }).ToArray(),
+                concrete.Select(f => f with { TypeName = "Precast Concrete" }).ToArray()
+            ];
+            foreach (var floors in floorsToCheck)
+            {
+                var report = ArchitecturalGeometryAuditRules.Analyze([], floors, [], [], 0, 0, structuralMembers: TemplateSteelFrame());
+                if (report.StructuralFamilyMismatchTotalCount != 0 || report.StructuralFamilyWarnings.Length != 0)
+                    throw new Exception("Steel framing should pass when structural concrete slabs are absent, single-level, composite, or precast.");
+            }
+
+            var canopy = TemplateSteelFrame()[0] with { TypeName = "Canopy - HN300x150" };
+            var canopyReport = ArchitecturalGeometryAuditRules.Analyze([], concrete, [], [], 0, 0, structuralMembers: [canopy]);
+            if (canopyReport.StructuralFamilyMismatchTotalCount != 0)
+                throw new Exception("An explicitly identified steel canopy should not stand in for the building frame in the fallback check.");
+        });
+
+        test("native audit flags full-size zero-mullion curtain walls with zero or one panel", () =>
+        {
+            var geometry = new CurtainWallAuditGeometry(1, 0, 4000, "Line", 3000, null, null);
+            AuditCurtainWall[] walls = [new(1, "幕墙", 0, 0, geometry), new(2, "Curtain Wall", 1, 0, geometry), new(3, "Curtain Wall", 2, 1, geometry)];
+            var report = ArchitecturalGeometryAuditRules.Analyze([], [], [], [], 0, 0, curtainWalls: walls);
+            if (report.CurtainWallsMissingMullionsTotalCount != 2 || report.ScannedCurtainWallCount != walls.Length ||
+                !report.CurtainWallsMissingMullions!.Select(f => f.WallId).SequenceEqual([walls[0].ElementId, walls[1].ElementId]))
+                throw new Exception("Expected both bare walls to be reported, including the curtain wall with no grid or panels.");
+        });
+
+        test("native curtain-wall audit uses measured size and exempts small transoms", () =>
+        {
+            var geometry = new CurtainWallAuditGeometry(1, 0, 4000, "Line", 3000, null, null);
+            AuditCurtainWall[] inventory =
+            [
+                new(1, "Glass Transom", 2, 0, geometry, MeasuredHeightMm: 600),
+                new(2, "Narrow Glazing", 0, 0, geometry with { AxisLengthMm = 999 }),
+                new(3, "Curtain Wall", 0, 0, geometry with { AxisLengthMm = 1000 }, MeasuredHeightMm: 1000)
+            ];
+            var report = ArchitecturalGeometryAuditRules.Analyze([], [], [], [], 0, 0, curtainWalls: inventory);
+            if (report.CurtainWallsMissingMullionsTotalCount != 1 || report.CurtainWallsMissingMullions![0].WallId != inventory[2].ElementId)
+                throw new Exception("Only the curtain wall at the minimum length and height should be reported.");
+
+            AuditWallGeometry wall = new(1, 1, 0, 4000, 100, 0, 0, 3000, 0, "幕墙", IsCurtainWall: true);
+            if (ArchitecturalGeometryAuditRules.Analyze([wall], [], [], [], 0, 0).CurtainWallsMissingMullionsTotalCount != 1)
+                throw new Exception("The fallback curtain inventory should screen wall geometry when no separate inventory was supplied.");
+        });
+
+        AuditWallGeometry[] EnclosedBays(string typeName) =>
+        [
+            new(1, 1, 0, 4000, 190, 0, 0, 6000, 0, typeName, ExteriorFace: (3000, 95, 0, 1)),
+            new(2, 1, 0, 4000, 190, 6000, 0, 6000, 8000, typeName),
+            new(3, 1, 0, 4000, 190, 6000, 8000, 0, 8000, typeName),
+            new(4, 1, 0, 4000, 190, 0, 8000, 0, 0, typeName),
+            new(5, 1, 0, 4000, 190, 3000, 0, 3000, 8000, "内部 - 砌块墙 190", IsInteriorFunction: true)
+        ];
+
+        test("native audit finds interior-type perimeter walls even when every wall is interior and the native face is reversed", () =>
+        {
+            var walls = EnclosedBays("内部 - 砌块墙 190");
+            walls[1] = walls[1] with { TypeName = "Masonry", IsInteriorFunction = true };
+            walls[2] = walls[2] with { TypeName = "内墙 - 混凝土" };
+            walls[3] = walls[3] with { TypeName = "石膏板隔断" };
+            var report = ArchitecturalGeometryAuditRules.Analyze(walls, [], [], [], 0, 0);
+            if (report.ExteriorInteriorPartitionWallTotalCount != walls.Length - 1 ||
+                !report.ExteriorInteriorPartitionWalls.Select(f => f.WallId).SequenceEqual(walls.Take(4).Select(w => w.ElementId)) ||
+                report.ExteriorInteriorPartitionWalls.Any(f => f.Reason != "interior_partition_type_on_exterior_perimeter"))
+                throw new Exception("Only the four perimeter walls should be flagged, including classification by native function or name alone.");
+        });
+
+        test("native audit clears an enclosed partition and legitimate exterior wall types", () =>
+        {
+            var walls = EnclosedBays("外墙 - 200mm");
+            walls[0] = walls[0] with { IsInteriorFunction = true };
+            walls[1] = walls[1] with { TypeName = "常规 - 200mm", IsFinishedExteriorType = true };
+            walls[2] = walls[2] with { TypeName = "挡土墙 - 混凝土", IsInteriorFunction = true };
+            walls[3] = walls[3] with { TypeName = "幕墙", IsCurtainWall = true, IsInteriorFunction = true };
+            var report = ArchitecturalGeometryAuditRules.Analyze(walls, [], [], [], 0, 0);
+            if (report.ExteriorInteriorPartitionWallTotalCount != 0)
+                throw new Exception("An enclosed divider and explicit or properly finished exterior wall types should pass.");
+        });
+
+        test("native audit finds a recessed perimeter within the footprint of another story", () =>
+        {
+            var upper = EnclosedBays("Exterior - Masonry");
+            for (var i = 0; i < upper.Length; i++)
+                upper[i] = upper[i] with { ElementId = upper[i].ElementId + upper.Length, BaseLevelId = 2, BaseZMm = 4000, TopZMm = 8000 };
+            upper[0] = upper[0] with { StartYMm = 2000, EndYMm = 2000, TypeName = "Interior - Partition" };
+            upper[1] = upper[1] with { StartYMm = 2000 };
+            upper[3] = upper[3] with { EndYMm = 2000 };
+            upper[4] = upper[4] with { StartYMm = 2000 };
+            var report = ArchitecturalGeometryAuditRules.Analyze([.. EnclosedBays("Exterior - Masonry"), .. upper], [], [], [], 0, 0);
+            if (report.ExteriorInteriorPartitionWallTotalCount != 1 || report.ExteriorInteriorPartitionWalls[0].WallId != upper[0].ElementId)
+                throw new Exception("The recessed exterior should be identified from its own story even when it is not on the global bounds.");
+        });
+
+        test("native audit keeps an interior service partition immediately behind a facade out of the perimeter findings", () =>
+        {
+            var walls = EnclosedBays("Exterior - Masonry");
+            walls[4] = walls[4] with { StartXMm = 0, EndXMm = 6000, StartYMm = 250, EndYMm = 250 };
+            var report = ArchitecturalGeometryAuditRules.Analyze(walls, [], [], [], 0, 0);
+            if (report.ExteriorInteriorPartitionWallTotalCount != 0)
+                throw new Exception("The wall probes should stay inside the narrow service cavity behind the exterior wall.");
+        });
+
         test("commercial native audit catches non-structural floors, exposed columns, missing mullions, short guardrails, wide single doors, unmapped exterior walls, material asset conflicts, missing foundations/rooms", () =>
         {
             var walls = new AuditWallGeometry[]

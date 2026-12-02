@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { buildOpeningTypeCopyPlan } from '../cad-opening-types.mjs';
+import { synthesizeRevitCatalogFromSnapshot } from '../cad-live-catalog.mjs';
 import { validateArchitectureTypeCopyPlan } from '../architecture-type-copy.mjs';
 import { runStagedExecution } from '../cad-execution-runner.mjs';
 import { validateOperations } from '../workflows.mjs';
@@ -36,8 +37,9 @@ test('unmapped schedule types get a dedicated validated copy batch and unique sa
   assert.deepEqual(result.batches[0].operations, result.operations);
   assert.equal(new Set(result.operations.map(op => op.id)).size, result.operations.length);
   assert.notEqual(result.operations[5].name, result.operations[6].name);
-  assert.deepEqual(result.typeBindings.map(binding => binding.code),
+  assert.deepEqual(result.typeBindings.filter(binding => binding.opId).map(binding => binding.code),
     ['M0920', 'FM1020', 'M1520', 'C1210', 'LBY1210', 'C/A', 'C:A']);
+  assert.deepEqual(result.skippedExisting.map(({ code, symbolId }) => [code, symbolId]), [['M0820', 16], ['C1010', 17]]);
   validateOperations(result.operations);
   validateArchitectureTypeCopyPlan(result.operations);
 });
@@ -67,7 +69,54 @@ test('missing, duplicate or invalid dimension parameters skip cleanly', () => {
   assert.deepEqual(result.skippedCodes.map(row => row.reason), Array(2).fill('missing_dimension_params'));
   assert.equal(result.warnings.length, 2);
   const disabled = buildOpeningTypeCopyPlan({ semanticReport, revitCatalog, options: { autoCreateOpeningTypes: false } });
-  assert.deepEqual(disabled, { operations: [], batches: [], typeBindings: [], skippedCodes: [], warnings: [] });
+  assert.deepEqual(disabled, { operations: [], batches: [], typeBindings: [], skippedExisting: [], skippedCodes: [], warnings: [] });
+});
+
+test('a refreshed native catalog makes schedule type copies idempotent and retains their IDs', () => {
+  const semanticReport = { openings: [
+    opening('M1021', 'door', 1000, 2100),
+    opening('c-1518', 'window', 1500, 1800),
+    opening('FM甲1021', 'fire_door', 1000, 2100),
+    opening('C/A', 'window'), opening('C:A', 'window')
+  ] };
+  const initial = buildOpeningTypeCopyPlan({ semanticReport, revitCatalog });
+  assert.equal(initial.operations.length, 5);
+  const familyTypes = initial.operations.map(({ category, name }, index) => ({
+    category, type: index === 1 ? 'win_C 1518_2' : ' ' + name.toLowerCase() + ' ', id: 30 + index
+  }));
+  const liveCatalog = synthesizeRevitCatalogFromSnapshot({ familyTypes: familyTypes.slice(0, 3) });
+  const partial = buildOpeningTypeCopyPlan({ semanticReport, revitCatalog: { ...revitCatalog, ...liveCatalog,
+    defaultWindowSymbolId: revitCatalog.defaultWindowSymbolId } });
+  assert.equal(partial.operations.length, 2);
+  assert.deepEqual(partial.skippedExisting.map(row => row.symbolId), [30, 31, 32]);
+
+  const refreshed = synthesizeRevitCatalogFromSnapshot({ familyTypes });
+  const rerun = buildOpeningTypeCopyPlan({ semanticReport, revitCatalog: refreshed, isLiveCatalog: true });
+  assert.deepEqual(rerun.operations, []);
+  assert.deepEqual(rerun.batches, []);
+  assert.deepEqual(rerun.skippedExisting.map(({ code, symbolId }) => [code, symbolId]), [
+    ['M1021', 30], ['C-1518', 31], ['FM甲1021', 32], ['C/A', 33], ['C:A', 34]
+  ]);
+  assert.deepEqual(rerun.typeBindings, rerun.skippedExisting.map(row => ({ ...row, sourceTypeId: row.symbolId })));
+  assert.deepEqual(rerun.warnings, []);
+});
+
+test('existing bindings accept normalized code maps and live family names without copy prerequisites', () => {
+  const semanticReport = { openings: [
+    { code: 'm1021', category: 'door' }, { code: 'c 1518', category: 'window' },
+    { code: 'FM甲1021', category: 'fire_door' }
+  ] };
+  const result = buildOpeningTypeCopyPlan({ semanticReport, revitCatalog: {
+    doorTypeByCode: { 'door_M1021_1': { symbolId: 61 } },
+    windowTypeByCode: { 'C-1518': 62 },
+    liveCatalog: { familyTypes: [
+      { category: 'Doors', type: 'fm甲1021 (1000x2100)', id: 63 },
+      { category: 'Windows', type: 'FM甲1021 (1000x2100)', id: 64 }
+    ] }
+  } });
+  assert.deepEqual(result.operations, []);
+  assert.deepEqual(result.skippedExisting.map(row => row.symbolId), [61, 62, 63]);
+  assert.deepEqual(result.warnings, []);
 });
 
 async function runnerFixture(t) {
