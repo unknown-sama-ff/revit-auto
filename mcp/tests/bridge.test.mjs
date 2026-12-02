@@ -405,10 +405,29 @@ for(const [operationType,feature] of [
  ['create_material','controlled-material-creation'],
  ['duplicate_material','controlled-material-creation'],
  ['assign_material','controlled-material-assignment'],
+ ['set_compound_layer_material','controlled-compound-material-assignment'],
+ ['set_compound_layer_width','controlled-compound-material-assignment'],
+ ['create_railing','controlled-railing-creation'],
+ ['move_elements','controlled-element-transforms'],
+ ['rotate_elements','controlled-element-transforms'],
+ ['copy_elements','controlled-element-transforms'],
+ ['mirror_elements','controlled-element-transforms'],
+ ['paint_face','controlled-face-painting'],
+ ['set_material_appearance','controlled-material-appearance'],
+ ['create_direct_shape','controlled-direct-shape'],
+ ['edit_slab_shape','controlled-slab-shape'],
+ ['create_toposolid','controlled-toposolid'],
+ ['create_room_separation','controlled-room-separation'],
+ ['create_model_line','controlled-model-lines'],
+ ['create_view_3d','controlled-view-creation'],
+ ['create_view_section','controlled-view-creation'],
+ ['set_view_display','controlled-view-display'],
+ ['create_filled_region','controlled-2d-annotations'],
  ['create_footprint_roof','controlled-roof-creation'],
  ['create_grid','explicit-grid-geometry'],
  ['create_fitting','fitting-connection-readback'],
- ['change_titleblock_type','controlled-titleblock-change']
+ ['change_titleblock_type','controlled-titleblock-change'],
+ ['change_hosted_opening_type','controlled-hosted-opening-type-change']
 ]){
  test(operationType+' refuses an old host before forwarding the new operation',async t=>{
   const methods=[];const f=await fixture((request,socket)=>{methods.push(request.method);send(socket,{status:'pending'});},{features:[]});t.after(f.close);
@@ -428,7 +447,7 @@ for(const [operationType,feature] of [
 }
 
 test('tee cross and known-unassigned branches require their exact loaded native feature before forwarding',async t=>{
- for(const [operation,feature]of [[{operationType:'create_fitting',fittingType:'tee'},'multiport-fitting-readback'],[{operationType:'create_fitting',fittingType:'cross'},'multiport-fitting-readback'],[{operationType:'connect_elements',allowUnassignedEquipmentPort:true},'known-unassigned-equipment-connection']]){
+ for(const [operation,feature]of [[{operationType:'create_fitting',fittingType:'tee'},'multiport-fitting-readback'],[{operationType:'create_fitting',fittingType:'cross'},'multiport-fitting-readback'],[{operationType:'connect_elements',allowUnassignedEquipmentPort:true},'known-unassigned-equipment-connection'],[{operationType:'create_wall',profile:[]},'wall-profile-creation']]){
   const methods=[];const f=await fixture((request,socket)=>{methods.push(request.method);send(socket,{status:'pending'});},{features:[]});
   const old=process.env.REVIT_AI_CONFIG;process.env.REVIT_AI_CONFIG=f.config;
   try{await assert.rejects(callRevit('revit.plan.create',{operations:[operation]}),error=>error.code==='feature_not_loaded'&&error.details.requiredFeatures.includes(feature));assert.deepEqual(methods,[]);}

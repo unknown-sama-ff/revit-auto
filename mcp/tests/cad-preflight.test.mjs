@@ -204,7 +204,7 @@ test('revit-custom MCP exposes revit_cad_preflight tool and cad-preflight-guide 
     const listed = await client.listTools();
     const tool = listed.tools.find(item => item.name === 'revit_cad_preflight');
     assert.ok(tool, 'revit_cad_preflight must be registered in revit-custom MCP');
-    assert.equal(tool.annotations.readOnlyHint, true);
+    assert.equal(tool.annotations.readOnlyHint, false);
     assert.equal(tool.annotations.destructiveHint, false);
 
     const guideRes = await client.readResource({ uri: 'revit-custom://cad-preflight-guide' });

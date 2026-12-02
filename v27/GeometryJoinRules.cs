@@ -9,7 +9,8 @@ internal sealed record GeometryJoinInput(
     long? SecondId,
     string Action,
     bool IgnoreAlreadyJoined,
-    bool SkipIfUnjoinable = false);
+    bool SkipIfUnjoinable = false,
+    bool EnsureFirstCutting = false);
 
 internal sealed record GeometryJoinReadback(
     long FirstElementId,
@@ -21,7 +22,9 @@ internal sealed record GeometryJoinReadback(
     bool? FirstIsCuttingAfter,
     bool NoOp,
     bool SkippedUnjoinable = false,
-    string? SkippedReason = null);
+    string? SkippedReason = null,
+    bool EnsureFirstCutting = false,
+    bool SwitchedOrder = false);
 
 // Pure validation and readback rules for native JoinGeometryUtils operations.
 // Zero Revit API dependencies so CoreTests verifies every contract offline.
@@ -31,9 +34,9 @@ internal static class GeometryJoinRules
     private static readonly string[] AllowedFields =
     [
         "operationType", "id", "dependencies",
-        "firstElementId", "secondElementId", "action", "ignoreAlreadyJoined", "skipIfUnjoinable"
+        "firstElementId", "secondElementId", "action", "ignoreAlreadyJoined", "skipIfUnjoinable", "ensureFirstCutting"
     ];
-    private static readonly string[] AllowedActions = ["join", "unjoin", "switch_order"];
+    private static readonly string[] AllowedActions = ["join", "unjoin", "switch_order", "ensure_first_cuts"];
 
     internal static BridgeException Invalid(string message) => new("invalid_geometry_join", message);
 
@@ -61,7 +64,7 @@ internal static class GeometryJoinRules
         {
             if (actionEl.ValueKind != JsonValueKind.String || actionEl.GetString() is not { } raw ||
                 !AllowedActions.Contains(raw, StringComparer.Ordinal))
-                throw Invalid("join_geometry action must be 'join', 'unjoin', or 'switch_order'.");
+                throw Invalid("join_geometry action must be 'join', 'unjoin', 'switch_order', or 'ensure_first_cuts'.");
             action = raw;
         }
 
@@ -87,7 +90,23 @@ internal static class GeometryJoinRules
             };
         }
 
-        return new(firstRef, secondRef, firstId, secondId, action, ignoreAlreadyJoined, skipIfUnjoinable);
+        var ensureFirstCutting = string.Equals(action, "ensure_first_cuts", StringComparison.Ordinal);
+        if (op.TryGetProperty("ensureFirstCutting", out var ensureEl))
+        {
+            var explicitEnsure = ensureEl.ValueKind switch
+            {
+                JsonValueKind.True => true,
+                JsonValueKind.False => false,
+                _ => throw Invalid("join_geometry ensureFirstCutting must be a boolean.")
+            };
+            if (explicitEnsure && action is "unjoin" or "switch_order")
+                throw Invalid($"join_geometry ensureFirstCutting cannot be true with action '{action}'.");
+            if (!explicitEnsure && string.Equals(action, "ensure_first_cuts", StringComparison.Ordinal))
+                throw Invalid("join_geometry ensureFirstCutting cannot be false with action 'ensure_first_cuts'.");
+            ensureFirstCutting = explicitEnsure;
+        }
+
+        return new(firstRef, secondRef, firstId, secondId, action, ignoreAlreadyJoined, skipIfUnjoinable, ensureFirstCutting);
     }
 
     public static void ValidateWallJoinFields(JsonElement op)
@@ -124,13 +143,21 @@ internal static class GeometryJoinRules
             case "join":
                 if (!actual.SkippedUnjoinable && !actual.IsJoinedAfter)
                     throw Invalid($"Native elements {actual.FirstElementId} and {actual.SecondElementId} did not remain joined after join_geometry.");
+                if (!actual.SkippedUnjoinable && actual.EnsureFirstCutting && actual.FirstIsCuttingAfter is false)
+                    throw Invalid($"Native element {actual.FirstElementId} did not become the cutting element over {actual.SecondElementId} after ensureFirstCutting.");
+                break;
+            case "ensure_first_cuts":
+                if (!actual.SkippedUnjoinable && !actual.IsJoinedAfter)
+                    throw Invalid($"Native elements {actual.FirstElementId} and {actual.SecondElementId} did not remain joined after ensure_first_cuts.");
+                if (!actual.SkippedUnjoinable && actual.FirstIsCuttingAfter is false)
+                    throw Invalid($"Native element {actual.FirstElementId} did not become the cutting element over {actual.SecondElementId} after ensure_first_cuts.");
                 break;
             case "unjoin":
                 if (actual.IsJoinedAfter)
                     throw Invalid($"Native elements {actual.FirstElementId} and {actual.SecondElementId} remained joined after unjoin.");
                 break;
             case "switch_order":
-                if (!actual.IsJoinedAfter)
+                if (!actual.SkippedUnjoinable && !actual.IsJoinedAfter)
                     throw Invalid($"Native elements {actual.FirstElementId} and {actual.SecondElementId} lost join during switch_order.");
                 if (!actual.NoOp && actual.FirstWasCuttingBefore is bool before && actual.FirstIsCuttingAfter is bool after && before == after)
                     throw Invalid($"Native join cut order between {actual.FirstElementId} and {actual.SecondElementId} did not change.");

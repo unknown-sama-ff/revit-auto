@@ -2,6 +2,19 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { validateOperations, workflowOperations } from '../workflows.mjs';
 
+test('only an earlier fill pattern can supply a material pattern alias', () => {
+  const pattern = { operationType: 'create_fill_pattern', id: 'stripe', name: 'Horizontal stripes',
+    target: 'Model', gridSpacingMm: 150 };
+  const bind = { operationType: 'set_material_appearance', materialId: 42, surfaceForegroundPatternId: '@stripe' };
+  validateOperations([pattern, bind]);
+  validateOperations([{ ...bind, surfaceForegroundPatternId: -1 }]);
+  for (const invalid of [[bind], [bind, pattern], [pattern, { ...bind, surfacePatternSpec: { name: 'Test', spacingMm: 150 } }],
+    [{ operationType: 'create_material', id: 'stripe', name: 'Sample' }, bind],
+    [{ ...pattern, target: 'Unknown' }, bind], [{ ...pattern, gridSpacingMm: 0 }, bind]]) {
+    assert.throws(() => validateOperations(invalid));
+  }
+});
+
 test('material workflow sends explicit graphics and existing duplicate source', () => {
   const operations = workflowOperations('materials.create', {
     materials: [{ name: 'Concrete shade', color: { red: 9, green: 10, blue: 11 }, transparency: 25 }],
@@ -35,4 +48,41 @@ test('assignment may reference an earlier material but rejects a structural refe
   ]), { code: 'invalid_material_creation' });
   assert.throws(() => validateOperations([...operations, { ...operations[1], id: 'secondAssignment' }]),
     { code: 'invalid_material_creation' });
+});
+
+test('compound layer material assignment supports duplicate_type and material refs, multiple layers, and rejects invalid inputs', () => {
+  const ops = workflowOperations('materials.create', {
+    materials: [{ name: 'Facade Terracotta', id: 'tcMat' }],
+    compoundAssignments: [
+      { typeId: 398, layerIndex: 0, materialId: '@tcMat' },
+      { typeId: 398, layerIndex: 1, materialId: 24 },
+    ],
+  });
+  assert.deepEqual(ops.map(op => op.operationType), ['create_material', 'set_compound_layer_material', 'set_compound_layer_material']);
+  validateOperations([
+    { operationType: 'duplicate_type', id: 'wtCopy', sourceTypeId: 398, name: 'Wall Copy 200mm' },
+    { operationType: 'create_material', id: 'm1', name: 'Finish Mat' },
+    { operationType: 'set_compound_layer_material', typeId: '@wtCopy', layerIndex: 0, materialId: '@m1' },
+    { operationType: 'set_compound_layer_material', typeId: '@wtCopy', layerIndex: 1, materialId: 24 },
+  ]);
+  for (const bad of [
+    [{ operationType: 'set_compound_layer_material', typeId: 398, layerIndex: -1, materialId: 24 }],
+    [{ operationType: 'set_compound_layer_material', typeId: 398, layerIndex: 65, materialId: 24 }],
+    [
+      { operationType: 'set_compound_layer_material', typeId: 398, layerIndex: 0, materialId: 24 },
+      { operationType: 'set_compound_layer_material', typeId: 398, layerIndex: 0, materialId: 25 },
+    ],
+    [
+      { operationType: 'create_level', id: 'lvl1', name: 'L1', elevationMm: 0 },
+      { operationType: 'set_compound_layer_material', typeId: '@lvl1', layerIndex: 0, materialId: 24 },
+    ],
+    [
+      { operationType: 'create_level', id: 'lvl1', name: 'L1', elevationMm: 0 },
+      { operationType: 'set_compound_layer_material', typeId: 398, layerIndex: 0, materialId: '@lvl1' },
+    ],
+    [
+      { operationType: 'set_compound_layer_material', typeId: 398, layerIndex: 0, materialId: 24 },
+      { operationType: 'delete_element', elementId: 398 },
+    ],
+  ]) assert.throws(() => validateOperations(bad), { code: 'invalid_material_creation' });
 });

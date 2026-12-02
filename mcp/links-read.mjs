@@ -1,3 +1,4 @@
+import {prepareArtifactPath} from './local-files.mjs';
 import { z } from 'zod';
 
 const nonblank = z.string().min(1).max(200).refine(v => v.trim() === v && v.length > 0 && !/[\u0000-\u001f\u007f-\u009f]/u.test(v));
@@ -105,5 +106,8 @@ export function validateCadGeometryArgs(args) {
 
 export async function readCadGeometry(args, call, signal) {
   const request = validateCadGeometryArgs(args);
+  if (request.outputJsonlPath !== undefined) {
+    request.outputJsonlPath = await prepareArtifactPath(request.outputJsonlPath, '.jsonl');
+  }
   return call('revit.links.cad_geometry', request, signal);
 }

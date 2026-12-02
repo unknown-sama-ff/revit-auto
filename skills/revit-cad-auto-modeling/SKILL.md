@@ -40,6 +40,8 @@ description: Agent 驱动 RevitAuto (revit-custom) MCP 看图自动建模标准�
    - **图面配套完整度**：是否包含平面图、剖面图、立面图、系统图、大样/详图及设备表/说明。
 3. 记录每个图纸运行目录产出的 `preflight.json` 与完整几何边车 `geometry.jsonl`（`sourceEvidence.geometryJsonlPath`）。如有需要，可辅以图纸局部截图交叉核对关键标注。
 
+复用原生提取生成的 JSON/JSONL 时，从插件目录或管理员配置的 `REVIT_AI_IMPORT_ROOTS` 读取，每个文件上限 20 MiB。遇到 `cad_geometry_incomplete` 时，先分图或重新提取，再生成该范围的建模候选。需要落盘的候选 JSON、SVG 和 CSV 使用插件 `exports` 下的新文件名。交付包返回独立的运行目录。
+
 ### Step 3 · 输出图纸完整性判断
 
 基于 Step 2 的真实提取证据（严禁编造图纸中没有的数据），向用户输出结构化审查结论：
@@ -96,9 +98,39 @@ description: Agent 驱动 RevitAuto (revit-custom) MCP 看图自动建模标准�
      - **跨层楼梯 3D 路径与开洞联动核查**：对每一座室内、中庭及室外楼梯（含 180° 折返梯），必须先裁出跨层局部放大 CAD 图，将全部 `上/下` 箭头与中间平台标高串成完整 3D 路径后再建梯，并同步在楼板/屋顶切出净空洞口、下调梯下墙顶标高至梯板底以下；
      - **结构梁覆盖与外露材质自审（严禁脑补放行告警）**：必须确认 `revit_audit_run` 中的 `uncoveredStructuralBeams`（无楼板/屋顶覆盖的悬空裸梁）、`uncappedRooftopEnclosures`（无顶盖屋面井道/天窗井）、`exteriorInteriorPartitionWalls`（外露于屋面或外轮廓的室内隔墙材质）与 `stairsOrRailingsExceedingRoof`（楼梯/扶手穿顶）均已实证清零；**任何审计告警均禁止未经局部 CAD 放大图核实而口头归为“误报”放行**；
      - **复杂节点近景巡检**：除远景总图外，必须针对裙房退台、天窗井、室外梯出口与屋面交接等复杂局部做近景/局部图复检；
+   - **屋面/露台女儿墙 vs 翻边+金属栏杆全段实证核对（严禁只改半段或误改退台实墙）**：
+     - 建模及精修任何裙房露台、屋面、退台平台临空边前，**必须同时交叉核对四向 CAD 立面图（`_A06`/`栏杆` 图层、`金属栏杆` vs `女儿墙压顶`/`铝单板压顶` 引注）与对应楼层 CAD 平面图（`混凝土翻边`+`金属栏杆高...` vs `女儿墙压顶`）**；
+     - 凡图纸沿整条露台拉通标注金属栏杆的区域，必须**全跨一致**采用「低矮混凝土翻边 + `create_railing` 原生栏杆」拉齐顶标高，严禁只改局部拐角而把同一露台相邻段遗留成 `1200mm` 实心墙；反之，图纸标注 `女儿墙压顶` / `铝单板压顶` 的退台屋面或设备屋面必须保持实心女儿墙，严禁擅自改成透空栏杆；
+   - **斜切/异形立面墙与室外楼梯护墙原生轮廓建模规则**：
+     - 凡 CAD 立面或楼梯剖面明确为连续斜切、折线或退阶形外墙的，**必须使用 `create_wall` 的 `profile` 竖向多边形模式**按 CAD 精确坐标一次成形，严禁用方块阶梯直墙近似拼凑；
+     - 每个 `profile` 异形墙的底边宜与所绑 `levelId` 标高对齐（遇门廊净空或错台可按建筑竖向分缝拆分为各自平底的无缝贴合段），并对贴近既有允许连接正交墙的端头留出微净距或配合 `disallowJoin: true`，防止提交期墙体自动连接引发轮廓漂移回滚；
+   - **局部替换必须单计划原子闭环（禁止拆开先删后建）**：
+     - 凡涉及拆除既有宿主墙、重建新墙/异形墙并重新宿主门窗的精修操作，**严禁**分成「计划 1 先删除旧墙 → 计划 2 建新墙 → 计划 3 补门」；必须把**局部 `delete_element` + 替换 `create_wall` + `create_family_instance`（`hostElementId: "@新墙id"`）**放进同一原子计划内一次提交，确保任意步骤失败时整组回滚零残留；
+   - **真实视觉样式（Realistic）材质外观隔离同步 + 双视图目视复核**：
+     - 仅设置 `Material.Color`（着色颜色）无法改变 Revit「真实」三维视图外观，极易呈现整楼发灰；完成构造层（`set_compound_layer_material` / `set_compound_layer_width`）与实例赋材后，必须对全部自定义材质调用 `set_material_appearance(..., syncAppearanceAsset: true)`（原生层会自动脱离共享外观资产避免串色），交付前**必须同时导出并检查「着色」与「真实」两种三维视图**；
+   - **分页全量查询与阶段拆分模型清理规则**：
+     - 通过 `revit_search` 批量筛选构件时，必须按 `offset` 循环分页直至 `hasMore === false`，严禁单次 `limit: 200` 漏查大层构件；
+     - 生成分阶段施工/场布模型（如基础阶段拆上部楼层）时，必须同步纳入独立 `OST_StairsRailing`（原生栏杆）及附属门窗，避免独立屋面/露台栏杆悬空残留；
+   - **商业工程级语义前置解析与全专业齐套交付硬规则（商业产品级 RVT 标准）**：
+     - **端到端商业一键出模流水线与安全执行器（`revit_cad_build_pipeline` / `node mcp/cad-build-cli.mjs` / `node mcp/cad-execute-cli.mjs`）**：对整套多专业 CAD 目录（`.jsonl`/`.dwg`/`.dxf`）可一次调用 `revit_cad_build_pipeline`（支持 `useLiveRevitCatalog: true`、`autoCloseSlabsAndRoofs: true`、`mergeAdjacentContours`、`facadeFinishZones`、`autoConfigureLouverPattern`、`autoConnectMep`）或运行 `node mcp/cad-build-cli.mjs --input <目录> [--from-revit-live | --catalog <revit目录.json>] [--no-auto-slabs] [--no-merge-slabs] [--no-louver-pattern] [--no-mep] [--output <输出目录>]`；`--from-revit-live` 通过只读 `revit.context.get` + 分页 `revit.search` 自动发现已有标高、已有轴网（`OST_Grids`，NFKC 规范化去重并在 `01_datums` 增量跳过）、墙厚、真幕墙（排除防火卷帘）、结构楼板、屋顶、栏杆、楼梯及柱/梁/门/窗映射（严格拒绝将单扇门冒充 `doubleDoorSymbolId`，无明确百叶材质 ID 时绝不瞎猜）并落盘 `live-catalog.json`；流水线按内容零文件名假设自动识别建筑平面/立剖面/门窗表说明/楼梯详图/结构施工图/机电图，自动从立剖面提取整楼标高表与层高，统一配准建筑+结构（含 22G101 柱表上下叠字与桩基/承台盘点）+楼梯+机电至共享轴网，在无独立闭合板线图层时自动通过 Tarjan 点双连通分量分解、结构柱角吸附及相邻共面多边形布尔合并（严禁合并单割点接触块，异常自动回退）闭合还原真实非凸楼板/屋面外轮廓（嵌套楼梯井洞口并自动发射同批屋面-墙 `ensure_first_cuts` 连接，未闭合层如实记入 `unclosedFloors` 绝不伪造外包框），支持透传 `facadeFinishZones` 外柱/边梁立面分区涂刷与百叶 150 mm 水平模型填充图案同批 `@id` 绑定（`create_fill_pattern` + `set_material_appearance`），并在识别到 `mep_plan` 时自动按域（`pipe`/`duct`/`cable_tray`/`conduit`）调用 `planMepAutoConnect` 编排输出 6 阶段自包含可执行计划（`01_datums` → `02_structure` → `03_architecture` → `04_stairs_and_shafts` → `05_rooms` → `06_mep`，100% 通过 `validateOperations()`）并落盘 `manifest.json`、`report.md` 与 `stages/*.json`；落模前统一使用 `node mcp/cad-execute-cli.mjs --input <输出目录>`（默认 `--dry-run-preview` 仅调用 `revit.plan.create` + `revit.plan.cancel` 零改动预检；显式 `--execute --allow-document <精确.rvt路径>` 强制执行文档路径与会话版本锁、Stage 1 新建标高 `levelId` 跨全阶段含 `06_mep` 动态回填、原子断点续传 `--resume` 及落模后只读 `revit.audit.run` 闭环复检，严禁自动保存）；
+     - 凡全套建筑+结构 CAD 图纸转模，完成 `revit_cad_preflight` 后**必须先运行 `revit_cad_semantic_extract`**，一次性扫描全部平面/立剖面/门窗表/楼梯大样/结构图 `geometry.jsonl`，自动提取：① 门窗表与平面图块统一语义清单（含逐层 `perFloorQty` 樘数、窗台高 `sillHeightMm`、`typeNote`/`notes`、防火门 `GFMJ/GFMY/FMB`、宽门 `>=1400mm` 双扇门、铝合金百叶 `LBY`、防火卷帘 `FJM`、门连窗 `MLC`、防火窗 `FCJ/FCY`）；② 立面/平面 `金属栏杆` vs `女儿墙压顶` 逐区对照清单与数值高度标注（`heightCallouts`）；③ 建筑/结构点标高谱系（`elevations.distinctValuesMm`）与四立面外墙饰面材质谱系；④ 结构混凝土标号、钢梁截面（`BEAM_STEEL`）、灌注桩（`PILE`）/承台（`BASE`）与降板区；⑤ 各层房间名称定位清单；
+     - **整楼多层跨专业自动编排（`revit_cad_orchestrate_multistory` + `revit_cad_align_structure` + `revit_cad_solve_stairs`）**：对含多层平面并排绘制的 `geometry.jsonl`，优先运行 `revit_cad_orchestrate_multistory` 自动过滤目录表/详图并按图幅留白聚类拆分各楼层（兼容右下角标题栏偏移）、三层策略提取轴号泡（属性图块/圆+字/轴线端字）并跨全楼与局部屋面链式配准共享轴网原点（输出量化 `residualMaxMm` 残差，免手算 `ox/oy`）、自动串联门窗表逐层数量 `perFloorQty` 与窗台高 `sillHeightMm`（支持专用窗台高列与备注行内嵌标注解析）生成逐层 BOM 对账单；传入结构图 `structJsonlPath`（或直调 `revit_cad_align_structure`）即可自动按 2D 聚类、图框图名属性与结构标高落位匹配，将 PKPM/YJK/平法梁柱板施工图零手动配准至同一建筑统一轴网并自动归并双线梁、绑定梁截面/标高偏移/板厚融合输出 `create_structural_beam` / `create_structural_column`；传入楼梯详图 `stairJsonlPath`（或直调 `revit_cad_solve_stairs`）即可自动合并拆分图名与点标高、由平行踏步线识别梯段宽/踏步深/步数与上行方向、配对双跑折返平台与楼梯井洞口并完成规范预检，直接产出校验通过的 `create_stair` + `create_opening`，最后按 `@id` 依赖连通分量自动打包为可直接提交 `revit_plan_create` 的自包含批次（`stagedBatches`，每批 `<= 900` 条操作）；
+     - **一键式商业拓扑编排（`revit_cad_solve_topology`）**：多尺寸柱（兼容闭合矩形与缩放矩形 `INSERT` 柱块）使用 `columnSymbolMap`（自动匹配 `WxD`/`DxW` 旋转 90° 并拦截未映射尺寸）；楼板洞口使用 `floorOpeningLayers` + 自动内环嵌套一次输出 `create_floor.innerLoops`；露台屋顶使用 `roofLayers` + `roofTypeId` 自动联动周边墙/反坎/斜墙 `join_geometry`（支持确定性幂等 `ensureWallCutsRoof` / `ensureColumnCutsWall` → `action: "ensure_first_cuts"`）；玻璃幕墙支持 `curtainWallLayers` + `curtainWallTypeId` + `curtainWallGridConfig`（先配分格竖梃再建幕墙并自动承接 `MQ*`）；防火卷帘 `FJM*` 通过 `fireShutterSymbolId` / `fireShutterWallTypeId` 专流隔离（绝不混入玻璃幕墙）；门连窗 `MLC*` 支持专用族映射或 `decomposeDoorWindowCombos: true` 自动拆分为相邻门+侧窗；共图层门窗自动去重分流；斜切女儿墙/室外梯护墙通过 `slopedWalls`（`planSlopedWallProfile`）自动生成共面 `create_wall.profile`；双线 CAD 栏杆自动归并中心线并串联连续路径，可选配 `railingCurbWallTypeId` + `railingCurbHeightMm` 同步生成平齐反坎；不同窗台高通过 `openingSillMap` 自动分高；外立面结构柱与框架边梁通过 `facadeFinishZones` 在 `join_geometry` 后自动输出外露法向 `paint_face` 涂刷计划；
+     - **复合外墙构造与柱梁零外露**：外墙使用 `set_compound_layers` 建立真实多层构造（结构/砌体核 + 保温 + 饰面层），配合 `create_wall(locationLine: "FinishFaceExterior")`、柱外包饰面，或在保留结构柱/框梁混凝土核心材质前提下对外露立面法向执行原生 `paint_face` 涂刷（框架边梁按宿主标高下方所属立面色带赋材；未几何连接的 `FamilyInstance` 梁需先 `join_geometry` 后再 `paint_face`，并可通过 `revit_inspect` 的 `paintedMaterialIds` 原生回读），杜绝混凝土柱梁穿透外立面形成灰白网格（`exposedFacadeColumnTotalCount === 0`）；
+     - **露台反坎、栏杆标高与屋顶防闪烁**：同一连续露台周边反坎高度必须与护栏底标高严格平齐（避免 `railingCurbMismatches` 埋杆或悬空），外墙/反坎与保温屋顶重合处优先执行确定性幂等 `join_geometry(action: "ensure_first_cuts")`（或 `ensureFirstCutting: true`，基于原生 `IsCuttingElementInJoin` 仅在切向错误时翻转，确保墙切屋顶不反转），消除共面 Z-fighting（`unjoinedWallRoofOverlapTotalCount === 0`）；
+     - **幕墙实体竖梃与栏杆**：按图纸使用 `configure_curtain_wall_type` 配置分格幕墙，回读实体竖梃与嵌板。使用 `configure_railing_type` 调整护栏前先查类型使用范围。历史字段 `balusterMaterialId` 作用于非连续横杆。设置 `topRailTransitions: "simple"` 后，以原生失败定义 ID 和受影响元素回查楼梯警告；
+     - 已是 `simple` 但仍报扶栏不连续时，先以独立复制的类型在一个实例验证 `gooseneck`，按原生警告与几何回读结果决定是否推广。用栏杆替换墙或幕墙前，先核实完成面、支承、端部收口和图纸净高，再在同一计划中替换。
+     - **结构楼板、基础工程、双扇宽门/防火门/百叶与房间齐全**：全部主体结构楼板必须设为 `structural: true`（`create_floor` 支持 `innerLoops` 一次带洞成形，确保 `nonStructuralMainFloorTotalCount === 0`）；多层/地下室项目必须按结构基础图建立真实 `OST_StructuralFoundation` 承台/灌注桩；宽门（`>=1400mm`）优先使用双扇门族、防火门/钢质门/百叶窗/防火卷帘按语义分材质与族型（`wideSingleLeafDoorTotalCount === 0`）；新建/复制材质直接传 `syncAppearanceAsset: true` 保证真实视图无串色无发灰（`materialAppearanceIssueTotalCount === 0`）；建筑封口后按 CAD 房间标注调用 `create_room` 生成真实房间对象（`OST_Rooms > 0`）；
    - **室外地坪/简单地形与入口台阶必核查**：按立剖面室外地坪标高与场地范围建立绕开地下室本体的室外地坪或地形模型（零侵入地下室室内）及主次入口室外踏步。
 
 ### Step 6 · 交付前自主全楼核对闸门（提交任务前强制自动执行，不得等待用户催促）
+
+楼梯的 CAD 踏板深度须满足选定 Revit 类型的最小深度。井道放不下时，按大样核对梯段数、踏板和平台后再规划。
+
+结构楼板显式传入 `structural: true`，并回读 Revit 的「结构」属性。同步渲染材质时，核验目标材质使用独立外观资产，检查原来共用该资产的材质。
+
+按确认的专业和楼层，把平面、立剖面、大样和构件表中的应建项与 Revit 原生回读对账。分别记录匹配、漏建、重复、类型或尺寸不符及图纸存疑项。审计仅覆盖模型已存在的构件时，仍需通过应建清单判断完整性。项目修补脚本须检查固定目标文件和构件基线。分两次提交的替换先验证新构件，再移除旧构件；无法并存时在可恢复的隔离副本验证。
+
 
 **凡从零开始依据 CAD 图纸转模的任务，在向用户汇报“建模完成”或提交交付前，Agent 必须先自主完成一轮全楼、多维度核对并修完查出的问题，绝不可仅凭单次建模脚本跑通或远景总图直接提交**：
 
@@ -115,9 +147,9 @@ description: Agent 驱动 RevitAuto (revit-custom) MCP 看图自动建模标准�
 3. **维度 3 · 材质、族类型与外观一致性**：
    - 核实结构构件真实材质与截面族（`structuralFamilyMismatchTotalCount === 0`），严禁以默认异材质族改名代替；
    - 核实外露墙体与室内隔墙材质严格分离（`exteriorInteriorPartitionWalls === 0`），严禁室内薄砌块/石膏内墙误用于屋面风井、采光井或外立面栏板；
-   - 核查同类门窗、幕墙、护栏与外立面构件观感协调统一，无突兀错色或杂乱默认材质。
+   - 核查同类门窗、幕墙、护栏与外立面构件观感协调统一，无突兀错色或杂乱默认材质；防火卷帘（`FJM` 等）必须与玻璃幕墙分流至专用实体类型（关闭网格分格），百叶窗（`LBY` 等）应使用实尺寸百叶类型并配置金属百叶材质而非透明玻璃；单计划内可用 `set_parameter` 的 ElementId `@alias` 延迟引用一次完成复制类型/材质并赋值。
 4. **维度 4 · 原生几何自审、碰撞检查与多视角实图复核**：
-   - 运行 `revit_audit_run` 核验 `architectureGeometryAudit` 全部核心项归零（竖向墙缝、穿顶楼梯、裸露无覆盖结构梁 `uncoveredStructuralBeams`、无顶盖屋面井道 `uncappedRooftopEnclosures`、外露室内隔墙 `exteriorInteriorPartitionWalls`、墙柱端头缝、墙端断缝、缺失女儿墙、结构族材质错配、浮空门窗墙、洞口碰撞、孤立短墙头、双层套墙、过窄梯段，且首层外门与室外地坪完整）；对结构/机电或构件密集交错区同步调用 `revit_collision_check`；
+   - 运行 `revit_audit_run` 核验 `architectureGeometryAudit` 全部核心项归零（竖向墙缝、穿顶楼梯、裸露无覆盖结构梁 `uncoveredStructuralBeams`、无顶盖屋面井道 `uncappedRooftopEnclosures`、外露室内隔墙 `exteriorInteriorPartitionWalls`、反坎与栏杆标高错位 `railingCurbMismatches`、墙-屋顶未连接重叠闪烁 `unjoinedWallRoofOverlaps`、墙柱端头缝、墙端断缝、缺失女儿墙、结构族材质错配、浮空门窗墙、洞口碰撞、孤立短墙头、双层套墙、过窄梯段，且首层外门与室外地坪完整）；对结构/机电或构件密集交错区同步调用 `revit_collision_check`；
    - **零静默放行**：任何审计告警都必须裁出原 CAD 局部放大图并连同文字标注交叉核实，严禁口头脑补归为“误报”放行；
    - 导出并逐张目视检查 **全楼三维轴测 + 东/南/西/北四向立面 + 复杂节点近景（退台露台、天窗井、室外楼梯、屋面井道、入口门廊）**，发现瑕疵立即当场精修并重新导图复核。
 5. **维度 5 · 专业完整性、清单核对与交付收口**：

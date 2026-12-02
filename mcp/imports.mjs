@@ -8,6 +8,8 @@ import { randomUUID } from 'node:crypto';
 import { validateOperations } from './workflows.mjs';
 import {drawingCandidates,validateCalibration,validateLayerMapping} from './drawing-candidates.mjs';
 import {dwgExporterMode,nativeDwgExport} from './native-dwg-export.mjs';
+import {permittedPath,within} from './local-files.mjs';
+export {permittedPath} from './local-files.mjs';
 export {drawingCandidates} from './drawing-candidates.mjs';
 
 const exec = promisify(execFile);
@@ -19,19 +21,6 @@ const array = value => value === undefined ? [] : Array.isArray(value) ? value :
 // Private provenance survives the parser -> mapper handoff without becoming a
 // user field, operation property, or serializable part of a parameter value.
 const sourceRows = new WeakMap();
-function within(root, file) { const relative = path.relative(root, file); return relative === '' || (!relative.startsWith('..' + path.sep) && relative !== '..' && !path.isAbsolute(relative)); }
-export async function permittedPath(file) {
-  if(typeof file!=='string'||!file||/^(?:\\|\/\/|https?:|file:)/i.test(file))throw new Error('Imports require a local filesystem path; network shares and URLs are not accepted.');
-  const roots = (process.env.REVIT_AI_IMPORT_ROOTS || ROOT).split(path.delimiter).filter(Boolean);
-  if(roots.some(root=>/^(?:\\|\/\/|https?:|file:)/i.test(root)))throw new Error('Configured import roots must be local directories.');
-  const resolved = await fs.realpath(path.resolve(file));
-  const allowed = await Promise.all(roots.map(root => fs.realpath(root)));
-  if (!allowed.some(root => within(root, resolved))) throw new Error('Input file is outside the configured import roots. Place it in the workspace or configure REVIT_AI_IMPORT_ROOTS.');
-  if (resolved.toLowerCase().includes(`${path.sep}runtime${path.sep}`)) throw new Error('Bridge runtime and authentication files cannot be imported.');
-  const stat=await fs.stat(resolved);if(!stat.isFile())throw new Error('Input must be a regular local file.');
-  if (stat.size > MAX_BYTES) throw new Error('Input is larger than the 20 MB import limit.');
-  return resolved;
-}
 export function parseDelimited(input, separator = ',') {
   input = input.replace(/^\uFEFF/, '');
   const rows = [], locations = []; let row = []; let field = ''; let quoted = false; let closed = false;

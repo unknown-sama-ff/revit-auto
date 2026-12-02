@@ -36,15 +36,45 @@ internal static class CadAndJoinUpgradeTests
             GeometryJoinRules.Require(new(10, 20, "join", false, true, null, true, false));
             GeometryJoinRules.Require(new(10, 20, "unjoin", true, false, true, null, false));
             GeometryJoinRules.Require(new(10, 20, "switch_order", true, true, true, false, false));
+            GeometryJoinRules.Require(new(10, 20, "ensure_first_cuts", false, true, null, true, false, EnsureFirstCutting: true, SwitchedOrder: true));
+            GeometryJoinRules.Require(new(10, 20, "ensure_first_cuts", true, true, true, true, true, EnsureFirstCutting: true, SwitchedOrder: false));
+            GeometryJoinRules.Require(new(10, 20, "join", false, true, null, true, false, EnsureFirstCutting: true, SwitchedOrder: true));
+            GeometryJoinRules.Require(new(10, 20, "ensure_first_cuts", false, false, null, null, true, SkippedUnjoinable: true, SkippedReason: "no overlap", EnsureFirstCutting: true));
 
             foreach (var bad in new[]
             {
                 new GeometryJoinReadback(10, 20, "join", false, false, null, null, false),
                 new GeometryJoinReadback(10, 20, "unjoin", true, true, true, true, false),
-                new GeometryJoinReadback(10, 20, "switch_order", true, true, true, true, false)
+                new GeometryJoinReadback(10, 20, "switch_order", true, true, true, true, false),
+                new GeometryJoinReadback(10, 20, "ensure_first_cuts", false, false, null, null, false, EnsureFirstCutting: true),
+                new GeometryJoinReadback(10, 20, "ensure_first_cuts", true, true, false, false, false, EnsureFirstCutting: true),
+                new GeometryJoinReadback(10, 20, "join", true, true, false, false, false, EnsureFirstCutting: true)
             })
             {
                 try { GeometryJoinRules.Require(bad); throw new Exception("Expected readback failure."); }
+                catch (BridgeException ex) when (ex.Code == "invalid_geometry_join") { }
+            }
+        });
+
+        test("GeometryJoinRules validates deterministic ensure_first_cuts and ensureFirstCutting combinations", () =>
+        {
+            var g1 = GeometryJoinRules.Validate(Parse("""{"operationType":"join_geometry","firstElementId":"@wall1","secondElementId":"@roof1","action":"ensure_first_cuts","skipIfUnjoinable":true}"""));
+            if (g1.Action != "ensure_first_cuts" || !g1.EnsureFirstCutting || !g1.SkipIfUnjoinable)
+                throw new Exception("ensure_first_cuts should default EnsureFirstCutting to true.");
+
+            var g2 = GeometryJoinRules.Validate(Parse("""{"operationType":"join_geometry","firstElementId":"@col1","secondElementId":"@wall1","action":"join","ensureFirstCutting":true}"""));
+            if (g2.Action != "join" || !g2.EnsureFirstCutting)
+                throw new Exception("join with ensureFirstCutting=true should pass validation.");
+
+            foreach (var bad in new[]
+            {
+                """{"operationType":"join_geometry","firstElementId":10,"secondElementId":20,"action":"unjoin","ensureFirstCutting":true}""",
+                """{"operationType":"join_geometry","firstElementId":10,"secondElementId":20,"action":"switch_order","ensureFirstCutting":true}""",
+                """{"operationType":"join_geometry","firstElementId":10,"secondElementId":20,"action":"ensure_first_cuts","ensureFirstCutting":false}""",
+                """{"operationType":"join_geometry","firstElementId":10,"secondElementId":20,"ensureFirstCutting":"yes"}"""
+            })
+            {
+                try { GeometryJoinRules.Validate(Parse(bad)); throw new Exception("Expected rejection: " + bad); }
                 catch (BridgeException ex) when (ex.Code == "invalid_geometry_join") { }
             }
         });
@@ -92,16 +122,13 @@ internal static class CadAndJoinUpgradeTests
 
         test("CadGeometryReadRules validates request parameters and Liang-Barsky crop intersection", () =>
         {
-            var parsed = CadGeometryReadRules.Parse(Parse("""
+            var parsed = CadGeometryReadRules.Parse(JsonSerializer.SerializeToElement(new
             {
-              "documentIdentity":"doc-1",
-              "expectedRevision":2,
-              "cadInstanceId":456,
-              "layers":["WALL","WINDOW"],
-              "cropBounds":{"min":{"xMm":0,"yMm":0},"max":{"xMm":10000,"yMm":8000}},
-              "outputJsonlPath":"D:\\Desktop\\revitt\\work\\cad.jsonl"
-            }
-            """));
+                documentIdentity = "doc-1", expectedRevision = 2, cadInstanceId = 456,
+                layers = new[] { "WALL", "WINDOW" },
+                cropBounds = new { min = new { xMm = 0, yMm = 0 }, max = new { xMm = 10000, yMm = 8000 } },
+                outputJsonlPath = Path.Combine(Path.GetTempPath(), "cad.jsonl")
+            }));
             if (parsed.CadInstanceId != 456 || parsed.Layers?.Length != 2 || parsed.CropBounds is null)
                 throw new Exception("Failed to parse valid CAD geometry read input.");
 
@@ -114,8 +141,8 @@ internal static class CadAndJoinUpgradeTests
             foreach (var bad in new[]
             {
                 """{"documentIdentity":"doc-1","expectedRevision":0,"cadInstanceId":456,"cropBounds":{"min":{"xMm":0,"yMm":0},"max":{"xMm":10,"yMm":10}},"cropViewId":99}""",
-                """{"documentIdentity":"doc-1","expectedRevision":0,"cadInstanceId":456,"outputJsonlPath":"D:\\Desktop\\..\\escape.jsonl"}""",
-                """{"documentIdentity":"doc-1","expectedRevision":0,"cadInstanceId":456,"outputJsonlPath":"D:\\Desktop\\file.txt"}"""
+                """{"documentIdentity":"doc-1","expectedRevision":0,"cadInstanceId":456,"outputJsonlPath":"C:\\Example\\..\\escape.jsonl"}""",
+                """{"documentIdentity":"doc-1","expectedRevision":0,"cadInstanceId":456,"outputJsonlPath":"C:\\Example\\file.txt"}"""
             })
             {
                 try { CadGeometryReadRules.Parse(Parse(bad)); throw new Exception("Expected rejection: " + bad); }
@@ -123,19 +150,24 @@ internal static class CadAndJoinUpgradeTests
             }
         });
 
+        test("Native stair tread depth must satisfy the selected type minimum", () =>
+        {
+            StairRules.RequireTreadMinimum(280, 280.0000001);
+            StairRules.RequireTreadMinimum(300, 280);
+            foreach (var minimum in new double?[] { 280, null, double.NaN })
+            {
+                try { StairRules.RequireTreadMinimum(200, minimum); throw new Exception("Invalid stair tread depth accepted."); }
+                catch (BridgeException ex) when (ex.Code == "invalid_stair") { }
+            }
+        });
+
         test("IfcExportRules validates IFC export contract and blocks path traversal", () =>
         {
-            var valid = IfcExportRules.Parse(Parse("""
+            var valid = IfcExportRules.Parse(JsonSerializer.SerializeToElement(new
             {
-              "documentIdentity":"doc-1",
-              "expectedRevision":5,
-              "outputDirectory":"D:\\Desktop\\revitt\\exports",
-              "fileName":"building_v1.ifc",
-              "ifcVersion":"IFC4RV",
-              "exportBaseQuantities":true,
-              "spaceBoundaryLevel":2
-            }
-            """));
+                documentIdentity = "doc-1", expectedRevision = 5, outputDirectory = Path.GetTempPath(),
+                fileName = "building_v1.ifc", ifcVersion = "IFC4RV", exportBaseQuantities = true, spaceBoundaryLevel = 2
+            }));
             if (valid.IfcVersion != "IFC4RV" || valid.SpaceBoundaryLevel != 2)
                 throw new Exception("Unexpected IFC export parsed values.");
 
@@ -150,6 +182,36 @@ internal static class CadAndJoinUpgradeTests
                 try { IfcExportRules.Parse(Parse(bad)); throw new Exception("Expected IFC rejection: " + bad); }
                 catch (BridgeException ex) when (ex.Code == "invalid_ifc_export_request") { }
             }
+        });
+
+        test("IfcExportRules confines native output to an existing package export directory", () =>
+        {
+            var fixture = Directory.CreateTempSubdirectory("revit-ifc-test-");
+            try
+            {
+                var allowed = Directory.CreateDirectory(Path.Combine(fixture.FullName, "exports", "delivery-run")).FullName;
+                var outside = Directory.CreateDirectory(Path.Combine(fixture.FullName, "exports-other")).FullName;
+                if (IfcExportRules.RequireExportDirectory(fixture.FullName, allowed) != allowed)
+                    throw new Exception("Expected a normalized output directory.");
+                foreach (var target in new[] { outside, Path.Combine(allowed, "missing") })
+                {
+                    try { IfcExportRules.RequireExportDirectory(fixture.FullName, target); throw new Exception("Unexpected output directory accepted."); }
+                    catch (BridgeException ex) when (ex.Code == "invalid_ifc_export_request") { }
+                }
+                foreach (var name in new[] { "CON.ifc", "file.ifc:hidden" })
+                {
+                    try
+                    {
+                        IfcExportRules.Parse(JsonSerializer.SerializeToElement(new
+                        {
+                            documentIdentity = "doc-1", expectedRevision = 5, outputDirectory = allowed, fileName = name
+                        }));
+                        throw new Exception("Unexpected unsafe IFC name accepted.");
+                    }
+                    catch (BridgeException ex) when (ex.Code == "invalid_ifc_export_request") { }
+                }
+            }
+            finally { fixture.Delete(recursive: true); }
         });
 
         test("GeometryJoinRules supports skipIfUnjoinable and multi-discipline ReorderBuildOperationsSafely orders Arch+Struct+MEP", () =>
@@ -236,6 +298,24 @@ internal static class CadAndJoinUpgradeTests
             var clean = ArchitecturalGeometryAuditRules.Analyze([], [slab], [col, col2, col3, col4], [], 0, 0, null, false, null, null, null, [girderNorth, fixedBeamSouth, fixedSec]);
             if (clean.BeamEndpointGapTotalCount != 0 || clean.HasIssues)
                 throw new Exception($"Expected 0 beam endpoint gaps after snapping, got {clean.BeamEndpointGapTotalCount}.");
+        });
+
+        test("SurfaceAndShapeRules validates set_material_appearance FillPattern IDs and surfacePatternSpec", () =>
+        {
+            SurfaceAndShapeRules.Validate(Parse("""{"operationType":"set_material_appearance","materialId":300,"surfacePatternSpec":{"name":"Louver_Horizontal_75mm","target":"model","angleDegrees":0,"spacingMm":75},"surfacePatternColor":{"red":28,"green":30,"blue":34}}"""));
+            SurfaceAndShapeRules.Validate(Parse("""{"operationType":"set_material_appearance","materialId":300,"surfaceForegroundPatternId":6,"cutForegroundPatternId":-1}"""));
+            try
+            {
+                SurfaceAndShapeRules.Validate(Parse("""{"operationType":"set_material_appearance","materialId":300,"surfaceForegroundPatternId":6,"surfacePatternSpec":{"name":"Dup","target":"model","spacingMm":75}}"""));
+                throw new Exception("Expected conflict error between surfaceForegroundPatternId and surfacePatternSpec.");
+            }
+            catch (BridgeException ex) when (ex.Code == "invalid_operation") { }
+            try
+            {
+                SurfaceAndShapeRules.Validate(Parse("""{"operationType":"set_material_appearance","materialId":300,"surfacePatternSpec":{"name":"BadSpacing","target":"model","spacingMm":0}}"""));
+                throw new Exception("Expected spacing range validation error.");
+            }
+            catch (BridgeException ex) when (ex.Code == "invalid_operation") { }
         });
     }
 }

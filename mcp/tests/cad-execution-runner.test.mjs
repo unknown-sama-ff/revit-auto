@@ -1,0 +1,245 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { parseExecuteCliArgs, runExecuteCli } from '../cad-execute-cli.mjs';
+import { remapBatchOperations, runStagedExecution } from '../cad-execution-runner.mjs';
+
+const projectPath = path.win32.join('X:/', 'Models', 'Example.rvt');
+const stageKeys = ['01_datums', '02_structure', '03_architecture', '04_stairs_and_shafts', '05_rooms'];
+const point = (xMm, yMm) => ({ xMm, yMm });
+const boundLevels = [0, 3000].map((elevationMm, index) => ({
+  floorKey: 'L' + index, name: 'Level ' + index, elevationMm,
+  levelId: 900001 + index, isSyntheticLevelId: true
+}));
+const nativeLevels = boundLevels.map(({ name, elevationMm }, index) => ({ id: 501 + index, name, elevationMm }));
+const datums = boundLevels.map(({ name, elevationMm }, index) => ({
+  operationType: 'create_level', id: 'level_' + index, name, elevationMm
+}));
+const column = {
+  operationType: 'create_structural_column', symbolId: 81, baseLevelId: 900001,
+  topLevelId: 900002, baseOffsetMm: 0, topOffsetMm: 0, point: point(0, 0)
+};
+const wall = {
+  operationType: 'create_wall', wallTypeId: 82, levelId: 900001, heightMm: 3000,
+  start: point(0, 0), end: point(4000, 0)
+};
+const floor = {
+  operationType: 'create_floor', floorTypeId: 83, levelId: 900002,
+  boundary: [point(0, 0), point(4000, 0), point(4000, 4000)]
+};
+
+async function fixture(t, { catalogMode = 'live_revit_catalog', batches = [[datums], [[column]], [[wall, floor]]] } = {}) {
+  const artifactDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cad-runner-test-'));
+  t.after(() => fs.rm(artifactDir, { force: true, recursive: true }));
+  await fs.mkdir(path.join(artifactDir, 'stages'));
+  const stages = [];
+  for (const [index, stageKey] of stageKeys.entries()) {
+    const metadata = [];
+    for (const [batchIndex, operations] of (batches[index] ?? []).entries()) {
+      const batchId = stageKey + '_batch_' + String(batchIndex + 1).padStart(2, '0');
+      const meta = { batchId, operationCount: operations.length, valid: true };
+      await fs.writeFile(path.join(artifactDir, 'stages', batchId + '.json'),
+        JSON.stringify({ ...meta, stageKey, operations }));
+      metadata.push(meta);
+    }
+    stages.push({ stageKey, batchCount: metadata.length, allBatchesValid: true, batches: metadata });
+  }
+  await fs.writeFile(path.join(artifactDir, 'manifest.json'), JSON.stringify({
+    catalogBinding: { catalogMode, boundLevels, boundLevelCount: boundLevels.length },
+    executionPlan: { stages, summary: { allValid: true } }
+  }));
+  return artifactDir;
+}
+
+function mockRevit({ levels = [], identity = 'session-a' } = {}) {
+  const calls = [];
+  const state = { levels, identity, revision: 10, path: projectPath };
+  const pending = new Map();
+  async function callRevitImpl(method, params) {
+    calls.push([method, params]);
+    switch (method) {
+      case 'revit.context.get':
+        return { active: true, document: { identity: state.identity, revision: state.revision, path: state.path }, levels: state.levels };
+      case 'revit.plan.create': {
+        assert.equal(params.documentIdentity, state.identity);
+        assert.equal(params.expectedRevision, state.revision);
+        const planId = 'plan-' + calls.length;
+        pending.set(planId, params.operations);
+        return { planId, status: 'pending', documentIdentity: state.identity, documentRevision: state.revision };
+      }
+      case 'revit.plan.cancel':
+        assert.ok(pending.delete(params.planId));
+        return { status: 'cancelled' };
+      case 'revit.plan.confirm': {
+        assert.equal(path.win32.normalize(params.allowDocumentPath).toLowerCase(), state.path.toLowerCase());
+        const ops = pending.get(params.planId);
+        assert.ok(pending.delete(params.planId));
+        if (ops.some(op => op.operationType === 'create_level')) state.levels = nativeLevels;
+        const startRevision = state.revision++;
+        return { status: 'committed', planId: params.planId, nativeChanges: {
+          documentIdentity: state.identity, startRevision, endRevision: state.revision
+        } };
+      }
+      case 'revit.audit.run':
+        return { documentIdentity: state.identity, documentRevision: state.revision, warningCount: 2,
+          architectureGeometryAudit: { openingCollisionTotalCount: 0, scannedRoomCount: 4 } };
+      default: assert.fail('Unexpected bridge method ' + method);
+    }
+  }
+  return { callRevitImpl, calls, state };
+}
+
+test('CLI defaults to preview and requires an explicit execute allowlist', () => {
+  assert.equal(parseExecuteCliArgs(['-i', 'output']).mode, 'dry-run-preview');
+  assert.throws(() => parseExecuteCliArgs(['output', '--execute', '--dry-run-preview']), /mutually exclusive/);
+  assert.throws(() => parseExecuteCliArgs(['output', '--execute']), /requires --allow-document/);
+  assert.deepEqual(parseExecuteCliArgs(['output', '--execute', '--allow-document', projectPath,
+    '--stages', '01_datums,02_structure', '--resume', '--no-audit-after', '--continue-on-error']), {
+    artifactDir: 'output', mode: 'execute', allowDocumentPath: projectPath,
+    stagesFilter: stageKeys.slice(0, 2), resume: true, auditAfter: false, stopOnError: false
+  });
+});
+
+test('preview cancels every plan, records output and resumes without re-previewing', async t => {
+  const artifactDir = await fixture(t);
+  const { callRevitImpl, calls, state } = mockRevit({ levels: nativeLevels });
+  const result = await runStagedExecution({ artifactDir, callRevitImpl });
+  assert.equal(result.status, 'completed');
+  assert.equal(result.batchesSucceeded, 3);
+  assert.deepEqual(calls.map(([method]) => method),
+    ['revit.context.get', ...Array.from({ length: 3 }, () => ['revit.plan.create', 'revit.plan.cancel']).flat()]);
+  assert.equal(state.revision, 10);
+  assert.equal(JSON.parse(await fs.readFile(result.checkpointPath, 'utf8')).batches[2].status, 'preview_passed');
+  assert.doesNotMatch(await fs.readFile(result.reportPath, 'utf8'), /Ctrl \+ S/);
+  const resumed = await runStagedExecution({ artifactDir, resume: true, callRevitImpl });
+  assert.equal(resumed.batchesSkipped, 3);
+  assert.equal(calls.length, 8);
+});
+
+test('execute rejects absent or different paths before creating a plan', async t => {
+  const artifactDir = await fixture(t);
+  for (const allowDocumentPath of [undefined, path.win32.join('X:/', 'Other.rvt')]) {
+    const { callRevitImpl, calls } = mockRevit();
+    const result = await runStagedExecution({ artifactDir, mode: 'execute', allowDocumentPath, callRevitImpl });
+    assert.equal(result.status, 'blocked_document_mismatch');
+    assert.deepEqual(calls.map(([method]) => method), ['revit.context.get']);
+  }
+});
+
+test('synthetic catalog IDs block even after synthetic levels resolve', async t => {
+  const artifactDir = await fixture(t, {
+    catalogMode: 'dry_run_synthetic', batches: [[], [[{ ...wall, wallTypeId: 900080 }]]]
+  });
+  const { callRevitImpl, calls } = mockRevit({ levels: nativeLevels });
+  const result = await runStagedExecution({ artifactDir, mode: 'execute', allowDocumentPath: projectPath, callRevitImpl });
+  assert.equal(result.status, 'blocked_unmapped_synthetic_ids');
+  assert.deepEqual(result.batches[0].unmappedSyntheticIds, [900080]);
+  assert.deepEqual(calls.map(([method]) => method), ['revit.context.get']);
+});
+
+test('remapping is pure and preserves verified catalog IDs', () => {
+  const ops = [{ hostLevelId: 900001, roofLevelId: 900002, nested: { beamLevelId: 900001 }, roofTypeId: 900080 }];
+  const result = remapBatchOperations(ops, new Map([[900001, 501]]), {
+    syntheticLevelIds: new Set([900001, 900002]), isDryRunSyntheticCatalog: true, liveCatalogIds: new Set([900080])
+  });
+  assert.equal(result.remappedCount, 2);
+  assert.deepEqual(result.unmappedSyntheticIds, [900002]);
+  assert.deepEqual(result.operations, [{ ...ops[0], hostLevelId: 501, nested: { beamLevelId: 501 } }]);
+  assert.equal(ops[0].hostLevelId, 900001);
+});
+
+test('execute binds stage-one native levels, pins all batches and reports the read-only audit', async t => {
+  const artifactDir = await fixture(t);
+  const { callRevitImpl, calls } = mockRevit();
+  const result = await runStagedExecution({
+    artifactDir, mode: 'execute', allowDocumentPath: projectPath.toLowerCase().replaceAll('\\', '/'), callRevitImpl
+  });
+  assert.equal(result.status, 'completed');
+  assert.equal(result.finalRevision, 13);
+  assert.deepEqual(result.remappedLevelIds, { 900001: 501, 900002: 502 });
+  const previews = calls.filter(([method]) => method === 'revit.plan.create').map(([, params]) => params);
+  assert.deepEqual(previews.map(preview => preview.expectedRevision), [10, 11, 12]);
+  assert.deepEqual(previews[1].operations, [{ ...column, baseLevelId: 501, topLevelId: 502 }]);
+  assert.deepEqual(previews[2].operations, [{ ...wall, levelId: 501 }, { ...floor, levelId: 502 }]);
+  assert.equal(calls.filter(([method]) => method === 'revit.plan.confirm').length, 3);
+  assert.equal(calls.at(-1)[0], 'revit.audit.run');
+  assert.equal(result.auditSummary.warningCount, 2);
+  assert.equal(result.auditSummary.scannedRoomCount, 4);
+  assert.match(await fs.readFile(result.reportPath, 'utf8'), /Ctrl \+ S/);
+});
+
+test('resume skips committed work, then refuses a changed identity or revision', async t => {
+  const artifactDir = await fixture(t);
+  const { callRevitImpl, calls, state } = mockRevit();
+  const options = { artifactDir, mode: 'execute', allowDocumentPath: projectPath, callRevitImpl, auditAfter: false };
+  const first = await runStagedExecution({ ...options, stagesFilter: ['01_datums'] });
+  assert.equal(first.batchesSucceeded, 1);
+  const resumed = await runStagedExecution({ ...options, resume: true });
+  assert.equal(resumed.batchesSkipped, 1);
+  assert.equal(resumed.batchesSucceeded, 2);
+  const count = calls.length;
+  state.revision++;
+  assert.equal((await runStagedExecution({ ...options, resume: true })).status, 'blocked_resume_state_mismatch');
+  state.identity = 'session-b';
+  assert.equal((await runStagedExecution({ ...options, resume: true })).status, 'blocked_resume_identity_mismatch');
+  assert.deepEqual(calls.slice(count).map(([method]) => method), ['revit.context.get', 'revit.context.get']);
+});
+
+test('a preview with errors is cancelled and never confirmed', async t => {
+  const artifactDir = await fixture(t);
+  const mock = mockRevit();
+  const callRevitImpl = async (method, params) => {
+    const response = await mock.callRevitImpl(method, params);
+    return method === 'revit.plan.create' ? { ...response, errors: ['validation failed'] } : response;
+  };
+  const result = await runStagedExecution({ artifactDir, mode: 'execute', allowDocumentPath: projectPath, callRevitImpl });
+  assert.equal(result.status, 'failed_preview');
+  assert.deepEqual(mock.calls.map(([method]) => method), ['revit.context.get', 'revit.plan.create', 'revit.plan.cancel']);
+});
+
+test('confirmation interruption keeps its original plan and cannot be retried on resume', async t => {
+  const artifactDir = await fixture(t);
+  const mock = mockRevit();
+  const callRevitImpl = async (method, params) => {
+    if (method === 'revit.plan.confirm') throw new Error('Confirmation transport closed');
+    return mock.callRevitImpl(method, params);
+  };
+  const options = { artifactDir, mode: 'execute', allowDocumentPath: projectPath, callRevitImpl, stopOnError: false };
+  const interrupted = await runStagedExecution(options);
+  assert.equal(interrupted.status, 'confirm_pending');
+  assert.ok(JSON.parse(await fs.readFile(interrupted.checkpointPath, 'utf8')).batches[0].planId);
+  assert.equal((await runStagedExecution({ ...options, resume: true })).status, 'blocked_unresolved_confirm');
+  assert.equal(mock.calls.filter(([method]) => method === 'revit.plan.create').length, 1);
+});
+
+test('a path change after preview stops confirmation even when the session and revision match', async t => {
+  const artifactDir = await fixture(t);
+  const mock = mockRevit();
+  const callRevitImpl = async (method, params) => {
+    const response = await mock.callRevitImpl(method, params);
+    if (method === 'revit.plan.create') mock.state.path = path.win32.join('X:/', 'Renamed.rvt');
+    return response;
+  };
+  const result = await runStagedExecution({
+    artifactDir, mode: 'execute', allowDocumentPath: projectPath, callRevitImpl, stopOnError: false
+  });
+  assert.equal(result.status, 'blocked_document_changed');
+  assert.deepEqual(mock.calls.map(([method]) => method),
+    ['revit.context.get', 'revit.plan.create', 'revit.context.get', 'revit.plan.cancel']);
+});
+
+test('CLI accepts an injected bridge and prints dashboard or clean JSON', async t => {
+  const artifactDir = await fixture(t);
+  for (const json of [false, true]) {
+    let output = '';
+    let errors = '';
+    const io = { stdout: { write: text => output += text }, stderr: { write: text => errors += text } };
+    const { callRevitImpl } = mockRevit({ levels: nativeLevels });
+    assert.equal(await runExecuteCli([artifactDir, ...(json ? ['--json'] : [])], io, { callRevitImpl }), 0);
+    assert.equal(errors, '');
+    if (json) assert.equal(JSON.parse(output).batchesSucceeded, 3);
+    else assert.match(output, /3 succeeded/);
+  }
+});

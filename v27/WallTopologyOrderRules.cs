@@ -182,12 +182,12 @@ internal static class WallTopologyOrderRules
         if (op.ValueKind != JsonValueKind.Object) return false;
         var kind = JsonDefaults.String(op, "operationType");
         return kind is
-            "duplicate_type" or "duplicate_architecture_type" or "create_material" or "duplicate_material" or
+            "duplicate_type" or "duplicate_architecture_type" or "create_material" or "duplicate_material" or "set_compound_layer_material" or
             "create_level" or "create_grid" or
             "create_isolated_foundation" or "create_structural_column" or "create_wall" or
             "create_wall_foundation" or "create_structural_beam" or
             "create_floor" or "create_ceiling" or "create_footprint_roof" or
-            "create_opening" or "create_family_instance" or "join_geometry" or
+            "create_opening" or "create_family_instance" or "create_railing" or "join_geometry" or
             "create_pipe" or "create_duct" or "create_cable_tray" or "create_conduit" or
             "create_fitting" or "connect_elements" or
             "create_circuit" or "create_wire" or
@@ -196,7 +196,7 @@ internal static class WallTopologyOrderRules
 
     private static int DisciplinePhase(string? kind) => kind switch
     {
-        "create_material" or "duplicate_material" or "duplicate_type" or "duplicate_architecture_type" => 0,
+        "create_material" or "duplicate_material" or "duplicate_type" or "duplicate_architecture_type" or "set_compound_layer_material" => 0,
         "create_level" => 1,
         "create_grid" => 2,
         "create_isolated_foundation" => 3,
@@ -205,7 +205,7 @@ internal static class WallTopologyOrderRules
         "create_wall_foundation" => 6,
         "create_structural_beam" => 7,
         "create_floor" or "create_ceiling" or "create_footprint_roof" => 8,
-        "create_opening" or "create_family_instance" => 9,
+        "create_opening" or "create_family_instance" or "create_railing" => 9,
         "join_geometry" => 10,
         "create_pipe" or "create_duct" or "create_cable_tray" or "create_conduit" => 11,
         "create_fitting" or "connect_elements" => 12,
@@ -346,12 +346,30 @@ internal static class WallTopologyOrderRules
         var joinRank = (disStart ? 1 : 0) + (disEnd ? 1 : 0);
         var priorityHint = JsonDefaults.Double(op, "topologyPriority") ?? 0.0;
 
-        var start = JsonDefaults.Get(op, "start");
-        var end = JsonDefaults.Get(op, "end");
-        var x1 = JsonDefaults.Double(start, "xMm") ?? 0.0;
-        var y1 = JsonDefaults.Double(start, "yMm") ?? 0.0;
-        var x2 = JsonDefaults.Double(end, "xMm") ?? 0.0;
-        var y2 = JsonDefaults.Double(end, "yMm") ?? 0.0;
+        double x1, y1, x2, y2;
+        if (JsonDefaults.Has(op, "profile"))
+        {
+            var minX = double.PositiveInfinity; var minY = double.PositiveInfinity;
+            var maxX = double.NegativeInfinity; var maxY = double.NegativeInfinity;
+            foreach (var p in JsonDefaults.Array(op, "profile"))
+            {
+                var px = JsonDefaults.Double(p, "xMm") ?? 0.0;
+                var py = JsonDefaults.Double(p, "yMm") ?? 0.0;
+                if (px < minX) minX = px; if (px > maxX) maxX = px;
+                if (py < minY) minY = py; if (py > maxY) maxY = py;
+            }
+            if (!double.IsFinite(minX)) { minX = maxX = minY = maxY = 0.0; }
+            x1 = minX; y1 = minY; x2 = maxX; y2 = maxY;
+        }
+        else
+        {
+            var start = JsonDefaults.Get(op, "start");
+            var end = JsonDefaults.Get(op, "end");
+            x1 = JsonDefaults.Double(start, "xMm") ?? 0.0;
+            y1 = JsonDefaults.Double(start, "yMm") ?? 0.0;
+            x2 = JsonDefaults.Double(end, "xMm") ?? 0.0;
+            y2 = JsonDefaults.Double(end, "yMm") ?? 0.0;
+        }
         var lengthMm = Math.Round(Math.Sqrt((x2 - x1) * (x2 - x1) + (y2 - y1) * (y2 - y1)), 2);
 
         return new(

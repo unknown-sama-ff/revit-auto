@@ -26,6 +26,17 @@ internal static class StructuralElementRulesTests
 
     public static void Run(Action<string, Action> test)
     {
+        test("dimension-bound foundation rejects reversed, missing or drifting native plan sizes", () =>
+        {
+            var op = Set(Footing, "expectedPlanSize", """{"widthMm":1400,"depthMm":3500}""");
+            StructuralElementRules.Require(op, FoundationNative with { PlanSize = new(1400.5, 3500) },
+                FoundationNative.UniqueId, -11);
+            foreach (var size in new FoundationPlanSize?[] { null, new(3500, 1400), new(1402, 3500), new(1400, double.NaN) })
+                Reject(() => StructuralElementRules.Require(op, FoundationNative with { PlanSize = size }, FoundationNative.UniqueId, -11));
+            Reject(() => StructuralElementRules.Validate(Set(Footing, "expectedPlanSize", """{"widthMm":0,"depthMm":3500}""")));
+            Reject(() => StructuralElementRules.Validate(Set(Beam, "expectedPlanSize", """{"widthMm":1400,"depthMm":3500}""")));
+        });
+
         test("structural native inputs retain full absolute XYZ and explicit existing IDs", () =>
         {
             foreach (var input in new[] { Beam, Footing })

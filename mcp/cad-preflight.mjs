@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import {permittedPath, readCadText} from './local-files.mjs';
 import { z } from 'zod';
 import { buildStallReceipt, CircuitBreaker, classifyCadConsoleLog } from './stall-recovery.mjs';
 
@@ -67,20 +68,20 @@ export const CAD_PREFLIGHT_GUIDE = {
     {
       dimension: 3,
       id: 'material_family_consistency',
-      title: '材质、族类型与外观一致性',
-      rule: '核验结构族真实材质与截面（structuralFamilyMismatchTotalCount === 0），严禁室内薄隔墙类型外露于屋面风井或外立面栏板（exteriorInteriorPartitionWalls === 0），并核对立面门窗/幕墙/护栏视觉一致。'
+      title: '商业级材质、复合构造层、族形态与外观一致性',
+      rule: '核验结构族真实材质与截面（structuralFamilyMismatchTotalCount === 0）、主体楼板结构标记（nonStructuralMainFloorTotalCount === 0）、外墙与女儿墙全量赋材（exteriorInteriorPartitionWalls === 0，严禁白墙/室内隔墙外露）、外墙立面柱梁包覆（exposedFacadeColumnTotalCount === 0）、真实渲染 AppearanceAsset 隔离着色无串色（materialAppearanceIssueTotalCount === 0）、幕墙自动生成实体竖梃（curtainWallsMissingMullionsTotalCount === 0）、独立防护栏杆高度 >= 1050mm（undersizedStandaloneGuardrailTotalCount === 0）及宽门双扇族/防火门/百叶/防火卷帘语义对齐（wideSingleLeafDoorTotalCount === 0）。'
     },
     {
       dimension: 4,
       id: 'native_audit_clash_and_visual_proof',
       title: '原生几何自审、碰撞检查与多视角实图复核',
-      rule: '提交前必须运行 revit_audit_run（实证清零 uncoveredStructuralBeams、uncappedRooftopEnclosures、exteriorInteriorPartitionWalls、穿顶楼梯、墙缝与碰撞等告警，禁止未经局部 CAD 放大图核实口头归为误报），密集区辅以 revit_collision_check，并导出目视核验三维总图 + 四向立面 + 复杂节点近景，发现问题当场修完复检后再交付。'
+      rule: '建模前先跑 revit_cad_semantic_extract 对全套图纸提取门窗表/栏杆vs女儿墙/外立面材质/结构基础与钢梁/房间清单；交付前必须运行 revit_audit_run 实证清零全部商业与几何告警，密集区辅以 revit_collision_check，并导出目视核验三维真实+着色总图 + 四向立面 + 复杂节点近景，发现问题当场修完复检后再交付。'
     },
     {
       dimension: 5,
       id: 'completeness_schedules_and_hygiene',
-      title: '专业完整性、清单核对与交付收口',
-      rule: '核对楼层/房间/楼梯/井道/门窗清单无缺漏（含机电范围时同步查 revit_mep_disconnects / revit_electrical_audit），清除孤立或临时图元，汇报 5 维核对结论、自修清单、剩余假设与 revision，提示用户验收后手动保存（不自动保存）。'
+      title: '专业完整性（含基础/房间）、清单核对与交付收口',
+      rule: '核对基础工程（承台/灌注桩/底板，多层或地下室项目 foundationCount > 0）、各层房间对象（OST_Rooms > 0）、楼梯/井道/门窗/防火卷帘清单无缺漏（含机电范围时同步查 revit_mep_disconnects / revit_electrical_audit），清除孤立或临时图元，汇报核对结论、自修清单、剩余假设与 revision，提示用户验收后手动保存（不自动保存）。'
     }
   ],
   recommendedSkills: ['revit-cad-auto-modeling', 'dwg-field-review', 'libredwg'],
@@ -719,17 +720,16 @@ export async function runCadPreflight(args = {}, signal, dependencies = {}) {
     const resolved = path.resolve(args.filePath);
     const ext = path.extname(resolved).toLowerCase();
     if (ext === '.json') {
-      const content = await fs.readFile(resolved, 'utf8');
-      rawData = JSON.parse(content.replace(/^\uFEFF/, ''));
-      const siblingGeometry = path.join(path.dirname(resolved), 'geometry.jsonl');
+      const approved = await permittedPath(resolved, { includePackageRoot: true });
+      rawData = JSON.parse(await readCadText(approved, '.json'));
+      const siblingGeometry = path.join(path.dirname(approved), 'geometry.jsonl');
       let geometryJsonlPath = null;
       try {
-        const st = await fs.stat(siblingGeometry);
-        if (st.isFile()) geometryJsonlPath = siblingGeometry;
+        geometryJsonlPath = await permittedPath(siblingGeometry, { includePackageRoot: true });
       } catch {}
       sourceEvidence = {
         sourceKind: 'extracted-json-file',
-        filePath: resolved,
+        filePath: approved,
         geometryJsonlPath,
         readOnly: true
       };

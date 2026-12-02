@@ -35,6 +35,15 @@ internal static class StairRules
     }
     private static void Exact(JsonElement value,string[] fields){if(value.ValueKind!=JsonValueKind.Object)throw Invalid("Stair run/landing input must be an object.");var names=value.EnumerateObject().Select(p=>p.Name).ToArray();if(names.Length!=fields.Length||names.Distinct().Count()!=fields.Length||fields.Any(field=>!names.Contains(field)))throw Invalid("Stair runs/landings require exactly their explicit geometry and count fields.");}
     public static int Count(JsonElement op,string field){var raw=JsonDefaults.Get(op,field);if(raw.ValueKind!=JsonValueKind.Number||!raw.TryGetInt32(out var n)||n<1||n>1000)throw Invalid($"{field} must be an explicit integer in [1,1000].");return n;}
+    public static void RequireTreadMinimum(double depthMm, double? minimumMm)
+    {
+        if (minimumMm is not double minimum || !double.IsFinite(minimum) || minimum < 0)
+            throw Invalid("The selected native stair type has no readable minimum tread depth.");
+        // Small allowance only for native feet-to-millimeter conversion noise.
+        if (!double.IsFinite(depthMm) || depthMm + 0.000001 < minimum)
+            throw Invalid(FormattableString.Invariant($"Tread depth {depthMm:0.###} mm is below the selected stair type minimum of {minimum:0.###} mm."));
+    }
+
     public static void VerifyRunElevations(JsonElement op,double baseMm,double topMm)
     {
         if(!double.IsFinite(baseMm)||!double.IsFinite(topMm)||topMm<=baseMm)throw Invalid("Native base/top elevations are unknown or invalid.");

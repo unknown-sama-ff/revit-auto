@@ -5,6 +5,14 @@ internal static class MaterialCreationRulesTests
 {
     internal static void Run(Action<string, Action> test)
     {
+        test("appearance edits require a native asset owned exclusively by the target material", () =>
+        {
+            if (!MaterialCreationRules.IsExclusiveAppearanceOwner(15, [15]) ||
+                MaterialCreationRules.IsExclusiveAppearanceOwner(15, []) ||
+                MaterialCreationRules.IsExclusiveAppearanceOwner(15, [22]) ||
+                MaterialCreationRules.IsExclusiveAppearanceOwner(15, [15, 22]))
+                throw new Exception("Unexpected shared appearance asset ownership decision.");
+        });
         test("material plan rejects partial graphics and collisions with another operation", () =>
         {
             Reject("""[{"operationType":"create_material","name":"M","color":{"red":0,"green":0}}]""");
@@ -27,6 +35,27 @@ internal static class MaterialCreationRulesTests
             PlanRules.Validate(Json("[" + creation + "," + assignment + "]"));
             Reject("""[{"operationType":"create_level","id":"reviewed","name":"Level","elevationMm":10},""" + assignment + "]");
             Reject("[" + creation + "," + assignment + "," + assignment + "]");
+        });
+        test("compound layer material assignment supports duplicate_type and material refs, multiple layers per type, and rejects duplicates or invalid refs", () =>
+        {
+            const string dupType = """{"operationType":"duplicate_type","id":"wallCopy","sourceTypeId":398,"name":"Exterior Terracotta 200mm"}""";
+            const string matCreate = """{"operationType":"create_material","id":"tcMat","name":"Terracotta Orange"}""";
+            const string layer0 = """{"operationType":"set_compound_layer_material","typeId":"@wallCopy","layerIndex":0,"materialId":"@tcMat"}""";
+            const string layer1 = """{"operationType":"set_compound_layer_material","typeId":"@wallCopy","layerIndex":1,"materialId":24}""";
+            PlanRules.Validate(Json("[" + dupType + "," + matCreate + "," + layer0 + "," + layer1 + "]"));
+            PlanRules.Validate(Json("""[{"operationType":"set_compound_layer_material","typeId":398,"layerIndex":0,"materialId":24}]"""));
+            // Duplicate (typeId, layerIndex) rejected
+            Reject("[" + dupType + "," + matCreate + "," + layer0 + "," + layer0 + "]");
+            // Invalid layerIndex rejected
+            Reject("""[{"operationType":"set_compound_layer_material","typeId":398,"layerIndex":-1,"materialId":24}]""");
+            Reject("""[{"operationType":"set_compound_layer_material","typeId":398,"layerIndex":65,"materialId":24}]""");
+            // typeId @ref pointing to non-duplicate_type rejected
+            Reject("""[{"operationType":"create_level","id":"wallCopy","name":"L1","elevationMm":0},{"operationType":"set_compound_layer_material","typeId":"@wallCopy","layerIndex":0,"materialId":24}]""");
+            // materialId @ref pointing to non-material rejected
+            Reject("""[{"operationType":"create_level","id":"tcMat","name":"L1","elevationMm":0},{"operationType":"set_compound_layer_material","typeId":398,"layerIndex":0,"materialId":"@tcMat"}]""");
+            // Same-plan delete of target type or reviewed material rejected
+            Reject("""[{"operationType":"set_compound_layer_material","typeId":398,"layerIndex":0,"materialId":24},{"operationType":"delete_element","elementId":398}]""");
+            Reject("""[{"operationType":"set_compound_layer_material","typeId":398,"layerIndex":0,"materialId":24},{"operationType":"delete_element","elementId":24}]""");
         });
     }
 

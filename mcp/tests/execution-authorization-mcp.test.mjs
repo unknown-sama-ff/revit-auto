@@ -9,7 +9,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 const root = path.resolve(import.meta.dirname, '../..');
 
-async function fixture(t, outside = false) {
+async function fixture(t, outside = false, broad = false) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'revit-auth-mcp-'));
   const model = path.join(dir, 'isolated.rvt'), other = path.join(dir, 'other.rvt');
   await fs.writeFile(model, 'test fixture'); await fs.writeFile(other, 'test fixture');
@@ -44,7 +44,9 @@ async function fixture(t, outside = false) {
   await fs.writeFile(config, JSON.stringify({ port: server.address().port, token }));
   await fs.writeFile(policy, JSON.stringify({ schemaVersion: 1, mode: 'project-authorization', enabled: true, authorizationId: randomUUID().replaceAll('-', ''), grantedBy: 'user-chat',
     grantedAtUtc: new Date().toISOString(), userStatement: 'Fixture scoped standing user authorization.', projectRoot: root,
-    allowedDocuments: [{ path: model, canonicalPath: await fs.realpath(model) }], allowedActions: ['revit.plan.confirm', 'revit.import.commit'], automaticSave: false, automaticRestart: false }));
+    ...(broad ? { documentScope: 'all-local-projects', allowedDocuments: [] }
+      : { allowedDocuments: [{ path: model, canonicalPath: await fs.realpath(model) }] }),
+    allowedActions: ['revit.plan.confirm', 'revit.import.commit'], automaticSave: false, automaticRestart: false }));
   const client = new Client({ name: 'execution-authorization-contract', version: '1.0' });
   t.after(async () => {
     await client.close(); for (const socket of sockets) socket.destroy(); await new Promise(resolve => server.close(resolve));
@@ -58,6 +60,18 @@ async function fixture(t, outside = false) {
   return { client, calls, id, plan };
 }
 const call = async (f, name) => { const r = await f.client.callTool({ name, arguments: { planId: f.id } }); return { error: r.isError === true, data: JSON.parse(r.content[0].text) }; };
+
+test('real stdio broad authorization executes for a local model absent from the original list', async t => {
+  const f = await fixture(t, true, true);
+  const summary = await f.client.callTool({ name: 'revit_operations_list', arguments: {} });
+  const { executionAuthorization } = JSON.parse(summary.content[0].text);
+  assert.equal(executionAuthorization.documentScope, 'all-local-projects');
+  assert.equal(executionAuthorization.requiresSpecificPlanChatApproval, false);
+  const result = await call(f, 'revit_plan_confirm');
+  assert.equal(result.error, false);
+  assert.equal(result.data.executionAuthorization.humanExactPlanApproval, false);
+  assert.equal(f.calls.filter(method => method === 'revit.plan.confirm').length, 1);
+});
 
 for (const method of ['revit_plan_confirm', 'revit_import_commit']) test('real stdio scoped execution without another approval input: ' + method, async t => {
   const f = await fixture(t), tools = await f.client.listTools();

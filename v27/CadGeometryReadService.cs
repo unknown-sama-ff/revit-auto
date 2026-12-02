@@ -4,7 +4,7 @@ using Autodesk.Revit.DB;
 
 namespace RevitAutoV27;
 
-// Strictly read-only extractor for Revit linked/imported CAD ImportInstance geometry.
+// Reads Revit linked/imported CAD geometry and can publish a separate extraction artifact.
 // Unfolds nested CAD blocks via GeometryInstance.GetInstanceGeometry(), maps each primitive
 // to its CAD layer name (GraphicsStyleCategory), optionally filters by layer/crop-box/view-crop,
 // and optionally streams full geometry to a local geometry.jsonl file compatible with our 2D solver.
@@ -42,16 +42,20 @@ internal static class CadGeometryReadService
         double maxX = double.NegativeInfinity, maxY = double.NegativeInfinity;
         int matchedCount = 0;
 
-        StreamWriter? jsonlWriter = null;
+        var outputPath = input.OutputJsonlPath;
+        var outputDirectory = outputPath is null ? null
+            : ArtifactPathRules.RequireExportDirectory(RuntimeFiles.Root, Path.GetDirectoryName(outputPath)!, CadGeometryReadRules.Invalid);
+        string? stagingPath = null;
+        string? publishedPath = null;
         int writtenJsonlCount = 0;
         try
         {
-            if (input.OutputJsonlPath is { } outPath)
-            {
-                var dir = Path.GetDirectoryName(outPath);
-                if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir);
-                jsonlWriter = new StreamWriter(outPath, false, new UTF8Encoding(false));
-            }
+            cancellation.ThrowIfCancellationRequested();
+            using var output = outputDirectory is null ? null : new FileStream(
+                Path.Combine(outputDirectory, "cad-" + Guid.NewGuid().ToString("N") + ".tmp"),
+                FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            stagingPath = output?.Name;
+            using var jsonlWriter = output is null ? null : new StreamWriter(output, new UTF8Encoding(false));
 
             using var options = new Options
             {
@@ -63,6 +67,7 @@ internal static class CadGeometryReadService
             if (rootGeom is null)
             {
                 warnings.Add("ImportInstance returned null GeometryElement.");
+                truncated = true;
             }
             else
             {
@@ -73,13 +78,28 @@ internal static class CadGeometryReadService
                     ref minX, ref minY, ref maxX, ref maxY,
                     warnings, cancellation);
             }
+            if (stagingPath is not null)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                jsonlWriter!.Dispose();
+                if (writtenJsonlCount == 0 || truncated || new FileInfo(stagingPath).Length > 20 * 1024 * 1024)
+                    warnings.Add("Geometry extraction was empty, incomplete, or above the 20 MiB limit. No JSONL file was published.");
+                else
+                {
+                    ArtifactPathRules.RequireExportDirectory(RuntimeFiles.Root, outputDirectory!, CadGeometryReadRules.Invalid);
+                    File.Move(stagingPath, outputPath!, overwrite: false);
+                    publishedPath = outputPath;
+                    stagingPath = null;
+                }
+            }
         }
         finally
         {
-            jsonlWriter?.Flush();
-            jsonlWriter?.Dispose();
+            if (stagingPath is not null) File.Delete(stagingPath);
         }
 
+        int? publishedCount = null;
+        if (outputPath is not null) publishedCount = publishedPath is null ? 0 : writtenJsonlCount;
         var (paged, hasMore) = LinksReadRules.Paginate(primitives, input.Offset, input.Limit);
         var extentsMm = double.IsFinite(minX) && double.IsFinite(maxX)
             ? new
@@ -93,7 +113,8 @@ internal static class CadGeometryReadService
         {
             documentIdentity = RevitCommandRouter.Identity(doc),
             documentRevision = RevitCommandRouter.Revision(doc),
-            readOnly = true,
+            readOnly = publishedPath is null,
+            modelWritesRequested = 0,
             coordinateFrame = "Revit internal/project origin, millimeters",
             cadInstanceId = cad.Id.Value,
             uniqueId = cad.UniqueId,
@@ -104,8 +125,8 @@ internal static class CadGeometryReadService
             totalMatchedPrimitives = matchedCount,
             truncated,
             maxPrimitives = input.MaxPrimitives,
-            outputJsonlPath = input.OutputJsonlPath,
-            writtenJsonlCount = input.OutputJsonlPath is not null ? (int?)writtenJsonlCount : null,
+            outputJsonlPath = publishedPath,
+            writtenJsonlCount = publishedCount,
             countsByType,
             countsByLayer = layerCounts.OrderByDescending(kv => kv.Value).ToDictionary(kv => kv.Key, kv => kv.Value),
             offset = input.Offset,
@@ -137,6 +158,7 @@ internal static class CadGeometryReadService
         if (depth > MaxRecursionDepth)
         {
             warnings.Add($"Nested CAD block depth exceeded {MaxRecursionDepth}; deeper instances were skipped.");
+            truncated = true;
             return;
         }
 

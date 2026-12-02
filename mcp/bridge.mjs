@@ -40,8 +40,10 @@ export async function callRevit(method,params = {},signal,{requiredFeatures=[],i
     requiredFeatures=[...new Set([...requiredFeatures,'readonly-links-audit'])];
   if(method==='revit.links.cad_geometry')
     requiredFeatures=[...new Set([...requiredFeatures,'readonly-cad-link-geometry'])];
+  if(method==='revit.links.cad_geometry' && params.outputJsonlPath !== undefined)
+    requiredFeatures=[...new Set([...requiredFeatures,'confined-cad-jsonl-export'])];
   if(method==='revit.export.ifc')
-    requiredFeatures=[...new Set([...requiredFeatures,'controlled-ifc-export'])];
+    requiredFeatures=[...new Set([...requiredFeatures,'controlled-ifc-export','confined-ifc-export'])];
   if(method==='revit.schedule.data')
     requiredFeatures=[...new Set([...requiredFeatures,'readonly-schedule-data'])];
   if(method==='revit.mep.disconnects')
@@ -88,12 +90,34 @@ export async function callRevit(method,params = {},signal,{requiredFeatures=[],i
     if(params.operations?.some(op=>op.operationType==='duplicate_architecture_type'))required.push('architecture-type-copy');
     if(params.operations?.some(op=>op.operationType==='create_structural_column'))required.push('controlled-structural-columns');
     if(params.operations?.some(op=>['create_structural_beam','create_isolated_foundation'].includes(op.operationType)))required.push('controlled-structural-elements');
+    if(params.operations?.some(op=>op.operationType==='create_isolated_foundation'&&Object.hasOwn(op,'expectedPlanSize')))required.push('foundation-plan-size-readback');
     if(params.operations?.some(op=>op.operationType==='create_wall_foundation'))required.push('controlled-wall-foundation');
     if(params.operations?.some(op=>['create_rebar_set','create_rebar_stirrup'].includes(op.operationType)))required.push('controlled-rebar-creation');
     if(params.operations?.some(op=>op.operationType==='create_ceiling'))required.push('controlled-ceiling-creation');
     if(params.operations?.some(op=>op.operationType==='create_material'||op.operationType==='duplicate_material'))required.push('controlled-material-creation');
     if(params.operations?.some(op=>op.operationType==='assign_material'))required.push('controlled-material-assignment');
+    if(params.operations?.some(op=>op.operationType==='set_compound_layer_material'||op.operationType==='set_compound_layer_width'))required.push('controlled-compound-material-assignment');
+    if(params.operations?.some(op=>op.operationType==='set_compound_layers'))required.push('controlled-compound-layers');
+    if(params.operations?.some(op=>op.operationType==='create_wall'&&Object.hasOwn(op,'profile')))required.push('wall-profile-creation');
+    if(params.operations?.some(op=>op.operationType==='create_railing'))required.push('controlled-railing-creation');
+    if(params.operations?.some(op=>op.operationType==='configure_curtain_wall_type'))required.push('controlled-curtain-wall-config');
+    if(params.operations?.some(op=>op.operationType==='configure_railing_type'))required.push('controlled-railing-type-config');
+    if(params.operations?.some(op=>(op.operationType==='create_wall'&&Object.hasOwn(op,'locationLine'))||(op.operationType==='create_floor'&&Object.hasOwn(op,'innerLoops'))||((op.operationType==='create_material'||op.operationType==='duplicate_material')&&Object.hasOwn(op,'syncAppearanceAsset'))))required.push('commercial-cad-to-bim-v1');
+    if(params.operations?.some(op=>['move_elements','rotate_elements','copy_elements','mirror_elements'].includes(op.operationType)))required.push('controlled-element-transforms');
+    if(params.operations?.some(op=>op.operationType==='paint_face'))required.push('controlled-face-painting');
+    if(params.operations?.some(op=>op.operationType==='set_material_appearance'))required.push('controlled-material-appearance');
+    if(params.operations?.some(op=>op.operationType==='create_fill_pattern'))required.push('controlled-fill-pattern-creation');
+    if(params.operations?.some(op=>op.operationType==='create_direct_shape'))required.push('controlled-direct-shape');
+    if(params.operations?.some(op=>op.operationType==='edit_slab_shape'))required.push('controlled-slab-shape');
+    if(params.operations?.some(op=>op.operationType==='create_toposolid'))required.push('controlled-toposolid');
+    if(params.operations?.some(op=>op.operationType==='create_room_separation'))required.push('controlled-room-separation');
+    if(params.operations?.some(op=>op.operationType==='create_model_line'))required.push('controlled-model-lines');
+    if(params.operations?.some(op=>['create_view_3d','create_view_section'].includes(op.operationType)))required.push('controlled-view-creation');
+    if(params.operations?.some(op=>op.operationType==='set_view_display'))required.push('controlled-view-display');
+    if(params.operations?.some(op=>op.operationType==='create_filled_region'))required.push('controlled-2d-annotations');
     if(params.operations?.some(op=>op.operationType==='join_geometry'))required.push('controlled-geometry-join');
+    if(params.operations?.some(op=>op.operationType==='join_geometry'&&(op.action==='ensure_first_cuts'||Object.hasOwn(op,'ensureFirstCutting'))))required.push('deterministic-join-cut-order');
+    if(params.operations?.some(op=>op.operationType==='set_material_appearance'&&(Object.hasOwn(op,'surfaceForegroundPatternId')||Object.hasOwn(op,'surfaceBackgroundPatternId')||Object.hasOwn(op,'cutForegroundPatternId')||Object.hasOwn(op,'surfacePatternSpec'))))required.push('material-fill-patterns');
     if(params.topologicalWallOrder===true||params.operations?.some(op=>['create_wall','create_structural_beam'].includes(op.operationType)&&['disallowJoinStart','disallowJoinEnd','joinTypeStart','joinTypeEnd','topologyPriority'].some(k=>Object.hasOwn(op,k))))required.push('wall-per-end-join-control');
     if(params.topologicalBuildOrder===true||params.operations?.some(op=>op.operationType==='join_geometry'&&Object.hasOwn(op,'skipIfUnjoinable'))||params.operations?.some(op=>['connect_elements','create_fitting'].includes(op.operationType)&&['first','second','third','fourth'].some(side=>op[side+'Connector']?.domain==='DomainCableTrayConduit')))required.push('multi-discipline-topology-and-mep-fittings');
     if(params.operations?.some(op=>op.operationType==='create_footprint_roof'))required.push('controlled-roof-creation');
@@ -102,6 +126,7 @@ export async function callRevit(method,params = {},signal,{requiredFeatures=[],i
     if(params.operations?.some(op=>op.operationType==='create_grid'))required.push('explicit-grid-geometry');
     if(params.operations?.some(op=>op.operationType==='create_room'))required.push('room-creation-readback');
     if(params.operations?.some(op=>op.operationType==='change_titleblock_type'))required.push('controlled-titleblock-change');
+    if(params.operations?.some(op=>op.operationType==='change_hosted_opening_type'))required.push('controlled-hosted-opening-type-change');
     if(params.operations?.some(op=>op.operationType==='load_family'))required.push('controlled-family-loading','family-catalog-snapshot');
     if(params.operations?.some(op=>op.operationType==='create_stair'))required.push('controlled-stairs-edit-scope','explicit-stair-geometry');
     if(params.operations?.some(op=>['connect_elements','create_fitting'].includes(op.operationType)&&['first','second','third','fourth'].some(side=>Object.hasOwn(op,side+'Connector'))))required.push('connector-criteria-connections');

@@ -31,12 +31,16 @@ internal static class ArchitecturalGeometryAuditRulesTests
 
             var swRailing = new AuditStairOrRailingGeometry(401, "OST_StairsRailing", 900, 2100, 30150, 3100, 5650, 35300);
             var ncRailing = new AuditStairOrRailingGeometry(402, "OST_StairsRailing", 26900, 47850, 30150, 30450, 50050, 35300);
+            // Rooftop terrace guardrail sitting ON TOP of mainRoof (MinZ=34500..35400) should NOT be flagged as piercing from below.
+            var rooftopGuardrail = new AuditStairOrRailingGeometry(403, "OST_StairsRailing", 5000, 500, 34500, 20000, 700, 35400);
 
-            var report = ArchitecturalGeometryAuditRules.Analyze([], [mainRoof, penthouseRoof], [], [swRailing, ncRailing], 5, 5);
+            var report = ArchitecturalGeometryAuditRules.Analyze([], [mainRoof, penthouseRoof], [], [swRailing, ncRailing, rooftopGuardrail], 5, 5);
             if (report.StairsOrRailingsExceedingRoofTotalCount != 1)
                 throw new Exception($"Expected 1 roof protrusion, got {report.StairsOrRailingsExceedingRoofTotalCount}");
             if (report.StairsOrRailingsExceedingRoof[0].ElementId != 401)
-                throw new Exception("Expected SW railing 401 to be flagged and NC penthouse railing 402 to pass.");
+                throw new Exception("Expected SW railing 401 to be flagged and NC penthouse railing 402 + rooftop guardrail 403 to pass.");
+            if (report.RoofsMissingParapets.Any(r => r.RoofId == 301))
+                throw new Exception("Rooftop perimeter guardrail 403 should satisfy roof 301 parapet/railing check.");
         });
 
         test("geometry audit detects wall endpoints stopping short of nearby columns and passes connected walls", () =>
@@ -44,10 +48,14 @@ internal static class ArchitecturalGeometryAuditRulesTests
             var col = new AuditColumnGeometry(501, 0, 4050, 10800, 0, 350, 350);
             var gappedWall = new AuditWallGeometry(601, 1, 0, 4050, 200, 450, 0, 10350, 0);
             var connectedWall = new AuditWallGeometry(602, 1, 0, 4050, 200, 0, 0, 21600, 0);
+            // End-to-end collinear facade panel (603) seamlessly continued to column 502 by pier wall (604) should NOT be flagged.
+            var col2 = new AuditColumnGeometry(502, 0, 4050, 20000, 5000, 350, 350);
+            var panelWall = new AuditWallGeometry(603, 1, 0, 4050, 200, 12000, 5000, 19300, 5000);
+            var pierContinuation = new AuditWallGeometry(604, 1, 0, 4050, 200, 19300, 5000, 20000, 5000);
 
-            var report = ArchitecturalGeometryAuditRules.Analyze([gappedWall, connectedWall], [], [col], [], 5, 5);
+            var report = ArchitecturalGeometryAuditRules.Analyze([gappedWall, connectedWall, panelWall, pierContinuation], [], [col, col2], [], 5, 5);
             if (report.WallColumnEndpointGapTotalCount != 1 || report.WallColumnEndpointGaps[0].WallId != 601 || Math.Abs(report.WallColumnEndpointGaps[0].GapMm - 100) > 0.01)
-                throw new Exception("Expected single 100mm wall-column gap on wall 601.");
+                throw new Exception($"Expected single 100mm wall-column gap on wall 601, got {report.WallColumnEndpointGapTotalCount}.");
         });
 
         test("geometry audit flags missing roof parapets, missing ground-floor exterior entrance doors, and missing site ground", () =>

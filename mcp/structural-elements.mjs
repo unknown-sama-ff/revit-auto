@@ -11,7 +11,7 @@ export function validateStructuralElement(op){
  const beam=op?.operationType==='create_structural_beam';
  if(!beam&&op?.operationType!=='create_isolated_foundation')throw new Error('Unsupported structural element operation.');
  const required=['symbolId','levelId',...(beam?['start','end']:['point'])];
- const allowed=[...metadata,...required,'rotationDegrees',...(beam?['disallowJoin','disallowJoinStart','disallowJoinEnd','topologyPriority']:[])];
+ const allowed=[...metadata,...required,'rotationDegrees',...(beam?['disallowJoin','disallowJoinStart','disallowJoinEnd','topologyPriority']:['expectedPlanSize'])];
  if(!object(op)||Object.keys(op).some(key=>!allowed.includes(key))||required.some(key=>!Object.hasOwn(op,key)))throw new Error('Structural creation requires existing symbolId/levelId and complete geometry; unknown fields are refused.');
  for(const field of ['symbolId','levelId'])if(!Number.isSafeInteger(op[field])||op[field]<=0)throw new Error(`${field} must identify an existing native element; deferred types and levels require a separate preview.`);
  if(beam){
@@ -19,7 +19,18 @@ export function validateStructuralElement(op){
   if(Math.hypot(op.end.xMm-op.start.xMm,op.end.yMm-op.start.yMm)<1)throw new Error('A beam requires at least 1 mm horizontal span; vertical members use the column adapter.');
   for(const jf of ['disallowJoin','disallowJoinStart','disallowJoinEnd'])if(Object.hasOwn(op,jf)&&typeof op[jf]!=='boolean')throw new Error(`${jf} must be a boolean.`);
   if(Object.hasOwn(op,'topologyPriority'))finite(op.topologyPriority,'topologyPriority');
- }else point(op.point,'point');
+ }else{
+  point(op.point,'point');
+  if(Object.hasOwn(op,'expectedPlanSize')){
+   const size=op.expectedPlanSize;
+   if(!object(size)||Object.keys(size).length!==2||!['widthMm','depthMm'].every(key=>Object.hasOwn(size,key)))
+    throw new Error('expectedPlanSize requires widthMm and depthMm.');
+   for(const key of ['widthMm','depthMm']){
+    finite(size[key],'expectedPlanSize.'+key);
+    if(size[key]<=0)throw new Error('expectedPlanSize dimensions must be positive.');
+   }
+  }
+ }
  if(Object.hasOwn(op,'rotationDegrees')){finite(op.rotationDegrees,'rotationDegrees');if(Math.abs(op.rotationDegrees)>360)throw new Error('rotationDegrees must be in [-360,360].');}
  return op;
 }

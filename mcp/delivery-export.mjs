@@ -1,8 +1,7 @@
-import fs from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 
-const ROOT = path.resolve(import.meta.dirname, '..');
+import {newDeliveryDirectory, spreadsheetCsvCell, writeNewArtifact} from './local-files.mjs';
 const nonblank = z.string().min(1).max(200).refine(v => v.trim() === v && !/[\u0000-\u001f\u007f-\u009f]/u.test(v));
 const safeId = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 
@@ -23,42 +22,13 @@ export const deliveryExportRequestSchema = {
   filterViewId: safeId.optional()
 };
 
-function within(root, target) {
-  const rel = path.relative(root, target);
-  return rel === '' || (!rel.startsWith('..' + path.sep) && rel !== '..' && !path.isAbsolute(rel));
-}
-
-async function resolveSafeOutputDir(rawDir) {
-  if (/^(?:\\|\/\/|https?:|file:)/i.test(rawDir)) {
-    throw Object.assign(new Error('outputDirectory must be a local filesystem directory.'), { code: 'invalid_delivery_export_request' });
-  }
-  const resolved = path.resolve(rawDir);
-  const roots = (process.env.REVIT_AI_IMPORT_ROOTS || `${ROOT}${path.delimiter}${path.resolve(ROOT, '..')}`)
-    .split(path.delimiter)
-    .filter(Boolean)
-    .map(r => path.resolve(r));
-  if (!roots.some(r => within(r, resolved))) {
-    throw Object.assign(new Error('outputDirectory must stay inside the workspace or configured REVIT_AI_IMPORT_ROOTS.'), { code: 'invalid_delivery_export_request' });
-  }
-  if (resolved.toLowerCase().includes(`${path.sep}runtime${path.sep}`)) {
-    throw Object.assign(new Error('Cannot write delivery artifacts into runtime directory.'), { code: 'invalid_delivery_export_request' });
-  }
-  await fs.mkdir(resolved, { recursive: true });
-  return resolved;
-}
-
-function csvEscape(cell) {
-  const text = cell === null || cell === undefined ? '' : String(cell);
-  return /[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
-}
-
 function sanitizeFileName(name, fallback) {
   const clean = String(name || fallback).replace(/[<>:"/\\|?*\u0000-\u001f]+/g, '_').trim();
   return clean ? clean.slice(0, 80) : fallback;
 }
 
 export async function exportDeliveryPackage(args, callRevit, signal) {
-  const outDir = await resolveSafeOutputDir(args.outputDirectory);
+  const outDir = await newDeliveryDirectory(args.outputDirectory);
   const pins = { documentIdentity: args.documentIdentity, expectedRevision: args.expectedRevision };
   const includeAudit = args.includeAudit !== false;
   const includeMepDisconnects = args.includeMepDisconnects === true;
@@ -84,8 +54,7 @@ export async function exportDeliveryPackage(args, callRevit, signal) {
 
   if (Array.isArray(args.scheduleIds) && args.scheduleIds.length > 0) {
     const schedDir = path.join(outDir, 'schedules');
-    await fs.mkdir(schedDir, { recursive: true });
-    for (const scheduleId of args.scheduleIds) {
+    for (const scheduleId of new Set(args.scheduleIds)) {
       const allRows = [];
       let columns = [];
       let scheduleName = `schedule_${scheduleId}`;
@@ -101,14 +70,14 @@ export async function exportDeliveryPackage(args, callRevit, signal) {
         offset += rows.length;
       }
       const csvLines = [];
-      if (columns.length > 0) csvLines.push(columns.map(c => csvEscape(typeof c === 'string' ? c : (c?.heading || c?.name || ''))).join(','));
+      if (columns.length > 0) csvLines.push(columns.map(c => spreadsheetCsvCell(typeof c === 'string' ? c : (c?.heading || c?.name || ''))).join(','));
       for (const r of allRows) {
         const cells = Array.isArray(r?.cells) ? r.cells : (Array.isArray(r) ? r : []);
-        csvLines.push(cells.map(csvEscape).join(','));
+        csvLines.push(cells.map(spreadsheetCsvCell).join(','));
       }
       const base = sanitizeFileName(scheduleName, `schedule_${scheduleId}`);
       const csvPath = path.join(schedDir, `${base}_${scheduleId}.csv`);
-      await fs.writeFile(csvPath, '\uFEFF' + csvLines.join('\n'), 'utf8');
+      await writeNewArtifact(csvPath, '\uFEFF' + csvLines.join('\n'), '.csv');
       exportedSchedules.push({
         scheduleId,
         scheduleName,
@@ -235,12 +204,14 @@ export async function exportDeliveryPackage(args, callRevit, signal) {
     saved: false
   };
 
-  await fs.writeFile(reportMarkdownPath, mdLines.join('\n'), 'utf8');
-  await fs.writeFile(manifestJsonPath, JSON.stringify(manifest, null, 2), 'utf8');
+  await writeNewArtifact(reportMarkdownPath, mdLines.join('\n'), '.md');
+  await writeNewArtifact(manifestJsonPath, JSON.stringify(manifest, null, 2), '.json');
 
   return {
     status: 'delivery_package_exported',
-    readOnly: !includeIfc,
+    readOnly: false,
+    modelWritesRequested: 0,
+    outputDirectory: outDir,
     saved: false,
     reportMarkdownPath,
     manifestJsonPath,

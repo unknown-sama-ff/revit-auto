@@ -44,13 +44,16 @@ async function inspectPaths(paths) {
   }
 }
 
-export async function setupExecutionAuthorization({ repoRoot, documentPaths, userStatement, userAuthorized, policyPath, grantedBy = 'user-chat' } = {}) {
+export async function setupExecutionAuthorization({ repoRoot, documentPaths = [], documentScope = 'listed-documents', userStatement, userAuthorized, policyPath, grantedBy = 'user-chat' } = {}) {
   if (userAuthorized !== true || typeof userStatement !== 'string' || !userStatement.trim() || userStatement.length > 8192)
     fail('explicit_authorization_required', 'Explicit user authorization and the actual nonblank user statement are required.');
   if (!['user-chat', 'user-installation'].includes(grantedBy))
     fail('invalid_authorization_source', 'Authorization source must be user-chat or user-installation.');
-  if (!Array.isArray(documentPaths) || !documentPaths.length)
-    fail('invalid_authorization_documents', 'At least one specific existing local .rvt file is required.');
+  if (!['listed-documents', 'all-local-projects'].includes(documentScope))
+    fail('invalid_authorization_documents', 'Choose listed-documents or all-local-projects explicitly.');
+  const broad = documentScope === 'all-local-projects';
+  if (!Array.isArray(documentPaths) || (broad ? documentPaths.length !== 0 : documentPaths.length === 0))
+    fail('invalid_authorization_documents', 'Specify exact local .rvt paths or choose all local projects without a path list.');
   const declaredRoot = localPath(repoRoot);
   const documents = documentPaths.map(localPath);
   if (documents.some(file => path.extname(file).toLowerCase() !== '.rvt'))
@@ -82,6 +85,7 @@ export async function setupExecutionAuthorization({ repoRoot, documentPaths, use
   if (!await absent(file + '.revoked')) fail('execution_authorization_revoked', 'A revocation marker exists. Reuse, revocation and rotation require a separate explicit workflow.');
   if (!await absent(file)) fail('execution_authorization_exists', 'An authorization already exists. Reuse or rotate it explicitly; it was not overwritten.');
   const grant = { schemaVersion: 1, mode: 'project-authorization', enabled: true,
+    ...(broad ? { documentScope } : {}),
     authorizationId: randomBytes(16).toString('hex'), grantedBy, grantedAtUtc: new Date().toISOString(),
     userStatement, projectRoot: root, allowedDocuments,
     allowedActions: ['revit.plan.confirm', 'revit.import.commit'], automaticSave: false, automaticRestart: false };
@@ -103,8 +107,13 @@ async function cli() {
   for (let i = 0; i < args.length; i++) {
     const flag = args[i];
     if (flag === '--user-authorized') { if (options.userAuthorized) fail('invalid_setup_arguments', 'Duplicate authorization flag.'); options.userAuthorized = true; continue; }
+    if (flag === '--all-local-projects') {
+      if (options.documentScope) fail('invalid_setup_arguments', 'Duplicate document scope.');
+      options.documentScope = 'all-local-projects';
+      continue;
+    }
     if (!['--document', '--user-statement', '--project-root', '--granted-by'].includes(flag) || i + 1 >= args.length || args[i + 1].startsWith('--'))
-      fail('invalid_setup_arguments', 'Use --document <absolute.rvt> (repeatable), --user-statement <actual statement>, --user-authorized and optional --project-root <directory> / --granted-by <user-chat|user-installation>.');
+      fail('invalid_setup_arguments', 'Use --document <absolute.rvt> (repeatable) or --all-local-projects, plus --user-statement <actual statement> and --user-authorized.');
     const value = args[++i];
     if (flag === '--document') options.documentPaths.push(value);
     else {
@@ -115,7 +124,8 @@ async function cli() {
   }
   const result = await setupExecutionAuthorization(options);
   process.stdout.write(JSON.stringify({ created: true, policyPath: result.policyPath, documentCount: result.grant.allowedDocuments.length,
-    authorizationId: result.grant.authorizationId, automaticSave: false, automaticRestart: false }) + '\n');
+    documentScope: result.grant.documentScope ?? 'listed-documents', authorizationId: result.grant.authorizationId,
+    automaticSave: false, automaticRestart: false }) + '\n');
 }
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url))
   cli().catch(error => { process.stderr.write(JSON.stringify({ code: error.code ?? 'authorization_setup_failed', message: error.message }) + '\n'); process.exitCode = 1; });

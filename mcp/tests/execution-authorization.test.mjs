@@ -52,6 +52,22 @@ async function fixture(t, options = {}) {
 }
 const commit = f => f.auth.commit('revit.plan.confirm', { planId: f.plan.planId });
 
+test('all-local-projects accepts new local models without allowing ineligible documents', async t => {
+  const f = await fixture(t, { grant: { documentScope: 'all-local-projects', allowedDocuments: [] } });
+  const doc = f.context.document;
+  assert.equal(f.auth.summary().documentScope, 'all-local-projects');
+  for (const change of [{ path: '' }, { path: 'relative.rvt' }, { path: '//server/share/remote.rvt' },
+    { path: path.join(f.root, 'missing.rvt') }, { isFamilyDocument: true }, { isReadOnly: true }, { isWorkshared: true }]) {
+    f.context.document = { ...doc, ...change };
+    await assert.rejects(commit(f), { code: 'execution_document_not_authorized' });
+  }
+  assert.equal(f.commits.length, 0);
+  f.context.document = { ...doc, path: f.other };
+  assert.equal((await f.auth.present(f.plan)).requiresSpecificPlanChatApproval, false);
+  assert.equal((await commit(f)).confirmationMode, 'project-authorization');
+  assert.equal(f.commits.length, 1);
+});
+
 test('missing configuration preserves the existing exact-chat interface', async t => {
   const f = await fixture(t, { policy: false });
   assert.equal(f.auth.summary().mode, 'exact-plan-chat');

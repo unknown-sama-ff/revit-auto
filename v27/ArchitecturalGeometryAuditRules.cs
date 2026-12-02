@@ -2,7 +2,18 @@ namespace RevitAutoV27;
 
 internal readonly record struct AuditWallGeometry(
     long ElementId, long BaseLevelId, double BaseZMm, double TopZMm, double ThicknessMm,
-    double StartXMm, double StartYMm, double EndXMm, double EndYMm, string TypeName = "");
+    double StartXMm, double StartYMm, double EndXMm, double EndYMm, string TypeName = "",
+    bool IsCurtainWall = false, int CurtainPanelCount = 0, int CurtainMullionCount = 0,
+    (double X, double Y, double NormalX, double NormalY)? ExteriorFace = null,
+    bool? IsFacadeCandidate = null);
+
+internal readonly record struct CurtainWallAxisPoint(double XMm, double YMm, double ZMm);
+internal sealed record CurtainWallAuditGeometry(
+    long? BaseLevelId, double? BaseLevelElevationMm, double? HeightParameterMm, string? AxisCurveType,
+    double? AxisLengthMm, CurtainWallAxisPoint? AxisStart, CurtainWallAxisPoint? AxisEnd);
+
+internal readonly record struct AuditCurtainWall(
+    long ElementId, string TypeName, int PanelCount, int MullionCount, CurtainWallAuditGeometry? Geometry = null);
 
 internal readonly record struct AuditBeamGeometry(
     long ElementId, double StartXMm, double StartYMm, double EndXMm, double EndYMm,
@@ -19,19 +30,56 @@ internal readonly record struct ExteriorInteriorWallFinding(
 
 internal readonly record struct AuditHorizontalSurface(
     long ElementId, string Kind, long LevelId, double BaseZMm, double TopZMm,
-    double MinXMm, double MinYMm, double MaxXMm, double MaxYMm);
+    double MinXMm, double MinYMm, double MaxXMm, double MaxYMm,
+    bool? IsStructural = null, string TypeName = "", double? NativeAreaM2 = null);
 
 internal readonly record struct AuditColumnGeometry(
     long ElementId, double BaseZMm, double TopZMm,
-    double CenterXMm, double CenterYMm, double HalfWidthXMm, double HalfWidthYMm);
+    double CenterXMm, double CenterYMm, double HalfWidthXMm, double HalfWidthYMm,
+    (double NormalX, double NormalY)[]? PaintedFinishNormals = null);
+
+internal readonly record struct AuditRailingSegment(double StartXMm, double StartYMm, double EndXMm, double EndYMm);
 
 internal readonly record struct AuditStairOrRailingGeometry(
     long ElementId, string Category,
     double MinXMm, double MinYMm, double MinZMm,
-    double MaxXMm, double MaxYMm, double MaxZMm);
+    double MaxXMm, double MaxYMm, double MaxZMm,
+    bool IsHostedOnStair = true, string TypeName = "",
+    AuditRailingSegment[]? PathSegments = null);
+
+internal readonly record struct AuditWallRoofPair(
+    long WallId, long RoofId, bool IsJoined, double VerticalOverlapMm, double HorizontalOverlapMm);
+
+internal readonly record struct RailingCurbMismatchFinding(
+    long RailingId, long WallId, double RailingBaseZMm, double CurbTopZMm, double DeltaMm, string Reason);
+
+internal readonly record struct UnjoinedWallRoofOverlapFinding(
+    long WallId, long RoofId, double VerticalOverlapMm, double HorizontalOverlapMm);
 
 internal readonly record struct AuditDoorGeometry(
-    long ElementId, long HostWallId, double BaseZMm, double XMm, double YMm);
+    long ElementId, long HostWallId, double BaseZMm, double XMm, double YMm,
+    string FamilyName = "", string TypeName = "", double WidthMm = 0);
+
+internal readonly record struct AuditMaterialAppearance(
+    long MaterialId, string Name, long AppearanceAssetId, int Red, int Green, int Blue, bool IsActiveInModel = true, bool HasGraphicsColor = true);
+
+internal readonly record struct NonStructuralMainFloorFinding(
+    long FloorId, long LevelId, string TypeName, double AreaM2, double TopZMm);
+
+internal readonly record struct ExposedFacadeColumnFinding(
+    long ColumnId, long WallId, string WallTypeName, double ProtrusionMm);
+
+internal readonly record struct CurtainWallMissingMullionsFinding(
+    long WallId, string TypeName, int PanelCount, int MullionCount, CurtainWallAuditGeometry? Geometry = null);
+
+internal readonly record struct UndersizedGuardrailFinding(
+    long RailingId, string TypeName, double BaseZMm, double TopZMm, double HeightAboveFloorMm);
+
+internal readonly record struct WideSingleLeafDoorFinding(
+    long DoorId, string FamilyName, string TypeName, double WidthMm);
+
+internal readonly record struct MaterialAppearanceIssueFinding(
+    long MaterialId, string MaterialName, string Reason, long? PeerMaterialId = null);
 
 internal readonly record struct WallVerticalGapFinding(
     long WallId, string TargetKind, long TargetElementId,
@@ -125,7 +173,27 @@ internal sealed record ArchitecturalGeometryAuditReport(
     bool HasIssues,
     int ScannedBeamCount = 0,
     BeamEndpointGapFinding[]? BeamEndpointGaps = null,
-    int BeamEndpointGapTotalCount = 0);
+    int BeamEndpointGapTotalCount = 0,
+    int ScannedFoundationCount = 0,
+    int ScannedRoomCount = 0,
+    int ScannedCurtainWallCount = 0,
+    int ScannedCurtainMullionCount = 0,
+    NonStructuralMainFloorFinding[]? NonStructuralMainFloors = null,
+    int NonStructuralMainFloorTotalCount = 0,
+    ExposedFacadeColumnFinding[]? ExposedFacadeColumns = null,
+    int ExposedFacadeColumnTotalCount = 0,
+    CurtainWallMissingMullionsFinding[]? CurtainWallsMissingMullions = null,
+    int CurtainWallsMissingMullionsTotalCount = 0,
+    UndersizedGuardrailFinding[]? UndersizedStandaloneGuardrails = null,
+    int UndersizedStandaloneGuardrailTotalCount = 0,
+    WideSingleLeafDoorFinding[]? WideSingleLeafDoors = null,
+    int WideSingleLeafDoorTotalCount = 0,
+    MaterialAppearanceIssueFinding[]? MaterialAppearanceIssues = null,
+    int MaterialAppearanceIssueTotalCount = 0,
+    RailingCurbMismatchFinding[]? RailingCurbMismatches = null,
+    int RailingCurbMismatchTotalCount = 0,
+    UnjoinedWallRoofOverlapFinding[]? UnjoinedWallRoofOverlaps = null,
+    int UnjoinedWallRoofOverlapTotalCount = 0);
 
 // Pure geometric self-audit rules (zero Revit API dependencies; unit-tested in CoreTests).
 internal static class ArchitecturalGeometryAuditRules
@@ -153,7 +221,12 @@ internal static class ArchitecturalGeometryAuditRules
         IReadOnlyList<AuditStructuralMemberFamily>? structuralMembers = null,
         IReadOnlyList<AuditOpeningGeometry>? openings = null,
         IReadOnlyList<AuditStairRunMetric>? stairRuns = null,
-        IReadOnlyList<AuditBeamGeometry>? beams = null)
+        IReadOnlyList<AuditBeamGeometry>? beams = null,
+        int foundationCount = -1,
+        int roomCount = -1,
+        IReadOnlyList<AuditMaterialAppearance>? activeMaterials = null,
+        IReadOnlyList<AuditCurtainWall>? curtainWalls = null,
+        IReadOnlyList<AuditWallRoofPair>? wallRoofPairs = null)
     {
         var roofs = floorsAndRoofs.Where(s => string.Equals(s.Kind, "Roof", StringComparison.OrdinalIgnoreCase)).ToArray();
         var floors = floorsAndRoofs.Where(s => string.Equals(s.Kind, "Floor", StringComparison.OrdinalIgnoreCase)).ToArray();
@@ -190,7 +263,8 @@ internal static class ArchitecturalGeometryAuditRules
             if (nearestAbove is { } target)
             {
                 var gap = nearestUnderside - wall.TopZMm;
-                if (gap > MinReportedVerticalGapMm && gap <= MaxReportedVerticalGapMm)
+                if (gap > MinReportedVerticalGapMm && gap <= MaxReportedVerticalGapMm &&
+                    !IsCappedByOverheadWall(wall, nearestUnderside, walls))
                 {
                     verticalGaps.Add(new WallVerticalGapFinding(
                         wall.ElementId, target.Kind, target.ElementId,
@@ -216,7 +290,12 @@ internal static class ArchitecturalGeometryAuditRules
             if (highestCoveringRoof is { } topRoof)
             {
                 var protrusion = item.MaxZMm - topRoof.TopZMm;
-                if (protrusion > MinRoofProtrusionMm)
+                // Standalone terrace/rooftop guardrails sit ON TOP of the roof rather than piercing up from a lower story.
+                var isRooftopGuardrail =
+                    string.Equals(item.Category, "OST_StairsRailing", StringComparison.OrdinalIgnoreCase) &&
+                    item.MinZMm >= topRoof.BaseZMm - 200.0 &&
+                    protrusion <= 1500.0;
+                if (!isRooftopGuardrail && protrusion > MinRoofProtrusionMm)
                 {
                     roofProtrusions.Add(new StairExceedsRoofFinding(
                         item.ElementId, item.Category, topRoof.ElementId,
@@ -237,11 +316,11 @@ internal static class ArchitecturalGeometryAuditRules
             var ux = dx / len;
             var uy = dy / len;
 
-            CheckEndpointGap(wall, "start", wall.StartXMm, wall.StartYMm, -ux, -uy, columns, wallColumnGaps);
-            CheckEndpointGap(wall, "end", wall.EndXMm, wall.EndYMm, ux, uy, columns, wallColumnGaps);
+            CheckEndpointGap(wall, "start", wall.StartXMm, wall.StartYMm, -ux, -uy, walls, columns, wallColumnGaps);
+            CheckEndpointGap(wall, "end", wall.EndXMm, wall.EndYMm, ux, uy, walls, columns, wallColumnGaps);
         }
 
-        // 4. Detect upper flat/terrace roofs missing parapet walls along their roof level.
+        // 4. Detect upper flat/terrace roofs missing parapet walls or rooftop perimeter guardrails along their roof level.
         var roofsMissingParapets = new List<RoofMissingParapetFinding>();
         foreach (var roof in roofs)
         {
@@ -251,7 +330,13 @@ internal static class ArchitecturalGeometryAuditRules
                 w.BaseZMm >= roof.BaseZMm - 200.0 && w.BaseZMm <= roof.BaseZMm + 450.0 &&
                 w.TopZMm - w.BaseZMm >= 300.0 && w.TopZMm - w.BaseZMm <= MaxParapetWallHeightMm &&
                 (PointInBox(w.StartXMm, w.StartYMm, roof, 350.0) || PointInBox(w.EndXMm, w.EndYMm, roof, 350.0)));
-            if (!hasParapet)
+            var hasRooftopRailing = stairsAndRailings.Any(r =>
+                FiniteStair(r) &&
+                string.Equals(r.Category, "OST_StairsRailing", StringComparison.OrdinalIgnoreCase) &&
+                r.MinZMm >= roof.BaseZMm - 200.0 && r.MinZMm <= roof.TopZMm + 600.0 &&
+                r.MaxZMm - r.MinZMm >= 600.0 &&
+                PointInBox((r.MinXMm + r.MaxXMm) * 0.5, (r.MinYMm + r.MaxYMm) * 0.5, roof, 350.0));
+            if (!hasParapet && !hasRooftopRailing)
                 roofsMissingParapets.Add(new RoofMissingParapetFinding(roof.ElementId, Math.Round(roof.BaseZMm, 2)));
         }
 
@@ -290,12 +375,14 @@ internal static class ArchitecturalGeometryAuditRules
 
             return BuildReport(walls, floors, roofs, floorsAndRoofs, columns, stairsAndRailings, doorCount, windowCount,
                 verticalGaps, roofProtrusions, wallColumnGaps, roofsMissingParapets,
-                groundFloorExteriorDoorCount, hasSiteGround, envelopeAndSiteWarnings, structuralMembers, openings, stairRuns, beams);
+                groundFloorExteriorDoorCount, hasSiteGround, envelopeAndSiteWarnings, structuralMembers, openings, stairRuns, beams,
+                doors, foundationCount, roomCount, activeMaterials, curtainWalls, wallRoofPairs);
         }
 
         return BuildReport(walls, floors, roofs, floorsAndRoofs, columns, stairsAndRailings, doorCount, windowCount,
             verticalGaps, roofProtrusions, wallColumnGaps, roofsMissingParapets,
-            groundFloorExteriorDoorCount, hasNativeTopography, envelopeAndSiteWarnings, structuralMembers, openings, stairRuns, beams);
+            groundFloorExteriorDoorCount, hasNativeTopography, envelopeAndSiteWarnings, structuralMembers, openings, stairRuns, beams,
+            doors, foundationCount, roomCount, activeMaterials, curtainWalls, wallRoofPairs);
     }
 
     private static ArchitecturalGeometryAuditReport BuildReport(
@@ -317,7 +404,13 @@ internal static class ArchitecturalGeometryAuditRules
         IReadOnlyList<AuditStructuralMemberFamily>? structuralMembers,
         IReadOnlyList<AuditOpeningGeometry>? openings,
         IReadOnlyList<AuditStairRunMetric>? stairRuns,
-        IReadOnlyList<AuditBeamGeometry>? beams)
+        IReadOnlyList<AuditBeamGeometry>? beams,
+        IReadOnlyList<AuditDoorGeometry>? doors,
+        int foundationCount,
+        int roomCount,
+        IReadOnlyList<AuditMaterialAppearance>? activeMaterials,
+        IReadOnlyList<AuditCurtainWall>? curtainWalls,
+        IReadOnlyList<AuditWallRoofPair>? wallRoofPairs)
     {
         var openingWarnings = new List<string>();
         if (walls.Count >= 20 && doorCount == 0)
@@ -334,11 +427,23 @@ internal static class ArchitecturalGeometryAuditRules
         var beamEndpointGaps = CheckBeamEndpointGaps(beams, columns);
         var uncappedRooftopEnclosures = CheckUncappedRooftopEnclosures(walls, floorsAndRoofs, roofs);
         var exteriorInteriorWalls = CheckExteriorInteriorPartitionWalls(walls, roofs);
+        var nonStructuralMainFloors = CheckNonStructuralMainFloors(floors, walls);
+        var exposedFacadeColumns = CheckExposedFacadeColumns(walls, columns);
+        var curtainInventory = curtainWalls ?? walls.Where(w => w.IsCurtainWall)
+            .Select(w => new AuditCurtainWall(w.ElementId, w.TypeName, w.CurtainPanelCount, w.CurtainMullionCount)).ToArray();
+        var curtainWallsMissingMullions = CheckCurtainWallsMissingMullions(curtainInventory);
+        var undersizedGuardrails = CheckUndersizedStandaloneGuardrails(stairsAndRailings, floorsAndRoofs);
+        var wideSingleLeafDoors = CheckWideSingleLeafDoors(doors);
+        var materialAppearanceIssues = CheckMaterialAppearanceIssues(activeMaterials);
+        var railingCurbMismatches = CheckRailingCurbMismatches(walls, stairsAndRailings);
+        var unjoinedWallRoofOverlaps = CheckUnjoinedWallRoofOverlaps(wallRoofPairs);
 
         if (floatingHostedWalls.Count > 0)
             openingWarnings.Add($"floating_hosted_walls_disconnected_at_both_ends (count={floatingHostedWalls.Count})");
         if (openingCollisions.Count > 0)
             openingWarnings.Add($"opening_geometry_collisions_or_overhangs (count={openingCollisions.Count})");
+        if (wideSingleLeafDoors.Count > 0)
+            openingWarnings.Add($"wide_doors_using_single_leaf_family (count={wideSingleLeafDoors.Count})");
         if (isolatedShortStubs.Count > 0)
             envelopeAndSiteWarnings.Add($"isolated_short_wall_stubs (count={isolatedShortStubs.Count})");
         if (closeParallelWalls.Count > 0)
@@ -355,12 +460,42 @@ internal static class ArchitecturalGeometryAuditRules
             envelopeAndSiteWarnings.Add($"uncapped_rooftop_enclosures_or_shafts (count={uncappedRooftopEnclosures.Count})");
         if (exteriorInteriorWalls.Count > 0)
             envelopeAndSiteWarnings.Add($"interior_partition_walls_exposed_on_roof_or_perimeter (count={exteriorInteriorWalls.Count})");
+        if (nonStructuralMainFloors.Count > 0)
+            envelopeAndSiteWarnings.Add($"main_floor_slabs_missing_structural_flag (count={nonStructuralMainFloors.Count})");
+        if (exposedFacadeColumns.Count > 0)
+            envelopeAndSiteWarnings.Add($"structural_columns_protruding_through_exterior_facade (count={exposedFacadeColumns.Count})");
+        if (curtainWallsMissingMullions.Count > 0)
+            envelopeAndSiteWarnings.Add($"curtain_walls_missing_mullions (count={curtainWallsMissingMullions.Count})");
+        if (undersizedGuardrails.Count > 0)
+            envelopeAndSiteWarnings.Add($"standalone_guardrails_below_1050mm (count={undersizedGuardrails.Count})");
+        if (materialAppearanceIssues.Count > 0)
+            envelopeAndSiteWarnings.Add($"material_realistic_appearance_issues (count={materialAppearanceIssues.Count})");
+        if (railingCurbMismatches.Count > 0)
+            envelopeAndSiteWarnings.Add($"railing_curb_elevation_mismatches (count={railingCurbMismatches.Count})");
+        if (unjoinedWallRoofOverlaps.Count > 0)
+            envelopeAndSiteWarnings.Add($"unjoined_wall_roof_perimeter_overlaps (count={unjoinedWallRoofOverlaps.Count})");
+
+        if (foundationCount == 0 && columns.Count >= 4)
+        {
+            var finiteCols = columns.Where(FiniteColumn).ToArray();
+            if (finiteCols.Length >= 4 &&
+                (finiteCols.Min(c => c.BaseZMm) <= -1500.0 || finiteCols.Max(c => c.TopZMm) - finiteCols.Min(c => c.BaseZMm) >= 6000.0))
+                envelopeAndSiteWarnings.Add("missing_structural_foundations_on_multi_story_or_basement_building");
+        }
+        if (roomCount == 0 && doorCount >= 6 && walls.Count >= 10)
+            envelopeAndSiteWarnings.Add("missing_rooms_in_architectural_model");
+
+        var curtainWallCount = curtainInventory.Count;
+        var curtainMullionCount = curtainInventory.Sum(w => w.MullionCount);
 
         var hasIssues = verticalGaps.Count > 0 || roofProtrusions.Count > 0 || wallColumnGaps.Count > 0 ||
             roofsMissingParapets.Count > 0 || openingWarnings.Count > 0 || envelopeAndSiteWarnings.Count > 0 ||
             structuralFamilyMismatches.Count > 0 || floatingHostedWalls.Count > 0 || openingCollisions.Count > 0 ||
             isolatedShortStubs.Count > 0 || closeParallelWalls.Count > 0 || wallToWallGaps.Count > 0 || undersizedStairs.Count > 0 ||
-            uncoveredBeams.Count > 0 || beamEndpointGaps.Count > 0 || uncappedRooftopEnclosures.Count > 0 || exteriorInteriorWalls.Count > 0;
+            uncoveredBeams.Count > 0 || beamEndpointGaps.Count > 0 || uncappedRooftopEnclosures.Count > 0 || exteriorInteriorWalls.Count > 0 ||
+            nonStructuralMainFloors.Count > 0 || exposedFacadeColumns.Count > 0 || curtainWallsMissingMullions.Count > 0 ||
+            undersizedGuardrails.Count > 0 || wideSingleLeafDoors.Count > 0 || materialAppearanceIssues.Count > 0 ||
+            railingCurbMismatches.Count > 0 || unjoinedWallRoofOverlaps.Count > 0;
         return new ArchitecturalGeometryAuditReport(
             walls.Count, floors.Length, roofs.Length, columns.Count,
             stairsAndRailings.Count(s => s.Category == "OST_Stairs"),
@@ -398,7 +533,27 @@ internal static class ArchitecturalGeometryAuditRules
             hasIssues,
             beams?.Count ?? 0,
             beamEndpointGaps.Take(MaxFindingsPerKind).ToArray(),
-            beamEndpointGaps.Count);
+            beamEndpointGaps.Count,
+            Math.Max(0, foundationCount),
+            Math.Max(0, roomCount),
+            curtainWallCount,
+            curtainMullionCount,
+            nonStructuralMainFloors.Take(MaxFindingsPerKind).ToArray(),
+            nonStructuralMainFloors.Count,
+            exposedFacadeColumns.Take(MaxFindingsPerKind).ToArray(),
+            exposedFacadeColumns.Count,
+            curtainWallsMissingMullions.Take(MaxFindingsPerKind).ToArray(),
+            curtainWallsMissingMullions.Count,
+            undersizedGuardrails.Take(MaxFindingsPerKind).ToArray(),
+            undersizedGuardrails.Count,
+            wideSingleLeafDoors.Take(MaxFindingsPerKind).ToArray(),
+            wideSingleLeafDoors.Count,
+            materialAppearanceIssues.Take(MaxFindingsPerKind).ToArray(),
+            materialAppearanceIssues.Count,
+            railingCurbMismatches.Take(MaxFindingsPerKind).ToArray(),
+            railingCurbMismatches.Count,
+            unjoinedWallRoofOverlaps.Take(MaxFindingsPerKind).ToArray(),
+            unjoinedWallRoofOverlaps.Count);
     }
 
     private static List<WallToWallEndpointGapFinding> CheckWallToWallEndpointGaps(
@@ -699,9 +854,27 @@ internal static class ArchitecturalGeometryAuditRules
     private static void CheckEndpointGap(
         AuditWallGeometry wall, string endpointName,
         double ex, double ey, double outUx, double outUy,
+        IReadOnlyList<AuditWallGeometry> walls,
         IReadOnlyList<AuditColumnGeometry> columns,
         List<WallColumnGapFinding> findings)
     {
+        // Skip endpoints that are already seamlessly continued end-to-end by another collinear facade/pier wall toward the column.
+        foreach (var other in walls)
+        {
+            if (other.ElementId == wall.ElementId || !FiniteWall(other)) continue;
+            if (other.TopZMm <= wall.BaseZMm + 50.0 || other.BaseZMm >= wall.TopZMm - 50.0) continue;
+            var odx = other.EndXMm - other.StartXMm;
+            var ody = other.EndYMm - other.StartYMm;
+            var olen = Math.Sqrt(odx * odx + ody * ody);
+            if (olen < 1.0) continue;
+            if (Math.Abs((odx / olen) * outUx + (ody / olen) * outUy) < 0.98) continue;
+            var meetTol = Math.Max(55.0, Math.Max(wall.ThicknessMm, other.ThicknessMm) * 0.5 + 20.0);
+            var dStart = Math.Sqrt(Math.Pow(other.StartXMm - ex, 2) + Math.Pow(other.StartYMm - ey, 2));
+            var dEnd = Math.Sqrt(Math.Pow(other.EndXMm - ex, 2) + Math.Pow(other.EndYMm - ey, 2));
+            if (dStart <= meetTol && (other.EndXMm - ex) * outUx + (other.EndYMm - ey) * outUy > 50.0) return;
+            if (dEnd <= meetTol && (other.StartXMm - ex) * outUx + (other.StartYMm - ey) * outUy > 50.0) return;
+        }
+
         double bestGap = double.PositiveInfinity;
         long bestColId = 0;
 
@@ -731,9 +904,12 @@ internal static class ArchitecturalGeometryAuditRules
             findings.Add(new WallColumnGapFinding(wall.ElementId, endpointName, bestColId, Math.Round(bestGap, 2)));
     }
 
+    private static readonly string[] InteriorWallUseMarkers =
+        ["内部", "内墙", "隔墙", "Interior", "Partition"];
+
     private static readonly string[] InteriorPartitionTypeMarkers =
     [
-        "内部", "内墙", "隔墙", "Interior", "Partition", "Gypsum", "Drywall", "Plaster"
+        ..InteriorWallUseMarkers, "Gypsum", "Drywall", "Plaster"
     ];
 
     private static readonly string[] ExteriorOrGenericWallMarkers =
@@ -937,17 +1113,36 @@ internal static class ArchitecturalGeometryAuditRules
         var globalMinY = finiteWalls.Min(w => Math.Min(w.StartYMm, w.EndYMm));
         var globalMaxY = finiteWalls.Max(w => Math.Max(w.StartYMm, w.EndYMm));
 
+        var hasDedicatedExteriorWalls = finiteWalls.Count(w =>
+            !string.IsNullOrWhiteSpace(w.TypeName) &&
+            (w.TypeName.Contains("外墙", StringComparison.OrdinalIgnoreCase) || w.TypeName.Contains("Exterior", StringComparison.OrdinalIgnoreCase))) >= 3;
+
         foreach (var w in finiteWalls)
         {
             var typeName = w.TypeName ?? string.Empty;
             if (string.IsNullOrWhiteSpace(typeName)) continue;
             var isInteriorMarker = InteriorPartitionTypeMarkers.Any(m => typeName.Contains(m, StringComparison.OrdinalIgnoreCase));
             var isExteriorMarker = ExteriorOrGenericWallMarkers.Any(m => typeName.Contains(m, StringComparison.OrdinalIgnoreCase));
-            if (!isInteriorMarker || isExteriorMarker) continue;
+            var isGenericDefaultWall = hasDedicatedExteriorWalls && !isExteriorMarker && !isInteriorMarker &&
+                (typeName.Contains("常规", StringComparison.OrdinalIgnoreCase) || typeName.Contains("Generic", StringComparison.OrdinalIgnoreCase) ||
+                 typeName.Contains("砌块", StringComparison.OrdinalIgnoreCase) || typeName.Contains("加气", StringComparison.OrdinalIgnoreCase));
+
+            if ((!isInteriorMarker || isExteriorMarker) && !isGenericDefaultWall) continue;
 
             var height = w.TopZMm - w.BaseZMm;
             var midX = (w.StartXMm + w.EndXMm) * 0.5;
             var midY = (w.StartYMm + w.EndYMm) * 0.5;
+
+            if (isGenericDefaultWall)
+            {
+                if (w.BaseZMm < -100.0 || height < 400.0) continue;
+                var onOuterEnvelope = finiteWalls.Length >= 8 &&
+                    (Math.Abs(midX - globalMinX) <= 300.0 || Math.Abs(midX - globalMaxX) <= 300.0 ||
+                     Math.Abs(midY - globalMinY) <= 300.0 || Math.Abs(midY - globalMaxY) <= 300.0);
+                if (onOuterEnvelope)
+                    findings.Add(new ExteriorInteriorWallFinding(w.ElementId, typeName, Math.Round(w.BaseZMm, 1), Math.Round(height, 1), "unmapped_generic_wall_on_exterior_perimeter"));
+                continue;
+            }
 
             var onRooftop = w.BaseZMm >= MinUpperRoofParapetCheckZMm - 200.0 &&
                 height >= 400.0 && height <= 2600.0 &&
@@ -968,6 +1163,559 @@ internal static class ArchitecturalGeometryAuditRules
                  Math.Abs(midY - globalMinY) <= 300.0 || Math.Abs(midY - globalMaxY) <= 300.0);
             if (isLowOuterBalustrade)
                 findings.Add(new ExteriorInteriorWallFinding(w.ElementId, typeName, Math.Round(w.BaseZMm, 1), Math.Round(height, 1), "interior_partition_type_on_exterior_perimeter"));
+        }
+        return findings;
+    }
+
+    private static readonly string[] NonStructuralFloorNameMarkers =
+    [
+        "室外", "铺装", "花岗岩", "台阶", "底板", "雨篷", "雨棚", "翻边", "压顶", "饰面", "帽",
+        "Site", "Paving", "Step", "Canopy", "Soffit", "Finish", "Curb", "Cap"
+    ];
+
+    private static List<NonStructuralMainFloorFinding> CheckNonStructuralMainFloors(
+        AuditHorizontalSurface[] floors,
+        IReadOnlyList<AuditWallGeometry> walls)
+    {
+        var findings = new List<NonStructuralMainFloorFinding>();
+        if (floors.Length == 0) return findings;
+
+        var finiteWalls = walls.Where(FiniteWall).ToArray();
+        var hasWalls = finiteWalls.Length >= 4;
+        var bMinX = hasWalls ? finiteWalls.Min(w => Math.Min(w.StartXMm, w.EndXMm)) : 0;
+        var bMaxX = hasWalls ? finiteWalls.Max(w => Math.Max(w.StartXMm, w.EndXMm)) : 0;
+        var bMinY = hasWalls ? finiteWalls.Min(w => Math.Min(w.StartYMm, w.EndYMm)) : 0;
+        var bMaxY = hasWalls ? finiteWalls.Max(w => Math.Max(w.StartYMm, w.EndYMm)) : 0;
+
+        foreach (var f in floors)
+        {
+            if (f.IsStructural != false) continue;
+            var typeName = f.TypeName ?? string.Empty;
+            if (NonStructuralFloorNameMarkers.Any(m => typeName.Contains(m, StringComparison.OrdinalIgnoreCase)))
+                continue;
+            var areaM2 = f.NativeAreaM2 ??
+                ((f.MaxXMm - f.MinXMm) / 1000.0) * ((f.MaxYMm - f.MinYMm) / 1000.0);
+            if (!double.IsFinite(areaM2) || areaM2 < 20.0) continue;
+            // Exclude exterior site ground aprons outside building footprint at grade.
+            if (hasWalls && f.TopZMm <= 200.0 && f.BaseZMm >= -3000.0 &&
+                (f.MinXMm < bMinX - 2000.0 || f.MaxXMm > bMaxX + 2000.0 || f.MinYMm < bMinY - 2000.0 || f.MaxYMm > bMaxY + 2000.0))
+                continue;
+            findings.Add(new NonStructuralMainFloorFinding(f.ElementId, f.LevelId, typeName, Math.Round(areaM2, 1), Math.Round(f.TopZMm, 1)));
+        }
+        return findings;
+    }
+
+    private static readonly string[] FinishedExteriorWallMarkers =
+    [
+        "外墙", "Exterior", "陶板", "铝单板", "涂料", "真石漆", "石材", "Cladding", "Facade"
+    ];
+
+    internal static bool IsFinishedFacadeType(string name, bool nativeExterior = false, bool hasExteriorFinish = false)
+    {
+        if (InteriorWallUseMarkers.Any(marker => name.Contains(marker, StringComparison.OrdinalIgnoreCase)))
+            return false;
+        return nativeExterior && hasExteriorFinish ||
+            FinishedExteriorWallMarkers.Any(marker => name.Contains(marker, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static readonly (double Dx, double Dy)[] OutdoorEscapeRayDirs = BuildOutdoorEscapeRayDirs();
+
+    private static (double Dx, double Dy)[] BuildOutdoorEscapeRayDirs()
+    {
+        var dirs = new (double Dx, double Dy)[16];
+        for (var i = 0; i < 16; i++)
+        {
+            // Slightly offset from cardinal/45-degree angles to avoid grazing exact wall vertices.
+            var rad = (i * 22.5 + 0.7) * (Math.PI / 180.0);
+            dirs[i] = (Math.Cos(rad), Math.Sin(rad));
+        }
+        return dirs;
+    }
+
+    private static int CountEscapingRays(double px, double py, IReadOnlyList<AuditWallGeometry> sameStoryWalls)
+    {
+        var escapes = 0;
+        for (var i = 0; i < OutdoorEscapeRayDirs.Length; i++)
+        {
+            var (dx, dy) = OutdoorEscapeRayDirs[i];
+            var hit = false;
+            for (var j = 0; j < sameStoryWalls.Count; j++)
+            {
+                var w = sameStoryWalls[j];
+                var vx = w.EndXMm - w.StartXMm;
+                var vy = w.EndYMm - w.StartYMm;
+                var denom = dx * vy - dy * vx;
+                if (Math.Abs(denom) < 1e-9) continue;
+                var qx = w.StartXMm - px;
+                var qy = w.StartYMm - py;
+                var t = (qx * vy - qy * vx) / denom;
+                if (t <= 1.0) continue;
+                var u = (qx * dy - qy * dx) / denom;
+                if (u >= -0.001 && u <= 1.001)
+                {
+                    hit = true;
+                    break;
+                }
+            }
+            if (!hit) escapes++;
+        }
+        return escapes;
+    }
+
+    private static int? MeasureBeyondOpposingWallEscape(
+        AuditWallGeometry wall, AuditColumnGeometry column, double ux, double uy, double dirX, double dirY, double probeOffset,
+        IReadOnlyList<AuditWallGeometry> sameStoryWalls)
+    {
+        const double maxSlotDistanceMm = 1500.0;
+        var nearestDistance = double.PositiveInfinity;
+        var nearestThickness = 0.0;
+        foreach (var other in sameStoryWalls)
+        {
+            if (other.ElementId == wall.ElementId) continue;
+            var dx = other.EndXMm - other.StartXMm;
+            var dy = other.EndYMm - other.StartYMm;
+            var along = dx * ux + dy * uy;
+            if (Math.Abs(along) < 0.9 * Math.Sqrt(dx * dx + dy * dy) || Math.Abs(along) < 1e-6) continue;
+
+            // Intersect the column's normal line with the opposing wall segment.
+            var x = other.StartXMm - column.CenterXMm;
+            var y = other.StartYMm - column.CenterYMm;
+            var t = -(x * ux + y * uy) / along;
+            if (t is < 0.0 or > 1.0) continue;
+            var distance = (x + t * dx) * dirX + (y + t * dy) * dirY;
+            if (distance < probeOffset || distance > maxSlotDistanceMm || distance >= nearestDistance) continue;
+            nearestDistance = distance;
+            nearestThickness = other.ThicknessMm;
+        }
+
+        if (double.IsPositiveInfinity(nearestDistance)) return null;
+        var farProbeOffset = nearestDistance + nearestThickness * 0.5 + 300.0;
+        return CountEscapingRays(
+            column.CenterXMm + dirX * farProbeOffset, column.CenterYMm + dirY * farProbeOffset, sameStoryWalls);
+    }
+
+    private static List<ExposedFacadeColumnFinding> CheckExposedFacadeColumns(
+        IReadOnlyList<AuditWallGeometry> walls,
+        IReadOnlyList<AuditColumnGeometry> columns)
+    {
+        var findings = new List<ExposedFacadeColumnFinding>();
+        if (walls.Count < 4 || columns.Count == 0) return findings;
+
+        var finiteWalls = walls.Where(FiniteWall).ToArray();
+        if (finiteWalls.Length < 4) return findings;
+        var tallWalls = finiteWalls.Where(w => (w.TopZMm - w.BaseZMm) > MaxParapetWallHeightMm).ToArray();
+        var centerX = (finiteWalls.Min(w => Math.Min(w.StartXMm, w.EndXMm)) + finiteWalls.Max(w => Math.Max(w.StartXMm, w.EndXMm))) * 0.5;
+        var centerY = (finiteWalls.Min(w => Math.Min(w.StartYMm, w.EndYMm)) + finiteWalls.Max(w => Math.Max(w.StartYMm, w.EndYMm))) * 0.5;
+
+        var extWalls = tallWalls.Where(w =>
+            !w.IsCurtainWall &&
+            (w.IsFacadeCandidate ?? IsFinishedFacadeType(w.TypeName ?? string.Empty))).ToArray();
+        if (extWalls.Length == 0) return findings;
+
+        var sameStoryCache = new Dictionary<(int BaseBucket, int TopBucket), AuditWallGeometry[]>();
+        AuditWallGeometry[] GetSameStoryWalls(AuditWallGeometry target)
+        {
+            var key = ((int)Math.Round(target.BaseZMm / 200.0), (int)Math.Round(target.TopZMm / 200.0));
+            if (sameStoryCache.TryGetValue(key, out var cached)) return cached;
+            var list = tallWalls.Where(o =>
+                Math.Min(target.TopZMm, o.TopZMm) - Math.Max(target.BaseZMm, o.BaseZMm) >= 500.0).ToArray();
+            sameStoryCache[key] = list;
+            return list;
+        }
+
+        var wallEscapeCache = new Dictionary<long, (int PlusTotal, int MinusTotal, int PlusMax, int MinusMax)>();
+        (int PlusTotal, int MinusTotal, int PlusMax, int MinusMax) GetWallEscape(
+            AuditWallGeometry wall, double dx, double dy, double nx, double ny, AuditWallGeometry[] sameStoryWalls)
+        {
+            if (wallEscapeCache.TryGetValue(wall.ElementId, out var cached)) return cached;
+            ReadOnlySpan<double> stations = [0.15, 0.35, 0.50, 0.65, 0.85];
+            var offset = wall.ThicknessMm * 0.5 + 250.0;
+            (int PlusTotal, int MinusTotal, int PlusMax, int MinusMax) escape = default;
+            foreach (var station in stations)
+            {
+                var x = wall.StartXMm + station * dx;
+                var y = wall.StartYMm + station * dy;
+                var plus = CountEscapingRays(x + nx * offset, y + ny * offset, sameStoryWalls);
+                var minus = CountEscapingRays(x - nx * offset, y - ny * offset, sameStoryWalls);
+                escape.PlusTotal += plus;
+                escape.MinusTotal += minus;
+                escape.PlusMax = Math.Max(escape.PlusMax, plus);
+                escape.MinusMax = Math.Max(escape.MinusMax, minus);
+            }
+            wallEscapeCache[wall.ElementId] = escape;
+            return escape;
+        }
+
+        var seenCols = new HashSet<long>();
+        foreach (var col in columns)
+        {
+            if (!FiniteColumn(col) || seenCols.Contains(col.ElementId)) continue;
+            foreach (var w in extWalls)
+            {
+                if (col.TopZMm <= w.BaseZMm + 200.0 || col.BaseZMm >= w.TopZMm - 200.0) continue;
+                var dx = w.EndXMm - w.StartXMm;
+                var dy = w.EndYMm - w.StartYMm;
+                var len = Math.Sqrt(dx * dx + dy * dy);
+                if (len < 300.0) continue;
+                var ux = dx / len;
+                var uy = dy / len;
+                var nx = -uy;
+                var ny = ux;
+
+                var relX = col.CenterXMm - w.StartXMm;
+                var relY = col.CenterYMm - w.StartYMm;
+                var along = relX * ux + relY * uy;
+                var colAlongHalf = Math.Abs(ux) * col.HalfWidthXMm + Math.Abs(uy) * col.HalfWidthYMm;
+                if (along < -colAlongHalf * 0.5 || along > len + colAlongHalf * 0.5) continue;
+
+                var colNormalHalf = Math.Abs(nx) * col.HalfWidthXMm + Math.Abs(ny) * col.HalfWidthYMm;
+
+                // Use same-story ray escape at the column and across the facade to account for recesses and openings.
+                var sameStoryWalls = GetSameStoryWalls(w);
+                var probeOffset = Math.Max(colNormalHalf + 200.0, w.ThicknessMm * 0.5 + 250.0);
+                var escPlus = CountEscapingRays(col.CenterXMm + nx * probeOffset, col.CenterYMm + ny * probeOffset, sameStoryWalls);
+                var escMinus = CountEscapingRays(col.CenterXMm - nx * probeOffset, col.CenterYMm - ny * probeOffset, sameStoryWalls);
+                var wallEscape = GetWallEscape(w, dx, dy, nx, ny, sameStoryWalls);
+                var plusEscapes = escPlus > 0 || wallEscape.PlusMax > 0;
+                var minusEscapes = escMinus > 0 || wallEscape.MinusMax > 0;
+                if (!plusEscapes && !minusEscapes) continue;
+
+                int outwardSign;
+                if (plusEscapes != minusEscapes)
+                {
+                    outwardSign = plusEscapes ? 1 : -1;
+                }
+                else
+                {
+                    const int minOutdoorEscapeRays = 8;
+                    var beyondPlus = MeasureBeyondOpposingWallEscape(w, col, ux, uy, nx, ny, probeOffset, sameStoryWalls);
+                    var beyondMinus = MeasureBeyondOpposingWallEscape(w, col, ux, uy, -nx, -ny, probeOffset, sameStoryWalls);
+                    // A screen can block even the wall-wide samples. Look for open space beyond a screen on just one side.
+                    if (beyondMinus is null && beyondPlus >= minOutdoorEscapeRays && beyondPlus > escMinus)
+                    {
+                        outwardSign = 1;
+                    }
+                    else if (beyondPlus is null && beyondMinus >= minOutdoorEscapeRays && beyondMinus > escPlus)
+                    {
+                        outwardSign = -1;
+                    }
+                    else
+                    {
+                        outwardSign = wallEscape.PlusTotal.CompareTo(wallEscape.MinusTotal);
+                        if (outwardSign == 0) outwardSign = wallEscape.PlusMax.CompareTo(wallEscape.MinusMax);
+                        if (outwardSign == 0) outwardSign = escPlus.CompareTo(escMinus);
+                    }
+                }
+                if (outwardSign == 0 && w.ExteriorFace is { } exteriorFace)
+                {
+                    var nativeAlignment = exteriorFace.NormalX * nx + exteriorFace.NormalY * ny;
+                    outwardSign = Math.Abs(nativeAlignment) > 0.5 ? Math.Sign(nativeAlignment) : 0;
+                }
+                if (outwardSign == 0)
+                {
+                    // Resolve the remaining tie using the same-story wall extents.
+                    var scx = sameStoryWalls.Length >= 3
+                        ? (sameStoryWalls.Min(sw => Math.Min(sw.StartXMm, sw.EndXMm)) + sameStoryWalls.Max(sw => Math.Max(sw.StartXMm, sw.EndXMm))) * 0.5
+                        : centerX;
+                    var scy = sameStoryWalls.Length >= 3
+                        ? (sameStoryWalls.Min(sw => Math.Min(sw.StartYMm, sw.EndYMm)) + sameStoryWalls.Max(sw => Math.Max(sw.StartYMm, sw.EndYMm))) * 0.5
+                        : centerY;
+                    var midX = (w.StartXMm + w.EndXMm) * 0.5;
+                    var midY = (w.StartYMm + w.EndYMm) * 0.5;
+                    outwardSign = (midX - scx) * nx + (midY - scy) * ny < 0 ? -1 : 1;
+                }
+                nx *= outwardSign;
+                ny *= outwardSign;
+
+                var signedOutward = relX * nx + relY * ny;
+                var signedToFinish = signedOutward - w.ThicknessMm * 0.5;
+                var usedNativeOutwardFace = false;
+                if (w.ExteriorFace is { } face && face.NormalX * nx + face.NormalY * ny > 0.5)
+                {
+                    signedToFinish = (col.CenterXMm - face.X) * face.NormalX + (col.CenterYMm - face.Y) * face.NormalY;
+                    colNormalHalf = Math.Abs(face.NormalX) * col.HalfWidthXMm + Math.Abs(face.NormalY) * col.HalfWidthYMm;
+                    usedNativeOutwardFace = true;
+                }
+                if (signedToFinish - colNormalHalf >= -10.0 ||
+                    signedToFinish + colNormalHalf <= -w.ThicknessMm + 10.0) continue;
+                var protrusion = signedToFinish + colNormalHalf;
+                if (protrusion > 25.0)
+                {
+                    var outNx = usedNativeOutwardFace ? w.ExteriorFace!.Value.NormalX : nx;
+                    var outNy = usedNativeOutwardFace ? w.ExteriorFace!.Value.NormalY : ny;
+                    var colOutwardCoord = col.CenterXMm * outNx + col.CenterYMm * outNy + colNormalHalf;
+                    if (IsColumnShieldedByCladding(col, w.ElementId, extWalls, ux, uy, outNx, outNy, colOutwardCoord) ||
+                        IsColumnOutwardFacePainted(col, outNx, outNy))
+                        continue;
+                    findings.Add(new ExposedFacadeColumnFinding(col.ElementId, w.ElementId, w.TypeName ?? string.Empty, Math.Round(protrusion, 1)));
+                    seenCols.Add(col.ElementId);
+                    break;
+                }
+            }
+        }
+        return findings;
+    }
+
+    private static bool IsColumnShieldedByCladding(
+        AuditColumnGeometry col,
+        long sourceWallId,
+        AuditWallGeometry[] facadeWalls,
+        double ux,
+        double uy,
+        double outNx,
+        double outNy,
+        double colOutwardCoord)
+    {
+        var colAlongCoord = col.CenterXMm * ux + col.CenterYMm * uy;
+        var colAlongHalf = Math.Abs(ux) * col.HalfWidthXMm + Math.Abs(uy) * col.HalfWidthYMm;
+        foreach (var other in facadeWalls)
+        {
+            if (other.ElementId == sourceWallId) continue;
+            if (col.TopZMm <= other.BaseZMm + 200.0 || col.BaseZMm >= other.TopZMm - 200.0) continue;
+            var odx = other.EndXMm - other.StartXMm;
+            var ody = other.EndYMm - other.StartYMm;
+            var olen = Math.Sqrt(odx * odx + ody * ody);
+            if (olen < 200.0) continue;
+            // Require roughly parallel cladding/facade wall spanning across the column's width.
+            if (Math.Abs((odx / olen) * ux + (ody / olen) * uy) < 0.9) continue;
+            var a0 = other.StartXMm * ux + other.StartYMm * uy;
+            var a1 = other.EndXMm * ux + other.EndYMm * uy;
+            if (Math.Min(a0, a1) > colAlongCoord - colAlongHalf + 50.0 ||
+                Math.Max(a0, a1) < colAlongCoord + colAlongHalf - 50.0)
+                continue;
+            var midOut = ((other.StartXMm + other.EndXMm) * 0.5) * outNx + ((other.StartYMm + other.EndYMm) * 0.5) * outNy;
+            var otherOuter = midOut + other.ThicknessMm * 0.5;
+            if (otherOuter >= colOutwardCoord - 25.0 && otherOuter <= colOutwardCoord + 800.0)
+                return true;
+        }
+        return false;
+    }
+
+    private static bool IsColumnOutwardFacePainted(AuditColumnGeometry col, double outNx, double outNy)
+    {
+        if (col.PaintedFinishNormals is null || col.PaintedFinishNormals.Length == 0) return false;
+        foreach (var (pnx, pny) in col.PaintedFinishNormals)
+        {
+            var len = Math.Sqrt(pnx * pnx + pny * pny);
+            if (len < 1e-6) continue;
+            if ((pnx / len) * outNx + (pny / len) * outNy >= 0.85) return true;
+        }
+        return false;
+    }
+
+    private static bool IsCappedByOverheadWall(AuditWallGeometry wall, double upperSurfaceUndersideZMm, IReadOnlyList<AuditWallGeometry> walls)
+    {
+        foreach (var cap in walls)
+        {
+            if (cap.ElementId == wall.ElementId || !FiniteWall(cap)) continue;
+            if (cap.BaseZMm < wall.TopZMm - 20.0 || cap.BaseZMm > wall.TopZMm + 20.0) continue;
+            if (cap.TopZMm < upperSurfaceUndersideZMm - 200.0) continue;
+            var xyTol = (Math.Max(0.0, wall.ThicknessMm) + Math.Max(0.0, cap.ThicknessMm)) * 0.5 + 300.0;
+            if (WallsTouchOrOverlap(wall, cap, xyTol)) return true;
+        }
+        return false;
+    }
+
+    private static List<RailingCurbMismatchFinding> CheckRailingCurbMismatches(
+        IReadOnlyList<AuditWallGeometry> walls,
+        IReadOnlyList<AuditStairOrRailingGeometry> stairsAndRailings)
+    {
+        var findings = new List<RailingCurbMismatchFinding>();
+        var curbs = walls.Where(w =>
+            FiniteWall(w) && !w.IsCurtainWall &&
+            (w.TopZMm - w.BaseZMm) is >= 100.0 and <= 1500.0).ToArray();
+        if (curbs.Length == 0) return findings;
+
+        var seen = new HashSet<(long, long)>();
+        foreach (var r in stairsAndRailings)
+        {
+            if (!FiniteStair(r) || r.IsHostedOnStair || !string.Equals(r.Category, "OST_StairsRailing", StringComparison.OrdinalIgnoreCase))
+                continue;
+            var segs = r.PathSegments;
+            if (segs is null || segs.Length == 0)
+            {
+                var rx = r.MaxXMm - r.MinXMm;
+                var ry = r.MaxYMm - r.MinYMm;
+                if (Math.Min(rx, ry) <= 300.0 && Math.Max(rx, ry) >= 300.0)
+                {
+                    segs = rx >= ry
+                        ? [new AuditRailingSegment(r.MinXMm, (r.MinYMm + r.MaxYMm) * 0.5, r.MaxXMm, (r.MinYMm + r.MaxYMm) * 0.5)]
+                        : [new AuditRailingSegment((r.MinXMm + r.MaxXMm) * 0.5, r.MinYMm, (r.MinXMm + r.MaxXMm) * 0.5, r.MaxYMm)];
+                }
+                else
+                {
+                    continue;
+                }
+            }
+
+            foreach (var w in curbs)
+            {
+                if (w.BaseZMm > r.MinZMm + 200.0 || w.BaseZMm < r.MinZMm - 1600.0 || w.TopZMm < r.MinZMm - 350.0)
+                    continue;
+                var wdx = w.EndXMm - w.StartXMm;
+                var wdy = w.EndYMm - w.StartYMm;
+                var wLen = Math.Sqrt(wdx * wdx + wdy * wdy);
+                if (wLen < 250.0) continue;
+                var wux = wdx / wLen;
+                var wuy = wdy / wLen;
+                var perpLimit = Math.Max(0.0, w.ThicknessMm) * 0.5 + 120.0;
+
+                foreach (var seg in segs)
+                {
+                    var sdx = seg.EndXMm - seg.StartXMm;
+                    var sdy = seg.EndYMm - seg.StartYMm;
+                    var sLen = Math.Sqrt(sdx * sdx + sdy * sdy);
+                    if (sLen < 250.0) continue;
+                    var dot = Math.Abs((sdx / sLen) * wux + (sdy / sLen) * wuy);
+                    if (dot < 0.92) continue;
+
+                    var smx = (seg.StartXMm + seg.EndXMm) * 0.5;
+                    var smy = (seg.StartYMm + seg.EndYMm) * 0.5;
+                    var perp = Math.Abs((smx - w.StartXMm) * (-wuy) + (smy - w.StartYMm) * wux);
+                    if (perp > perpLimit) continue;
+
+                    var p0 = (seg.StartXMm - w.StartXMm) * wux + (seg.StartYMm - w.StartYMm) * wuy;
+                    var p1 = (seg.EndXMm - w.StartXMm) * wux + (seg.EndYMm - w.StartYMm) * wuy;
+                    var overlap = Math.Min(wLen, Math.Max(p0, p1)) - Math.Max(0.0, Math.Min(p0, p1));
+                    if (overlap < 300.0) continue;
+
+                    var delta = w.TopZMm - r.MinZMm;
+                    if (delta > 40.0 && w.TopZMm < r.MaxZMm - 80.0 && seen.Add((r.ElementId, w.ElementId)))
+                    {
+                        findings.Add(new RailingCurbMismatchFinding(
+                            r.ElementId, w.ElementId, Math.Round(r.MinZMm, 1), Math.Round(w.TopZMm, 1),
+                            Math.Round(delta, 1), "curb_buries_railing_base"));
+                        break;
+                    }
+                    if (delta < -40.0 && delta >= -300.0 && seen.Add((r.ElementId, w.ElementId)))
+                    {
+                        findings.Add(new RailingCurbMismatchFinding(
+                            r.ElementId, w.ElementId, Math.Round(r.MinZMm, 1), Math.Round(w.TopZMm, 1),
+                            Math.Round(delta, 1), "railing_floating_above_curb"));
+                        break;
+                    }
+                }
+            }
+        }
+        return findings;
+    }
+
+    private static List<UnjoinedWallRoofOverlapFinding> CheckUnjoinedWallRoofOverlaps(IReadOnlyList<AuditWallRoofPair>? pairs)
+    {
+        var findings = new List<UnjoinedWallRoofOverlapFinding>();
+        if (pairs is null || pairs.Count == 0) return findings;
+        var seen = new HashSet<(long, long)>();
+        foreach (var p in pairs)
+        {
+            if (p.IsJoined || !double.IsFinite(p.VerticalOverlapMm) || !double.IsFinite(p.HorizontalOverlapMm)) continue;
+            if (p.VerticalOverlapMm >= 20.0 && p.HorizontalOverlapMm >= 300.0 && seen.Add((p.WallId, p.RoofId)))
+                findings.Add(new UnjoinedWallRoofOverlapFinding(p.WallId, p.RoofId, Math.Round(p.VerticalOverlapMm, 1), Math.Round(p.HorizontalOverlapMm, 1)));
+        }
+        return findings;
+    }
+
+    private static readonly string[] FireShutterCurtainNameMarkers =
+    [
+        "防火卷帘", "卷帘", "FJM", "Fire Shutter", "Fire Curtain", "Roller Shutter"
+    ];
+
+    private static List<CurtainWallMissingMullionsFinding> CheckCurtainWallsMissingMullions(IReadOnlyList<AuditCurtainWall> walls)
+    {
+        var findings = new List<CurtainWallMissingMullionsFinding>();
+        foreach (var w in walls)
+        {
+            var typeName = w.TypeName ?? string.Empty;
+            if (FireShutterCurtainNameMarkers.Any(m => typeName.Contains(m, StringComparison.OrdinalIgnoreCase)))
+                continue;
+            if (w.PanelCount > 1 && w.MullionCount == 0)
+                findings.Add(new CurtainWallMissingMullionsFinding(w.ElementId, typeName, w.PanelCount, w.MullionCount, w.Geometry));
+        }
+        return findings;
+    }
+
+    private static List<UndersizedGuardrailFinding> CheckUndersizedStandaloneGuardrails(
+        IReadOnlyList<AuditStairOrRailingGeometry> stairsAndRailings,
+        IReadOnlyList<AuditHorizontalSurface> floorsAndRoofs)
+    {
+        var findings = new List<UndersizedGuardrailFinding>();
+        foreach (var r in stairsAndRailings)
+        {
+            if (!FiniteStair(r) || r.IsHostedOnStair || !string.Equals(r.Category, "OST_StairsRailing", StringComparison.OrdinalIgnoreCase))
+                continue;
+            var cx = (r.MinXMm + r.MaxXMm) * 0.5;
+            var cy = (r.MinYMm + r.MaxYMm) * 0.5;
+            var refZ = r.MinZMm;
+            var bestTopZ = double.NegativeInfinity;
+            foreach (var s in floorsAndRoofs)
+            {
+                if (!PointInBox(cx, cy, s, 450.0)) continue;
+                if (s.TopZMm <= r.MinZMm + 80.0 && s.TopZMm >= r.MinZMm - 900.0 && s.TopZMm > bestTopZ)
+                    bestTopZ = s.TopZMm;
+            }
+            if (double.IsFinite(bestTopZ)) refZ = bestTopZ;
+            var totalHeight = r.MaxZMm - refZ;
+            if (totalHeight < 1045.0)
+                findings.Add(new UndersizedGuardrailFinding(r.ElementId, r.TypeName ?? string.Empty, Math.Round(r.MinZMm, 1), Math.Round(r.MaxZMm, 1), Math.Round(totalHeight, 1)));
+        }
+        return findings;
+    }
+
+    internal static double? ResolveOpeningWidthMm(double? instanceWidthMm, double? symbolWidthMm)
+    {
+        if (instanceWidthMm is double instance && double.IsFinite(instance) && instance > 50.0) return instance;
+        if (symbolWidthMm is double symbol && double.IsFinite(symbol) && symbol > 50.0) return symbol;
+        return null;
+    }
+
+    private static List<WideSingleLeafDoorFinding> CheckWideSingleLeafDoors(IReadOnlyList<AuditDoorGeometry>? doors)
+    {
+        var findings = new List<WideSingleLeafDoorFinding>();
+        if (doors is null || doors.Count == 0) return findings;
+        foreach (var d in doors)
+        {
+            if (d.WidthMm < 1400.0 || string.IsNullOrWhiteSpace(d.FamilyName)) continue;
+            var isSingle = (d.FamilyName.Contains("单扇", StringComparison.OrdinalIgnoreCase) ||
+                            d.FamilyName.Contains("Single", StringComparison.OrdinalIgnoreCase)) &&
+                           !d.FamilyName.Contains("双扇", StringComparison.OrdinalIgnoreCase) &&
+                           !d.FamilyName.Contains("Double", StringComparison.OrdinalIgnoreCase);
+            if (isSingle)
+                findings.Add(new WideSingleLeafDoorFinding(d.ElementId, d.FamilyName, d.TypeName, Math.Round(d.WidthMm, 1)));
+        }
+        return findings;
+    }
+
+    private static List<MaterialAppearanceIssueFinding> CheckMaterialAppearanceIssues(IReadOnlyList<AuditMaterialAppearance>? activeMaterials)
+    {
+        var findings = new List<MaterialAppearanceIssueFinding>();
+        if (activeMaterials is null || activeMaterials.Count == 0) return findings;
+        var active = activeMaterials.Where(m => m.IsActiveInModel).ToArray();
+        foreach (var m in active)
+        {
+            if (m.AppearanceAssetId <= 0)
+                findings.Add(new MaterialAppearanceIssueFinding(m.MaterialId, m.Name, "missing_realistic_appearance_asset"));
+        }
+        foreach (var grp in active.Where(m => m.AppearanceAssetId > 0 && m.HasGraphicsColor).GroupBy(m => m.AppearanceAssetId))
+        {
+            var items = grp.ToArray();
+            if (items.Length < 2) continue;
+            var conflicting = new Dictionary<long, long>();
+            for (var i = 0; i < items.Length; i++)
+            {
+                for (var j = i + 1; j < items.Length; j++)
+                {
+                    if (conflicting.ContainsKey(items[i].MaterialId) && conflicting.ContainsKey(items[j].MaterialId))
+                        continue;
+                    var diff = Math.Abs(items[i].Red - items[j].Red) + Math.Abs(items[i].Green - items[j].Green) + Math.Abs(items[i].Blue - items[j].Blue);
+                    if (diff >= 60)
+                    {
+                        conflicting.TryAdd(items[i].MaterialId, items[j].MaterialId);
+                        conflicting.TryAdd(items[j].MaterialId, items[i].MaterialId);
+                    }
+                }
+            }
+            foreach (var material in items)
+                if (conflicting.TryGetValue(material.MaterialId, out var peer))
+                    findings.Add(new MaterialAppearanceIssueFinding(material.MaterialId, material.Name, "shared_appearance_asset_color_conflict", peer));
         }
         return findings;
     }

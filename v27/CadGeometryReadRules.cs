@@ -240,14 +240,8 @@ internal static class CadGeometryReadRules
         var raw = el.GetString()?.Trim();
         if (string.IsNullOrWhiteSpace(raw) || raw.Length > 1024 || raw.Any(char.IsControl))
             throw Invalid("outputJsonlPath must be a nonblank local file path up to 1024 characters.");
-        if (raw.StartsWith(@"\\", StringComparison.Ordinal) || raw.StartsWith("//", StringComparison.Ordinal) ||
-            raw.StartsWith("http:", StringComparison.OrdinalIgnoreCase) || raw.StartsWith("https:", StringComparison.OrdinalIgnoreCase))
-            throw Invalid("outputJsonlPath must be a local filesystem path, not a network share or URL.");
-        if (!Path.IsPathRooted(raw) || !raw.EndsWith(".jsonl", StringComparison.OrdinalIgnoreCase))
-            throw Invalid("outputJsonlPath must be an absolute local path ending with .jsonl.");
-        var segments = raw.Split(['\\', '/'], StringSplitOptions.RemoveEmptyEntries);
-        if (segments.Any(s => s == ".."))
-            throw Invalid("outputJsonlPath cannot contain parent traversal segments (..).");
-        return raw;
+        if (!raw.EndsWith(".jsonl", StringComparison.OrdinalIgnoreCase))
+            throw Invalid("outputJsonlPath must end in .jsonl.");
+        return ArtifactPathRules.RequireAbsoluteLocalPath(raw, Invalid);
     }
 }

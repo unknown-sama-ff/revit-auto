@@ -18,6 +18,7 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
     private readonly ArchitectureTypeCopyService architectureCopies = new();
     private readonly ViewportLabelService viewportLabels = new();
     private readonly ArchitecturePrimaryReadbackService primaryReadback = new();
+    private readonly HostedOpeningTypeChangeService hostedOpeningTypeChanges = new();
     private readonly List<(long ElementId, JsonElement Operation)> gridCreations = new();
     private Document? gridCreationDocument;
     private readonly List<(long ElementId, JsonElement Operation, OpeningHostSurfaceBinding? HostSurface)> openingCreations = new();
@@ -42,6 +43,7 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
     private readonly ElectricalRunService electricalRuns = new();
     private readonly GeometryJoinService geometryJoins = new();
     internal object VerifyGeometryJoins(string phase) => geometryJoins.VerifyCompleted(Doc, phase);
+    internal object? VerifyHostedOpeningTypeChanges(string phase) => hostedOpeningTypeChanges.VerifyCompleted(Doc, phase);
     internal object VerifyWallFoundations(string phase) => wallFoundations.VerifyCompleted(Doc, phase);
     internal object VerifyRebarCreations(string phase) => rebarCreations.VerifyCompleted(Doc, phase);
     internal object VerifyCeilingCreations(string phase) => ceilingCreations.VerifyCompleted(Doc, phase);
@@ -52,6 +54,27 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
     internal object PreviewMaterialAssignment(JsonElement operation) =>
         MaterialCreationService.PreviewAssignment(Required<Element>(operation, "elementId"),
             JsonDefaults.String(operation, "parameter")!, Check<Material>(operation, "materialId"), JsonDefaults.String(operation, "materialId"));
+    internal object PreviewCompoundLayerAssignment(JsonElement operation)
+    {
+        var typeVal = JsonDefaults.Get(operation, "typeId");
+        var typeRef = Deferred(typeVal) ? typeVal.GetString() : null;
+        var hostType = Check<HostObjAttributes>(operation, "typeId")
+            ?? PredictedHostObjAttributes(typeVal, new HashSet<string>(StringComparer.Ordinal));
+        var layerIndex = (int)JsonDefaults.Int64(operation, "layerIndex")!.Value;
+        return MaterialCreationService.PreviewCompoundLayerAssignment(Doc, hostType, typeRef, layerIndex,
+            Check<Material>(operation, "materialId"), JsonDefaults.String(operation, "materialId"));
+    }
+    private HostObjAttributes PredictedHostObjAttributes(JsonElement value, HashSet<string> visited)
+    {
+        if (!Deferred(value) || references.ContainsKey(value.GetString()![1..]))
+            return Doc.GetElement(Id(value)) as HostObjAttributes
+                ?? throw MaterialCreationRules.Invalid("typeId must resolve to a WallType, FloorType, RoofType, or CeilingType.");
+        var key = value.GetString()![1..];
+        if (!visited.Add(key) || !predictedOperations.TryGetValue(key, out var source) ||
+            JsonDefaults.String(source, "operationType") != "duplicate_type")
+            throw MaterialCreationRules.Invalid("A deferred typeId reference must point to an earlier duplicate_type operation.");
+        return PredictedHostObjAttributes(JsonDefaults.Get(source, "sourceTypeId"), visited);
+    }
     internal object VerifyLightingMoves(string phase) => lightingMoves.VerifyCompleted(Doc, phase);
     internal object VerifyFittingCreations(string phase) => fittingCreations.VerifyCompleted(Doc, phase);
     internal object VerifyMultiportFittingCreations(string phase) => multiportFittingCreations.VerifyCompleted(Doc, phase);
@@ -65,6 +88,11 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
         throw Invalid("Invalid or unresolved element id/reference.");
     }
     private ElementId Id(JsonElement op, string name) => Id(JsonDefaults.Get(op, name));
+    private Element? CheckElementValue(JsonElement value)
+    {
+        if (Deferred(value) && !references.ContainsKey(value.GetString()![1..])) return null;
+        return Doc.GetElement(Id(value)) ?? throw Invalid("Referenced element was not found.");
+    }
     private T? Check<T>(JsonElement op, string name, bool required = true) where T : Element
     {
         var value = JsonDefaults.Get(op, name);
@@ -410,6 +438,20 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
             case "create_ceiling": CeilingCreationService.Validate(Doc, op); break;
             case "create_material": case "duplicate_material": MaterialCreationService.Validate(Doc, op); break;
             case "assign_material": _ = PreviewMaterialAssignment(op); break;
+            case "set_compound_layer_material": _ = PreviewCompoundLayerAssignment(op); break;
+            case "move_elements": case "rotate_elements": case "copy_elements": case "mirror_elements":
+                ElementTransformService.Validate(Doc, op, CheckElementValue); break;
+            case "paint_face": case "create_fill_pattern": case "set_material_appearance": case "set_compound_layer_width": case "set_compound_layers": case "create_direct_shape":
+            case "edit_slab_shape": case "create_toposolid": case "create_room_separation": case "create_model_line": case "create_filled_region":
+                SurfaceAndShapeService.Validate(Doc, op, CheckElementValue);
+                if (kind == "set_material_appearance")
+                    foreach (var field in SurfaceAndShapeRules.PatternIdFields)
+                        if (Deferred(JsonDefaults.Get(op, field))) Check<FillPatternElement>(op, field);
+                break;
+            case "configure_curtain_wall_type": case "configure_railing_type":
+                CurtainAndRailingService.Validate(Doc, op, CheckElementValue); break;
+            case "create_view_3d": case "create_view_section": case "set_view_display":
+                ViewCreationAndDisplayService.Validate(Doc, op, CheckElementValue); break;
             case "create_footprint_roof": RoofCreationService.Validate(Doc, op); break;
             case "create_text_note": case "create_detail_line": AnnotationCreationService.Validate(Doc, op); break;
             case "create_cable_tray": case "create_conduit": ElectricalRunService.Validate(Doc, op); break;
@@ -454,18 +496,34 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
             case "create_wall":
                 Check<WallType>(op, "wallTypeId");
                 var previewWallBase = Level(op);
-                var previewWallTop = JsonDefaults.Has(op, "topLevelId") ? Check<Level>(op, "topLevelId") : null;
-                if (previewWallBase is not null && previewWallTop is not null)
+                if (JsonDefaults.Has(op, "profile"))
                 {
-                    var previewBaseZ = JsonDefaults.InternalToMm(previewWallBase.ProjectElevation) + (JsonDefaults.Double(op, "offsetMm") ?? 0);
-                    var previewTopZ = JsonDefaults.InternalToMm(previewWallTop.ProjectElevation) + (JsonDefaults.Double(op, "topOffsetMm") ?? 0);
-                    if (previewTopZ - previewBaseZ < 1) throw Invalid("Wall topLevelId + topOffsetMm must be at least 1 mm above base level + offsetMm.");
+                    WallProfile(op);
                 }
-                Line(op);
+                else
+                {
+                    var previewWallTop = JsonDefaults.Has(op, "topLevelId") ? Check<Level>(op, "topLevelId") : null;
+                    if (previewWallBase is not null && previewWallTop is not null)
+                    {
+                        var previewBaseZ = JsonDefaults.InternalToMm(previewWallBase.ProjectElevation) + (JsonDefaults.Double(op, "offsetMm") ?? 0);
+                        var previewTopZ = JsonDefaults.InternalToMm(previewWallTop.ProjectElevation) + (JsonDefaults.Double(op, "topOffsetMm") ?? 0);
+                        if (previewTopZ - previewBaseZ < 1) throw Invalid("Wall topLevelId + topOffsetMm must be at least 1 mm above base level + offsetMm.");
+                    }
+                    Line(op);
+                }
+                break;
+            case "create_railing":
+                Check<Autodesk.Revit.DB.Architecture.RailingType>(op, "railingTypeId");
+                var previewRailingLevel = Level(op);
+                if (previewRailingLevel is not null) RailingPathLoop(op, previewRailingLevel);
                 break;
             case "create_structural_column": ArchitectureService.ValidateColumn(Doc, MaterializeArchitectureColumn(op)); break;
-            case "create_floor": Check<FloorType>(op, "floorTypeId"); Level(op); FloorLoop(op); break;
+            case "create_floor":
+                _ = ArchitecturePrimaryReadbackRules.FloorStructural(op);
+                _ = ArchitecturePrimaryReadbackRules.FloorOffsetMm(op);
+                Check<FloorType>(op, "floorTypeId"); Level(op); _ = FloorLoops(op); break;
             case "create_opening": ValidateOpening(op); break;
+            case "change_hosted_opening_type": HostedOpeningTypeChangeService.Validate(Doc, op); break;
             case "create_grid": ArchitectureService.ValidateGrid(Doc, op); break;
             case "create_room": Level(op); break;
             case "create_stair": ValidateStair(op); break;
@@ -564,6 +622,7 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                 "create_rebar_set" or "create_rebar_stirrup" => typeof(Autodesk.Revit.DB.Structure.Rebar),
                 "create_ceiling" => typeof(Ceiling),
                 "create_material" or "duplicate_material" => typeof(Material),
+                "create_fill_pattern" => typeof(FillPatternElement),
                 "create_footprint_roof" => typeof(FootPrintRoof),
                 "create_text_note" => typeof(TextNote),
                 "create_detail_line" => typeof(DetailCurve),
@@ -572,6 +631,11 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                 "duplicate_type" => Check<ElementType>(op, "sourceTypeId")?.GetType() ?? typeof(ElementType),
                 "duplicate_architecture_type" => typeof(FamilySymbol),
                 "create_level" => typeof(Level), "create_grid" => typeof(Grid), "create_wall" => typeof(Wall), "create_floor" => typeof(Floor),
+                "create_railing" => typeof(Autodesk.Revit.DB.Architecture.Railing),
+                "create_direct_shape" => typeof(DirectShape), "create_toposolid" => typeof(Toposolid),
+                "create_room_separation" or "create_model_line" => typeof(ModelCurve),
+                "create_filled_region" => typeof(FilledRegion),
+                "create_view_3d" => typeof(View3D), "create_view_section" => typeof(ViewSection),
                 "create_opening" => typeof(Opening), "create_room" => typeof(Autodesk.Revit.DB.Architecture.Room), "create_circuit" => typeof(ElectricalSystem), "create_wire" => typeof(Wire),
                 "create_view_plan" => typeof(ViewPlan), "create_sheet" => typeof(ViewSheet), "create_schedule" => typeof(ViewSchedule), "create_panel_schedule" => typeof(PanelScheduleView),
                 "place_viewport" => typeof(Element), "create_pipe" => typeof(Pipe), "create_duct" => typeof(Duct), _ => typeof(Element)
@@ -697,6 +761,18 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
             case "assign_material":
                 return materialCreations.Assign(Doc, Required<Element>(op, "elementId"),
                     JsonDefaults.String(op, "parameter")!, Required<Material>(op, "materialId"));
+            case "set_compound_layer_material":
+                return materialCreations.SetCompoundLayerMaterial(Doc, Required<HostObjAttributes>(op, "typeId"),
+                    (int)JsonDefaults.Int64(op, "layerIndex")!.Value, Required<Material>(op, "materialId"));
+            case "move_elements": case "rotate_elements": case "copy_elements": case "mirror_elements":
+                return ElementTransformService.Execute(Doc, op, Id);
+            case "paint_face": case "create_fill_pattern": case "set_material_appearance": case "set_compound_layer_width": case "set_compound_layers": case "create_direct_shape":
+            case "edit_slab_shape": case "create_toposolid": case "create_room_separation": case "create_model_line": case "create_filled_region":
+                return SurfaceAndShapeService.Execute(Doc, op, Id);
+            case "configure_curtain_wall_type": case "configure_railing_type":
+                return CurtainAndRailingService.Execute(Doc, op, Id);
+            case "create_view_3d": case "create_view_section": case "set_view_display":
+                return ViewCreationAndDisplayService.Execute(Doc, op, Id);
             case "create_footprint_roof": return roofCreations.Create(Doc, op);
             case "create_text_note": case "create_detail_line": return annotationCreations.Create(Doc, op);
             case "create_cable_tray": case "create_conduit": return electricalRuns.Create(Doc, op);
@@ -762,22 +838,41 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                 columnSymbolWasActive = columnSymbol.IsActive;
                 created = ArchitectureService.CreateColumn(Doc, materializedColumn.Value); break;
             case "create_wall":
-                var wallTypeId = Id(op,"wallTypeId"); var wallLevel = Level(op)!;
-                var wallTopLevel = JsonDefaults.Has(op, "topLevelId") ? Required<Level>(op, "topLevelId") : null;
-                var wallBaseOffsetMm = JsonDefaults.Double(op, "offsetMm") ?? 0;
-                var wallTopOffsetMm = JsonDefaults.Double(op, "topOffsetMm") ?? 0;
-                var wallHeightMm = wallTopLevel is not null
-                    ? JsonDefaults.InternalToMm(wallTopLevel.ProjectElevation - wallLevel.ProjectElevation) + wallTopOffsetMm - wallBaseOffsetMm
-                    : PlanRules.Number(op, "heightMm");
-                if (!double.IsFinite(wallHeightMm) || wallHeightMm < 1)
-                    throw Invalid("Wall height must be at least 1 mm above base level + offsetMm.");
-                resolvedPrimary = ArchitecturePrimaryReadbackService.Resolve(op, wallTypeId.Value, wallLevel, null, wallTopLevel);
-                var createdWall = Wall.Create(Doc, Line(op), wallTypeId, wallLevel.Id, Mm(wallHeightMm), Mm(wallBaseOffsetMm), JsonDefaults.Bool(op, "flip"), JsonDefaults.Bool(op, "structural"));
-                if (wallTopLevel is not null)
+            {
+                var wallTypeId = Id(op, "wallTypeId"); var wallLevel = Level(op)!;
+                Wall createdWall;
+                if (JsonDefaults.Has(op, "profile"))
                 {
-                    var topConstraintParam = createdWall.get_Parameter(BuiltInParameter.WALL_HEIGHT_TYPE) ?? throw Invalid("Native WALL_HEIGHT_TYPE parameter is missing.");
-                    if (topConstraintParam.IsReadOnly || !topConstraintParam.Set(wallTopLevel.Id)) throw Invalid("Revit refused wall topLevelId constraint.");
-                    SetBuiltIn(createdWall, BuiltInParameter.WALL_TOP_OFFSET, Mm(wallTopOffsetMm));
+                    var (curves, normal) = WallProfile(op);
+                    if (JsonDefaults.Bool(op, "flip")) normal = -normal;
+                    resolvedPrimary = ArchitecturePrimaryReadbackService.Resolve(op, wallTypeId.Value, wallLevel);
+                    createdWall = Wall.Create(Doc, curves, wallTypeId, wallLevel.Id, JsonDefaults.Bool(op, "structural"), normal);
+                }
+                else
+                {
+                    var wallTopLevel = JsonDefaults.Has(op, "topLevelId") ? Required<Level>(op, "topLevelId") : null;
+                    var wallBaseOffsetMm = JsonDefaults.Double(op, "offsetMm") ?? 0;
+                    var wallTopOffsetMm = JsonDefaults.Double(op, "topOffsetMm") ?? 0;
+                    var wallHeightMm = wallTopLevel is not null
+                        ? JsonDefaults.InternalToMm(wallTopLevel.ProjectElevation - wallLevel.ProjectElevation) + wallTopOffsetMm - wallBaseOffsetMm
+                        : PlanRules.Number(op, "heightMm");
+                    if (!double.IsFinite(wallHeightMm) || wallHeightMm < 1)
+                        throw Invalid("Wall height must be at least 1 mm above base level + offsetMm.");
+                    resolvedPrimary = ArchitecturePrimaryReadbackService.Resolve(op, wallTypeId.Value, wallLevel, null, wallTopLevel);
+                    createdWall = Wall.Create(Doc, Line(op), wallTypeId, wallLevel.Id, Mm(wallHeightMm), Mm(wallBaseOffsetMm), JsonDefaults.Bool(op, "flip"), JsonDefaults.Bool(op, "structural"));
+                    if (wallTopLevel is not null)
+                    {
+                        var topConstraintParam = createdWall.get_Parameter(BuiltInParameter.WALL_HEIGHT_TYPE) ?? throw Invalid("Native WALL_HEIGHT_TYPE parameter is missing.");
+                        if (topConstraintParam.IsReadOnly || !topConstraintParam.Set(wallTopLevel.Id)) throw Invalid("Revit refused wall topLevelId constraint.");
+                        SetBuiltIn(createdWall, BuiltInParameter.WALL_TOP_OFFSET, Mm(wallTopOffsetMm));
+                    }
+                }
+                if (ArchitecturePrimaryReadbackRules.WallLocationLine(op) is int locLineVal)
+                {
+                    var locParam = createdWall.get_Parameter(BuiltInParameter.WALL_KEY_REF_PARAM)
+                        ?? throw Invalid("Native WALL_KEY_REF_PARAM parameter is missing.");
+                    if (locParam.IsReadOnly || !locParam.Set(locLineVal))
+                        throw Invalid("Revit refused wall locationLine setting.");
                 }
                 var (disallowWallStart, disallowWallEnd) = GeometryJoinRules.ResolveEndDisallow(op);
                 if (disallowWallStart) WallUtils.DisallowWallJoinAtEnd(createdWall, 0);
@@ -797,11 +892,38 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                 }
                 created = createdWall;
                 break;
+            }
+            case "create_railing":
+            {
+                var railingTypeId = Id(op, "railingTypeId");
+                var railingLevel = Level(op)!;
+                var railingLoop = RailingPathLoop(op, railingLevel);
+                var createdRailing = Autodesk.Revit.DB.Architecture.Railing.Create(Doc, railingLoop, railingTypeId, railingLevel.Id)
+                    ?? throw Invalid("Revit did not return the created railing.");
+                var railingOffsetMm = JsonDefaults.Double(op, "offsetMm") ?? 0;
+                if (Math.Abs(railingOffsetMm) > 1e-6)
+                    SetBuiltIn(createdRailing, BuiltInParameter.STAIRS_RAILING_HEIGHT_OFFSET, Mm(railingOffsetMm));
+                if (JsonDefaults.Bool(op, "flip")) createdRailing.Flip();
+                resolvedPrimary = ArchitecturePrimaryReadbackService.Resolve(op, railingTypeId.Value, railingLevel);
+                created = createdRailing;
+                break;
+            }
             case "create_floor":
-                var floorTypeId = Id(op,"floorTypeId"); var floorLevel = Level(op)!; var floorLoop = FloorLoop(op);
-                resolvedPrimary = ArchitecturePrimaryReadbackService.Resolve(op,floorTypeId.Value,floorLevel,floorLoop);
-                created = Floor.Create(Doc, [floorLoop], floorTypeId, floorLevel.Id); break;
+            {
+                var floorTypeId = Id(op, "floorTypeId");
+                var floorLevel = Level(op)!;
+                var floorLoops = FloorLoops(op);
+                var structural = ArchitecturePrimaryReadbackRules.FloorStructural(op);
+                var floorOffsetMm = ArchitecturePrimaryReadbackRules.FloorOffsetMm(op);
+                resolvedPrimary = ArchitecturePrimaryReadbackService.Resolve(op, floorTypeId.Value, floorLevel, floorLoops[0]);
+                var createdFloor = Floor.Create(Doc, floorLoops, floorTypeId, floorLevel.Id, structural, null, 0);
+                if (Math.Abs(floorOffsetMm) > 1e-6)
+                    SetBuiltIn(createdFloor, BuiltInParameter.FLOOR_HEIGHTABOVELEVEL_PARAM, Mm(floorOffsetMm));
+                created = createdFloor;
+                break;
+            }
             case "create_opening": created = CreateOpening(op, out openingHostSurface); break;
+            case "change_hosted_opening_type": return hostedOpeningTypeChanges.Apply(Doc, op);
             case "create_room":
                 var roomLevel = Level(op)!; var roomPoint = Point(op);
                 resolvedPrimary = RoomCreationReadbackRules.Resolve(op, roomLevel.Id.Value, JsonDefaults.InternalToMm(roomLevel.ProjectElevation));
@@ -1013,6 +1135,64 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
         hostSurface = OpeningHostSurfaceReadbackService.CaptureBeforeCreation(document, reviewed);
         return OpeningService.Create(document, reviewed);
     }
+    private (IList<Curve> Curves, XYZ Normal) WallProfile(JsonElement op)
+    {
+        var (pts, nx, ny) = ArchitecturePrimaryReadbackRules.ValidateWallProfile(op);
+        var xyz = pts.Select(p => new XYZ(Mm(p.X), Mm(p.Y), Mm(p.Z))).ToList();
+        var curves = new List<Curve>(xyz.Count);
+        for (var i = 0; i < xyz.Count; i++)
+        {
+            var next = xyz[(i + 1) % xyz.Count];
+            if (xyz[i].DistanceTo(next) < Doc.Application.ShortCurveTolerance)
+                throw Invalid("Wall profile has a segment shorter than Revit's short-curve tolerance.");
+            curves.Add(Autodesk.Revit.DB.Line.CreateBound(xyz[i], next));
+        }
+        return (curves, new XYZ(nx, ny, 0).Normalize());
+    }
+    private CurveLoop RailingPathLoop(JsonElement op, Level level)
+    {
+        var pts = RailingCreationRules.Validate(op);
+        var z = level.ProjectElevation;
+        var loop = new CurveLoop();
+        for (var i = 0; i < pts.Count - 1; i++)
+        {
+            var a = new XYZ(Mm(pts[i].X), Mm(pts[i].Y), z);
+            var b = new XYZ(Mm(pts[i + 1].X), Mm(pts[i + 1].Y), z);
+            if (a.DistanceTo(b) < Doc.Application.ShortCurveTolerance)
+                throw Invalid("Railing path has a segment shorter than Revit's short-curve tolerance.");
+            loop.Append(Autodesk.Revit.DB.Line.CreateBound(a, b));
+        }
+        return loop;
+    }
+    private IList<CurveLoop> FloorLoops(JsonElement op)
+    {
+        var outer = FloorLoop(op);
+        var innerSpecs = ArchitecturePrimaryReadbackRules.FloorInnerLoops(op);
+        if (innerSpecs.Count == 0) return [outer];
+        var z = outer.First().GetEndPoint(0).Z;
+        var all = new List<CurveLoop>(1 + innerSpecs.Count) { outer };
+        for (var idx = 0; idx < innerSpecs.Count; idx++)
+        {
+            var pts = innerSpecs[idx];
+            var innerLoop = new CurveLoop();
+            for (var i = 0; i < pts.Count; i++)
+            {
+                var a = new XYZ(Mm(pts[i].X), Mm(pts[i].Y), z);
+                var next = pts[(i + 1) % pts.Count];
+                var b = new XYZ(Mm(next.X), Mm(next.Y), z);
+                if (a.DistanceTo(b) < Doc.Application.ShortCurveTolerance)
+                    throw Invalid($"Floor innerLoops[{idx}] has a short boundary segment.");
+                innerLoop.Append(Autodesk.Revit.DB.Line.CreateBound(a, b));
+            }
+            all.Add(innerLoop);
+        }
+        if (!BoundaryValidation.IsValidHorizontalBoundary(all))
+            throw Invalid("Invalid, overlapping, or self-intersecting floor outer/inner boundary loops.");
+        ArchitecturePrimaryReadbackRules.RequireFloorCutoutContainment(JsonDefaults.Array(op, "boundary")
+            .Select(p => (PlanRules.Number(p, "xMm"), PlanRules.Number(p, "yMm"))).ToArray(), innerSpecs);
+        return all;
+    }
+
     private CurveLoop FloorLoop(JsonElement op)
     {
         var points = JsonDefaults.Array(op, "boundary").Select(Point).ToList();
@@ -1096,7 +1276,17 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
         if (p is null || p.IsReadOnly) throw Invalid($"Parameter '{name}' is missing, ambiguous or read-only on element {element.Id.Value}.");
         return p;
     }
-    private void ValidateParameter(Element e, string name, JsonElement value) => ConvertValue(Parameter(e, name), value);
+    private void ValidateParameter(Element e, string name, JsonElement value)
+    {
+        var parameter = Parameter(e, name);
+        if (parameter.StorageType == StorageType.ElementId && Deferred(value) && !references.ContainsKey(value.GetString()![1..]))
+        {
+            if (!predicted.ContainsKey(value.GetString()![1..]))
+                throw Invalid($"Deferred ElementId reference '{value.GetString()}' in parameter '{name}' does not match an earlier operation.");
+            return;
+        }
+        ConvertValue(parameter, value);
+    }
     private object ConvertValue(Parameter p, JsonElement value)
     {
         if (p.StorageType == StorageType.ElementId) return Id(value);

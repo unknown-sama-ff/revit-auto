@@ -145,17 +145,31 @@ internal sealed class TcpCommandServer(RevitCommandHandler handler) : IDisposabl
         listener = new TcpListener(IPAddress.Loopback, settings.Port);
         listener.Server.ExclusiveAddressUse = true;
         listener.Start();
-        _ = AcceptLoop();
+        _ = Task.Run(AcceptLoop);
         Log.Write($"Bridge listening on 127.0.0.1:{settings.Port}; PID={Environment.ProcessId}.");
     }
     private async Task AcceptLoop()
     {
+        var reportedAcceptError = false;
         try
         {
             while (!stop.IsCancellationRequested)
             {
-                var client = await listener!.AcceptTcpClientAsync(stop.Token);
-                if (!await capacity.WaitAsync(0, stop.Token)) { client.Dispose(); continue; }
+                TcpClient client;
+                try
+                {
+                    client = await listener!.AcceptTcpClientAsync(stop.Token);
+                    reportedAcceptError = false;
+                }
+                catch (SocketException ex) when (!stop.IsCancellationRequested)
+                {
+                    if (!reportedAcceptError)
+                        Log.Write($"Bridge accept failed ({ex.SocketErrorCode}); retrying the local listener.");
+                    reportedAcceptError = true;
+                    await Task.Delay(TimeSpan.FromMilliseconds(150), stop.Token);
+                    continue;
+                }
+                if (stop.IsCancellationRequested || !capacity.Wait(0)) { client.Dispose(); continue; }
                 var id = Interlocked.Increment(ref connectionId);
                 clients[id] = client;
                 _ = Serve(client, id);
@@ -169,7 +183,7 @@ internal sealed class TcpCommandServer(RevitCommandHandler handler) : IDisposabl
         lifetime.CancelAfter(TimeSpan.FromMinutes(3));
         try
         {
-            using var stream = client.GetStream();
+            var stream = client.GetStream(); // The client owns it through error reporting and final disposal.
             using var reader = new StreamReader(stream, new UTF8Encoding(false, true), leaveOpen: true);
             using var writer = new StreamWriter(stream, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };
             var line = new StringBuilder();

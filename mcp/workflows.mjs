@@ -14,7 +14,7 @@ import {validateStructuralElement} from './structural-elements.mjs';
 import {validateWallFoundation,validateWallFoundationPlan} from './wall-foundation.mjs';
 import {validateRebarCreation,validateRebarPlan} from './rebar-creation.mjs';
 import {validateCeilingCreation,validateCeilingPlan} from './ceiling-creation.mjs';
-import {validateMaterialCreation,validateMaterialAssignment,validateMaterialPlan} from './material-creation.mjs';
+import {validateMaterialCreation,validateMaterialAssignment,validateCompoundLayerMaterial,validateMaterialPlan,validateFillPatternCreation,materialPatternIdFields} from './material-creation.mjs';
 import {validateRoofCreation,validateRoofPlan} from './roof-creation.mjs';
 import {validateAnnotationCreation,validateAnnotationCreationPlan} from './annotation-creation.mjs';
 import {validateElectricalRun,validateElectricalRunPlan} from './electrical-runs.mjs';
@@ -22,13 +22,18 @@ import {connectionPrefixes,validateConnectionTopology} from './mep-connection-co
 
 export const OPERATIONS = new Set([
   'move_lighting_fixtures','create_family_instance','duplicate_type','duplicate_architecture_type','set_parameter','delete_element','load_family',
-  'create_level','create_grid','create_structural_column','create_structural_beam','create_isolated_foundation','create_wall_foundation','create_rebar_set','create_rebar_stirrup','create_ceiling','create_wall','create_floor','create_opening','create_room','create_stair','create_material','duplicate_material','create_footprint_roof','assign_material','join_geometry',
-  'create_circuit','create_wire','create_cable_tray','create_conduit','create_view_plan','create_sheet','create_schedule',
-  'create_panel_schedule','configure_view','place_viewport','move_drawing_placement','move_viewport_label','change_titleblock_type','create_pipe','create_duct','connect_elements','create_fitting','create_tag','create_dimension','create_text_note','create_detail_line'
+  'create_level','create_grid','create_structural_column','create_structural_beam','create_isolated_foundation','create_wall_foundation','create_rebar_set','create_rebar_stirrup','create_ceiling','create_wall','create_floor','create_opening','create_room','create_stair','create_railing','configure_curtain_wall_type','configure_railing_type','create_material','duplicate_material','create_footprint_roof','assign_material','set_compound_layer_material','set_compound_layer_width','set_compound_layers','create_fill_pattern','set_material_appearance','paint_face','create_direct_shape','edit_slab_shape','create_toposolid','create_room_separation','create_model_line','create_filled_region','move_elements','rotate_elements','copy_elements','mirror_elements','join_geometry',
+  'create_circuit','create_wire','create_cable_tray','create_conduit','create_view_plan','create_view_3d','create_view_section','set_view_display','create_sheet','create_schedule',
+  'create_panel_schedule','configure_view','place_viewport','move_drawing_placement','move_viewport_label','change_titleblock_type','change_hosted_opening_type','create_pipe','create_duct','connect_elements','create_fitting','create_tag','create_dimension','create_text_note','create_detail_line'
 ]);
 
 function requireField(value, field) {
   if (value[field] === undefined || value[field] === null || value[field] === '') throw new Error(`${value.operationType}: ${field} is required.`);
+}
+function commercialId(value, field) {
+  const id = value[field];
+  if (!(Number.isSafeInteger(id) && id > 0) && !(typeof id === 'string' && id.startsWith('@') && id.length > 1))
+    throw new Error(`${field} must be a positive element ID or @reference.`);
 }
 const DOTNET_WHITESPACE = /[\u0009-\u000D\u0020\u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]/u;
 function isDotnetWhitespace(character) { return DOTNET_WHITESPACE.test(character); }
@@ -104,6 +109,7 @@ export function validateOperations(operations) {
     if (!op || typeof op !== 'object' || !OPERATIONS.has(op.operationType)) throw new Error(`Unsupported operation '${op?.operationType}'.`);
     for (const [field, value] of Object.entries(op)) {
       if(op.operationType==='load_family'&&field==='expectedCategoryId')continue;
+      if (op.operationType === 'set_material_appearance' && value === -1 && materialPatternIdFields.includes(field)) continue;
       if (field.endsWith('ConnectorId') && !(Number.isSafeInteger(value) && value >= 0)) throw new Error('Connector ids must be nonnegative integers.');
       const ids = field.endsWith('ConnectorId') ? [] : field.endsWith('Ids') && Array.isArray(value) ? value : field.endsWith('Id') ? [value] : [];
       for (const id of ids) {
@@ -137,43 +143,276 @@ export function validateOperations(operations) {
       case 'create_ceiling': validateCeilingCreation(op); break;
       case 'create_material': case 'duplicate_material': validateMaterialCreation(op); break;
       case 'assign_material': validateMaterialAssignment(op); break;
+      case 'set_compound_layer_material': validateCompoundLayerMaterial(op); break;
       case 'join_geometry': {
-        const allowedJoin = new Set(['operationType','id','dependencies','firstElementId','secondElementId','action','ignoreAlreadyJoined','skipIfUnjoinable']);
+        const allowedJoin = new Set(['operationType','id','dependencies','firstElementId','secondElementId','action','ignoreAlreadyJoined','skipIfUnjoinable','ensureFirstCutting']);
         if (Object.keys(op).some(k => !allowedJoin.has(k))) throw new Error('join_geometry contains unsupported fields.');
         requireField(op,'firstElementId'); requireField(op,'secondElementId');
         if (String(op.firstElementId) === String(op.secondElementId)) throw new Error('join_geometry requires two distinct elements.');
-        if (op.action !== undefined && !['join','unjoin','switch_order'].includes(op.action)) throw new Error('join_geometry action must be join, unjoin, or switch_order.');
+        if (op.action !== undefined && !['join','unjoin','switch_order','ensure_first_cuts'].includes(op.action)) throw new Error('join_geometry action must be join, unjoin, switch_order, or ensure_first_cuts.');
         if (op.ignoreAlreadyJoined !== undefined && typeof op.ignoreAlreadyJoined !== 'boolean') throw new Error('join_geometry ignoreAlreadyJoined must be a boolean.');
         if (op.skipIfUnjoinable !== undefined && typeof op.skipIfUnjoinable !== 'boolean') throw new Error('join_geometry skipIfUnjoinable must be a boolean.');
+        if (op.ensureFirstCutting !== undefined) {
+          if (typeof op.ensureFirstCutting !== 'boolean') throw new Error('join_geometry ensureFirstCutting must be a boolean.');
+          if (op.ensureFirstCutting && (op.action === 'unjoin' || op.action === 'switch_order')) throw new Error(`join_geometry ensureFirstCutting cannot be true with action '${op.action}'.`);
+          if (!op.ensureFirstCutting && op.action === 'ensure_first_cuts') throw new Error("join_geometry ensureFirstCutting cannot be false with action 'ensure_first_cuts'.");
+        }
         break;
       }
       case 'create_footprint_roof': validateRoofCreation(op); break;
       case 'create_text_note': case 'create_detail_line': validateAnnotationCreation(op); break;
       case 'create_cable_tray': case 'create_conduit': validateElectricalRun(op); break;
       case 'change_titleblock_type': validateTitleBlockChange(op); break;
-      case 'create_wall': case 'create_pipe': case 'create_duct':
-        point(op.start); point(op.end);
-        if (op.operationType === 'create_wall') {
-          requireField(op,'wallTypeId');
+      case 'change_hosted_opening_type':
+        if (!Number.isSafeInteger(op.elementId) || op.elementId <= 0 || !Number.isSafeInteger(op.typeId) || op.typeId <= 0 ||
+            Object.keys(op).some(key => !['operationType', 'id', 'dependencies', 'elementId', 'typeId'].includes(key)))
+          throw new Error('change_hosted_opening_type requires explicit existing elementId and typeId only.');
+        break;
+      case 'create_wall':
+        requireField(op,'wallTypeId');
+        if (op.profile !== undefined) {
+          for (const forbidden of ['start','end','heightMm','offsetMm','topLevelId','topOffsetMm','locationLine']) {
+            if (op[forbidden] !== undefined) throw new Error(`create_wall profile mode cannot be combined with '${forbidden}'.`);
+          }
+          if (!Array.isArray(op.profile) || op.profile.length < 3 || op.profile.length > 256)
+            throw new Error('create_wall profile must be an array of 3..256 XYZ points.');
+          for (const p of op.profile) {
+            point(p);
+            if (p.zMm === undefined) throw new Error('Every create_wall profile point requires explicit xMm, yMm, and zMm.');
+          }
+        } else {
+          point(op.start); point(op.end);
           if (op.topLevelId !== undefined) {
             if (op.heightMm !== undefined) number(op,'heightMm',true);
             if (op.topOffsetMm !== undefined) number(op,'topOffsetMm');
           } else {
             number(op,'heightMm',true);
           }
-          for (const jf of ['disallowJoin','disallowJoinStart','disallowJoinEnd']) {
-            if (op[jf] !== undefined && typeof op[jf] !== 'boolean') throw new Error(`create_wall: ${jf} must be a boolean.`);
-          }
-          for (const jt of ['joinTypeStart','joinTypeEnd']) {
-            if (op[jt] !== undefined && !['abut','miter','square_off'].includes(op[jt])) throw new Error(`create_wall: ${jt} must be abut, miter, or square_off.`);
-          }
-          if (op.topologyPriority !== undefined) number(op,'topologyPriority');
         }
+        for (const jf of ['disallowJoin','disallowJoinStart','disallowJoinEnd']) {
+          if (op[jf] !== undefined && typeof op[jf] !== 'boolean') throw new Error(`create_wall: ${jf} must be a boolean.`);
+        }
+        for (const jt of ['joinTypeStart','joinTypeEnd']) {
+          if (op[jt] !== undefined && !['abut','miter','square_off'].includes(op[jt])) throw new Error(`create_wall: ${jt} must be abut, miter, or square_off.`);
+        }
+        if (op.locationLine !== undefined && !['WallCenterline','CoreCenterline','FinishFaceExterior','FinishFaceInterior','CoreFaceExterior','CoreFaceInterior'].includes(op.locationLine)) {
+          throw new Error('create_wall: invalid locationLine.');
+        }
+        if (op.topologyPriority !== undefined) number(op,'topologyPriority');
+        break;
+      case 'configure_curtain_wall_type': {
+        commercialId(op, 'wallTypeId');
+        const layouts = ['none','fixed_distance','fixed_number','maximum_spacing','minimum_spacing'];
+        const joins = ['not_defined','vertical_continuous','horizontal_continuous','border_and_vertical_continuous','border_and_horizontal_continuous'];
+        const typeIds = ['verticalInteriorMullionTypeId','verticalBorder1MullionTypeId','verticalBorder2MullionTypeId',
+          'horizontalInteriorMullionTypeId','horizontalBorder1MullionTypeId','horizontalBorder2MullionTypeId','curtainPanelTypeId'];
+        for (const field of typeIds) if (op[field] !== undefined && op[field] !== null) commercialId(op, field);
+        const settings = [...typeIds, 'verticalGridLayout','horizontalGridLayout','verticalGridSpacingMm','horizontalGridSpacingMm','automaticallyEmbed','joinCondition'];
+        if (!settings.some(field => Object.hasOwn(op, field)) ||
+            Object.keys(op).some(field => !['operationType','id','dependencies','wallTypeId',...settings].includes(field)))
+          throw new Error('configure_curtain_wall_type: requires supported settings and rejects unknown fields.');
+        for (const lf of ['verticalGridLayout','horizontalGridLayout']) {
+          if (op[lf] !== undefined && !layouts.includes(op[lf])) throw new Error(`configure_curtain_wall_type: invalid ${lf}.`);
+        }
+        for (const sf of ['verticalGridSpacingMm','horizontalGridSpacingMm']) {
+          if (op[sf] !== undefined) { number(op, sf, true); if (op[sf] < 100 || op[sf] > 30000) throw new Error(`configure_curtain_wall_type: ${sf} must be in [100, 30000].`); }
+        }
+        if (op.automaticallyEmbed !== undefined && typeof op.automaticallyEmbed !== 'boolean') throw new Error('configure_curtain_wall_type: automaticallyEmbed must be boolean.');
+        if (op.joinCondition !== undefined && !joins.includes(op.joinCondition)) throw new Error('configure_curtain_wall_type: invalid joinCondition.');
+        break;
+      }
+      case 'configure_railing_type': {
+        commercialId(op, 'railingTypeId');
+        const typeIds = ['topRailMaterialId','handRailMaterialId','balusterMaterialId'];
+        const settings = [...typeIds, 'topRailHeightMm','useTopRail','topRailTransitions'];
+        for (const field of typeIds) if (op[field] !== undefined) commercialId(op, field);
+        if (!settings.some(field => Object.hasOwn(op, field)) ||
+            Object.keys(op).some(field => !['operationType','id','dependencies','railingTypeId','isolateSubTypes',...settings].includes(field)))
+          throw new Error('configure_railing_type: requires supported settings and rejects unknown fields.');
+        if (op.topRailHeightMm !== undefined) { number(op, 'topRailHeightMm', true); if (op.topRailHeightMm < 300 || op.topRailHeightMm > 3000) throw new Error('configure_railing_type: topRailHeightMm must be in [300, 3000].'); }
+        if (op.useTopRail !== undefined && typeof op.useTopRail !== 'boolean') throw new Error('configure_railing_type: useTopRail must be boolean.');
+        if (op.topRailTransitions !== undefined && !['none','gooseneck','simple'].includes(op.topRailTransitions)) throw new Error('configure_railing_type: topRailTransitions must be none, gooseneck, or simple.');
+        if (op.isolateSubTypes !== undefined && typeof op.isolateSubTypes !== 'boolean') throw new Error('configure_railing_type: isolateSubTypes must be boolean.');
+        break;
+      }
+      case 'create_railing': {
+        const allowedRail = new Set(['operationType','id','dependencies','railingTypeId','levelId','path','offsetMm','flip']);
+        if (Object.keys(op).some(k => !allowedRail.has(k))) throw new Error('create_railing contains unsupported fields.');
+        requireField(op,'railingTypeId'); requireField(op,'levelId');
+        if (!Array.isArray(op.path) || op.path.length < 2 || op.path.length > 128)
+          throw new Error('create_railing path requires 2..128 points.');
+        op.path.forEach(point);
+        for (let i = 0; i < op.path.length - 1; i++) {
+          const dx = op.path[i+1].xMm - op.path[i].xMm, dy = op.path[i+1].yMm - op.path[i].yMm;
+          if (Math.hypot(dx, dy) < 1) throw new Error(`create_railing path segment ${i} is shorter than 1 mm.`);
+        }
+        if (op.offsetMm !== undefined) number(op,'offsetMm');
+        if (op.flip !== undefined && typeof op.flip !== 'boolean') throw new Error('create_railing flip must be a boolean.');
+        break;
+      }
+      case 'move_elements': case 'copy_elements': {
+        if (!Array.isArray(op.elementIds) || op.elementIds.length < 1 || op.elementIds.length > 200)
+          throw new Error(`${op.operationType}: elementIds requires 1..200 entries.`);
+        point(op.translation);
+        const t = op.translation;
+        if (Math.hypot(t.xMm, t.yMm, t.zMm ?? 0) < 0.01) throw new Error(`${op.operationType}: translation magnitude must be >= 0.01 mm.`);
+        break;
+      }
+      case 'rotate_elements': {
+        if (!Array.isArray(op.elementIds) || op.elementIds.length < 1 || op.elementIds.length > 200)
+          throw new Error('rotate_elements: elementIds requires 1..200 entries.');
+        point(op.origin);
+        number(op,'angleDegrees');
+        if (Math.abs(op.angleDegrees) < 1e-6 || Math.abs(op.angleDegrees) > 360) throw new Error('rotate_elements: angleDegrees must be non-zero in [-360, 360].');
+        break;
+      }
+      case 'mirror_elements': {
+        if (!Array.isArray(op.elementIds) || op.elementIds.length < 1 || op.elementIds.length > 200)
+          throw new Error('mirror_elements: elementIds requires 1..200 entries.');
+        point(op.planeOrigin);
+        if (!op.planeNormal || typeof op.planeNormal !== 'object') throw new Error('mirror_elements: planeNormal is required.');
+        number(op.planeNormal,'x'); number(op.planeNormal,'y'); number(op.planeNormal,'z');
+        if (Math.hypot(op.planeNormal.x, op.planeNormal.y, op.planeNormal.z) < 1e-6) throw new Error('mirror_elements: planeNormal must be non-zero.');
+        if (op.copy !== undefined && typeof op.copy !== 'boolean') throw new Error('mirror_elements: copy must be a boolean.');
+        break;
+      }
+      case 'paint_face': {
+        requireField(op,'elementId');
+        const act = op.action ?? 'paint';
+        if (!['paint','remove'].includes(act)) throw new Error('paint_face: action must be paint or remove.');
+        if (act === 'paint') requireField(op,'materialId');
+        const filt = op.faceFilter ?? 'exterior';
+        if (!['exterior','interior','top','bottom','all','normal'].includes(filt)) throw new Error('paint_face: invalid faceFilter.');
+        if (filt === 'normal') {
+          if (!op.normal || typeof op.normal !== 'object') throw new Error('paint_face: normal vector required when faceFilter=normal.');
+          number(op.normal,'x'); number(op.normal,'y'); number(op.normal,'z');
+        }
+        if (op.skipUnpaintableFaces !== undefined && typeof op.skipUnpaintableFaces !== 'boolean')
+          throw new Error('paint_face: skipUnpaintableFaces must be a boolean.');
+        break;
+      }
+      case 'create_fill_pattern': validateFillPatternCreation(op); break;
+      case 'set_material_appearance':
+        requireField(op,'materialId');
+        if (op.syncAppearanceAsset !== undefined && typeof op.syncAppearanceAsset !== 'boolean')
+          throw new Error('set_material_appearance: syncAppearanceAsset must be a boolean.');
+        if (op.surfacePatternSpec !== undefined) {
+          if (op.surfaceForegroundPatternId !== undefined)
+            throw new Error('set_material_appearance: cannot combine surfaceForegroundPatternId and surfacePatternSpec.');
+          const sp = op.surfacePatternSpec;
+          if (!sp || typeof sp !== 'object' || Array.isArray(sp) || typeof sp.name !== 'string' || !sp.name.trim())
+            throw new Error('set_material_appearance: surfacePatternSpec.name must be a non-empty string.');
+          if (sp.target !== undefined && !['model','drafting'].includes(sp.target))
+            throw new Error('set_material_appearance: surfacePatternSpec.target must be model or drafting.');
+          if (typeof sp.spacingMm !== 'number' || !Number.isFinite(sp.spacingMm) || sp.spacingMm < 0.5 || sp.spacingMm > 5000)
+            throw new Error('set_material_appearance: surfacePatternSpec.spacingMm must be in [0.5, 5000].');
+        }
+        break;
+      case 'set_compound_layer_width':
+        requireField(op,'typeId');
+        if (!Number.isInteger(op.layerIndex) || op.layerIndex < 0 || op.layerIndex > 64)
+          throw new Error('set_compound_layer_width: layerIndex must be an integer in [0, 64].');
+        number(op,'widthMm',true);
+        if (op.widthMm > 5000) throw new Error('set_compound_layer_width: widthMm must be <= 5000.');
+        break;
+      case 'set_compound_layers':
+        commercialId(op,'typeId');
+        if (Object.keys(op).some(field => !['operationType','id','dependencies','typeId','layers'].includes(field)))
+          throw new Error('set_compound_layers: unsupported field.');
+        if (!Array.isArray(op.layers) || op.layers.length < 1 || op.layers.length > 20)
+          throw new Error('set_compound_layers: layers requires 1..20 entries.');
+        for (const l of op.layers) {
+          if (!['Structure','Substrate','ThermalAir','Membrane','Finish1','Finish2'].includes(l?.function))
+            throw new Error('set_compound_layers: invalid layer function.');
+          if (Object.keys(l).some(field => !['function','widthMm','materialId','isCore'].includes(field)))
+            throw new Error('set_compound_layers: unsupported layer field.');
+          if (l.materialId !== undefined && l.materialId !== null) commercialId(l, 'materialId');
+          number(l, 'widthMm');
+          if (l.function === 'Membrane' && l.widthMm !== 0)
+            throw new Error('set_compound_layers: membrane widthMm must be 0.');
+          if (l.function !== 'Membrane' && (l.widthMm <= 0 || l.widthMm > 5000))
+            throw new Error('set_compound_layers: non-membrane widthMm must be in (0, 5000].');
+          if (l.isCore !== undefined && typeof l.isCore !== 'boolean')
+            throw new Error('set_compound_layers: isCore must be boolean.');
+        }
+        if (op.layers.map((layer, index) => layer.isCore ? index : -1).filter(index => index >= 0)
+            .some((index, i, core) => i > 0 && index !== core[i - 1] + 1))
+          throw new Error('set_compound_layers: isCore layers must form a contiguous range.');
+        break;
+      case 'create_direct_shape':
+        requireField(op,'category');
+        if (!Array.isArray(op.boundary) || op.boundary.length < 3 || op.boundary.length > 256)
+          throw new Error('create_direct_shape: boundary requires 3..256 XYZ points.');
+        op.boundary.forEach(p => { point(p); if (p.zMm === undefined) throw new Error('create_direct_shape: every boundary point needs zMm.'); });
+        number(op,'extrusionDepthMm',true);
+        break;
+      case 'edit_slab_shape':
+        requireField(op,'elementId');
+        if (op.reset === undefined && op.points === undefined) throw new Error('edit_slab_shape requires reset and/or points.');
+        if (op.points !== undefined) {
+          if (!Array.isArray(op.points) || op.points.length < 1 || op.points.length > 128)
+            throw new Error('edit_slab_shape: points requires 1..128 XYZ points.');
+          op.points.forEach(p => { point(p); if (p.zMm === undefined) throw new Error('edit_slab_shape: every point needs zMm.'); });
+        }
+        break;
+      case 'create_toposolid':
+        requireField(op,'toposolidTypeId'); requireField(op,'levelId');
+        if (!Array.isArray(op.boundary) || op.boundary.length < 3 || op.boundary.length > 256)
+          throw new Error('create_toposolid: boundary requires 3..256 points.');
+        op.boundary.forEach(point);
+        if (op.points !== undefined) {
+          if (!Array.isArray(op.points) || op.points.length > 500) throw new Error('create_toposolid: points max 500.');
+          op.points.forEach(p => { point(p); if (p.zMm === undefined) throw new Error('create_toposolid: every elevation point needs zMm.'); });
+        }
+        break;
+      case 'create_room_separation':
+        requireField(op,'viewId');
+        if (!Array.isArray(op.path) || op.path.length < 2 || op.path.length > 128)
+          throw new Error('create_room_separation: path requires 2..128 points.');
+        op.path.forEach(point);
+        break;
+      case 'create_model_line':
+        point(op.start); point(op.end);
+        if (op.start.zMm === undefined || op.end.zMm === undefined) throw new Error('create_model_line: start and end require explicit zMm.');
+        break;
+      case 'create_filled_region':
+        requireField(op,'viewId'); requireField(op,'filledRegionTypeId');
+        if (!Array.isArray(op.boundary) || op.boundary.length < 3 || op.boundary.length > 256)
+          throw new Error('create_filled_region: boundary requires 3..256 points.');
+        op.boundary.forEach(point);
+        break;
+      case 'create_view_3d':
+        requireField(op,'name');
+        if (op.perspective !== undefined && typeof op.perspective !== 'boolean') throw new Error('create_view_3d: perspective must be boolean.');
+        break;
+      case 'create_view_section':
+        requireField(op,'name');
+        point(op.start); point(op.end);
+        number(op,'minZMm'); number(op,'maxZMm'); number(op,'depthMm',true);
+        if (op.maxZMm - op.minZMm < 10) throw new Error('create_view_section: maxZMm must exceed minZMm by >= 10 mm.');
+        break;
+      case 'set_view_display':
+        requireField(op,'viewId');
+        if (op.displayStyle === undefined && op.detailLevel === undefined && op.sectionBox === undefined &&
+            op.hideElementIds === undefined && op.unhideElementIds === undefined && op.elementOverrides === undefined)
+          throw new Error('set_view_display requires at least one setting.');
+        break;
+      case 'create_pipe': case 'create_duct':
+        point(op.start); point(op.end);
         if (op.operationType === 'create_pipe') { requireField(op,'pipeTypeId'); requireField(op,'systemTypeId'); number(op,'diameterMm',true); }
         if (op.operationType === 'create_duct') { requireField(op,'ductTypeId'); requireField(op,'systemTypeId'); validateDuctDimensions(op); }
         break;
       case 'create_floor':
         if (!Array.isArray(op.boundary) || op.boundary.length < 3) throw new Error('Floor needs at least three boundary points.');
+        if (op.offsetMm !== undefined) number(op, 'offsetMm');
+        if (op.structural !== undefined && typeof op.structural !== 'boolean') throw new Error('create_floor: structural must be a boolean.');
+        if (op.innerLoops !== undefined) {
+          if (!Array.isArray(op.innerLoops) || op.innerLoops.length > 32) throw new Error('create_floor: innerLoops must be an array of at most 32 loops.');
+          for (const loop of op.innerLoops) {
+            if (!Array.isArray(loop) || loop.length < 3) throw new Error('create_floor: each innerLoop needs 3+ points.');
+            loop.forEach(point);
+          }
+        }
         requireField(op,'floorTypeId'); op.boundary.forEach(point); break;
       case 'create_opening': validateOpening(op); break;
       case 'create_room': validateRoomIdentity(op); point(op); break;
@@ -311,10 +550,11 @@ export function workflowOperations(name, input = {}) {
     if(input.ceilings!==undefined&&(!Array.isArray(input.ceilings)||input.ceilings.length>1000))throw new Error('ceilings requires a bounded array.');
     add(input.ceilings,'create_ceiling','ceiling');
   } else if (name === 'materials.create') {
-    if (Object.keys(input).some(key => !['materials', 'copies', 'assignments', 'documentIdentity', 'expectedRevision'].includes(key))) throw new Error('materials.create accepts materials, copies and assignments with optional matching document pins.');
+    if (Object.keys(input).some(key => !['materials', 'copies', 'assignments', 'compoundAssignments', 'documentIdentity', 'expectedRevision'].includes(key))) throw new Error('materials.create accepts materials, copies, assignments and compoundAssignments with optional matching document pins.');
     add(input.materials, 'create_material', 'material');
     add(input.copies, 'duplicate_material', 'materialCopy');
     add(input.assignments, 'assign_material', 'materialAssignment');
+    add(input.compoundAssignments, 'set_compound_layer_material', 'compoundMaterialAssignment');
   } else if (name === 'architecture.roofs') {
     if (Object.keys(input).some(key => !['roofs', 'documentIdentity', 'expectedRevision'].includes(key))) throw new Error('architecture.roofs accepts roofs with optional matching document pins.');
     add(input.roofs, 'create_footprint_roof', 'roof');

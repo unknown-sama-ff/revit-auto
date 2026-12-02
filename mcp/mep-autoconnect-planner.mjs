@@ -1,5 +1,4 @@
-import fs from 'node:fs/promises';
-import path from 'node:path';
+import {writeNewArtifact} from './local-files.mjs';
 import { loadGeometryPrimitives } from './cad-topology-solver.mjs';
 
 const DEG = Math.PI / 180;
@@ -131,7 +130,7 @@ function extractDoubleLineCenterlines(segs, widthRules, minOverlapMm = 80) {
   return out;
 }
 
-async function extractRunsFromCad(input, kind) {
+export async function extractMepRunsFromCad(input, kind) {
   const primitives = await loadGeometryPrimitives(input);
   const xform = makeTransform(input.calibration);
   const crop = input.cropBounds || null;
@@ -142,6 +141,7 @@ async function extractRunsFromCad(input, kind) {
 
   const rawSegs = [];
   const push = (p1, p2, layer) => {
+    if (![p1, p2].every(p => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]))) return;
     const a = xform(p1);
     const b = xform(p2);
     if (!inCrop2D(a, b, crop)) return;
@@ -336,7 +336,7 @@ export async function planMepAutoConnect(input) {
 
   let inputRuns = Array.isArray(input.runs) ? input.runs : null;
   if ((!inputRuns || inputRuns.length === 0) && (input.geometryJsonlPath || Array.isArray(input.primitives))) {
-    inputRuns = await extractRunsFromCad(input, kind);
+    inputRuns = await extractMepRunsFromCad(input, kind);
   }
   if (!Array.isArray(inputRuns) || inputRuns.length === 0 || inputRuns.length > 500) {
     throw new Error('Provide runs (1..500 straight segments) or CAD geometryJsonlPath/primitives that yield 1..500 runs.');
@@ -718,14 +718,12 @@ export async function planMepAutoConnect(input) {
       skippedJunctions,
       domain: kind
     });
-    await fs.mkdir(path.dirname(input.outputSvgPath), { recursive: true });
-    await fs.writeFile(input.outputSvgPath, svg, 'utf8');
-    outputSvgPath = input.outputSvgPath;
+    outputSvgPath = await writeNewArtifact(input.outputSvgPath, svg, '.svg');
   }
 
   return {
     status: skippedJunctions.length === 0 ? 'auto_connect_complete' : 'auto_connect_partial',
-    readOnly: true,
+    readOnly: !outputSvgPath,
     candidateOnly: true,
     domain: kind,
     revitConnectorDomain: revitDomain,

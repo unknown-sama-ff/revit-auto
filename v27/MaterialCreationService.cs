@@ -16,8 +16,11 @@ internal sealed class MaterialCreationService
     private sealed record Binding(MaterialInput Input, Snapshot Created, Snapshot? Source);
     private sealed record Assignment(long TargetId, string TargetUniqueId, long ParameterId, string Parameter,
         long MaterialId, string MaterialUniqueId, long? PreviousMaterialId, bool WritePerformed);
+    private sealed record CompoundLayerAssignment(long TypeId, string TypeUniqueId, string TypeName, int LayerIndex,
+        long MaterialId, string MaterialUniqueId, long PreviousMaterialId, bool WritePerformed);
     private readonly List<Binding> bindings = [];
     private readonly List<Assignment> assignments = [];
+    private readonly List<CompoundLayerAssignment> compoundAssignments = [];
     private Document? document;
 
     private static Material Get(Document doc, long id) =>
@@ -59,8 +62,11 @@ internal sealed class MaterialCreationService
                 ?? throw MaterialCreationRules.Invalid("Revit did not return a duplicate material.");
         if (input.MaterialClass is not null) result.MaterialClass = input.MaterialClass;
         if (input.MaterialCategory is not null) result.MaterialCategory = input.MaterialCategory;
-        if (input.Color is { } rgb) result.Color = new Color((byte)rgb.Red, (byte)rgb.Green, (byte)rgb.Blue);
+        Color? appliedColor = null;
+        if (input.Color is { } rgb) { appliedColor = new Color((byte)rgb.Red, (byte)rgb.Green, (byte)rgb.Blue); result.Color = appliedColor; }
         if (input.Transparency is int transparency) result.Transparency = transparency;
+        if (input.SyncAppearanceAsset)
+            _ = SurfaceAndShapeService.SyncMaterialAppearanceAsset(doc, result, appliedColor, input.Transparency);
         doc.Regenerate();
         var created = Read(result);
         if (created.ElementId == source?.ElementId) throw MaterialCreationRules.Invalid("Revit returned the source material as the duplicate.");
@@ -72,14 +78,142 @@ internal sealed class MaterialCreationService
 
     internal object? VerifyCompleted(Document doc, string phase)
     {
-        if (bindings.Count == 0 && assignments.Count == 0) return null;
+        if (bindings.Count == 0 && assignments.Count == 0 && compoundAssignments.Count == 0) return null;
         BindDocument(doc);
         return new
         {
             phase, verifiedElementCount = bindings.Count, verifiedAssignmentCount = assignments.Count,
+            verifiedCompoundAssignmentCount = compoundAssignments.Count,
             elements = bindings.Select(binding => Verify(doc, binding)).ToArray(),
-            assignments = assignments.Select(assignment => VerifyAssignment(doc, assignment)).ToArray()
+            assignments = assignments.Select(assignment => VerifyAssignment(doc, assignment)).ToArray(),
+            compoundAssignments = compoundAssignments.Select(assignment => VerifyCompoundAssignment(doc, assignment)).ToArray()
         };
+    }
+
+    internal static object PreviewCompoundLayerAssignment(Document doc, HostObjAttributes hostType, string? typeReference,
+        int layerIndex, Material? material, string? materialReference)
+    {
+        var cs = GetValidatedCompoundStructure(hostType, layerIndex);
+        var layer = cs.GetLayers()[layerIndex];
+        var previousId = cs.GetMaterialId(layerIndex);
+        var previousName = previousId != ElementId.InvalidElementId && doc.GetElement(previousId) is Material prevMat ? prevMat.Name : null;
+        return new
+        {
+            typeId = typeReference is null ? (long?)hostType.Id.Value : null,
+            typeReference,
+            sourceTypeId = hostType.Id.Value,
+            typeName = hostType.Name,
+            typeClass = hostType.GetType().Name,
+            layerIndex,
+            layerCount = cs.LayerCount,
+            layerFunction = layer.Function.ToString(),
+            layerWidthMm = Math.Round(JsonDefaults.InternalToMm(layer.Width), 3),
+            previousMaterialId = previousId.Value,
+            previousMaterialName = previousName,
+            requestedMaterialId = material?.Id.Value,
+            requestedMaterialName = material?.Name,
+            requestedMaterialReference = materialReference,
+            assemblyLayerAssignment = true
+        };
+    }
+
+    internal OperationReceipt SetCompoundLayerMaterial(Document doc, HostObjAttributes hostType, int layerIndex, Material material)
+    {
+        BindDocument(doc);
+        var cs = GetValidatedCompoundStructure(hostType, layerIndex);
+        var previous = cs.GetMaterialId(layerIndex).Value;
+        var changed = previous != material.Id.Value;
+        if (changed)
+        {
+            cs.SetMaterialId(layerIndex, material.Id);
+            if (!cs.IsValid(doc, out var errMap, out var twoLayerErrMap))
+            {
+                var details = errMap.Select(kv => $"layer {kv.Key}: {kv.Value}")
+                    .Concat(twoLayerErrMap.Select(kv => $"layer pair ({kv.Key},{kv.Value})"));
+                throw MaterialCreationRules.Invalid("Revit rejected the updated CompoundStructure: " + string.Join("; ", details));
+            }
+            hostType.SetCompoundStructure(cs);
+            doc.Regenerate();
+        }
+        var binding = new CompoundLayerAssignment(hostType.Id.Value, hostType.UniqueId, hostType.Name, layerIndex,
+            material.Id.Value, material.UniqueId, previous, changed);
+        var evidence = VerifyCompoundAssignment(doc, binding);
+        compoundAssignments.Add(binding);
+        return OperationReceipt.ForParameter(binding.TypeId, $"CompoundStructure.Layer[{layerIndex}].MaterialId", changed) with { Evidence = evidence };
+    }
+
+    private static CompoundStructure GetValidatedCompoundStructure(HostObjAttributes hostType, int layerIndex)
+    {
+        if (!hostType.IsValidObject)
+            throw MaterialCreationRules.Invalid("The selected HostObjAttributes type is invalid.");
+        var cs = hostType.GetCompoundStructure()
+            ?? throw MaterialCreationRules.Invalid($"Type '{hostType.Name}' ({hostType.GetType().Name}) has no writable CompoundStructure (curtain and stacked walls are not supported).");
+        var layers = cs.GetLayers();
+        if (layerIndex < 0 || layerIndex >= layers.Count)
+            throw MaterialCreationRules.Invalid($"layerIndex {layerIndex} is out of range 0..{layers.Count - 1} for type '{hostType.Name}'.");
+        return cs;
+    }
+
+    private static object VerifyCompoundAssignment(Document doc, CompoundLayerAssignment assignment)
+    {
+        var target = doc.GetElement(new ElementId(assignment.TypeId)) as HostObjAttributes;
+        if (target is null || !target.IsValidObject || target.UniqueId != assignment.TypeUniqueId)
+            throw MaterialCreationRules.Invalid("The compound layer target type changed before final verification.");
+        var cs = GetValidatedCompoundStructure(target, assignment.LayerIndex);
+        if (cs.GetMaterialId(assignment.LayerIndex).Value != assignment.MaterialId ||
+            Get(doc, assignment.MaterialId).UniqueId != assignment.MaterialUniqueId)
+            throw MaterialCreationRules.Invalid("The native CompoundStructure layer material differs from the reviewed assignment.");
+        return new
+        {
+            assignment,
+            outcome = assignment.WritePerformed ? "write_performed" : "no_change",
+            layerWritePerformed = assignment.WritePerformed,
+            noOp = !assignment.WritePerformed,
+            nativeCompoundLayerVerified = true,
+            allModelSideEffectsVerified = false
+        };
+    }
+
+    internal static object? InspectCompoundStructure(Element element)
+    {
+        if (element is not HostObjAttributes hostType) return null;
+        try
+        {
+            var cs = hostType.GetCompoundStructure();
+            if (cs is null)
+                return new { supported = false, reason = "Type has no CompoundStructure (curtain or stacked wall)." };
+            var doc = hostType.Document;
+            var layers = cs.GetLayers();
+            var firstCore = cs.GetFirstCoreLayerIndex();
+            var lastCore = cs.GetLastCoreLayerIndex();
+            var rows = layers.Select((layer, index) =>
+            {
+                var matId = layer.MaterialId;
+                var matName = matId != ElementId.InvalidElementId && doc.GetElement(matId) is Material m ? m.Name : null;
+                return new
+                {
+                    layerIndex = index,
+                    function = layer.Function.ToString(),
+                    widthMm = Math.Round(JsonDefaults.InternalToMm(layer.Width), 3),
+                    materialId = matId.Value,
+                    materialName = matName,
+                    isCoreLayer = firstCore >= 0 && index >= firstCore && index <= lastCore
+                };
+            }).ToArray();
+            return new
+            {
+                supported = true,
+                typeClass = hostType.GetType().Name,
+                layerCount = layers.Count,
+                totalWidthMm = Math.Round(JsonDefaults.InternalToMm(cs.GetWidth()), 3),
+                firstCoreLayerIndex = firstCore,
+                lastCoreLayerIndex = lastCore,
+                isVerticallyHomogeneous = cs.IsVerticallyHomogeneous(),
+                layers = rows
+            };
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception error) { return new { supported = false, reason = error.Message }; }
     }
 
     internal static object PreviewAssignment(Element target, string name, Material? material, string? materialReference)
@@ -158,11 +292,14 @@ internal sealed class MaterialCreationService
 
     private static object Verify(Document doc, Binding binding)
     {
-        var result = Read(Get(doc, binding.Created.ElementId));
+        var material = Get(doc, binding.Created.ElementId);
+        var result = Read(material);
         var source = binding.Source is { } prior ? Read(Get(doc, prior.ElementId)) : null;
         if (result != binding.Created || source != binding.Source)
             throw MaterialCreationRules.Invalid("The material or its reviewed duplication source changed before final verification.");
         MaterialCreationRules.Require(binding.Input, result.Name, result.Graphics, source?.Graphics);
+        if (binding.Input.SyncAppearanceAsset)
+            SurfaceAndShapeService.VerifySyncedAppearanceAsset(doc, material, binding.Input.Color, binding.Input.Transparency);
         return new
         {
             elementId = result.ElementId,
@@ -170,7 +307,7 @@ internal sealed class MaterialCreationService
             duplicationSource = source,
             nativeGraphicsReadbackVerified = true,
             assetLinksReadBack = true,
-            appearanceAssetContentsVerified = false,
+            appearanceAssetContentsVerified = binding.Input.SyncAppearanceAsset,
             allModelSideEffectsVerified = false
         };
     }

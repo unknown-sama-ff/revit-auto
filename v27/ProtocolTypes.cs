@@ -167,9 +167,9 @@ internal static class PlanRules
     {
         "move_lighting_fixtures",
         "create_family_instance", "duplicate_type", "duplicate_architecture_type", "set_parameter", "delete_element", "load_family",
-        "create_level", "create_grid", "create_structural_column", "create_structural_beam", "create_isolated_foundation", "create_wall_foundation", "create_rebar_set", "create_rebar_stirrup", "create_ceiling", "create_wall", "create_floor", "create_opening", "create_room", "create_stair", "create_material", "duplicate_material", "create_footprint_roof", "assign_material", "join_geometry",
-        "create_circuit", "create_wire", "create_cable_tray", "create_conduit", "create_view_plan", "create_sheet", "create_schedule",
-        "create_panel_schedule", "configure_view", "place_viewport", "move_drawing_placement", "move_viewport_label", "change_titleblock_type", "create_pipe", "create_duct", "connect_elements", "create_fitting", "create_tag", "create_dimension", "create_text_note", "create_detail_line"
+        "create_level", "create_grid", "create_structural_column", "create_structural_beam", "create_isolated_foundation", "create_wall_foundation", "create_rebar_set", "create_rebar_stirrup", "create_ceiling", "create_wall", "create_floor", "create_opening", "create_room", "create_stair", "create_railing", "configure_curtain_wall_type", "configure_railing_type", "create_material", "duplicate_material", "create_footprint_roof", "assign_material", "set_compound_layer_material", "set_compound_layer_width", "set_compound_layers", "create_fill_pattern", "set_material_appearance", "paint_face", "create_direct_shape", "edit_slab_shape", "create_toposolid", "create_room_separation", "create_model_line", "create_filled_region", "move_elements", "rotate_elements", "copy_elements", "mirror_elements", "join_geometry",
+        "create_circuit", "create_wire", "create_cable_tray", "create_conduit", "create_view_plan", "create_view_3d", "create_view_section", "set_view_display", "create_sheet", "create_schedule",
+        "create_panel_schedule", "configure_view", "place_viewport", "move_drawing_placement", "move_viewport_label", "change_titleblock_type", "change_hosted_opening_type", "create_pipe", "create_duct", "connect_elements", "create_fitting", "create_tag", "create_dimension", "create_text_note", "create_detail_line"
     };
     public static List<JsonElement> Validate(JsonElement input)
     {
@@ -206,28 +206,46 @@ internal static class PlanRules
                 case "create_ceiling": CeilingCreationRules.Validate(op); break;
                 case "create_material": case "duplicate_material": MaterialCreationRules.Validate(op); break;
                 case "assign_material": MaterialCreationRules.ValidateAssignment(op); break;
+                case "set_compound_layer_material": MaterialCreationRules.ValidateCompoundLayerAssignment(op); break;
                 case "create_footprint_roof": RoofCreationRules.Validate(op); break;
                 case "create_text_note": case "create_detail_line": AnnotationCreationRules.Validate(op); break;
                 case "create_cable_tray": case "create_conduit": ElectricalRunRules.Validate(op); break;
                 case "create_grid": ArchitectureRules.Grid(op); break;
-                case "create_wall": case "create_pipe": case "create_duct":
-                    Point(JsonDefaults.Get(op, "start")); Point(JsonDefaults.Get(op, "end"));
-                    if (type == "create_wall")
+                case "create_wall":
+                    Require(op, "wallTypeId");
+                    if (JsonDefaults.Has(op, "profile"))
                     {
+                        ArchitecturePrimaryReadbackRules.ValidateWallProfile(op);
+                    }
+                    else
+                    {
+                        Point(JsonDefaults.Get(op, "start")); Point(JsonDefaults.Get(op, "end"));
                         if (JsonDefaults.Has(op, "topLevelId"))
                         {
                             if (JsonDefaults.Has(op, "heightMm")) Positive(op, "heightMm");
                             if (JsonDefaults.Has(op, "topOffsetMm")) Number(op, "topOffsetMm");
                         }
                         else Positive(op, "heightMm");
-                        GeometryJoinRules.ValidateWallJoinFields(op);
-                        if (op.TryGetProperty("topologyPriority", out _)) Number(op, "topologyPriority");
                     }
+                    GeometryJoinRules.ValidateWallJoinFields(op);
+                    _ = ArchitecturePrimaryReadbackRules.WallLocationLine(op);
+                    if (op.TryGetProperty("topologyPriority", out _)) Number(op, "topologyPriority");
+                    break;
+                case "create_pipe": case "create_duct":
+                    Point(JsonDefaults.Get(op, "start")); Point(JsonDefaults.Get(op, "end"));
                     if (type == "create_pipe") { Require(op, "pipeTypeId"); Require(op, "systemTypeId"); Positive(op, "diameterMm"); }
                     if (type == "create_duct") { Require(op, "ductTypeId"); Require(op, "systemTypeId"); DuctDimensions(op); }
                     break;
+                case "create_railing": RailingCreationRules.Validate(op); break;
+                case "configure_curtain_wall_type": case "configure_railing_type": CurtainAndRailingRules.Validate(op); break;
+                case "move_elements": case "rotate_elements": case "copy_elements": case "mirror_elements": ElementTransformRules.Validate(op); break;
+                case "paint_face": case "create_fill_pattern": case "set_material_appearance": case "set_compound_layer_width": case "set_compound_layers": case "create_direct_shape": case "edit_slab_shape": case "create_toposolid": case "create_room_separation": case "create_model_line": case "create_filled_region": SurfaceAndShapeRules.Validate(op); break;
+                case "create_view_3d": case "create_view_section": case "set_view_display": ViewCreationAndDisplayRules.Validate(op); break;
                 case "join_geometry": GeometryJoinRules.Validate(op); break;
                 case "create_floor":
+                    _ = ArchitecturePrimaryReadbackRules.FloorStructural(op);
+                    _ = ArchitecturePrimaryReadbackRules.FloorOffsetMm(op);
+                    _ = ArchitecturePrimaryReadbackRules.FloorInnerLoops(op);
                     if (JsonDefaults.Array(op, "boundary").Count() < 3) throw new BridgeException("invalid_geometry", "Floor boundary needs 3+ points.");
                     foreach (var p in JsonDefaults.Array(op, "boundary")) Point(p); break;
                 case "create_opening": OpeningRules.Validate(op); break;
@@ -251,6 +269,11 @@ internal static class PlanRules
                 case "move_drawing_placement": DrawingPlacementRules.Validate(op); break;
                 case "move_viewport_label": ViewportLabelRules.Validate(op); break;
                 case "change_titleblock_type": TitleBlockChangeRules.Validate(op); break;
+                case "change_hosted_opening_type":
+                    if (JsonDefaults.Int64(op, "elementId") is not > 0 || JsonDefaults.Int64(op, "typeId") is not > 0 ||
+                        op.EnumerateObject().Any(p => p.Name is not ("operationType" or "id" or "dependencies" or "elementId" or "typeId")))
+                        throw new BridgeException("invalid_hosted_opening_type_change", "Use explicit existing elementId and typeId only for a hosted opening type change.");
+                    break;
                 case "connect_elements": case "create_fitting": MepConnectionInputRules.Validate(op); break;
             }
         }
@@ -276,6 +299,9 @@ internal static class PlanRules
         {
             // Built-in category IDs are negative constants, not element references. The load schema validates them.
             if (JsonDefaults.String(op, "operationType") == "load_family" && property.Name == "expectedCategoryId") continue;
+            if (JsonDefaults.String(op, "operationType") == "set_material_appearance" &&
+                SurfaceAndShapeRules.PatternIdFields.Contains(property.Name, StringComparer.Ordinal) &&
+                property.Value.ValueKind == JsonValueKind.Number && property.Value.TryGetInt64(out var patternId) && patternId == -1) continue;
             if (property.Name.EndsWith("ConnectorId", StringComparison.Ordinal))
             {
                 if (property.Value.ValueKind != JsonValueKind.Number || !property.Value.TryGetInt32(out var port) || port < 0) throw new BridgeException("invalid_connector", "Connector ids must be nonnegative integers.");

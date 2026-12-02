@@ -7,10 +7,18 @@ import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { callRevit } from '../bridge.mjs';
-import { solveCadTopology, orderWallsTopologically } from '../cad-topology-solver.mjs';
+import { solveCadTopology, orderWallsTopologically, loadGeometryPrimitives } from '../cad-topology-solver.mjs';
 import { draftCadMappingSpec } from '../cad-mapping-spec.mjs';
 import { planMepAutoConnect } from '../mep-autoconnect-planner.mjs';
 import { exportDeliveryPackage } from '../delivery-export.mjs';
+import { newDeliveryDirectory } from '../local-files.mjs';
+
+const exportRoot = path.resolve(import.meta.dirname, '..', '..', 'exports');
+
+async function testExportDirectory(prefix) {
+  await fs.mkdir(exportRoot, { recursive: true });
+  return fs.mkdtemp(path.join(exportRoot, prefix));
+}
 import { validateOperations, workflowOperations, OPERATIONS } from '../workflows.mjs';
 import { previewRegisteredWriteWorkflow } from '../registered-planning.mjs';
 import { getWorkflow } from '../workflow-registry.mjs';
@@ -44,7 +52,7 @@ test('solveCadTopology seals L-corner, T-junction, diagonal wall, and wall-colum
     { t: 'INSERT', l: 'DOOR', b: 'M0921', p: [3000, 1950], s: [1, 1], r: Math.PI / 2 }
   ];
 
-  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cad-topo-'));
+  const tmpDir = await testExportDirectory('cad-topo-');
   const svgPath = path.join(tmpDir, 'preview.svg');
   const csvPath = path.join(tmpDir, 'components.csv');
 
@@ -223,7 +231,7 @@ test('workflows and structural-elements validate per-end join flags, joinType, j
 });
 
 test('exportDeliveryPackage writes delivery-report.md, schedule CSVs, and optional IFC metadata', async () => {
-  const tmpDir = await fs.mkdtemp(path.join(path.resolve(import.meta.dirname, '..', '..'), 'delivery-test-'));
+  const tmpDir = await testExportDirectory('delivery-test-');
   try {
     const calls = [];
     const mockCall = async (method, params) => {
@@ -253,8 +261,8 @@ test('exportDeliveryPackage writes delivery-report.md, schedule CSVs, and option
       if (method === 'revit.schedule.data') {
         return {
           scheduleName: '门窗明细表',
-          columns: ['标记', '宽度', '高度'],
-          rows: [{ cells: ['M0921', '900', '2100'] }],
+          columns: ['标记', '宽度', '高度', '备注'],
+          rows: [{ cells: ['M0921', '-900', '2100', ' =标记'] }],
           hasMore: false
         };
       }
@@ -288,10 +296,58 @@ test('exportDeliveryPackage writes delivery-report.md, schedule CSVs, and option
     const md = await fs.readFile(res.reportMarkdownPath, 'utf8');
     assert.ok(md.includes('RevitAuto BIM Delivery Report') && md.includes('门窗明细表') && md.includes('IFC4'));
     const csv = await fs.readFile(res.exportedSchedules[0].csvPath, 'utf8');
-    assert.ok(csv.includes('M0921'));
+    assert.ok(csv.includes("M0921,-900,2100,' =标记"));
+    assert.equal(path.dirname(res.outputDirectory), tmpDir);
+    assert.equal(res.readOnly, false);
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('Mapping exports a fresh artifact and rejects existing or linked destinations', async t => {
+  const work = await testExportDirectory('paths-test-');
+  const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'cad-artifact-test-'));
+  t.after(async () => {
+    await fs.rm(work, { recursive: true, force: true });
+    await fs.rm(outside, { recursive: true, force: true });
+  });
+  const primitives = [{ t: 'LINE', l: 'WALL', p1: [0, 0], p2: [4000, 0] }];
+  const outputSpecPath = path.join(work, 'mapping.json');
+  const result = await draftCadMappingSpec({ primitives, outputSpecPath });
+  assert.equal(result.readOnly, false);
+  const before = await fs.readFile(outputSpecPath, 'utf8');
+  await assert.rejects(draftCadMappingSpec({ primitives, outputSpecPath }), { code: 'invalid_artifact_output' });
+  assert.equal(await fs.readFile(outputSpecPath, 'utf8'), before);
+  await assert.rejects(
+    draftCadMappingSpec({ primitives, outputSpecPath: path.join(outside, 'preview.json') }),
+    { code: 'invalid_artifact_output' }
+  );
+  const linked = path.join(work, 'linked');
+  await fs.symlink(outside, linked, process.platform === 'win32' ? 'junction' : 'dir');
+  await assert.rejects(newDeliveryDirectory(linked), { code: 'invalid_artifact_output' });
+  await assert.rejects(
+    draftCadMappingSpec({ primitives, outputSpecPath: path.join(linked, 'preview.json') }),
+    { code: 'invalid_artifact_output' }
+  );
+  await assert.rejects(
+    readCadGeometry({ documentIdentity: 'doc-1', expectedRevision: 0, cadInstanceId: 12, outputJsonlPath: path.join(outside, 'geometry.jsonl') },
+      () => assert.fail('Unsafe path should never be forwarded')),
+    { code: 'invalid_artifact_output' }
+  );
+  assert.deepEqual(await fs.readdir(outside), []);
+});
+
+test('CAD extraction validates size and records before producing candidates', async t => {
+  const dir = await testExportDirectory('cad-input-test-');
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const geometryJsonlPath = path.join(dir, 'geometry.jsonl');
+  const record = { t: 'LINE', l: 'WALL', p1: [0, 0], p2: [4000, 0] };
+  await fs.writeFile(geometryJsonlPath, '\uFEFF' + JSON.stringify(record) + '\r\n');
+  assert.deepEqual(await loadGeometryPrimitives({ geometryJsonlPath }), [record]);
+  await fs.appendFile(geometryJsonlPath, '{"t":');
+  await assert.rejects(loadGeometryPrimitives({ geometryJsonlPath }), { code: 'cad_geometry_incomplete', message: /line 2/ });
+  await fs.truncate(geometryJsonlPath, 20 * 1024 * 1024 + 1);
+  await assert.rejects(loadGeometryPrimitives({ geometryJsonlPath }), /20 MB import limit/);
 });
 
 test('orderWallsTopologically orders structural, join-enabled, thicker, longer walls first', () => {
@@ -340,9 +396,15 @@ test('bridge gates cad_geometry, ifc export, join_geometry, and per-end join fea
     readCadGeometry({ documentIdentity: 'doc-1', expectedRevision: 0, cadInstanceId: 12 }, callRevit),
     err => err.code === 'feature_not_loaded' && err.details?.requiredFeatures?.includes('readonly-cad-link-geometry')
   );
+  const work = await testExportDirectory('cad-feature-gate-');
+  t.after(() => fs.rm(work, { recursive: true, force: true }));
+  await assert.rejects(
+    readCadGeometry({ documentIdentity: 'doc-1', expectedRevision: 0, cadInstanceId: 12, outputJsonlPath: path.join(work, 'geometry.jsonl') }, callRevit),
+    err => err.code === 'feature_not_loaded' && err.details?.requiredFeatures?.includes('confined-cad-jsonl-export')
+  );
   await assert.rejects(
     callRevit('revit.export.ifc', { documentIdentity: 'doc-1', expectedRevision: 0, outputDirectory: 'D:\\exports', fileName: 'a.ifc' }),
-    err => err.code === 'feature_not_loaded' && err.details?.requiredFeatures?.includes('controlled-ifc-export')
+    err => err.code === 'feature_not_loaded' && err.details?.requiredFeatures?.includes('confined-ifc-export')
   );
   await assert.rejects(
     callRevit('revit.plan.create', {
@@ -351,6 +413,14 @@ test('bridge gates cad_geometry, ifc export, join_geometry, and per-end join fea
       operations: [{ operationType: 'join_geometry', firstElementId: 10, secondElementId: 20 }]
     }),
     err => err.code === 'feature_not_loaded' && err.details?.requiredFeatures?.includes('controlled-geometry-join')
+  );
+  await assert.rejects(
+    callRevit('revit.plan.create', {
+      documentIdentity: 'doc-1',
+      summary: 'deterministic join cut-order gate',
+      operations: [{ operationType: 'join_geometry', firstElementId: 10, secondElementId: 20, action: 'ensure_first_cuts' }]
+    }),
+    err => err.code === 'feature_not_loaded' && err.details?.requiredFeatures?.includes('deterministic-join-cut-order')
   );
   await assert.rejects(
     callRevit('revit.plan.create', {
@@ -372,15 +442,23 @@ test('revit-custom MCP server registers all 5 new auto-modeling tools and execut
 
   const { tools } = await client.listTools();
   const names = new Set(tools.map(tool => tool.name));
+  for (const name of ['revit_links_cad_geometry', 'revit_cad_mapping_draft', 'revit_cad_solve_topology', 'revit_cad_orchestrate_multistory', 'revit_mep_autoconnect_plan', 'revit_delivery_export']) {
+    assert.equal(tools.find(tool => tool.name === name)?.annotations?.readOnlyHint, false);
+  }
   for (const expected of [
     'revit_links_cad_geometry',
     'revit_cad_mapping_draft',
     'revit_cad_solve_topology',
+    'revit_cad_orchestrate_multistory',
+    'revit_cad_align_structure',
+    'revit_cad_solve_stairs',
     'revit_mep_autoconnect_plan',
     'revit_delivery_export'
   ]) {
     assert.ok(names.has(expected), `MCP server must register ${expected}`);
   }
+  assert.equal(tools.find(tool => tool.name === 'revit_cad_align_structure')?.annotations?.readOnlyHint, true);
+  assert.equal(tools.find(tool => tool.name === 'revit_cad_solve_stairs')?.annotations?.readOnlyHint, true);
 
   const callRes = await client.callTool({
     name: 'revit_cad_solve_topology',
@@ -389,11 +467,18 @@ test('revit-custom MCP server registers all 5 new auto-modeling tools and execut
         { t: 'LINE', l: 'WALL', p1: [0, 0], p2: [4000, 0] },
         { t: 'LINE', l: 'WALL', p1: [0, 200], p2: [3800, 200] },
         { t: 'LINE', l: 'WALL', p1: [3800, 200], p2: [3800, 3000] },
-        { t: 'LINE', l: 'WALL', p1: [4000, 0], p2: [4000, 3000] }
+        { t: 'LINE', l: 'WALL', p1: [4000, 0], p2: [4000, 3000] },
+        { t: 'CIRCLE', l: 'PILE', p: [1000, 1500], r: 350 },
+        { t: 'LWPOLYLINE', l: 'PILE', c: true, pts: [[2375, 1500], [1625, 1500]], b: [1, 1] },
+        { t: 'LWPOLYLINE', l: 'BASE', c: true, pts: [[6000,0],[6800,0],[6800,1200],[6000,1200]] }
       ],
       wallLayers: ['WALL'],
       wallThicknessRules: [{ cadWidthMm: 200, toleranceMm: 5, wallTypeId: 100 }],
       levelId: 1,
+      pileLayers: ['PILE'],
+      pileSymbolMap: { '700': 200, '750': 201 },
+      foundationLayers: ['BASE'],
+      foundationSymbolMap: { '800x1200': 202 },
       heightMm: 3000
     }
   });
@@ -401,6 +486,8 @@ test('revit-custom MCP server registers all 5 new auto-modeling tools and execut
   const parsed = JSON.parse(callRes.content[0].text);
   assert.equal(parsed.summary.solvedWallCount, 2);
   assert.equal(parsed.summary.suspiciousCornerGapCount, 0);
+  assert.deepEqual(parsed.operations.filter(op => op.operationType === 'create_isolated_foundation').map(op => op.symbolId), [202, 200, 201]);
+  assert.deepEqual(parsed.operations.find(op => op.symbolId === 202).expectedPlanSize, {widthMm:800,depthMm:1200});
   // Both walls must share the exact mathematical L-corner intersection (3900, 100)!
   const walls = parsed.operations.filter(o => o.operationType === 'create_wall');
   assert.equal(walls.length, 2);

@@ -27,6 +27,20 @@ test('setup requires actual explicit authorization before any policy I/O', async
     await assert.rejects(setupExecutionAuthorization({ ...f.options, ...change }), { code: 'explicit_authorization_required' });
   await noGrant(f.root);
 });
+test('broad setup is explicit, excludes mixed scopes and records the actual grant', async t => {
+  const f = await fixture(t);
+  const options = { ...f.options, documentScope: 'all-local-projects' };
+  await assert.rejects(setupExecutionAuthorization(options), { code: 'invalid_authorization_documents' });
+  await assert.rejects(setupExecutionAuthorization({ ...options, documentPaths: [], userAuthorized: false }),
+    { code: 'explicit_authorization_required' });
+  await noGrant(f.root);
+  const { grant } = await setupExecutionAuthorization({ ...options, documentPaths: [] });
+  assert.equal(grant.documentScope, 'all-local-projects');
+  assert.deepEqual(grant.allowedDocuments, []);
+  assert.equal(grant.userStatement, f.options.userStatement);
+  assert.equal(grant.automaticSave, false);
+  assert.equal(grant.automaticRestart, false);
+});
 test('setup records installation authorization truthfully and rejects invented sources', async t => {
   const f = await fixture(t);
   await assert.rejects(setupExecutionAuthorization({ ...f.options, grantedBy: 'automatic' }), { code: 'invalid_authorization_source' });

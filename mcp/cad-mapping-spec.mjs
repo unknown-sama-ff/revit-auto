@@ -1,19 +1,24 @@
-import fs from 'node:fs/promises';
-import path from 'node:path';
+import {readCadText, writeNewArtifact} from './local-files.mjs';
 import { loadGeometryPrimitives } from './cad-topology-solver.mjs';
 
 const LAYER_PATTERNS = [
   // Architecture
-  { role: 'walls', regex: /(?:^|[-_\s])(?:a[-_]?wall|s[-_]?wall|wall|walls|qwall|墙|墙体|砌体|剪力墙|外墙|内墙|隔墙)(?:$|[-_\s\d])/i },
+  { role: 'curtainWalls', regex: /(?:curtain|storefront|幕墙|陶板幕墙|玻璃幕墙)/i },
+  { role: 'railings', regex: /(?:railing|balustrade|handrail|栏杆|扶手|护窗栏杆|立面[-_\s\d]*栏杆)/i },
+  { role: 'canopiesAndSkylights', regex: /(?:canopy|skylight|louver|grille|雨篷|天窗|采光|百叶|格栅|穿孔板)/i },
+  { role: 'walls', regex: /(?:^|[-_\s])(?:a[-_]?wall|s[-_]?wall|wall|walls|qwall|墙|墙体|砌体|剪力墙|外墙|内墙|隔墙|女儿墙)(?:$|[-_\s\d])/i },
   { role: 'doors', regex: /(?:^|[-_\s])(?:a[-_]?door|door|doors|门)(?:$|[-_\s\d])/i },
   { role: 'windows', regex: /(?:^|[-_\s])(?:a[-_]?wind|win|window|windows|窗|门窗)(?:$|[-_\s\d])/i },
   { role: 'stairs', regex: /(?:stair|stairs|楼梯)/i },
   { role: 'ceilings', regex: /(?:^|[-_\s])(?:a[-_]?clng|clng|ceiling|ceilings|吊顶|天棚)(?:$|[-_\s\d])/i },
-  { role: 'roofs', regex: /(?:^|[-_\s])(?:a[-_]?roof|roof|roofs|屋面|屋顶)(?:$|[-_\s\d])/i },
+  { role: 'roofs', regex: /(?:^|[-_\s])(?:a[-_]?roof|roof|roofs|屋面|屋顶|天沟)(?:$|[-_\s\d])/i },
   // Structure
-  { role: 'columns', regex: /(?:^|[-_\s])(?:s[-_]?col|a[-_]?col|col|cols|column|columns|kz|gz|柱|结构柱|构造柱|框柱)(?:$|[-_\s\d])/i },
+  { role: 'columns', regex: /(?:^|[-_\s])(?:s[-_]?col|a[-_]?col|col|cols|colu|column|columns|kz|gz|柱|结构柱|构造柱|框柱)(?:$|[-_\s\d])/i },
+  { role: 'steelBeams', regex: /(?:beam[-_]?steel|steel[-_]?beam|钢梁|网架|桁架|型钢)/i },
   { role: 'beams', regex: /(?:^|[-_\s])(?:s[-_]?beam|beam|beams|kl|wkl|ll|jl|l|梁|主梁|次梁|框梁|连梁|基础梁)(?:$|[-_\s\d])/i },
-  { role: 'foundations', regex: /(?:^|[-_\s])(?:s[-_]?fndn|fndn|footing|foundation|pile|cap|基础|独基|独立基础|条基|承台|桩)(?:$|[-_\s\d])/i },
+  { role: 'piles', regex: /(?:^|[-_\s])(?:pile|piles|pile[-_]?dash|桩|灌注桩|桩基)(?:$|[-_\s\d])/i },
+  { role: 'foundations', regex: /(?:^|[-_\s])(?:s[-_]?fndn|fndn|footing|foundation|base[-_]?de|base[-_]?dash|cap|基础|独基|独立基础|条基|承台)(?:$|[-_\s\d])/i },
+  { role: 'dropSlabs', regex: /(?:降板|结构降板|集水坑|排水沟)/i },
   { role: 'slabs', regex: /(?:^|[-_\s])(?:s[-_]?slab|a[-_]?flor|slab|floor|floors|板|楼板|结构板|底板|顶板)(?:$|[-_\s\d])/i },
   { role: 'grids', regex: /(?:axis|grid|dote|轴|轴网|轴线)/i },
   // MEP / Systems
@@ -132,7 +137,7 @@ function estimateWallThicknessHistogram(primitives, wallLayers, opts = {}) {
 export async function draftCadMappingSpec(input) {
   let layerCounts = {};
   if (input.preflightJsonPath) {
-    const pf = JSON.parse((await fs.readFile(input.preflightJsonPath, 'utf8')).replace(/^\uFEFF/, ''));
+    const pf = JSON.parse(await readCadText(input.preflightJsonPath, '.json'));
     layerCounts = pf.countsByLayer || {};
   }
 
@@ -149,9 +154,15 @@ export async function draftCadMappingSpec(input) {
 
   const byRole = {
     walls: [],
+    curtainWalls: [],
+    railings: [],
+    canopiesAndSkylights: [],
     columns: [],
     beams: [],
+    steelBeams: [],
+    piles: [],
     foundations: [],
+    dropSlabs: [],
     slabs: [],
     doors: [],
     windows: [],
@@ -216,12 +227,12 @@ export async function draftCadMappingSpec(input) {
     : [];
 
   const detectedDisciplines = [];
-  if (detectedWallLayers.length || byRole.doors.length || byRole.windows.length || byRole.stairs.length || byRole.ceilings.length || byRole.roofs.length) detectedDisciplines.push('architecture');
-  if (detectedColumnLayers.length || detectedBeamLayers.length || detectedFoundationLayers.length || byRole.slabs.length) detectedDisciplines.push('structure');
+  if (detectedWallLayers.length || byRole.curtainWalls.length || byRole.railings.length || byRole.doors.length || byRole.windows.length || byRole.stairs.length || byRole.ceilings.length || byRole.roofs.length) detectedDisciplines.push('architecture');
+  if (detectedColumnLayers.length || detectedBeamLayers.length || byRole.steelBeams.length || byRole.piles.length || detectedFoundationLayers.length || byRole.slabs.length || byRole.dropSlabs.length) detectedDisciplines.push('structure');
   if (byRole.pipes.length || detectedDuctLayers.length || detectedTrayLayers.length || byRole.conduits.length || byRole.mepEquipment.length) detectedDisciplines.push('mep');
 
   const spec = {
-    schemaVersion: 2,
+    schemaVersion: 3,
     draftedAtUtc: new Date().toISOString(),
     requiresHumanReview: true,
     detectedDisciplines,
@@ -231,9 +242,15 @@ export async function draftCadMappingSpec(input) {
     },
     layerMapping: {
       wallLayers: detectedWallLayers,
+      curtainWallLayers: byRole.curtainWalls.map(x => x.layer),
+      railingLayers: byRole.railings.map(x => x.layer),
+      canopyOrSkylightLayers: byRole.canopiesAndSkylights.map(x => x.layer),
       columnLayers: detectedColumnLayers,
       beamLayers: detectedBeamLayers,
+      steelBeamLayers: byRole.steelBeams.map(x => x.layer),
+      pileLayers: byRole.piles.map(x => x.layer),
       foundationLayers: detectedFoundationLayers,
+      dropSlabLayers: byRole.dropSlabs.map(x => x.layer),
       slabLayers: byRole.slabs.map(x => x.layer),
       doorLayers: byRole.doors.map(x => x.layer),
       windowLayers: byRole.windows.map(x => x.layer),
@@ -278,26 +295,42 @@ export async function draftCadMappingSpec(input) {
       foundationElevationMm: null,
       mepElevationMm: null,
       columnSymbolId: null,
+      columnSymbolMap: {},
       beamSymbolId: null,
       foundationSymbolId: null,
+      foundationSymbolMap: {},
+      pileSymbolMap: {},
       floorTypeId: null,
+      roofTypeId: null,
+      curtainWallTypeId: null,
+      curtainWallGridConfig: null,
+      fireShutterSymbolId: null,
+      fireShutterWallTypeId: null,
+      decomposeDoorWindowCombos: false,
+      comboDoorWidthMm: 900,
+      ensureWallCutsRoof: true,
+      ensureColumnCutsWall: false,
+      railingTypeId: null,
+      railingCurbWallTypeId: null,
+      railingCurbHeightMm: 300,
       doorSymbolId: null,
+      doubleDoorSymbolId: null,
       windowSymbolId: null,
+      openingSillMap: {},
       defaultWindowSillMm: 900,
+      facadeFinishZones: [],
       markPrefix: input.markPrefix || 'AI'
     }
   };
 
   let outputSpecPath = null;
   if (typeof input.outputSpecPath === 'string' && input.outputSpecPath.trim()) {
-    await fs.mkdir(path.dirname(input.outputSpecPath), { recursive: true });
-    await fs.writeFile(input.outputSpecPath, JSON.stringify(spec, null, 2), 'utf8');
-    outputSpecPath = input.outputSpecPath;
+    outputSpecPath = await writeNewArtifact(input.outputSpecPath, JSON.stringify(spec, null, 2), '.json');
   }
 
   return {
     status: 'cad_mapping_spec_drafted',
-    readOnly: true,
+    readOnly: !outputSpecPath,
     outputSpecPath,
     spec
   };

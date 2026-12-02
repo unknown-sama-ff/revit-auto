@@ -68,7 +68,7 @@ internal static class RevitCommandRouter
                 return CommandResult.Success(DocumentLifecycleService.Dispatch(app, method, parameters, cancellation)).PrepareBounded();
             return method switch
             {
-                "revit.bridge.info" => CommandResult.Success(new { protocol = "revit-auto-2027-v2", version = "0.4.0", informationalVersion = typeof(App).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion, moduleVersionId = typeof(App).Module.ModuleVersionId.ToString(), features = new[] { "build-fingerprint", "readonly-query-pins", "document-change-history", "room-boundaries", "native-type-resolver", "view-image-export", "batch-view-image-export", "controlled-structural-columns", "controlled-structural-elements", "controlled-wall-foundation", "controlled-rebar-creation", "controlled-ceiling-creation", "controlled-material-creation", "controlled-material-assignment", "controlled-roof-creation", "readonly-material-quantities", "readonly-links-audit", "readonly-cad-link-geometry", "controlled-geometry-join", "wall-per-end-join-control", "multi-discipline-topology-and-mep-fittings", "controlled-ifc-export", "readonly-schedule-data", "controlled-2d-annotations", "controlled-electrical-runs", "readonly-mep-disconnects", "architecture-type-copy", "architecture-primary-readback", "room-creation-readback", "grid-creation-readback", "opening-creation-readback", "opening-profile-failure-evidence", "opening-host-surface-readback", "explicit-grid-geometry", "controlled-titleblock-change", "legacy-point-placement", "lighting-evidence", "panel-schedule-naming", "plan-lifetime-policy", "view-settings", "view-configuration", "viewport-geometry", "drawing-placement-move", "viewport-label-offset", "tag-leader-readback", "tag-target-readback", "tag-head-position-snapshot", "room-tag-leader-geometry-snapshot", "annotation-input-contracts", "dimension-creation-readback", "grid-dimension-reference-snapshot", "explicit-crop-bounds", "connector-resolution", "connector-criteria-connections", "fitting-connection-readback", "finite-parameter-values", "connector-orientation-evidence", "assigned-piping-classification", "connection-port-reservations", "assigned-system-type-evidence", "mechanical-port-audit-tristate", "ui-thread-audit-snapshot", "bounded-element-dependencies", "element-bounds-snapshot", "controlled-lighting-move", "native-stair-connections", "family-text-notes", "family-text-known-empty-owner", "family-text-pagination-view-bounds", "element-storage-schema-audit", "document-version-diff", "sheet-layout-diagnostics", "local-test-copy-lifecycle", "native-opening", "electrical-circuit-audit", "collision-check", "collision-boolean-diagnostics", "flow-direction-diagnostic", "controlled-family-loading", "external-family-metadata-audit", "external-template-metadata-audit", "duct-dimension-contracts", "multiport-fitting-readback", "known-unassigned-equipment-connection", "family-catalog-snapshot", "native-change-receipts", "parameter-noop-receipts", "stair-cleanup-evidence", "explicit-stair-geometry", "controlled-stairs-edit-scope" }, planLifetimeMinutes = RuntimeFiles.ReadSettings().PlanLifetimeMinutes, connectorInspectionPolicy = "capability-aware-v2", documentIdentityPolicy = "native-session-equality", confirmationMode = "chat", requiresRevitConfirmation = false, revitVersion = app.Application.VersionNumber, revitBuild = app.Application.VersionBuild, pid = Environment.ProcessId }),
+                "revit.bridge.info" => CommandResult.Success(new { protocol = "revit-auto-2027-v2", version = "0.4.0", informationalVersion = typeof(App).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion, moduleVersionId = typeof(App).Module.ModuleVersionId.ToString(), features = new[] { "build-fingerprint", "readonly-query-pins", "plan-confirm-document-path-pin", "document-change-history", "room-boundaries", "native-type-resolver", "view-image-export", "batch-view-image-export", "controlled-structural-columns", "controlled-structural-elements", "foundation-plan-size-readback", "controlled-wall-foundation", "controlled-rebar-creation", "controlled-ceiling-creation", "controlled-material-creation", "controlled-material-assignment", "isolated-material-appearance", "controlled-compound-material-assignment", "controlled-compound-layers", "wall-profile-creation", "controlled-railing-creation", "controlled-curtain-wall-config", "curtain-wall-audit-geometry", "controlled-railing-type-config", "commercial-cad-to-bim-v1", "controlled-element-transforms", "controlled-face-painting", "controlled-material-appearance", "material-fill-patterns", "controlled-fill-pattern-creation", "controlled-direct-shape", "controlled-slab-shape", "controlled-toposolid", "controlled-room-separation", "controlled-model-lines", "controlled-view-creation", "controlled-view-display", "controlled-roof-creation", "readonly-material-quantities", "readonly-links-audit", "readonly-cad-link-geometry", "confined-cad-jsonl-export", "controlled-geometry-join", "deterministic-join-cut-order", "wall-per-end-join-control", "multi-discipline-topology-and-mep-fittings", "controlled-ifc-export", "confined-ifc-export", "readonly-schedule-data", "controlled-2d-annotations", "controlled-electrical-runs", "readonly-mep-disconnects", "architecture-type-copy", "architecture-primary-readback", "structural-floor-readback", "room-creation-readback", "grid-creation-readback", "opening-creation-readback", "opening-profile-failure-evidence", "opening-host-surface-readback", "explicit-grid-geometry", "controlled-titleblock-change", "controlled-hosted-opening-type-change", "legacy-point-placement", "lighting-evidence", "panel-schedule-naming", "plan-lifetime-policy", "view-settings", "view-configuration", "viewport-geometry", "drawing-placement-move", "viewport-label-offset", "tag-leader-readback", "tag-target-readback", "tag-head-position-snapshot", "room-tag-leader-geometry-snapshot", "annotation-input-contracts", "dimension-creation-readback", "grid-dimension-reference-snapshot", "explicit-crop-bounds", "connector-resolution", "connector-criteria-connections", "fitting-connection-readback", "finite-parameter-values", "connector-orientation-evidence", "assigned-piping-classification", "connection-port-reservations", "assigned-system-type-evidence", "mechanical-port-audit-tristate", "ui-thread-audit-snapshot", "bounded-element-dependencies", "element-bounds-snapshot", "controlled-lighting-move", "native-stair-connections", "family-text-notes", "family-text-known-empty-owner", "family-text-pagination-view-bounds", "element-storage-schema-audit", "document-version-diff", "sheet-layout-diagnostics", "local-test-copy-lifecycle", "native-opening", "electrical-circuit-audit", "collision-check", "collision-boolean-diagnostics", "flow-direction-diagnostic", "controlled-family-loading", "external-family-metadata-audit", "external-template-metadata-audit", "duct-dimension-contracts", "multiport-fitting-readback", "known-unassigned-equipment-connection", "family-catalog-snapshot", "native-change-receipts", "parameter-noop-receipts", "stair-cleanup-evidence", "explicit-stair-geometry", "native-stair-tread-minimum", "controlled-stairs-edit-scope" }, planLifetimeMinutes = RuntimeFiles.ReadSettings().PlanLifetimeMinutes, connectorInspectionPolicy = "capability-aware-v2", documentIdentityPolicy = "native-session-equality", confirmationMode = "chat", requiresRevitConfirmation = false, revitVersion = app.Application.VersionNumber, revitBuild = app.Application.VersionBuild, pid = Environment.ProcessId }),
                 "revit.context.get" => CommandResult.Success(RevitQueryService.Context(app)),
                 "revit.family.text_notes" => CommandResult.Success(FamilyTextService.Get(app, parameters, cancellation)),
                 "revit.search" => CommandResult.Success(RevitQueryService.Search(app, parameters)),
@@ -166,6 +166,8 @@ internal static class RevitCommandRouter
         foreach (var familyPreview in familyPreviews) plan.Warnings.Add("受控族加载影响预览：" + JsonSerializer.Serialize(familyPreview, JsonDefaults.Options));
         foreach(var op in operations.Where(o=>JsonDefaults.String(o,"operationType")=="create_opening"))
             plan.Warnings.Add("洞口宿主/范围影响预览："+JsonSerializer.Serialize(OpeningService.Preview(doc,op),JsonDefaults.Options)+"；结构、机电净距、防火与加固需人工审查，不是精确切割影响或合规认证。");
+        if (operations.Any(op => JsonDefaults.String(op, "operationType") == "change_hosted_opening_type"))
+            plan.Warnings.Add("The hosted opening type change preserves element identity, wall host, level, placement, nominal size, handing, mark and existing logical dependents. Fire performance and all host/model side effects require separate evidence.");
         foreach (var op in operations.Where(o => JsonDefaults.String(o, "operationType") == "move_drawing_placement"))
             plan.Warnings.Add("图纸放置实例移动预览：" + JsonSerializer.Serialize(DrawingPlacementService.Preview(doc, op), JsonDefaults.Options) + "；仅修改该实例纸面XY；图框、视图设置、标签与表定义保持独立，边界/相交/PNG版面仍需核验。");
         foreach (var op in operations.Where(o => JsonDefaults.String(o, "operationType") == "move_lighting_fixtures"))
@@ -188,6 +190,8 @@ internal static class RevitCommandRouter
             plan.Warnings.Add("Material fields and source preview: " + JsonSerializer.Serialize(MaterialCreationService.Preview(doc, op), JsonDefaults.Options));
         foreach (var op in operations.Where(o => JsonDefaults.String(o, "operationType") == "assign_material"))
             plan.Warnings.Add("Material instance assignment preview: " + JsonSerializer.Serialize(executor.PreviewMaterialAssignment(op), JsonDefaults.Options));
+        foreach (var op in operations.Where(o => JsonDefaults.String(o, "operationType") == "set_compound_layer_material"))
+            plan.Warnings.Add("Compound layer material assignment preview: " + JsonSerializer.Serialize(executor.PreviewCompoundLayerAssignment(op), JsonDefaults.Options));
         foreach (var op in operations.Where(o => JsonDefaults.String(o, "operationType") == "create_footprint_roof"))
             plan.Warnings.Add("Roof footprint, slopes and base offset preview: " + JsonSerializer.Serialize(RoofCreationService.Preview(doc, op), JsonDefaults.Options));
         foreach (var op in operations.Where(o => AnnotationCreationRules.IsAnnotation(JsonDefaults.String(o, "operationType"))))
@@ -224,6 +228,22 @@ internal static class RevitCommandRouter
         plan.Status = "cancelled";
         return CommandResult.Success(plan.View());
     }
+    private static void ValidateConfirmPath(JsonElement parameters, Document doc)
+    {
+        if (!parameters.TryGetProperty("allowDocumentPath", out var path)) return;
+        if (path.ValueKind == JsonValueKind.String && path.GetString() is { } expected &&
+            Path.IsPathFullyQualified(expected) && Path.IsPathFullyQualified(doc.PathName))
+        {
+            try
+            {
+                if (string.Equals(Path.GetFullPath(expected), Path.GetFullPath(doc.PathName), StringComparison.OrdinalIgnoreCase))
+                    return;
+            }
+            catch (ArgumentException) { }
+        }
+        throw new BridgeException("document_path_changed", "The active document path does not match the allowed execution path.");
+    }
+
     private static CommandResult Confirm(UIApplication app, JsonElement parameters, CancellationToken cancellation)
     {
         var plan = Find(parameters);
@@ -236,6 +256,7 @@ internal static class RevitCommandRouter
         if (plan.Status != "pending") throw new BridgeException("plan_not_pending", $"Plan is {plan.Status}. Re-preview before trying again.");
         var doc = Active(app);
         if (plan.DocumentIdentity != Identity(doc) || plan.DocumentRevision != Revision(doc)) return StalePlan(plan,doc);
+        ValidateConfirmPath(parameters, doc);
         PlanLifecycle.ValidateConfirmation(plan, Identity(doc), Revision(doc), DateTime.UtcNow);
         var references = new Dictionary<string, ElementId>(StringComparer.Ordinal);
         var executor = new ModelExecutor(app, references);
@@ -275,7 +296,9 @@ internal static class RevitCommandRouter
                 var receipt = executor.Execute(op);
                 created.AddRange(receipt.Created); changed.AddRange(receipt.Changed);
                 if (receipt.Evidence is not null) operationEvidence.Add(new { operationIndex = progress.CompletedOperationCount + 1, operationType = JsonDefaults.String(op, "operationType"), evidence = receipt.Evidence });
-                if (JsonDefaults.String(op, "id") is { } key && receipt.Created.FirstOrDefault() > 0) references.Add(key, new ElementId(receipt.Created[0]));
+                var referenceId = failedOperationType == "create_fill_pattern"
+                    ? receipt.ResultingElementId ?? 0 : receipt.Created.FirstOrDefault();
+                if (JsonDefaults.String(op, "id") is { } key && referenceId > 0) references.Add(key, new ElementId(referenceId));
                 progress.Complete();
                 failedOperationType=null;failedElementId=null;
             }
@@ -294,6 +317,7 @@ internal static class RevitCommandRouter
             executor.VerifyGeometryJoins("before-transaction-commit");
             executor.VerifyGridCreations("before-transaction-commit");
             executor.VerifyOpeningCreations("before-transaction-commit");
+            executor.VerifyHostedOpeningTypeChanges("before-transaction-commit");
             executor.VerifyViewportLabels("before-transaction-commit");
             executor.VerifyDocumentationPlacements("before-transaction-commit");
             executor.VerifyDocumentationMetadata("before-transaction-commit");
@@ -319,6 +343,7 @@ internal static class RevitCommandRouter
             var geometryJoinVerification = executor.VerifyGeometryJoins("after-transaction-commit");
             var gridCreationVerification = executor.VerifyGridCreations("after-transaction-commit");
             var openingCreationVerification = executor.VerifyOpeningCreations("after-transaction-commit");
+            var hostedOpeningTypeVerification = executor.VerifyHostedOpeningTypeChanges("after-transaction-commit");
             var viewportLabelVerification = executor.VerifyViewportLabels("after-transaction-commit");
             var documentationVerification = executor.VerifyDocumentationPlacements("after-transaction-commit");
             var documentationMetadataVerification = executor.VerifyDocumentationMetadata("after-transaction-commit");
@@ -331,7 +356,7 @@ internal static class RevitCommandRouter
             var createdIds = created.Distinct().ToArray(); var changedIds = changed.Distinct().ToArray();
             var resolvedReferences = references.ToDictionary(x => x.Key, x => x.Value.Value);
             var warnings = plan.Warnings.Concat(failureCapture.Messages).Distinct().ToArray();
-            object Receipt(NativeChangeEvidence? nativeChanges) => new { planId = plan.PlanId, status = "committed", completedOperationCount = progress.CompletedOperationCount, createdElementIds = createdIds, changedElementIds = changedIds, references = resolvedReferences, operationEvidence, architectureCopyVerification, architecturePrimaryVerification, structuralElementVerification, wallFoundationVerification, rebarCreationVerification, ceilingCreationVerification, materialCreationVerification, roofCreationVerification, annotationCreationVerification, electricalRunVerification, geometryJoinVerification, gridCreationVerification, openingCreationVerification, viewportLabelVerification, documentationVerification, documentationMetadataVerification, documentationTitleBlockVerification, documentationCreationVerification, fittingCreationVerification, multiportFittingCreationVerification, unassignedConnectionVerification, lightingMoveVerification, nativeChanges, warnings, confirmationMode = "chat", saved = false };
+            object Receipt(NativeChangeEvidence? nativeChanges) => new { planId = plan.PlanId, status = "committed", completedOperationCount = progress.CompletedOperationCount, createdElementIds = createdIds, changedElementIds = changedIds, references = resolvedReferences, operationEvidence, architectureCopyVerification, architecturePrimaryVerification, structuralElementVerification, wallFoundationVerification, rebarCreationVerification, ceilingCreationVerification, materialCreationVerification, roofCreationVerification, annotationCreationVerification, electricalRunVerification, geometryJoinVerification, gridCreationVerification, openingCreationVerification, hostedOpeningTypeVerification, viewportLabelVerification, documentationVerification, documentationMetadataVerification, documentationTitleBlockVerification, documentationCreationVerification, fittingCreationVerification, multiportFittingCreationVerification, unassignedConnectionVerification, lightingMoveVerification, nativeChanges, warnings, confirmationMode = "chat", saved = false };
             // The full business evidence and recoverable plan view are measured using the
             // real serializer. Reserve a proven upper bound for all native events through
             // group assimilation, rather than freezing an incomplete event capture.

@@ -9,6 +9,25 @@ const footing=()=>({operationType:'create_isolated_foundation',symbolId:31,level
 test('beam and isolated foundation preserve explicit absolute geometry and original input',()=>{
  for(const op of [beam(),footing()]){const before=structuredClone(op);assert.equal(validateStructuralElement(op),op);assert.equal(validateOperations([op])[0],op);assert.deepEqual(op,before);}
 });
+test('explicit plan dimensions belong only to isolated foundations and must reach the native preview',()=>{
+ const size={widthMm:1400,depthMm:3500};
+ const op={...footing(),expectedPlanSize:size};
+ assert.deepEqual(validateOperations([op])[0].expectedPlanSize,size);
+ for(const invalid of [null,{widthMm:1400},{...size,extra:1},{widthMm:0,depthMm:3500}])
+  assert.throws(()=>validateStructuralElement({...footing(),expectedPlanSize:invalid}),/expectedPlanSize/);
+ assert.throws(()=>validateStructuralElement({...beam(),expectedPlanSize:size}),/unknown fields/);
+});
+test('registered structure workflow checks the foundation plan-size feature before dispatch',async()=>{
+ const {operationType,...row}=footing(),calls=[];
+ await assert.rejects(previewRegisteredWriteWorkflow({name:'structure.build',documentIdentity:'doc',expectedRevision:0,
+  input:{isolatedFoundations:[{...row,expectedPlanSize:{widthMm:1400,depthMm:3500}}]}},getWorkflow('structure.build'),async method=>{
+  calls.push(method);
+  if(method==='revit.context.get')return{active:true,document:{identity:'doc',revision:0,path:'test.rvt',isFamilyDocument:false,isReadOnly:false,isModified:false}};
+  if(method==='revit.bridge.info')return{features:['controlled-structural-elements']};
+  throw Error('A dimension-bound plan must not be sent to an old add-in.');
+ }),e=>e.code==='structural_native_feature_unavailable');
+ assert.deepEqual(calls,['revit.context.get','revit.bridge.info']);
+});
 test('types and levels require existing safe native IDs rather than inferred or deferred IDs',()=>{
  for(const field of ['symbolId','levelId'])for(const value of [undefined,null,0,-1,1.5,'21','@new-type',Number.MAX_SAFE_INTEGER+1])assert.throws(()=>validateStructuralElement({...beam(),[field]:value}),/native|existing|geometry/);
 });

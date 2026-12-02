@@ -48,8 +48,20 @@ internal static class ArchitecturePrimaryReadbackRulesTests
             var op = Json("""{"operationType":"create_floor","floorTypeId":30,"levelId":20,"boundary":[{"xMm":0,"yMm":0,"zMm":0},{"xMm":1000,"yMm":0,"zMm":0},{"xMm":1000,"yMm":800,"zMm":0},{"xMm":0,"yMm":800,"zMm":0}]}""");
             var native = new ArchitectureFloorReadback(30, 20, [new(1000,0,0,1000,800,0),new(1000,800,0,0,800,0),new(0,800,0,0,0,0),new(0,0,0,1000,0,0)]);
             ArchitecturePrimaryReadbackRules.RequireFloor(op, native);
+            var structural = Json(op.GetRawText().Replace("\"floorTypeId\"", "\"structural\":true,\"floorTypeId\""));
+            PlanRules.Validate(Json("[" + structural.GetRawText() + "]"));
+            ArchitecturePrimaryReadbackRules.RequireFloor(structural, native with { Structural = true });
+            Reject(() => ArchitecturePrimaryReadbackRules.RequireFloor(structural, native));
+            Reject(() => ArchitecturePrimaryReadbackRules.RequireFloor(op, native with { Structural = true }));
+            Reject(() => PlanRules.Validate(Json("[" + structural.GetRawText().Replace("\"structural\":true", "\"structural\":\"true\"") + "]")));
             Reject(() => ArchitecturePrimaryReadbackRules.RequireFloor(op, native with { Boundary = native.Boundary.Take(3).ToArray() }));
             Reject(() => ArchitecturePrimaryReadbackRules.RequireFloor(op, native with { Boundary = [native.Boundary[0], native.Boundary[1], new(1000,800,0,0,0,1), native.Boundary[3]] }));
+            // Optional floor offsetMm validates finite numbers and rejects native offset drift.
+            var offsetFloor = Json(op.GetRawText().Replace("\"floorTypeId\"", "\"offsetMm\":200,\"floorTypeId\""));
+            PlanRules.Validate(Json("[" + offsetFloor.GetRawText() + "]"));
+            ArchitecturePrimaryReadbackRules.RequireFloor(offsetFloor, native with { OffsetMm = 200 });
+            Reject(() => ArchitecturePrimaryReadbackRules.RequireFloor(offsetFloor, native));
+            Reject(() => PlanRules.Validate(Json("[" + offsetFloor.GetRawText().Replace("\"offsetMm\":200", "\"offsetMm\":\"200\"") + "]")));
         });
         test("floor readback preserves accepted explicit closing point and rejects missing native boundary", () =>
         {
@@ -84,6 +96,62 @@ internal static class ArchitecturePrimaryReadbackRulesTests
                 expected with { Placement = expected.Placement with { Zmm = 1200 } }, expected with { Placement = expected.Placement with { RotationRadians = Math.PI/2 } },
                 expected with { Placement = expected.Placement with { Xmm = double.NaN } } })
                 Reject(() => ArchitecturePrimaryReadbackRules.RequireHosted(expected, actual));
+        });
+        test("profiled create_wall validates vertical coplanar polygons and verifies sketch boundary readback", () =>
+        {
+            var op = Json("""{"operationType":"create_wall","wallTypeId":10,"levelId":20,"disallowJoin":true,"profile":[{"xMm":0,"yMm":-275,"zMm":0},{"xMm":6000,"yMm":-275,"zMm":0},{"xMm":6000,"yMm":-275,"zMm":1500},{"xMm":0,"yMm":-275,"zMm":4500}]}""");
+            PlanRules.Validate(Json("[" + op.GetRawText() + "]"));
+            ArchitectureEdgeReadback[] edges = [new(0,-275,0,6000,-275,0), new(6000,-275,0,6000,-275,1500), new(6000,-275,1500,0,-275,4500), new(0,-275,4500,0,-275,0)];
+            var native = new ArchitectureWallReadback(10, 20, 4500, 0, false, false, new(0,-275,0,6000,-275,0), null, 0, edges);
+            ArchitecturePrimaryReadbackRules.RequireProfiledWall(op, native);
+            Reject(() => ArchitecturePrimaryReadbackRules.RequireProfiledWall(op, native with { Profile = null }));
+            try
+            {
+                ArchitecturePrimaryReadbackRules.RequireProfiledWall(op, native with { Profile = [edges[0], edges[1], new(6000,-275,1500,0,-275,4510), edges[3]] });
+                throw new Exception("Expected diagnostic profiled wall mismatch.");
+            }
+            catch (BridgeException ex) when (ex.Code == "invalid_operation" && ex.Message.Contains("Expected type=10 level=20") && ex.Message.Contains("actual type=10 level=20")) { }
+            // Reject mixing profile with heightMm / start / end, non-coplanar vertices, missing zMm, or self-intersection.
+            Reject(() => PlanRules.Validate(Json("""[{"operationType":"create_wall","wallTypeId":10,"levelId":20,"heightMm":3000,"profile":[{"xMm":0,"yMm":0,"zMm":0},{"xMm":3000,"yMm":0,"zMm":0},{"xMm":3000,"yMm":0,"zMm":2000}]}]""")));
+            Reject(() => PlanRules.Validate(Json("""[{"operationType":"create_wall","wallTypeId":10,"levelId":20,"profile":[{"xMm":0,"yMm":0,"zMm":0},{"xMm":3000,"yMm":0,"zMm":0},{"xMm":3000,"yMm":50,"zMm":2000},{"xMm":0,"yMm":0,"zMm":2000}]}]""")));
+            Reject(() => PlanRules.Validate(Json("""[{"operationType":"create_wall","wallTypeId":10,"levelId":20,"profile":[{"xMm":0,"yMm":0},{"xMm":3000,"yMm":0,"zMm":0},{"xMm":3000,"yMm":0,"zMm":2000}]}]""")));
+            Reject(() => PlanRules.Validate(Json("""[{"operationType":"create_wall","wallTypeId":10,"levelId":20,"profile":[{"xMm":0,"yMm":0,"zMm":0},{"xMm":3000,"yMm":0,"zMm":3000},{"xMm":0,"yMm":0,"zMm":3000},{"xMm":3000,"yMm":0,"zMm":0}]}]""")));
+        });
+        test("create_railing validates path points, offsetMm, flip and rejects unsupported fields", () =>
+        {
+            PlanRules.Validate(Json("""[{"operationType":"create_railing","railingTypeId":25223,"levelId":311,"offsetMm":400,"flip":false,"path":[{"xMm":0,"yMm":0},{"xMm":6000,"yMm":0},{"xMm":6000,"yMm":3000}]}]"""));
+            Reject(() => PlanRules.Validate(Json("""[{"operationType":"create_railing","railingTypeId":25223,"levelId":311,"path":[{"xMm":0,"yMm":0}]}]""")));
+            Reject(() => PlanRules.Validate(Json("""[{"operationType":"create_railing","railingTypeId":25223,"levelId":311,"path":[{"xMm":0,"yMm":0},{"xMm":0.2,"yMm":0}]}]""")));
+            Reject(() => PlanRules.Validate(Json("""[{"operationType":"create_railing","railingTypeId":25223,"levelId":311,"path":[{"xMm":0,"yMm":0},{"xMm":2000,"yMm":0}],"extra":1}]""")));
+        });
+        test("element transforms, surface/shape, and view creation/display rules validate and fail closed", () =>
+        {
+            PlanRules.Validate(Json("""
+                [
+                    {"operationType":"move_elements","elementIds":[10,11],"translation":{"xMm":100,"yMm":0,"zMm":0}},
+                    {"operationType":"copy_elements","elementIds":[10],"translation":{"xMm":0,"yMm":500,"zMm":0}},
+                    {"operationType":"rotate_elements","elementIds":[10],"origin":{"xMm":0,"yMm":0},"angleDegrees":90},
+                    {"operationType":"mirror_elements","elementIds":[10],"planeOrigin":{"xMm":0,"yMm":0},"planeNormal":{"x":1,"y":0,"z":0},"copy":true},
+                    {"operationType":"paint_face","elementId":10,"action":"paint","faceFilter":"exterior","materialId":20},
+                    {"operationType":"set_material_appearance","materialId":20,"color":{"red":180,"green":90,"blue":50},"transparency":10,"syncAppearanceAsset":true},
+                    {"operationType":"set_compound_layer_width","typeId":30,"layerIndex":0,"widthMm":250},
+                    {"operationType":"create_direct_shape","category":"OST_GenericModel","name":"Box","boundary":[{"xMm":0,"yMm":0,"zMm":0},{"xMm":1000,"yMm":0,"zMm":0},{"xMm":1000,"yMm":1000,"zMm":0}],"extrusionDepthMm":200},
+                    {"operationType":"edit_slab_shape","elementId":40,"points":[{"xMm":0,"yMm":0,"zMm":0},{"xMm":3000,"yMm":0,"zMm":-150}]},
+                    {"operationType":"create_toposolid","toposolidTypeId":50,"levelId":311,"boundary":[{"xMm":0,"yMm":0},{"xMm":5000,"yMm":0},{"xMm":5000,"yMm":5000}],"points":[{"xMm":2500,"yMm":2500,"zMm":-600}]},
+                    {"operationType":"create_room_separation","viewId":60,"path":[{"xMm":0,"yMm":0},{"xMm":3000,"yMm":0}]},
+                    {"operationType":"create_model_line","start":{"xMm":0,"yMm":0,"zMm":0},"end":{"xMm":1000,"yMm":0,"zMm":500}},
+                    {"operationType":"create_filled_region","viewId":60,"filledRegionTypeId":70,"boundary":[{"xMm":0,"yMm":0},{"xMm":1000,"yMm":0},{"xMm":1000,"yMm":1000}]},
+                    {"operationType":"create_view_3d","name":"V3D","perspective":false,"displayStyle":"ShadingWithEdges","sectionBox":{"min":{"xMm":0,"yMm":0,"zMm":0},"max":{"xMm":1000,"yMm":1000,"zMm":1000}}},
+                    {"operationType":"create_view_section","name":"VSec","start":{"xMm":0,"yMm":0},"end":{"xMm":5000,"yMm":0},"minZMm":-500,"maxZMm":5000,"depthMm":3000,"scale":100},
+                    {"operationType":"set_view_display","viewId":60,"displayStyle":"Realistic","detailLevel":"Fine","sectionBox":null}
+                ]
+                """));
+            Reject(() => PlanRules.Validate(Json("""[{"operationType":"move_elements","elementIds":[10],"translation":{"xMm":0,"yMm":0,"zMm":0}}]""")));
+            Reject(() => PlanRules.Validate(Json("""[{"operationType":"rotate_elements","elementIds":[10],"origin":{"xMm":0,"yMm":0},"angleDegrees":0}]""")));
+            Reject(() => PlanRules.Validate(Json("""[{"operationType":"paint_face","elementId":10,"faceFilter":"normal","materialId":20}]""")));
+            Reject(() => PlanRules.Validate(Json("""[{"operationType":"set_compound_layer_width","typeId":30,"layerIndex":0,"widthMm":0}]""")));
+            Reject(() => PlanRules.Validate(Json("""[{"operationType":"set_view_display","viewId":60}]""")));
+            Reject(() => PlanRules.Validate(Json("""[{"operationType":"create_view_section","name":"Bad","start":{"xMm":0,"yMm":0},"end":{"xMm":5000,"yMm":0},"minZMm":5000,"maxZMm":1000,"depthMm":3000}]""")));
         });
     }
 }

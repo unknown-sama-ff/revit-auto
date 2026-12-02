@@ -6,16 +6,23 @@ import { z } from 'zod';
 const action = z.enum(['revit.plan.confirm', 'revit.import.commit']);
 const grantSchema = z.object({
   schemaVersion: z.literal(1), mode: z.literal('project-authorization'), enabled: z.boolean(),
+  documentScope: z.enum(['listed-documents', 'all-local-projects']).default('listed-documents'),
   authorizationId: z.string().regex(/^[a-f0-9]{32}$/), grantedBy: z.enum(['user-chat','user-installation']),
   grantedAtUtc: z.string().datetime(), userStatement: z.string().min(1).max(8192),
   projectRoot: z.string().min(1),
-  allowedDocuments: z.array(z.object({ path: z.string().min(1), canonicalPath: z.string().min(1) }).strict()).min(1).max(20),
+  allowedDocuments: z.array(z.object({ path: z.string().min(1), canonicalPath: z.string().min(1) }).strict()).max(20),
   allowedActions: z.array(action).min(1).max(2),
   automaticSave: z.literal(false), automaticRestart: z.literal(false)
-}).strict();
+}).strict().refine(grant => grant.documentScope === 'all-local-projects'
+  ? grant.allowedDocuments.length === 0 : grant.allowedDocuments.length > 0);
 const sha = value => createHash('sha256').update(value).digest('hex');
 const normalize = value => process.platform === 'win32' ? path.resolve(value).toLowerCase() : path.resolve(value);
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+function isLocalProjectPath(file) {
+  return typeof file === 'string' && path.isAbsolute(file) && !/^[\\/]{2}/u.test(file)
+    && !/[\u0000*?]/u.test(file) && path.extname(file).toLowerCase() === '.rvt'
+    && (process.platform !== 'win32' || /^[a-z]:[\\/]/iu.test(file));
+}
 const workflowReviewNotes = new Map([
   ['这是基于用户明确约束生成的预览，仍需聊天确认。', '这是基于用户明确约束生成的预览，仍需代理审阅；当前项目授权替代逐计划聊天确认。'],
   ['这是基于已披露假设生成的候选方案，仍需聊天确认。', '这是基于已披露假设生成的候选方案，仍需代理审阅；当前项目授权替代逐计划聊天确认。'],
@@ -61,12 +68,24 @@ export async function createExecutionAuthorization({ repoRoot, call, policyPath,
   function summary(policy = startup) {
     return { mode: policy.mode, authorizationId: policy.grant?.authorizationId ?? null,
       requiresSpecificPlanChatApproval: policy.mode !== 'project-authorization', requiresPreviewAndAgentReview: true,
+      documentScope: policy.grant?.documentScope ?? null,
       allowedDocumentPaths: policy.grant?.allowedDocuments.map(d => d.path) ?? [],
       automaticSave: false, automaticRestart: false };
   }
   async function inScope(policy, context) {
     const doc = context?.document;
     if (context?.active !== true || !doc || doc.isFamilyDocument !== false || doc.isReadOnly !== false || doc.isWorkshared !== false || !doc.path) return false;
+    if (policy.grant.documentScope === 'all-local-projects') {
+      if (!isLocalProjectPath(doc.path)) return false;
+      try {
+        if (!(await io.lstat(doc.path)).isFile()) return false;
+        const realPath = await io.realpath(doc.path);
+        return isLocalProjectPath(realPath) && (await io.lstat(realPath)).isFile();
+      } catch (error) {
+        if (['ENOENT', 'ENOTDIR'].includes(error.code)) return false;
+        throw error;
+      }
+    }
     const actual = normalize(await io.realpath(doc.path));
     for (const target of policy.grant.allowedDocuments) {
       // Pin both the declared path and its grant-time resolution: changing a
@@ -91,13 +110,18 @@ export async function createExecutionAuthorization({ repoRoot, call, policyPath,
   function instructions(original) {
     if (startup.mode === 'exact-plan-chat') return original;
     if (startup.mode !== 'project-authorization') return 'Model commits are blocked by invalid or revoked execution authorization. Read-only tools remain available. ' + original;
+    const broad = startup.grant.documentScope === 'all-local-projects';
+    const eligible = broad ? 'eligible local Revit project files' : 'the authorized Revit project files';
     const text = original
-      .replace('All writes require plan preview and explicit user approval of that exact plan in chat.', 'All writes require a preview and agent review. For the authorized local test copy, the recorded standing project authorization replaces per-plan human chat confirmation.')
+      .replace('All writes require plan preview and explicit user approval of that exact plan in chat.', 'All writes require a preview and agent review. For ' + eligible + ', the recorded standing project authorization replaces per-plan human chat confirmation.')
       .replace('After chat approval, invoke the commit tool once;', 'After agent review under the active authorization, invoke the commit tool once;')
       .replace('The trusted MCP client is responsible for verifying the chat approval; Revit cannot read the conversation.', 'The MCP commit gateway verifies the recorded authorization scope, fresh identity/revision and one-attempt journal. It does not claim a human approved each plan.')
       .replace('require explicit user chat approval of the reviewed plan', 'require preview review and a matching execution authorization')
       .replace('The trusted assistant/client must verify the human chat approval because the Revit backend cannot read the conversation.', 'The MCP commit gateway records standing project authorization with humanExactPlanApproval=false; the native backend cannot read chat.');
-    return text + ' Active authorization: ' + JSON.stringify(summary()) + '. Outside these document paths automatic execution is denied; use exact-plan-chat mode for other projects. Legacy native chat labels alone do not prove human per-plan approval. Lifecycle save/exit/open still requires its separate exact approval.';
+    const scope = broad
+      ? ' Open writable local .rvt project files are eligible without a path list. Family, read-only and workshared documents require separate handling.'
+      : ' Automatic execution is restricted to the listed document paths.';
+    return text + ' Active authorization: ' + JSON.stringify(summary()) + '.' + scope + ' Legacy native chat labels alone do not prove human per-plan approval. Lifecycle save/exit/open still requires its separate exact approval.';
   }
   async function present(data, signal) {
     if (startup.mode !== 'project-authorization' || !object(data)) return data;
@@ -125,7 +149,7 @@ export async function createExecutionAuthorization({ repoRoot, call, policyPath,
     if (!policy.grant.allowedActions.includes(method)) fail('execution_action_not_authorized', 'This standing authorization does not include the requested action.');
     if (!/^[a-f0-9]{32}$/.test(args.planId)) fail('invalid_plan_id', 'A native plan ID is required.');
     const context = await call('revit.context.get', {}, signal);
-    if (!await inScope(policy, context)) fail('execution_document_not_authorized', 'The active document is outside the authorized local test copy. No commit was sent.');
+    if (!await inScope(policy, context)) fail('execution_document_not_authorized', 'The active document is outside the standing authorization scope. No commit was sent.');
     const plan = await call('revit.plan.get', { planId: args.planId }, signal);
     if (plan.planId !== args.planId) fail('execution_plan_mismatch', 'Native plan status returned a different plan.');
     if (['committed', 'failed'].includes(plan.status)) return plan;

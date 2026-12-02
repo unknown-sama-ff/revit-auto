@@ -8,9 +8,17 @@ internal static class StairGeometryService
     private static double Mm(double value)=>UnitUtils.ConvertToInternalUnits(value,UnitTypeId.Millimeters);
     private static double ToMm(double value)=>JsonDefaults.InternalToMm(value);
     private static T Existing<T>(Document doc,JsonElement op,string field)where T:Element=>doc.GetElement(new ElementId(JsonDefaults.Int64(op,field)??throw Invalid($"Missing {field}.")))as T??throw Invalid($"{field} is not an existing {typeof(T).Name} in the current document.");
+    private static double? MinimumTreadDepthMm(StairsType type)
+    {
+        // Revit 2027 project StairsType exposes this as STAIRS_ATTR_MINIMUM_TREAD_DEPTH.
+        var minimum = type.get_Parameter(BuiltInParameter.STAIRS_ATTR_MINIMUM_TREAD_DEPTH);
+        return minimum is { StorageType: StorageType.Double, HasValue: true } ? ToMm(minimum.AsDouble()) : null;
+    }
+
     public static void Validate(Document doc,JsonElement op)
     {
         StairRules.Validate(op);var bottom=Existing<Level>(doc,op,"baseLevelId");var top=Existing<Level>(doc,op,"topLevelId");var type=Existing<StairsType>(doc,op,"stairTypeId");
+        StairRules.RequireTreadMinimum(PlanRules.Number(op,"treadDepthMm"), MinimumTreadDepthMm(type));
         if(doc.GetElement(type.RunType) is not StairsRunType)throw Invalid("The reviewed stairs type does not define a usable native run type.");
         if(JsonDefaults.String(op,"landingMode")!="none"&&doc.GetElement(type.LandingType) is not StairsLandingType)throw Invalid("The reviewed stairs type does not define a usable native landing type.");
         StairRules.VerifyRunElevations(op,ToMm(bottom.Elevation),ToMm(top.Elevation));
@@ -42,7 +50,7 @@ internal static class StairGeometryService
     public static object Preview(Document doc,JsonElement op)
     {
         Validate(doc,op);var type=Existing<StairsType>(doc,op,"stairTypeId");var bottom=Existing<Level>(doc,op,"baseLevelId");var top=Existing<Level>(doc,op,"topLevelId");
-        return new{stairTypeId=type.Id.Value,stairTypeName=type.Name,nativeRunTypeId=type.RunType.Value,nativeLandingTypeId=type.LandingType.Value,desiredRisersNumber=StairRules.Count(op,"desiredRisersNumber"),treadDepthMm=PlanRules.Number(op,"treadDepthMm"),requestedRiserHeightMm=ToMm(top.Elevation-bottom.Elevation)/StairRules.Count(op,"desiredRisersNumber"),landingMode=JsonDefaults.String(op,"landingMode"),typeMutated=false,
+        return new{stairTypeId=type.Id.Value,stairTypeName=type.Name,nativeRunTypeId=type.RunType.Value,nativeLandingTypeId=type.LandingType.Value,desiredRisersNumber=StairRules.Count(op,"desiredRisersNumber"),treadDepthMm=PlanRules.Number(op,"treadDepthMm"),minimumTreadDepthMm=MinimumTreadDepthMm(type),requestedRiserHeightMm=ToMm(top.Elevation-bottom.Elevation)/StairRules.Count(op,"desiredRisersNumber"),landingMode=JsonDefaults.String(op,"landingMode"),typeMutated=false,
             note="The native scope initially creates a default empty stair, but the instance must be rebound to the reviewed type before any component creation. Type-defined supports/railings may be generated; inspect native change receipts. No guessed engineering standard.",nativeGeometryVerified=false,engineeringComplianceVerified=false};
     }
     private static OpeningPoint PlanPoint(XYZ point)=>new(ToMm(point.X),ToMm(point.Y),0);
@@ -50,6 +58,7 @@ internal static class StairGeometryService
     public static void Verify(Document doc,Stairs stair,JsonElement op,long[] runIds,long[] landingIds)
     {
         var tolerance=PlanRules.Number(op,"geometryToleranceMm");var expectedType=Existing<StairsType>(doc,op,"stairTypeId");
+        StairRules.RequireTreadMinimum(ToMm(stair.ActualTreadDepth), MinimumTreadDepthMm(expectedType));
         if(stair.GetTypeId()!=expectedType.Id||stair.DesiredRisersNumber!=StairRules.Count(op,"desiredRisersNumber")||Math.Abs(ToMm(stair.ActualTreadDepth)-PlanRules.Number(op,"treadDepthMm"))>tolerance)throw Invalid("Native stair type/riser/tread readback differs from the approved values.");
         if(Math.Abs(stair.BaseElevation-Existing<Level>(doc,op,"baseLevelId").Elevation)>Mm(tolerance)||Math.Abs(stair.TopElevation-Existing<Level>(doc,op,"topLevelId").Elevation)>Mm(tolerance))throw Invalid("Native stair elevations differ from the reviewed levels; unapproved offsets are not allowed.");
         var requests=JsonDefaults.Array(op,"runs").ToArray();if(runIds.Length!=requests.Length||!stair.GetStairsRuns().Select(id=>id.Value).Order().SequenceEqual(runIds.Order()))throw Invalid("Native stair run set differs from the planned component set.");

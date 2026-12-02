@@ -25,6 +25,8 @@ internal sealed class StructuralElementService
         var symbol = Existing<FamilySymbol>(doc, op, "symbolId");
         var beam = StructuralElementRules.IsBeam(op);
         RequireSymbol(symbol, beam);
+        if (!beam && StructuralElementRules.ExpectedPlanSize(op) is { } expectedSize)
+            StructuralElementRules.RequirePlanSize(expectedSize, ReadPlanSize(symbol, symbol));
         var level = Existing<Level>(doc, op, "levelId");
         if (!double.IsFinite(level.ProjectElevation)) throw Invalid("Native project level elevation is unknown or non-finite.");
         if (beam)
@@ -53,6 +55,7 @@ internal sealed class StructuralElementService
             levelName = level.Name, projectLevelElevationMm = JsonDefaults.InternalToMm(level.ProjectElevation),
             start = beam ? StructuralElementRules.Point(op, "start") : null, end = beam ? StructuralElementRules.Point(op, "end") : null,
             point = beam ? null : StructuralElementRules.Point(op, "point"), rotationDegrees = StructuralElementRules.Rotation(op) * 180 / Math.PI,
+            expectedPlanSize = beam ? null : StructuralElementRules.ExpectedPlanSize(op),
             rotationPolicy = beam ? "native-cross-section-rotation" : "absolute-location-point-rotation-about-project-Z",
             coordinateFrame = "Revit internal/project origin, absolute XYZ millimeters", elevationPolicy = "explicit-absolute-XYZ; native-normalization-causes-rollback",
             symbolIsActive = symbol.IsActive, activationRequired = !symbol.IsActive, activationScope = new { symbolId = symbol.Id.Value, familyId = symbol.Family.Id.Value },
@@ -168,7 +171,19 @@ internal sealed class StructuralElementService
             throw Invalid("Native structural geometry or rotation is non-finite.");
         return new(instance.Id.Value, instance.UniqueId, instance.Symbol.Id.Value, level.Value, category,
             beam ? "OST_StructuralFraming" : "OST_StructuralFoundation", instance.StructuralType.ToString(), instance.Symbol.Family.FamilyPlacementType.ToString(),
-            instance.Symbol.IsActive, start, end, point, angle);
+            instance.Symbol.IsActive, start, end, point, angle, beam ? null : ReadPlanSize(instance, instance.Symbol));
+    }
+    private static FoundationPlanSize? ReadPlanSize(Element element, FamilySymbol symbol)
+    {
+        static double? Read(Element source, ForgeTypeId key)
+        {
+            if (source.GetParameter(key) is not { HasValue: true, StorageType: StorageType.Double } parameter) return null;
+            var value = JsonDefaults.InternalToMm(parameter.AsDouble());
+            return double.IsFinite(value) && value > 0 ? value : null;
+        }
+        var width = Read(element, ParameterTypeId.StructuralFoundationWidth) ?? Read(symbol, ParameterTypeId.StructuralFoundationWidth);
+        var depth = Read(element, ParameterTypeId.StructuralFoundationLength) ?? Read(symbol, ParameterTypeId.StructuralFoundationLength);
+        return width is double w && depth is double d ? new(w, d) : null;
     }
     private static Parameter ReadParameter(Element element, BuiltInParameter key, StorageType storage)
     {

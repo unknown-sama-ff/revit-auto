@@ -100,23 +100,16 @@ internal static class IfcExportRules
         return val;
     }
 
-    private static string RequiredLocalDirectory(JsonElement obj, string field)
-    {
-        var raw = RequiredString(obj, field, 1024);
-        if (raw.StartsWith(@"\\", StringComparison.Ordinal) || raw.StartsWith("//", StringComparison.Ordinal) ||
-            raw.StartsWith("http:", StringComparison.OrdinalIgnoreCase) || raw.StartsWith("https:", StringComparison.OrdinalIgnoreCase))
-            throw Invalid($"{field} must be a local filesystem path, not a network share or URL.");
-        if (!Path.IsPathRooted(raw))
-            throw Invalid($"{field} must be an absolute local directory path.");
-        if (raw.Split(['\\', '/'], StringSplitOptions.RemoveEmptyEntries).Any(s => s == ".."))
-            throw Invalid($"{field} cannot contain parent traversal segments (..).");
-        return raw;
-    }
+    private static string RequiredLocalDirectory(JsonElement obj, string field) =>
+        ArtifactPathRules.RequireAbsoluteLocalPath(RequiredString(obj, field, 1024), Invalid);
+
+    internal static string RequireExportDirectory(string packageRoot, string outputDirectory) =>
+        ArtifactPathRules.RequireExportDirectory(packageRoot, outputDirectory, Invalid);
 
     private static string RequiredIfcFileName(JsonElement obj, string field)
     {
         var raw = RequiredString(obj, field, 200);
-        if (raw.IndexOfAny(['\\', '/', ':', '*', '?', '"', '<', '>', '|']) >= 0 || raw.Contains("..", StringComparison.Ordinal))
+        if (ArtifactPathRules.UnsafeSegment(raw) || raw.Contains("..", StringComparison.Ordinal))
             throw Invalid($"{field} must be a single safe filename without path separators.");
         if (!raw.EndsWith(".ifc", StringComparison.OrdinalIgnoreCase))
             throw Invalid($"{field} must end with .ifc.");

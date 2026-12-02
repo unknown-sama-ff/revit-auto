@@ -3,9 +3,11 @@ using System.Text.Json;
 namespace RevitAutoV27;
 
 internal sealed record StructuralPointReadback(double XMm, double YMm, double ZMm);
+internal sealed record FoundationPlanSize(double WidthMm, double DepthMm);
 internal sealed record StructuralElementReadback(long ElementId, string UniqueId, long SymbolId, long LevelId,
     long CategoryId, string CategoryKind, string StructuralType, string PlacementType, bool SymbolIsActive,
-    StructuralPointReadback? Start, StructuralPointReadback? End, StructuralPointReadback? Point, double RotationRadians);
+    StructuralPointReadback? Start, StructuralPointReadback? End, StructuralPointReadback? Point, double RotationRadians,
+    FoundationPlanSize? PlanSize = null);
 
 // Pure validation and comparison; no Revit API references, inference, or deferred IDs.
 internal static class StructuralElementRules
@@ -22,7 +24,7 @@ internal static class StructuralElementRules
         if (kind is not ("create_structural_beam" or "create_isolated_foundation")) throw Invalid("Unsupported structural operationType.");
         var beam = IsBeam(op);
         Shape(op, beam ? ["operationType", "id", "dependencies", "symbolId", "levelId", "start", "end", "rotationDegrees", "disallowJoin", "disallowJoinStart", "disallowJoinEnd", "topologyPriority"] :
-            ["operationType", "id", "dependencies", "symbolId", "levelId", "point", "rotationDegrees"]);
+            ["operationType", "id", "dependencies", "symbolId", "levelId", "point", "rotationDegrees", "expectedPlanSize"]);
         Id(op, "symbolId"); Id(op, "levelId");
         if (beam)
         {
@@ -36,7 +38,11 @@ internal static class StructuralElementRules
                     throw Invalid($"{joinField} must be a boolean.");
             if (op.TryGetProperty("topologyPriority", out _)) Number(op, "topologyPriority");
         }
-        else Point(op, "point");
+        else
+        {
+            Point(op, "point");
+            _ = ExpectedPlanSize(op);
+        }
         if (op.TryGetProperty("rotationDegrees", out _) && Math.Abs(Number(op, "rotationDegrees")) > 360)
             throw Invalid("rotationDegrees must be a finite number in [-360,360].");
     }
@@ -71,6 +77,22 @@ internal static class StructuralElementRules
     {
         var point = JsonDefaults.Get(op, field); Shape(point, ["xMm", "yMm", "zMm"]);
         return new(Number(point, "xMm"), Number(point, "yMm"), Number(point, "zMm"));
+    }
+    internal static FoundationPlanSize? ExpectedPlanSize(JsonElement op)
+    {
+        if (!op.TryGetProperty("expectedPlanSize", out var size)) return null;
+        Shape(size, ["widthMm", "depthMm"]);
+        var width = Number(size, "widthMm"); var depth = Number(size, "depthMm");
+        if (width <= 0 || depth <= 0) throw Invalid("Foundation plan width and depth must both be positive millimeters.");
+        return new(width, depth);
+    }
+    internal static void RequirePlanSize(FoundationPlanSize? expected, FoundationPlanSize? actual)
+    {
+        if (expected is null) return;
+        if (actual is null || !double.IsFinite(actual.WidthMm) || !double.IsFinite(actual.DepthMm) ||
+            actual.WidthMm <= 0 || actual.DepthMm <= 0 ||
+            Math.Abs(expected.WidthMm - actual.WidthMm) > 1 || Math.Abs(expected.DepthMm - actual.DepthMm) > 1)
+            throw Invalid($"Native foundation width and length must match the reviewed {expected.WidthMm} × {expected.DepthMm} mm in order, within 1 mm.");
     }
     private static void Shape(JsonElement value, string[] allowed)
     {
@@ -111,6 +133,7 @@ internal static class StructuralElementRules
             var actualPoint = actual.Point is null ? "null" : $"({actual.Point.XMm:F3}, {actual.Point.YMm:F3}, {actual.Point.ZMm:F3})";
             throw Invalid($"Native isolated foundation complete XYZ point differs from the reviewed input: expected ({expected.XMm:F3}, {expected.YMm:F3}, {expected.ZMm:F3}) mm, actual {actualPoint} mm.");
         }
+        if (!beam) RequirePlanSize(ExpectedPlanSize(op), actual.PlanSize);
     }
     private static bool Matches(StructuralPointReadback expected, StructuralPointReadback? actual) => actual is not null &&
         double.IsFinite(actual.XMm) && double.IsFinite(actual.YMm) && double.IsFinite(actual.ZMm) &&

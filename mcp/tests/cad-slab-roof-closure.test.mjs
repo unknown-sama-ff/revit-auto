@@ -1,0 +1,356 @@
+﻿import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { extractPlanarOuterContours, mergeAdjacentCoplanarContours, nestInnerOpeningsInContour, synthesizeBuildingSlabsAndRoofs }
+  from '../cad-slab-roof-closure.mjs';
+import { buildStagedExecutionPlan, runCadBuildPipeline } from '../cad-build-pipeline.mjs';
+import { parseCliArgs, runCli } from '../cad-build-cli.mjs';
+import { validateOperations } from '../workflows.mjs';
+import { validateHorizontalProfile } from '../ceiling-creation.mjs';
+
+const rect = [[0, 0], [8000, 0], [8000, 6000], [0, 6000]];
+const ell = [[0, 0], [8000, 0], [8000, 3000], [4000, 3000], [4000, 6000], [0, 6000]];
+const vee = [[0, 0], [8000, 0], [8000, 6000], [6000, 6000], [6000, 2000], [2000, 2000], [2000, 6000], [0, 6000]];
+const edges = loop => loop.map(([x1, y1], i) => {
+  const [x2, y2] = loop[(i + 1) % loop.length];
+  return { x1, y1, x2, y2 };
+});
+const profile = (loop, zMm = 0) => loop.map(([xMm, yMm]) => ({ xMm, yMm, zMm }));
+const signedArea = loop => loop.reduce((sum, p, i) => {
+  const q = loop[(i + 1) % loop.length];
+  return sum + p.xMm * q.yMm - p.yMm * q.xMm;
+}, 0) / 2e6;
+
+function rectangle(x1, y1, x2, y2, zMm = 0) {
+  return {
+    boundary: profile([[x1, y1], [x2, y1], [x2, y2], [x1, y2]], zMm),
+    areaSqM: (x2 - x1) * (y2 - y1) / 1e6,
+    perimeterMm: 2 * (x2 - x1 + y2 - y1), vertexCount: 4, sourceSegmentCount: 4
+  };
+}
+
+test('rectangles that share a 3 m edge merge into one area-preserving rectangle', () => {
+  const first = rectangle(0, 0, 4000, 3000, 1200);
+  const second = rectangle(4000, 0, 7000, 3000, 1200);
+  second.boundary.reverse();
+  const result = mergeAdjacentCoplanarContours([first, second]);
+  const expected = rectangle(0, 0, 7000, 3000, 1200);
+  assert.deepEqual(result, { contours: [{ ...expected, sourceSegmentCount: 8 }],
+    mergedGroupCount: 1, preMergeCount: 2, postMergeCount: 1 });
+  assert.equal(result.contours[0].areaSqM, first.areaSqM + second.areaSqM);
+  validateHorizontalProfile(result.contours[0].boundary);
+});
+
+test('point contact, short shared edges, separated wings and separate planes keep their original contours', () => {
+  const first = rectangle(0, 0, 3000, 3000);
+  for (const second of [
+    rectangle(3000, 3000, 6000, 6000), rectangle(3000, 2950, 6000, 5950),
+    rectangle(4500, 0, 7500, 3000), rectangle(3000, 0, 6000, 3000, 3000)
+  ]) {
+    const originals = [first, second];
+    const result = mergeAdjacentCoplanarContours(originals);
+    assert.deepEqual(result, { contours: originals, mergedGroupCount: 0, preMergeCount: 2, postMergeCount: 2 });
+    result.contours.forEach(contour => validateHorizontalProfile(contour.boundary));
+  }
+});
+
+test('bounded seam fills only the measured gap, and extraction reports merge counts and honors the opt-out', () => {
+  const first = rectangle(0, 0, 3000, 3000);
+  const second = rectangle(3020, 1000, 6020, 4000);
+  const { contours } = mergeAdjacentCoplanarContours([first, second]);
+  assert.equal(contours.length, 1);
+  validateHorizontalProfile(contours[0].boundary);
+  assert.equal(contours[0].areaSqM, 18.04);
+  assert.equal(signedArea(contours[0].boundary), 18.04);
+  assert.equal(mergeAdjacentCoplanarContours([first, second], { mergeToleranceMm: 19 }).postMergeCount, 2);
+
+  const segments = [first, second].flatMap(contour => edges(contour.boundary.map(p => [p.xMm, p.yMm])));
+  const options = { snapToleranceMm: 1, maxBridgeGapMm: 1 };
+  const counts = ({ diagnostics: d }) => [d.preMergeContourCount, d.postMergeContourCount, d.mergedGroupCount];
+  assert.deepEqual(counts(extractPlanarOuterContours(segments, options)), [2, 1, 1]);
+  assert.deepEqual(counts(extractPlanarOuterContours(segments, { ...options, mergeAdjacentContours: false })), [2, 2, 0]);
+
+  for (const degrees of [5, 10, 15, 35, 55]) {
+    const angle = degrees * Math.PI / 180;
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle);
+    const rotated = [first, second].map(contour => ({ ...contour, boundary: contour.boundary.map(p => ({
+      xMm: p.xMm * cos - p.yMm * sin, yMm: p.xMm * sin + p.yMm * cos, zMm: p.zMm
+    })) }));
+    const diagonal = mergeAdjacentCoplanarContours(rotated).contours;
+    assert.equal(diagonal.length, 1, `expected the same seam at ${degrees} degrees`);
+    assert.ok(Math.abs(diagonal[0].areaSqM - 18.04) < 1e-8);
+    validateHorizontalProfile(diagonal[0].boundary);
+  }
+});
+
+test('positive-area overlap is counted once and a courtyard cluster keeps every original piece', () => {
+  const a = rectangle(0, 0, 4000, 3000);
+  const b = rectangle(2000, 1000, 5000, 4000);
+  const { contours } = mergeAdjacentCoplanarContours([a, b]);
+  assert.equal(contours.length, 1);
+  validateHorizontalProfile(contours[0].boundary);
+  assert.equal(contours[0].areaSqM, 17);
+  assert.equal(contours[0].vertexCount, 8);
+
+  const courtyard = [rectangle(0, 0, 6000, 1000), rectangle(0, 5000, 6000, 6000),
+    rectangle(0, 1000, 1000, 5000), rectangle(5000, 1000, 6000, 5000)];
+  const result = mergeAdjacentCoplanarContours(courtyard);
+  assert.equal(result.mergedGroupCount, 0);
+  assert.deepEqual(result.contours, courtyard);
+  result.contours.forEach(contour => validateHorizontalProfile(contour.boundary));
+});
+
+test('outer face preserves rectangular, L-shaped and U-shaped geometry and ignores internal crossings', () => {
+  for (const [loop, expectedArea] of [[rect, 48], [ell, 36], [vee, 32]]) {
+    const lines = edges(loop).map((segment, i) => ({ ...segment, sourceKind: i % 2 ? 'wall' : 'beam' }));
+    lines.push({ x1: 0, y1: 1000, x2: 8000, y2: 1000 },
+      { x1: 1000, y1: 0, x2: 1000, y2: 6000 },
+      { x1: 2000, y1: 0, x2: 4000, y2: 0 });
+    const expectedBoundary = profile(loop, 2800);
+    const { contours } = extractPlanarOuterContours(lines, { elevationMm: 2800 });
+    assert.equal(contours.length, 1);
+    assert.equal(contours[0].areaSqM, expectedArea);
+    assert.equal(contours[0].vertexCount, loop.length);
+    assert.deepEqual(contours[0].boundary, expectedBoundary);
+    assert.deepEqual(extractPlanarOuterContours(lines.toReversed(), { elevationMm: 2800 }).contours, contours);
+  }
+});
+
+test('bounded perpendicular bridge restores the original corner; near T spur is pruned', () => {
+  const lines = edges(rect);
+  lines[0].x1 += 230;
+  lines[3].y2 += 240;
+  lines.push({ x1: 2400, y1: 95, x2: 2400, y2: 1400 });
+  const result = extractPlanarOuterContours(lines);
+  assert.deepEqual(result.contours[0].boundary, profile(rect));
+  assert.equal(result.diagnostics.bridgedGapCount, 1);
+  assert.equal(result.diagnostics.prunedSpurCount, 1);
+  assert.deepEqual(extractPlanarOuterContours(lines, { maxBridgeGapMm: 0 }).contours, []);
+});
+
+test('a proposed gap bridge cannot cross another segment', () => {
+  const lines = edges(rect);
+  lines[0].x1 = 240;
+  lines[3].y2 = 250;
+  lines.push({ x1: -200, y1: 140, x2: 75, y2: 140 });
+  const result = extractPlanarOuterContours(lines, { snapToleranceMm: 0 });
+  assert.equal(result.diagnostics.bridgedGapCount, 0);
+  assert.deepEqual(result.contours, []);
+});
+
+test('openings require clearance on every edge, do not overlap, and are oriented CW', () => {
+  const valid = [[500, 500], [1700, 500], [1700, 1700], [500, 1700]];
+  const candidates = [
+    { id: 'shaft', polygon: profile(valid) },
+    { id: 'touching', polygon: profile([[0, 2500], [1500, 2500], [1500, 3500], [0, 3500]]) },
+    { id: 'overlap', polygon: profile([[1100, 1100], [1800, 1100], [1800, 2700], [1100, 2700]]) },
+    { id: 'crosses-courtyard', polygon: profile([[1000, 2500], [7000, 2500], [7000, 3500], [1000, 3500]]) }
+  ];
+  const result = nestInnerOpeningsInContour(profile(vee), candidates, { elevationMm: 3100 });
+  assert.equal(result.acceptedCount, 1);
+  assert.equal(signedArea(result.innerLoops[0]), -1.44);
+  assert.ok(result.innerLoops[0].every(p => p.zMm === 3100));
+  assert.deepEqual(result.rejected.map(r => r.id), ['touching', 'overlap', 'crosses-courtyard']);
+});
+
+const levels = [
+  { floorKey: '1F', levelId: 1, elevationMm: 0 },
+  { floorKey: '2F', levelId: 2, elevationMm: 3200 },
+  { floorKey: 'RF', levelId: 3, elevationMm: 6400 }
+];
+const wall = ({ x1, y1, x2, y2 }, i, levelId = 3) => ({
+  id: `wall_${i + 1}`, operationType: 'create_wall', wallTypeId: 4, levelId, heightMm: 3200,
+  start: { xMm: x1, yMm: y1 }, end: { xMm: x2, yMm: y2 }
+});
+
+test('open chains do not produce fabricated footprints', () => {
+  const open = edges(rect).slice(0, 3);
+  assert.deepEqual(extractPlanarOuterContours(open).contours, []);
+  const { summary, floorOpsByFloor } = synthesizeBuildingSlabsAndRoofs({
+    boundLevels: levels, archFloorOperations: { '1F': open.map((s, i) => wall(s, i, 1)) }, floorTypeId: 5
+  });
+  assert.equal(floorOpsByFloor.size, 0);
+  assert.ok(summary.unclosedFloors.some(r => r.floorKey === '1F' && r.reasons.includes('no_closed_perimeter')));
+});
+
+test('point-connected wings produce two simple outer contours', () => {
+  const wing = [[8000, 6000], [11000, 6000], [11000, 9000], [8000, 9000]];
+  const result = extractPlanarOuterContours([...edges(rect), ...edges(wing)]);
+  assert.equal(result.diagnostics.componentCount, 1);
+  assert.deepEqual(result.diagnostics.rejectedReasons, []);
+  assert.deepEqual(result.contours.map(c => c.boundary), [profile(rect), profile(wing)]);
+});
+
+test('an interior block sharing a corner with the perimeter is deduplicated', () => {
+  const interior = [[0, 0], [5000, 1000], [1000, 4000]];
+  const result = extractPlanarOuterContours([...edges(rect), ...edges(interior)]);
+  assert.deepEqual(result.contours.map(c => c.boundary), [profile(rect)]);
+  assert.equal(result.diagnostics.ignoredInteriorContourCount, 1);
+});
+
+test('a bridge preserves the exact concave main floor and separate wing', () => {
+  const wing = [[10000, 0], [13000, 0], [13000, 3000], [10000, 3000]];
+  const result = extractPlanarOuterContours([...edges(ell), ...edges(wing),
+    { x1: 8000, y1: 1500, x2: 10000, y2: 1500 }]);
+  assert.equal(result.diagnostics.componentCount, 1);
+  assert.deepEqual(result.diagnostics.rejectedReasons, []);
+  assert.deepEqual(result.contours.map(c => c.boundary), [profile(ell), profile(wing)]);
+  assert.deepEqual(result.contours.map(c => c.sourceSegmentCount), [6, 4]);
+});
+
+test('same-floor structural columns close beams ending 250 mm short of the corners', () => {
+  const beams = edges(rect).map(({ x1, y1, x2, y2 }, i) => {
+    const dx = Math.sign(x2 - x1) * 250;
+    const dy = Math.sign(y2 - y1) * 250;
+    return {
+      ...wall({ x1: x1 + dx, y1: y1 + dy, x2: x2 - dx, y2: y2 - dy }, i, 2),
+      operationType: 'create_structural_beam'
+    };
+  });
+  const columns = profile(rect).map(point => ({ operationType: 'create_structural_column', point }));
+  const inputs = { boundLevels: levels, floorTypeId: 5, options: { maxBridgeGapMm: 0 } };
+  const withoutAnchors = synthesizeBuildingSlabsAndRoofs({
+    ...inputs, structFloorOperations: new Map([['2F', beams], ['1F', columns]])
+  });
+  assert.equal(withoutAnchors.floorOpsByFloor.size, 0);
+  const withAnchors = synthesizeBuildingSlabsAndRoofs({
+    ...inputs, structFloorOperations: new Map([['2F', [...beams, ...columns]]])
+  });
+  const floors = withAnchors.floorOpsByFloor.get('2F');
+  assert.deepEqual(floors.map(op => op.boundary), [profile(rect, 3200)]);
+  assert.doesNotThrow(() => validateOperations(floors));
+});
+
+const penthouse = [[2000, 1500], [5000, 1500], [5000, 4500], [2000, 4500]];
+const rooftopWing = [[10000, 1500], [13000, 1500], [13000, 4500], [10000, 4500]];
+
+test('the main roof deck suppresses coplanar penthouse overlap and retains a disjoint wing', () => {
+  for (const extra of [[], rooftopWing]) {
+    const roofLines = [...edges(penthouse), ...edges(extra)];
+    const result = synthesizeBuildingSlabsAndRoofs({
+      boundLevels: levels, floorTypeId: 5, roofTypeId: 6,
+      archFloorOperations: { '2F': edges(rect).map((s, i) => wall(s, i, 2)), RF: roofLines.map((s, i) => wall(s, i)) }
+    });
+    const row = result.summary.perFloor.at(-1);
+    assert.equal(row.isMainDeckFallback, true);
+    assert.deepEqual(row.suppressedPenthouseContours.map(c => c.boundary), [profile(penthouse, 6400)]);
+    const roofs = result.roofOpsByFloor.get('RF');
+    assert.deepEqual(roofs.map(op => op.boundary), [...(extra.length ? [profile(extra, 6400)] : []), profile(rect, 6400)]);
+    assert.equal(result.summary.totalRoofAreaSqM, extra.length ? 57 : 48);
+    assert.doesNotThrow(() => validateOperations(roofs));
+  }
+});
+
+test('a disjoint roof wing and main deck compile with same-batch wall-cutting joins and spanning shaft voids', () => {
+  const roofWalls = edges(rooftopWing).map((s, i) => wall(s, i));
+  const lowerWalls = edges(rect).map((s, i) => wall(s, i, 2));
+  const beam = { ...lowerWalls.pop(), operationType: 'create_structural_beam' };
+  const shaft = {
+    id: 'shaft', operationType: 'create_opening', openingKind: 'shaft', baseLevelId: 1, topLevelId: 2,
+    boundary: profile([[500, 500], [2000, 500], [2000, 2000], [500, 2000]])
+  };
+  const autoSlabs = synthesizeBuildingSlabsAndRoofs({
+    boundLevels: levels, archFloorOperations: { '2F': lowerWalls, RF: roofWalls },
+    structFloorOperations: new Map([['2F', [beam]]]), stairOpeningOperations: [shaft],
+    floorTypeId: 5, roofTypeId: 6
+  });
+  const floors = autoSlabs.floorOpsByFloor.get('2F');
+  const roofs = autoSlabs.roofOpsByFloor.get('RF');
+  const joins = autoSlabs.joinOpsByFloor.get('RF');
+  assert.equal(floors[0].innerLoops.length, 1);
+  assert.equal(autoSlabs.summary.totalFloorAreaSqM, 45.75);
+  assert.deepEqual(roofs.map(r => signedArea(r.boundary)), [9, 48]);
+  assert.ok(roofs.every(r => r.levelId === 3 && r.boundary.every(p => p.zMm === 6400) &&
+    r.edgeSlopes.length === r.boundary.length && r.edgeSlopes.every(s => s === 0)));
+  assert.equal(joins.length, 4);
+  assert.ok(joins.every(j => j.action === 'ensure_first_cuts'));
+  assert.doesNotThrow(() => validateOperations([...roofWalls, ...roofs, ...joins]));
+  assert.doesNotThrow(() => validateOperations(floors));
+  const plan = buildStagedExecutionPlan({
+    autoSlabs, maxOpsPerBatch: 5,
+    orchestrationResult: { floors: [{ floorKey: 'RF', stagedBatches: [{ operations: roofWalls }] }] }
+  });
+  assert.equal(plan.summary.allValid, true);
+  assert.equal(plan.omittedAutoRoofJoins.RF, 2);
+  assert.ok(plan.stages.flatMap(s => s.batches).every(b => b.selfContained));
+});
+
+function drawing() {
+  const records = [];
+  for (const [title, offset] of [['一层平面图', 0], ['二层平面图', 30000], ['屋面平面图', 60000]]) {
+    const point = (x, y) => [x + offset, y];
+    for (const [value, x] of [['1', 0], ['2', 4000], ['3', 8000]]) {
+      records.push({ t: 'LINE', l: 'A-GRID', p1: point(x, -1000), p2: point(x, 7000) });
+      records.push({ t: 'INSERT', l: 'A-GRID-BUBBLE', n: 'GRID_BUBBLE', p: point(x, -1500), a: [{ tag: 'A', val: value }] });
+    }
+    for (const [value, y] of [['A', 0], ['B', 6000]]) {
+      records.push({ t: 'LINE', l: 'A-GRID', p1: point(-1000, y), p2: point(9000, y) });
+      records.push({ t: 'INSERT', l: 'A-GRID-BUBBLE', n: 'GRID_BUBBLE', p: point(-1500, y), a: [{ tag: 'A', val: value }] });
+    }
+    for (const loop of [rect, [[200, 200], [7800, 200], [7800, 5800], [200, 5800]]]) {
+      for (const { x1, y1, x2, y2 } of edges(loop)) {
+        records.push({ t: 'LINE', l: 'A-WALL', p1: point(x1, y1), p2: point(x2, y2) });
+      }
+    }
+    records.push({ t: 'LWPOLYLINE', l: 'A-VOID', c: true, pts: [
+      point(500, 500), point(2000, 500), point(2000, 2000), point(500, 2000)
+    ] });
+    records.push({ t: 'TEXT', l: 'A-TEXT', p: point(4000, -3400), v: title });
+  }
+  return records;
+}
+
+test('the pipeline synthesizes Stage 3 operations and the CLI flag disables them', async () => {
+  const records = drawing();
+  const result = await runCadBuildPipeline({
+    sourceRecords: [{ role: 'arch_plan', records }], autoPlaceRooms: false,
+    solverDefaults: { floorOpeningLayers: ['A-VOID'] }
+  });
+  assert.equal(result.summary.autoFloorsEmitted, 2);
+  assert.equal(result.summary.autoRoofsEmitted, 1);
+  assert.equal(result.summary.autoInnerOpeningsNested, 2);
+  assert.deepEqual(result.autoSlabsSummary.unclosedFloors, []);
+  assert.ok(result.autoSlabsSummary.totalRoofJoinsEmitted > 0);
+  assert.equal(result.summary.validationPassRatePct, 100);
+  for (const stage of result.executionPlan.stages) {
+    for (const batch of stage.batches) {
+      assert.equal(batch.selfContained, true);
+      assert.doesNotThrow(() => validateOperations(batch.operations));
+      for (const op of batch.operations.filter(op => op.id?.startsWith('auto_'))) {
+        assert.equal(stage.stageKey, '03_architecture');
+      }
+    }
+  }
+
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'cad-closure-'));
+  try {
+    const input = path.join(temp, 'drawing.jsonl');
+    const output = path.join(temp, 'build');
+    await fs.writeFile(input, records.map(record => JSON.stringify(record)).join('\n'));
+    const cli = async args => {
+      let stdout = '';
+      let stderr = '';
+      const code = await runCli(['--input', input, '--output', output, '--json', ...args], {
+        stdout: { write: data => { stdout += data; } },
+        stderr: { write: data => { stderr += data; } }
+      });
+      assert.equal(code, 0, stderr);
+      return JSON.parse(stdout);
+    };
+    const enabled = await cli([]);
+    assert.equal(enabled.summary.autoFloorsEmitted, 2);
+    const manifest = JSON.parse(await fs.readFile(path.join(output, 'manifest.json'), 'utf8'));
+    assert.deepEqual(manifest.autoSlabsSummary, enabled.autoSlabsSummary);
+    assert.match(await fs.readFile(path.join(output, 'report.md'), 'utf8'), /自动楼板与屋顶/);
+    assert.equal(parseCliArgs(['--input', input, '--no-auto-slabs']).autoCloseSlabsAndRoofs, false);
+    const disabled = await cli(['--no-auto-slabs']);
+    assert.equal(disabled.autoSlabsSummary, null);
+    assert.equal(disabled.summary.autoFloorsEmitted, 0);
+    assert.equal(disabled.summary.autoRoofsEmitted, 0);
+  } finally {
+    await fs.rm(temp, { recursive: true, force: true });
+  }
+});

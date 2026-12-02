@@ -1,0 +1,620 @@
+import { readCadText, writeNewArtifact } from './local-files.mjs';
+
+const FOUNDATION_PRIMITIVE_FIELDS = {
+  CIRCLE: ['p', 'r'],
+  INSERT: ['p', 'b', 's', 'r', 'a'],
+  LINE: ['p1', 'p2'],
+  LWPOLYLINE: ['pts', 'c', 'b']
+};
+
+function foundationPrimitiveEvidence(record, src, layer, type) {
+  const evidence = { src, layer, type, handle: typeof record.h === 'string' ? record.h : null };
+  if (typeof record.fb === 'string') evidence.sourceBlock = record.fb;
+  for (const key of FOUNDATION_PRIMITIVE_FIELDS[type]) {
+    if (Object.hasOwn(record, key)) evidence[key] = record[key];
+  }
+  return evidence;
+}
+
+function cleanCadText(raw) {
+  if (typeof raw !== 'string') return '';
+  return raw
+    .replace(/\\P/g, ' ')
+    .replace(/\\~/g, ' ')
+    .replace(/\{\\[^;]*;|\\[A-Za-z][^;]*;/g, '')
+    .replace(/[{}]/g, '')
+    .replace(/%%[uUcCdDpP]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function parseCodeDimensions(code) {
+  const m = /(?:^|[^A-Za-z0-9])(GFMJ|GFMY|FMB|FM甲|FM乙|FM丙|FM|FJM|MLC|FCJ|FCY|LBY|BYC|GM|LM|TM|DM|CM|MQ|MC|LC|GC|TC|M|C)(\d{2,3})(\d{2})(?:-[0-9A-Za-z]+)?$/i.exec(code);
+  if (!m) return null;
+  const prefix = m[1].toUpperCase();
+  const rawW = Number(m[2]);
+  const rawH = Number(m[3]);
+  const widthMm = m[2].length === 3 ? rawW * 100 : rawW * 100;
+  const heightMm = rawH * 100;
+  if (widthMm < 300 || widthMm > 20000 || heightMm < 300 || heightMm > 15000) return null;
+  return { prefix, widthMm, heightMm };
+}
+
+export function classifyOpeningCode(code) {
+  const upper = String(code || '').trim().toUpperCase();
+  const dims = parseCodeDimensions(upper);
+  const prefix = dims?.prefix || (upper.match(/^[A-Z\u4e00-\u9fa5]+/)?.[0] ?? 'OTHER');
+  let category = 'other';
+  let fireRating = null;
+  let materialClass = 'standard';
+
+  if (/^FJM/.test(prefix)) {
+    category = 'fire_shutter';
+    fireRating = '特级/甲级防火卷帘';
+    materialClass = 'fire_shutter_steel';
+  } else if (/^GFMJ|^FM甲/.test(prefix)) {
+    category = 'fire_door';
+    fireRating = '甲级';
+    materialClass = 'steel_fire_door';
+  } else if (/^GFMY|^FM乙/.test(prefix)) {
+    category = 'fire_door';
+    fireRating = '乙级';
+    materialClass = 'steel_fire_door';
+  } else if (/^FMB|^FM丙/.test(prefix)) {
+    category = 'fire_door';
+    fireRating = '丙级';
+    materialClass = 'steel_fire_door';
+  } else if (/^FM/.test(prefix)) {
+    category = 'fire_door';
+    fireRating = '防火门';
+    materialClass = 'steel_fire_door';
+  } else if (/^MLC|^MC/.test(prefix)) {
+    category = 'door_window_combo';
+    materialClass = 'aluminum_glass_combo';
+  } else if (/^MQ/.test(prefix)) {
+    category = 'curtain_wall';
+    materialClass = 'curtain_wall_glass';
+  } else if (/^GM/.test(prefix)) {
+    category = 'steel_door';
+    materialClass = 'steel_door';
+  } else if (/^LM/.test(prefix)) {
+    category = 'aluminum_glass_door';
+    materialClass = 'aluminum_glass';
+  } else if (/^M|^TM|^DM|^CM/.test(prefix)) {
+    category = 'door';
+    materialClass = 'wood_or_composite_door';
+  } else if (/^LBY|^BY/.test(prefix)) {
+    category = 'louver';
+    materialClass = 'aluminum_louver';
+  } else if (/^FCJ/.test(prefix)) {
+    category = 'fire_window';
+    fireRating = '甲级';
+    materialClass = 'fire_rated_glass';
+  } else if (/^FCY/.test(prefix)) {
+    category = 'fire_window';
+    fireRating = '乙级';
+    materialClass = 'fire_rated_glass';
+  } else if (/^C|^LC|^GC|^TC/.test(prefix)) {
+    category = 'window';
+    materialClass = 'aluminum_lowe_window';
+  }
+
+  const isDoorLike = ['door', 'fire_door', 'steel_door', 'aluminum_glass_door'].includes(category);
+  const expectedLeafMode = isDoorLike && dims
+    ? (dims.widthMm >= 1400 ? 'double' : 'single')
+    : null;
+
+  return {
+    code: upper,
+    prefix,
+    category,
+    fireRating,
+    materialClass,
+    widthMm: dims?.widthMm ?? null,
+    heightMm: dims?.heightMm ?? null,
+    expectedLeafMode
+  };
+}
+
+const MATERIAL_PATTERNS = [
+  { key: 'terracotta_fluted', label: '槽板陶板', regex: /槽板陶板|竖纹陶板/ },
+  { key: 'terracotta_flat', label: '平板陶板/陶板', regex: /(?:平板)?陶板(?!幕墙图层)/ },
+  { key: 'aluminum_panel', label: '氟碳铝单板/铝板', regex: /铝单板|铝板(?!压顶)/ },
+  { key: 'parapet_coping', label: '金属压顶/女儿墙压顶', regex: /铝单板压顶|铝板压顶|女儿墙压顶|墙压顶/ },
+  { key: 'exterior_paint', label: '外墙涂料/真石漆', regex: /外墙.*涂料|质感涂料|深灰色涂料|浅灰色涂料|真石漆/ },
+  { key: 'granite_stone', label: '花岗岩/石材', regex: /花岗岩|干挂石材|荔枝面石材|毛面石材/ },
+  { key: 'curtain_wall_glass', label: '玻璃幕墙/Low-E玻璃', regex: /玻璃幕墙|Low-E|中空玻璃|防火玻璃/i },
+  { key: 'perforated_metal', label: '穿孔板/格栅/百叶', regex: /穿孔板|金属格栅|钢格栅|铝合金百叶|百叶/ },
+  { key: 'led_display', label: 'LED显示屏', regex: /显示屏|LED/i }
+];
+
+const ROOM_CORE_PATTERN = '(?:门厅|大厅|大堂|前室|合用前室|防烟前室|消防前室|走廊|过道|走道|内廊|中庭|楼梯间|电梯厅|候梯厅|办公室|会议室|接待室|档案室|资料室|教室|实验室|多功能厅|报告厅|阶梯教室|阅览室|图书馆|机房|消防控制室|中控室|值班室|警卫室|门卫室|弱电间|强电间|配电室|配电间|设备间|水泵房|风机房|管井|风井|电井|水井|暖井|管道井|卫生间|男卫|女卫|茶水间|储藏室|库房|工具间|洁具间|开水间|休息室|更衣室|淋浴间|阳台|露台|设备平台|车库|人防|商业|展示厅|展厅|展廊|创客空间|活动室|排练厅|音乐厅|美术室|准备室|仪器室|药品室)';
+const ROOM_PREFIX_PATTERN = '(?:[B\\d]{1,2}F)?(?:屋面|地下|非机动|消防|无障碍|公共|多功能|学术|创客|机器人|物理|化学|生物|木工|计算机|网络|信息|空调|制冷|排烟|新风|变配电|强电|弱电|电梯|男|女){0,2}';
+const ROOM_NAME_REGEX = new RegExp(`^${ROOM_PREFIX_PATTERN}${ROOM_CORE_PATTERN}(?:\\d{1,2}|[A-Z])?$`);
+
+function extractElevationCallout(text, layer) {
+  // Match explicit ±0.000, signed/unsigned 3-decimal building elevations (-0.020, 9.900, +17.000), or 标高 callouts.
+  if (text.length > 48) return null;
+  const m = /(?:标高\s*[:：]?\s*)?([±+\-−]?\s*\d{1,3}\.\d{3})(?:\s*[mM米])?(?:\s*[（(]\s*(建|结|建筑|结构)\s*[）)])?/.exec(text);
+  if (!m) return null;
+  // Require either a sign/标高/建/结 marker, or a standalone concise elevation label (<= 16 chars) to avoid matching arbitrary coordinates.
+  const hasExplicitCue = /标高|±|[（(]\s*(?:建|结|建筑|结构)\s*[）)]|^[+\-−]\d/.test(text) || /标高|elev|level/i.test(layer);
+  if (!hasExplicitCue && text.length > 12) return null;
+  const numStr = m[1].replace(/\s+/g, '').replace('−', '-').replace('±', '');
+  const valueM = Number(numStr);
+  if (!Number.isFinite(valueM) || valueM < -50 || valueM > 500) return null;
+  const tag = m[2] || '';
+  const kind = /结/.test(tag) || /struct|结/i.test(layer)
+    ? 'struct'
+    : (/建/.test(tag) || /arch|建/i.test(layer) ? 'arch' : 'unknown');
+  return { valueM: Number(valueM.toFixed(3)), valueMm: Math.round(valueM * 1000), kind };
+}
+
+function extractHeightCallout(text) {
+  if (text.length > 60) return null;
+  const patterns = [
+    { kind: 'curb', regex: /(?:反坎|翻边|止水坎)[^0-9厚宽]{0,8}(?:高度|净高|高|H\s*=)\s*(\d+(?:\.\d+)?)\s*(mm|MM|m|M|米)?|上翻\s*(?:高度|高|H\s*=)?\s*(\d+(?:\.\d+)?)\s*(mm|MM|m|M|米)?/ },
+    { kind: 'guardrail', regex: /(?:栏杆|护栏)[^0-9厚宽]{0,8}(?:高度|净高|高|H\s*=)\s*(\d+(?:\.\d+)?)\s*(mm|MM|m|M|米)?/ },
+    { kind: 'parapet', regex: /(?:女儿墙)[^0-9厚宽]{0,8}(?:高度|净高|高|H\s*=)\s*(\d+(?:\.\d+)?)\s*(mm|MM|m|M|米)?/ }
+  ];
+  for (const p of patterns) {
+    const m = p.regex.exec(text);
+    if (!m) continue;
+    const rawStr = m[1] ?? m[3];
+    const unitStr = m[2] ?? m[4] ?? '';
+    const raw = Number(rawStr);
+    if (!Number.isFinite(raw) || raw <= 0) continue;
+    const unit = unitStr.toLowerCase();
+    const heightMm = (unit === 'm' || unit === '米' || (!unit && raw <= 5)) ? Math.round(raw * 1000) : Math.round(raw);
+    if (heightMm >= 50 && heightMm <= 3000) return { kind: p.kind, heightMm };
+  }
+  return null;
+}
+
+function parseScheduleTables(textRecords) {
+  const headers = textRecords.filter(t => t.text === '设计编号' || t.text === '门窗编号' || t.text === '编号');
+  const tables = [];
+  const codeMap = new Map();
+
+  for (const hdr of headers) {
+    const sub = textRecords.filter(t =>
+      t.x >= hdr.x - 1500 && t.x <= hdr.x + 17000 &&
+      t.y >= hdr.y - 35000 && t.y <= hdr.y + 2000
+    );
+    const headerBand = sub.filter(t => Math.abs(t.y - hdr.y) < 450);
+    const totCol = headerBand.find(t => /^总计$|^合计$|^总数$|^数量$/.test(t.text)) ?? sub.find(t => /^总计$|^合计$|^总数$|^数量$/.test(t.text));
+    const sizeCol = headerBand.find(t => /洞口尺寸|卷帘尺寸|规格尺寸/.test(t.text)) ?? sub.find(t => /洞口尺寸|卷帘尺寸|规格尺寸/.test(t.text));
+    if (hdr.text === '编号' && !totCol && !sizeCol) continue;
+    const sillCol = headerBand.find(t => /窗台高|窗台标高|窗台高度|台高|离地高|离地高度|底标高|下口标高|立樘|sill/i.test(t.text))
+      ?? sub.find(t => /窗台高|窗台标高|窗台高度|台高|离地高|离地高度|底标高|下口标高|立樘|sill/i.test(t.text));
+    const typeCol = headerBand.find(t => /^类型$|^门窗类型$|^形式$/.test(t.text));
+    const noteCol = headerBand.find(t => /^备注$|^说明$/.test(t.text));
+    const floorCols = headerBand
+      .filter(t => t.x > hdr.x + 1200 && (!totCol || t.x < totCol.x - 150) && /^(?:B\d+|-\d+|\d{1,2}F?|RF|屋面|夹层)$/i.test(t.text))
+      .sort((a, b) => a.x - b.x);
+    const titleObj = sub.find(t => /门表|窗表|门窗表|防火卷帘表/.test(t.text));
+    const rows = [];
+    let totalQty = 0;
+
+    for (const t of sub) {
+      if (Math.abs(t.x - hdr.x) > 900 || t.y >= hdr.y - 150) continue;
+      if (!/^[A-Za-z]{1,4}\d{2,5}/i.test(t.text)) continue;
+      const cls = classifyOpeningCode(t.text);
+      const rowItems = sub.filter(c => Math.abs(c.y - t.y) < 180);
+      const totCell = totCol
+        ? rowItems.find(c => Math.abs(c.x - totCol.x) < 700 && /^\d+$/.test(c.text))
+        : null;
+      const sizeCell = sizeCol
+        ? rowItems.find(c => Math.abs(c.x - sizeCol.x) < 1200 && /\d+\s*[xX×\*]\s*\d+/.test(c.text))
+        : rowItems.find(c => /\d{3,5}\s*[xX×\*]\s*\d{3,5}/.test(c.text));
+      const sillCell = sillCol
+        ? rowItems.find(c => Math.abs(c.x - sillCol.x) < 900 && /^\+?\d+(?:\.\d+)?\s*(?:mm|m)?$/i.test(c.text))
+        : null;
+      const typeCell = typeCol
+        ? rowItems.find(c => Math.abs(c.x - typeCol.x) < 1200 && c.text !== '-' && c.text.length >= 2)
+        : null;
+      const noteCell = noteCol
+        ? rowItems.find(c => Math.abs(c.x - noteCol.x) < 2500 && c.text !== '-' && c.text.length >= 2)
+        : null;
+      let perFloorQty = null;
+      if (floorCols.length > 0) {
+        const floorMap = {};
+        for (const fc of floorCols) {
+          const cell = rowItems.find(c => Math.abs(c.x - fc.x) < 260 && /^\d+$/.test(c.text));
+          if (cell) {
+            const n = Number(cell.text);
+            if (n > 0) floorMap[fc.text.toUpperCase()] = n;
+          }
+        }
+        if (Object.keys(floorMap).length > 0) perFloorQty = floorMap;
+      }
+      let sillHeightMm = null;
+      if (sillCell) {
+        const sm = /^\+?(\d+(?:\.\d+)?)\s*(mm|m)?$/i.exec(sillCell.text.trim());
+        if (sm) {
+          const rawSill = Number(sm[1]);
+          const unit = (sm[2] || '').toLowerCase();
+          if (Number.isFinite(rawSill) && rawSill >= 0) {
+            sillHeightMm = unit === 'm' || (!unit && rawSill <= 10)
+              ? Math.round(rawSill * 1000)
+              : Math.round(rawSill);
+          }
+        }
+      }
+      // Fallback: extract embedded sill height callout from notes/remarks/row text (e.g., "窗台高900", "台高1.05m", "离地900mm", "sill=900")
+      if (sillHeightMm === null) {
+        const rowText = rowItems.map(c => c.text).join(' ');
+        const noteSillMatch = /(?:窗台高(?:度)?|窗台标高|台高|离地(?:高度)?|下口标高|底标高|立樘(?:高度)?|sill(?:\s*height)?)\s*[=:：为]?\s*\+?(\d+(?:\.\d+)?)\s*(mm|m)?/i.exec(rowText);
+        if (noteSillMatch) {
+          const rawVal = Number(noteSillMatch[1]);
+          const unit = (noteSillMatch[2] || '').toLowerCase();
+          if (Number.isFinite(rawVal) && rawVal >= 0) {
+            const mmVal = unit === 'm' || (!unit && rawVal <= 10)
+              ? Math.round(rawVal * 1000)
+              : Math.round(rawVal);
+            if (mmVal >= 0 && mmVal <= 4000) sillHeightMm = mmVal;
+          }
+        }
+      }
+      let widthMm = cls.widthMm;
+      let heightMm = cls.heightMm;
+      if (sizeCell) {
+        const sm = /(\d{3,5})\s*[xX×\*]\s*(\d{3,5})/.exec(sizeCell.text);
+        if (sm) {
+          widthMm = Number(sm[1]);
+          heightMm = Number(sm[2]);
+        }
+      }
+      const qty = totCell ? Number(totCell.text) : 0;
+      totalQty += qty;
+      const entry = {
+        ...cls,
+        widthMm,
+        heightMm,
+        sillHeightMm,
+        ...(perFloorQty ? { perFloorQty } : {}),
+        ...(typeCell ? { typeNote: typeCell.text } : {}),
+        ...(noteCell ? { notes: noteCell.text } : {}),
+        expectedLeafMode: ['door', 'fire_door', 'steel_door', 'aluminum_glass_door'].includes(cls.category) && widthMm
+          ? (widthMm >= 1400 ? 'double' : 'single')
+          : cls.expectedLeafMode,
+        scheduleQty: qty
+      };
+      rows.push(entry);
+      const existing = codeMap.get(entry.code);
+      if (!existing || qty > existing.scheduleQty) codeMap.set(entry.code, entry);
+    }
+
+    if (rows.length > 0) {
+      tables.push({
+        title: titleObj?.text || '未命名门窗表',
+        anchor: { x: hdr.x, y: hdr.y },
+        typeCount: rows.length,
+        totalQuantity: totalQty
+      });
+    }
+  }
+
+  return { tables, scheduleCodes: codeMap };
+}
+
+export async function extractCadSemantics(input) {
+  const sources = [];
+  if (typeof input.geometryJsonlPath === 'string' && input.geometryJsonlPath.trim()) {
+    sources.push({ label: 'primary', path: input.geometryJsonlPath.trim() });
+  }
+  if (Array.isArray(input.geometryJsonlPaths)) {
+    for (const item of input.geometryJsonlPaths) {
+      if (typeof item === 'string' && item.trim()) {
+        sources.push({ label: item.split(/[\\/]/).pop() || 'cad', path: item.trim() });
+      } else if (item && typeof item === 'object' && typeof item.path === 'string' && item.path.trim()) {
+        sources.push({ label: item.label || item.path.split(/[\\/]/).pop() || 'cad', path: item.path.trim() });
+      }
+    }
+  }
+  if (sources.length === 0 && !Array.isArray(input.primitives)) {
+    throw Object.assign(new Error('Provide geometryJsonlPath, geometryJsonlPaths, or primitives.'), { code: 'invalid_cad_semantic_input' });
+  }
+
+  const allRecords = [];
+  const sourceStats = [];
+  if (Array.isArray(input.primitives)) {
+    allRecords.push(...input.primitives.map(p => ({ ...p, __src: 'inline' })));
+    sourceStats.push({ label: 'inline', recordCount: input.primitives.length });
+  }
+  for (const src of sources) {
+    const raw = await readCadText(src.path, '.jsonl');
+    const lines = raw.split(/\r?\n/u);
+    let cnt = 0;
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      const obj = JSON.parse(trimmed);
+      obj.__src = src.label;
+      allRecords.push(obj);
+      cnt++;
+    }
+    sourceStats.push({ label: src.label, path: src.path, recordCount: cnt });
+  }
+
+  const textRecords = [];
+  const planInsertTagCounts = new Map();
+  const guardrailVectorLayers = new Map();
+  const parapetCallouts = [];
+  const guardrailCallouts = [];
+  const windowGuardrailCallouts = [];
+  const heightCallouts = [];
+  const elevationCallouts = [];
+  const materialCallouts = new Map();
+  const concreteGrades = new Map();
+  const steelGrades = new Set();
+  const steelSections = new Set();
+  const slabThicknesses = new Set();
+  const structuralSpecialNotes = new Set();
+  const roomLabels = [];
+  const pileEntities = [];
+  const foundationCapEntities = [];
+  const steelBeamEntities = [];
+  const dropSlabEntities = [];
+
+  for (const rec of allRecords) {
+    const t = rec.t || rec.type;
+    const layer = String(rec.l || rec.layer || '0');
+    const srcLabel = rec.__src;
+
+    // Layer-driven geometric cues
+    if (/栏杆|扶手|railing|balustrade/i.test(layer) && (t === 'LINE' || t === 'LWPOLYLINE' || t === 'POLYLINE')) {
+      guardrailVectorLayers.set(layer, (guardrailVectorLayers.get(layer) || 0) + 1);
+    }
+    if (/^pile|桩/i.test(layer) && (t === 'CIRCLE' || t === 'INSERT' || t === 'LWPOLYLINE')) {
+      pileEntities.push(foundationPrimitiveEvidence(rec, srcLabel, layer, t));
+    }
+    if (/^base_de|^base_dash|承台|独基|基础/i.test(layer) && (t === 'LWPOLYLINE' || t === 'LINE' || t === 'INSERT')) {
+      foundationCapEntities.push(foundationPrimitiveEvidence(rec, srcLabel, layer, t));
+    }
+    if (/beam_steel|钢梁|钢结构/i.test(layer) && (t === 'LINE' || t === 'LWPOLYLINE')) {
+      steelBeamEntities.push({ src: srcLabel, layer, type: t });
+    }
+    if (/降板|drop/i.test(layer)) {
+      dropSlabEntities.push({ src: srcLabel, layer, type: t });
+    }
+
+    // Plan INSERT attributes (doors/windows/louvers/fire-doors/curtain-walls)
+    if (t === 'INSERT' && Array.isArray(rec.a) && rec.a.length > 0) {
+      for (const attr of rec.a) {
+        const val = cleanCadText(String(attr?.val ?? attr?.value ?? ''));
+        if (val && /^[A-Za-z]{1,4}\d{2,5}/i.test(val)) {
+          const upper = val.toUpperCase();
+          planInsertTagCounts.set(upper, (planInsertTagCounts.get(upper) || 0) + 1);
+        }
+      }
+    }
+
+    // Text / MText semantic extraction
+    if (t === 'TEXT' || t === 'MTEXT') {
+      const text = cleanCadText(String(rec.v ?? rec.s ?? rec.text ?? ''));
+      if (!text) continue;
+      const x = Math.round(rec.p?.[0] ?? 0);
+      const y = Math.round(rec.p?.[1] ?? 0);
+      textRecords.push({ src: srcLabel, layer, text, x, y });
+
+      // Guardrails vs Parapets
+      if (/护窗栏杆/.test(text)) {
+        windowGuardrailCallouts.push({ src: srcLabel, text, x, y });
+      } else if (/金属栏杆|玻璃栏杆|防护栏杆|栏杆高/.test(text)) {
+        guardrailCallouts.push({ src: srcLabel, text, x, y });
+      }
+      if (/女儿墙压顶|铝单板压顶|铝板压顶|混凝土翻边|女儿墙/.test(text) && text.length <= 40) {
+        parapetCallouts.push({ src: srcLabel, text, x, y });
+      }
+      const hc = extractHeightCallout(text);
+      if (hc) {
+        heightCallouts.push({ src: srcLabel, layer, ...hc, text, x, y });
+      }
+      const ec = extractElevationCallout(text, layer);
+      if (ec) {
+        elevationCallouts.push({ src: srcLabel, layer, ...ec, text, x, y });
+      }
+
+      // Facade Material Callouts
+      for (const mp of MATERIAL_PATTERNS) {
+        if (mp.regex.test(text) && text.length <= 60) {
+          if (!materialCallouts.has(mp.key)) {
+            materialCallouts.set(mp.key, { key: mp.key, label: mp.label, count: 0, samples: [] });
+          }
+          const entry = materialCallouts.get(mp.key);
+          entry.count++;
+          if (entry.samples.length < 6 && !entry.samples.includes(text)) entry.samples.push(text);
+        }
+      }
+
+      // Structural grades, steel specs, slab thicknesses, special notes
+      const cgMatches = text.match(/\bC[23456][05]\b/g);
+      if (cgMatches) {
+        for (const g of cgMatches) concreteGrades.set(g, (concreteGrades.get(g) || 0) + 1);
+      }
+      const sgMatches = text.match(/\bQ(?:235|345|355|390|420)[A-E]?\b/g);
+      if (sgMatches) sgMatches.forEach(s => steelGrades.add(s));
+      const hSec = text.match(/\b(?:H|HN|HW|HM|□|B)\s*\d{2,4}\s*[xX×\*]\s*\d{2,4}(?:\s*[xX×\*]\s*\d{1,3}){1,2}\b/g);
+      if (hSec) hSec.forEach(s => steelSections.add(s.replace(/\s+/g, '')));
+      const thMatches = text.match(/\b[hH]\s*=\s*\d{2,4}\b/g);
+      if (thMatches) thMatches.forEach(s => slabThicknesses.add(s.replace(/\s+/g, '').toLowerCase()));
+      if (/不小于\s*C50|大于\s*60\s*%|钻孔灌注桩|桩基承台|抗浮|叠合楼板|看台板|悬挑楼梯|底板结构标高/.test(text) && text.length <= 120) {
+        structuralSpecialNotes.add(text);
+      }
+
+      // Room labels (clean short Chinese room titles)
+      const cleanedRoom = text.replace(/\s+/g, '');
+      if (cleanedRoom.length <= 16 && ROOM_NAME_REGEX.test(cleanedRoom)) {
+        const hasPosition = Array.isArray(rec.p) && Number.isFinite(rec.p[0]) && Number.isFinite(rec.p[1]);
+        roomLabels.push({
+          src: srcLabel,
+          layer,
+          handle: typeof rec.h === 'string' ? rec.h : null,
+          name: cleanedRoom,
+          x: hasPosition ? rec.p[0] : null,
+          y: hasPosition ? rec.p[1] : null
+        });
+      }
+    }
+  }
+
+  // Merge Schedule Tables + Plan INSERT tags into unified opening inventory
+  const { tables: scheduleTables, scheduleCodes } = parseScheduleTables(textRecords);
+  const allOpeningCodes = new Set([...scheduleCodes.keys(), ...planInsertTagCounts.keys()]);
+  const openingInventory = [];
+  const openingCategoryTotals = {};
+
+  for (const code of [...allOpeningCodes].sort()) {
+    const sched = scheduleCodes.get(code);
+    const planCount = planInsertTagCounts.get(code) || 0;
+    const base = sched || classifyOpeningCode(code);
+    const effectiveQty = Math.max(base.scheduleQty || 0, planCount);
+    openingInventory.push({
+      code: base.code,
+      category: base.category,
+      fireRating: base.fireRating,
+      materialClass: base.materialClass,
+      widthMm: base.widthMm,
+      heightMm: base.heightMm,
+      sillHeightMm: base.sillHeightMm ?? null,
+      ...(base.perFloorQty ? { perFloorQty: base.perFloorQty } : {}),
+      ...(base.typeNote ? { typeNote: base.typeNote } : {}),
+      ...(base.notes ? { notes: base.notes } : {}),
+      expectedLeafMode: base.expectedLeafMode,
+      scheduleQty: base.scheduleQty || 0,
+      planInsertCount: planCount
+    });
+    if (!openingCategoryTotals[base.category]) {
+      openingCategoryTotals[base.category] = { distinctTypes: 0, scheduleQty: 0, planInsertCount: 0, effectiveQty: 0 };
+    }
+    openingCategoryTotals[base.category].distinctTypes++;
+    openingCategoryTotals[base.category].scheduleQty += (base.scheduleQty || 0);
+    openingCategoryTotals[base.category].planInsertCount += planCount;
+    openingCategoryTotals[base.category].effectiveQty += effectiveQty;
+  }
+
+  const doubleLeafDoorTypes = openingInventory.filter(o => o.expectedLeafMode === 'double');
+  const fireDoorTypes = openingInventory.filter(o => o.category === 'fire_door');
+  const fireShutterTypes = openingInventory.filter(o => o.category === 'fire_shutter');
+  const louverTypes = openingInventory.filter(o => o.category === 'louver');
+  const doorWindowCombos = openingInventory.filter(o => o.category === 'door_window_combo');
+
+  // Build commercial modeling requirements checklist automatically from CAD evidence
+  const commercialRequirements = [];
+  if (guardrailCallouts.length > 0 || guardrailVectorLayers.size > 0) {
+    commercialRequirements.push({
+      id: 'guardrails_vs_parapets',
+      priority: 'P0',
+      summary: `检测到 ${guardrailCallouts.length} 处显式栏杆标注与 ${parapetCallouts.length} 处女儿墙/压顶标注；严禁将阳台/露台/屋面设备区金属栏杆简化为实墙，须逐处按立面核对并建为 >=1100mm 深灰金属栏杆。`
+    });
+  }
+  if (materialCallouts.size > 0) {
+    commercialRequirements.push({
+      id: 'multi_material_facade_and_realistic_sync',
+      priority: 'P0',
+      summary: `检测到 ${materialCallouts.size} 类外立面装饰做法（${[...materialCallouts.values()].map(m => m.label).join('、')}）；须使用复合层外墙（set_compound_layers）并开启 create_material(syncAppearanceAsset=true) 或 set_material_appearance，避免外墙白块漏赋与真实模式失色。`
+    });
+  }
+  if (pileEntities.length > 0 || foundationCapEntities.length > 0) {
+    commercialRequirements.push({
+      id: 'structural_foundations_and_slabs',
+      priority: 'P0',
+      summary: `桩相关图层命中 ${pileEntities.length} 条图元，承台/基础相关图层命中 ${foundationCapEntities.length} 条图元。先按桩位图图框、图块定义及基础详图核对构件数量和定位，再创建核实的 OST_StructuralFoundation，并将主体结构楼板设为 structural=true。`
+    });
+  }
+  if (fireDoorTypes.length > 0 || doubleLeafDoorTypes.length > 0 || louverTypes.length > 0 || fireShutterTypes.length > 0) {
+    commercialRequirements.push({
+      id: 'door_window_schedule_fidelity',
+      priority: 'P1',
+      summary: `门窗语义清单含防火门 ${openingCategoryTotals.fire_door?.effectiveQty || 0} 樘、宽度>=1400mm双开门型 ${doubleLeafDoorTypes.length} 种、铝合金百叶 ${openingCategoryTotals.louver?.effectiveQty || 0} 樘、防火卷帘 ${openingCategoryTotals.fire_shutter?.effectiveQty || 0} 樘、门连窗 ${openingCategoryTotals.door_window_combo?.effectiveQty || 0} 樘；严禁全部混用单一单扇门/玻璃固定窗族。`
+    });
+  }
+  if (steelBeamEntities.length > 0 || steelSections.size > 0) {
+    commercialRequirements.push({
+      id: 'steel_framing_members',
+      priority: 'P1',
+      summary: `结构图检测到钢梁实体 ${steelBeamEntities.length} 处（截面：${[...steelSections].slice(0, 6).join('、') || '见图纸'}，钢号：${[...steelGrades].join('/') || 'Q345/Q355'}）；须与混凝土梁分材质/分族建模。`
+    });
+  }
+  if (roomLabels.length > 0) {
+    commercialRequirements.push({
+      id: 'architectural_rooms',
+      priority: 'P1',
+      summary: `识别到 ${roomLabels.length} 个室内房间名称标注；须在建筑封口后调用 create_room 放置真实房间对象以便面积与工程量统计。`
+    });
+  }
+
+  const locatedRoomLabels = roomLabels.filter(label => label.x !== null);
+  const report = {
+    status: 'cad_semantics_extracted',
+    readOnly: !input.outputJsonPath,
+    sources: sourceStats,
+    totalRecordsScanned: allRecords.length,
+    totalTextsScanned: textRecords.length,
+    openings: {
+      scheduleTables,
+      categoryTotals: openingCategoryTotals,
+      distinctCodeCount: openingInventory.length,
+      doubleLeafDoorTypeCount: doubleLeafDoorTypes.length,
+      fireDoorTypeCount: fireDoorTypes.length,
+      fireShutterTypeCount: fireShutterTypes.length,
+      louverTypeCount: louverTypes.length,
+      doorWindowComboCount: doorWindowCombos.length,
+      inventory: openingInventory
+    },
+    guardrailsAndParapets: {
+      guardrailVectorLayers: Object.fromEntries(guardrailVectorLayers),
+      guardrailCalloutCount: guardrailCallouts.length,
+      guardrailCallouts: guardrailCallouts.slice(0, 80),
+      windowGuardrailCalloutCount: windowGuardrailCallouts.length,
+      parapetCalloutCount: parapetCallouts.length,
+      parapetCallouts: parapetCallouts.slice(0, 80),
+      heightCalloutCount: heightCallouts.length,
+      heightCallouts: heightCallouts.slice(0, 80)
+    },
+    elevations: {
+      calloutCount: elevationCallouts.length,
+      distinctValuesM: [...new Set(elevationCallouts.map(e => e.valueM))].sort((a, b) => a - b),
+      distinctValuesMm: [...new Set(elevationCallouts.map(e => e.valueMm))].sort((a, b) => a - b),
+      sampleCallouts: elevationCallouts.slice(0, 100),
+      sampleCalloutsTruncated: elevationCallouts.length > 100
+    },
+    facadeMaterials: {
+      detectedMaterialCount: materialCallouts.size,
+      materials: [...materialCallouts.values()].sort((a, b) => b.count - a.count)
+    },
+    structure: {
+      concreteGrades: Object.fromEntries([...concreteGrades.entries()].sort((a, b) => b[1] - a[1])),
+      steelGrades: [...steelGrades].sort(),
+      steelSections: [...steelSections].sort(),
+      slabThicknesses: [...slabThicknesses].sort(),
+      pileEntityCount: pileEntities.length,
+      foundationCapEntityCount: foundationCapEntities.length,
+      steelBeamEntityCount: steelBeamEntities.length,
+      dropSlabEntityCount: dropSlabEntities.length,
+      specialNotes: [...structuralSpecialNotes].slice(0, 30)
+    },
+    rooms: {
+      detectedLabelCount: roomLabels.length,
+      locatedLabelCount: locatedRoomLabels.length,
+      missingPositionCount: roomLabels.length - locatedRoomLabels.length,
+      distinctRoomNames: [...new Set(roomLabels.map(r => r.name))].sort(),
+      sampleLocations: locatedRoomLabels.slice(0, 100),
+      sampleLocationsTruncated: locatedRoomLabels.length > 100
+    },
+    commercialRequirements
+  };
+
+  let outputJsonPath = null;
+  if (typeof input.outputJsonPath === 'string' && input.outputJsonPath.trim()) {
+    const artifact = {
+      ...report,
+      elevations: { ...report.elevations, callouts: elevationCallouts },
+      rooms: { ...report.rooms, labels: roomLabels },
+      structure: { ...report.structure, pilePrimitives: pileEntities, foundationCapPrimitives: foundationCapEntities }
+    };
+    outputJsonPath = await writeNewArtifact(input.outputJsonPath.trim(), JSON.stringify(artifact, null, 2), '.json');
+  }
+  return { ...report, outputJsonPath };
+}

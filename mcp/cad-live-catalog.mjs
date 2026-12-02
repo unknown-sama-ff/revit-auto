@@ -1,0 +1,260 @@
+import { callRevit } from './bridge.mjs';
+
+const categories = {
+  OST_Walls: /^(?:walls?|墙)$/i,
+  OST_Floors: /^(?:floors?|楼板|楼地板)$/i,
+  OST_Roofs: /^(?:roofs?|屋顶)$/i,
+  OST_Stairs: /^(?:stairs?|楼梯)$/i,
+  OST_StairsRailing: /^(?:railings?|栏杆|栏杆扶手)$/i,
+  OST_StructuralColumns: /^(?:structural columns?|结构柱)$/i,
+  OST_StructuralFraming: /^(?:structural framing|结构框架)$/i,
+  OST_Doors: /^(?:doors?|门)$/i,
+  OST_Windows: /^(?:windows?|窗)$/i
+};
+const systemClasses = {
+  OST_Walls: 'WallType', OST_Floors: 'FloorType', OST_Roofs: 'RoofType',
+  OST_Stairs: 'StairsType', OST_StairsRailing: 'RailingType'
+};
+const curtain = /幕墙|curtain/i;
+const stacked = /叠层|stacked/i;
+const shutter = /卷帘|shutter/i;
+const validId = id => Number.isSafeInteger(id) && id > 0;
+const normalized = value => String(value ?? '').normalize('NFKC').trim();
+const gridNameOrder = new Intl.Collator('en', { numeric: true });
+const typeName = entry => entry.type || entry.name || '';
+const description = entry => [entry.family, entry.type, entry.name].filter(Boolean).join(' ');
+
+/** Read an unambiguous millimeter thickness from a basic wall type label. */
+export function parseWallWidthFromTypeName(name) {
+  const label = normalized(name);
+  if (curtain.test(label) || stacked.test(label) || shutter.test(label)) return null;
+  if (/\d\s*[x×*]\s*\d/i.test(label)) return null;
+  const explicit = [...label.matchAll(/(?<![\d.])(\d+(?:\.\d+)?)\s*_?\s*(?:mm\b|毫米|厚)/gi)];
+  const implicit = [...label.matchAll(/(?:wall\b|墙)[ _-]+(\d+(?:\.\d+)?)(?![\d.]|\s*[x×*]\s*\d)(?=$|[\s_()])/gi)];
+  const widths = new Set([...explicit, ...implicit].map(match => Number(match[1])));
+  const [width] = widths;
+  return widths.size === 1 && width >= 20 && width <= 1200 ? width : null;
+}
+
+function readPair(label, min, max) {
+  const name = normalized(label);
+  if (/\d\s*[x×*]\s*\d+(?:\.\d+)?\s*[x×*]\s*\d/i.test(name)) return null;
+  const pairs = [...name.matchAll(/(?<![\d.])(\d+(?:\.\d+)?)\s*[x×*]\s*(\d+(?:\.\d+)?)(?![\d.])/gi)];
+  if (pairs.length !== 1) return null;
+  const [, a, b] = pairs[0];
+  const values = [Number(a), Number(b)];
+  return values.every(value => value >= min && value <= max) ? values : null;
+}
+
+/** Read the two dimensions of a rectangular section in their named order. */
+export function parseSectionDimensionsFromName(name) {
+  const pair = readPair(name, 100, 3000);
+  if (!pair) return null;
+  const [widthMm, depthMm] = pair;
+  return { widthMm, depthMm, key: `${widthMm}x${depthMm}` };
+}
+
+/** Decode opening labels. Leaf count requires explicit family/type wording. */
+export function parseOpeningTypeMetadata(entry) {
+  const labels = [entry.type, entry.name, entry.family].filter(Boolean);
+  const rawCode = labels.map(label => normalized(label).match(
+    /(?<![a-z0-9])(?:GFMY|GFMJ|GFMB|FJM|FM[甲乙丙]?|LBY|MQ|MC|FC|M|C)[ _]*\d{4}(?![a-z0-9])/i
+  )?.[0]).find(Boolean) ?? null;
+  const code = rawCode?.replace(/[ _]/g, '').toUpperCase() ?? null;
+  const pair = labels.map(label => readPair(label, 100, 10000)).find(Boolean)
+    ?? (code ? [Number(code.slice(-4, -2)) * 100, Number(code.slice(-2)) * 100] : null);
+  const [widthMm, heightMm] = pair ?? [];
+  const label = normalized(description(entry));
+  const isDoubleLeaf = /双扇|双开|对开|子母|\bdouble(?:[ _-]?(?:leaf|door|swing)\b|\b(?![ _-]*(?:glaz|pane|glass|insulat)))/i.test(label);
+  return {
+    code, rawCode,
+    dimensions: widthMm && heightMm ? { widthMm, heightMm, sizeKey: `${widthMm}x${heightMm}` } : null,
+    isDoubleLeaf,
+    isSingleLeaf: !isDoubleLeaf && /单扇|单开|\bsingle(?:[ _-]?(?:leaf|door|swing))?\b/i.test(label),
+    isFireDoor: !shutter.test(label) && (/防火门|防火钢门|\bfire[ _-]?(?:rated|door)\b/i.test(label) || /^(?:GFM|FM)/.test(code ?? '')),
+    isLouver: /百叶|louv(?:er|re)/i.test(label) || /^LBY/.test(code ?? '')
+  };
+}
+
+function inferCategory(entry) {
+  const byClass = Object.keys(systemClasses).find(key => systemClasses[key] === entry.className);
+  return byClass ?? Object.keys(categories).find(key => key === entry.category || categories[key].test(entry.category));
+}
+
+function rankEntries(entries, score) {
+  return [...entries].sort((a, b) => score(description(b)) - score(description(a)) || a.id - b.id);
+}
+
+function structuralBindings(entries) {
+  const ranked = rankEntries(entries, name =>
+    4 * Number(/混凝土|concrete/i.test(name)) + Number(/矩形|rectangular/i.test(name))
+    - 5 * Number(/型钢|钢柱|钢梁|steel|wide[ _-]?flange/i.test(name)));
+  const sections = new Map();
+  for (const entry of ranked) {
+    const section = parseSectionDimensionsFromName(typeName(entry)) ?? parseSectionDimensionsFromName(entry.family);
+    if (section && !sections.has(section.key)) sections.set(section.key, entry.id);
+  }
+  return { defaultId: ranked[0]?.id ?? null, map: Object.fromEntries(sections) };
+}
+
+function openingBindings(entries, isDoor) {
+  const openings = entries.filter(entry => !shutter.test(description(entry)) && !curtain.test(description(entry)))
+    .map(entry => ({ id: entry.id, ...parseOpeningTypeMetadata(entry) }))
+    .filter(opening => !/^(?:FJM|MQ)/.test(opening.code ?? ''));
+  const regular = openings.filter(opening => !opening.isFireDoor && !opening.isLouver);
+  const map = new Map();
+  for (const opening of openings) {
+    if (opening.code && !map.has(opening.code)) map.set(opening.code, opening.id);
+  }
+  // Size alone cannot distinguish a fire-rated or louver opening from a regular one.
+  for (const opening of regular) {
+    const key = opening.dimensions?.sizeKey;
+    if (key && !map.has(key)) map.set(key, opening.id);
+  }
+  return {
+    map: Object.fromEntries(map),
+    defaultId: (isDoor ? regular.find(opening => opening.isSingleLeaf) ?? regular.find(opening => !opening.isDoubleLeaf) : regular[0])?.id ?? null,
+    doubleId: openings.find(opening => opening.isDoubleLeaf && !opening.isFireDoor)?.id
+      ?? openings.find(opening => opening.isDoubleLeaf)?.id ?? null,
+    fireId: openings.find(opening => opening.isFireDoor)?.id ?? null,
+    louverId: openings.find(opening => opening.isLouver)?.id ?? null
+  };
+}
+
+/** Merge context and search snapshots into the pipeline's catalog contract. */
+export function synthesizeRevitCatalogFromSnapshot(snapshot = {}) {
+  const merged = new Map();
+  const add = (entry, bucket) => {
+    if (!validId(entry?.id)) return;
+    const previous = merged.get(entry.id);
+    // Search summaries can contain nulls for fields present in context.
+    const fields = Object.fromEntries(Object.entries(entry).filter(([, value]) => value != null && value !== ''));
+    merged.set(entry.id, { ...previous, ...fields, bucket: bucket ?? previous?.bucket });
+  };
+  for (const entry of snapshot.elementTypes ?? []) add(entry);
+  for (const entry of snapshot.familyTypes ?? []) add(entry);
+  for (const [bucket, entries] of Object.entries(snapshot.typesByCategory ?? {})) {
+    for (const entry of entries) add(entry, bucket);
+  }
+  const groups = Object.fromEntries(Object.keys(categories).map(key => [key, []]));
+  for (const entry of merged.values()) {
+    const key = entry.bucket ?? inferCategory(entry);
+    const expectedClass = systemClasses[key] ?? 'FamilySymbol';
+    if (groups[key] && (!entry.className || entry.className === expectedClass) && entry.placement !== 'ViewBased') {
+      groups[key].push(entry);
+    }
+  }
+  for (const entries of Object.values(groups)) entries.sort((a, b) => a.id - b.id);
+
+  const walls = groups.OST_Walls.filter(entry => !shutter.test(description(entry)));
+  const curtainTypes = walls.filter(entry => entry.wallKind ? entry.wallKind === 'Curtain' : curtain.test(description(entry)));
+  const wallTypes = walls.flatMap(entry => {
+    if ((entry.wallKind && entry.wallKind !== 'Basic') || curtain.test(description(entry)) || stacked.test(description(entry))) return [];
+    const name = typeName(entry);
+    const widthMm = parseWallWidthFromTypeName(name);
+    return widthMm ? [{ id: entry.id, name, widthMm }] : [];
+  }).sort((a, b) => a.widthMm - b.widthMm || a.id - b.id);
+  const near200 = wallTypes.filter(wall => Math.abs(wall.widthMm - 200) <= 25);
+  const defaultWall = rankEntries(near200, name => /内墙|普通|基本|通用|interior|generic|basic/i.test(name) ? 1 : 0)[0]
+    ?? wallTypes[Math.floor(wallTypes.length / 2)];
+  const column = structuralBindings(groups.OST_StructuralColumns);
+  const beam = structuralBindings(groups.OST_StructuralFraming);
+  const door = openingBindings(groups.OST_Doors, true);
+  const window = openingBindings(groups.OST_Windows, false);
+  const levels = [...new Map((snapshot.levels ?? []).filter(level => validId(level?.id) && Number.isFinite(level.elevationMm))
+    .map(({ id, name, elevationMm }) => [id, { id, name, elevationMm }])).values()]
+    .sort((a, b) => a.elevationMm - b.elevationMm || a.id - b.id);
+  const gridsByName = new Map();
+  for (const entry of snapshot.grids ?? []) {
+    const rawName = typeof entry === 'string' ? entry : entry?.name;
+    if (typeof rawName !== 'string') continue;
+    const key = normalized(rawName).toUpperCase();
+    if (!key) continue;
+    const name = rawName.trim();
+    const id = validId(entry?.id) ? entry.id : validId(entry?.elementId) ? entry.elementId : null;
+    const previous = gridsByName.get(key);
+    if (!previous || (id !== null && (previous.id === null || id < previous.id))) {
+      gridsByName.set(key, { id, name });
+    }
+  }
+  const grids = [...gridsByName.values()].sort((a, b) => gridNameOrder.compare(a.name, b.name)
+    || (a.name < b.name ? -1 : Number(a.name > b.name)));
+  const materials = Array.isArray(snapshot.materials) ? snapshot.materials : [];
+  const materialEntries = new Map(materials.filter(entry => validId(entry?.id) &&
+    (!entry.className || entry.className === 'Material')).map(entry => [entry.id, entry]));
+  const matches = [...materialEntries.values()].filter(entry => /百叶|louv(?:er|re)/i.test(normalized(entry.name)));
+  const louverMaterialId = validId(snapshot.louverMaterialId) ? snapshot.louverMaterialId
+    : matches.length === 1 ? matches[0].id : null;
+  const louverMaterialHasModelPattern = louverMaterialId !== null && (
+    (louverMaterialId === snapshot.louverMaterialId && snapshot.louverMaterialHasModelPattern === true) ||
+    materialEntries.get(louverMaterialId)?.hasModelPattern === true);
+  return {
+    levels, grids, wallTypes, defaultWallTypeId: defaultWall?.id ?? null,
+    curtainWallTypeId: rankEntries(curtainTypes, name => /竖梃|横梃|网格|mullion|grid/i.test(name) ? 1 : 0)[0]?.id ?? null,
+    floorTypeId: rankEntries(groups.OST_Floors, name =>
+      2 * Number(/结构|混凝土|通用|structural|concrete|generic|slab/i.test(name))
+      - 4 * Number(/雨篷|雨棚|占位|铺装|装饰|placeholder|canopy|paving|finish/i.test(name)))[0]?.id ?? null,
+    roofTypeId: groups.OST_Roofs[0]?.id ?? null,
+    railingTypeId: groups.OST_StairsRailing[0]?.id ?? null,
+    stairTypeId: groups.OST_Stairs[0]?.id ?? null,
+    defaultColumnSymbolId: column.defaultId, columnSymbolMap: column.map,
+    defaultBeamSymbolId: beam.defaultId, beamSymbolMap: beam.map,
+    defaultDoorSymbolId: door.defaultId, doubleDoorSymbolId: door.doubleId,
+    fireDoorSymbolId: door.fireId, doorSymbolMap: door.map,
+    defaultWindowSymbolId: window.defaultId, louverWindowSymbolId: window.louverId, windowSymbolMap: window.map,
+    louverMaterialId, louverMaterialHasModelPattern,
+    metadata: {
+      source: 'revit_live_readonly', capturedAt: new Date().toISOString(),
+      revitBuild: snapshot.revitBuild ?? null,
+      documentTitle: snapshot.document?.title ?? null,
+      documentIdentity: snapshot.document?.identity ?? null,
+      gridCount: grids.length,
+      countsByCategory: Object.fromEntries(Object.entries(groups).map(([key, entries]) => [key, entries.length])),
+      warnings: [...(snapshot.warnings ?? [])]
+    }
+  };
+}
+
+/** Read the active document through context and bounded category searches. */
+export async function fetchLiveRevitCatalog({ callRevitImpl = callRevit, pageSize = 200, maxPagesPerCategory = 10,
+  includeMaterials = false } = {}) {
+  if (!Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 500 ||
+      !Number.isSafeInteger(maxPagesPerCategory) || maxPagesPerCategory < 1 || (maxPagesPerCategory - 1) * pageSize > 100000) {
+    throw new RangeError('Live catalog pagination exceeds the supported Revit search bounds.');
+  }
+  const context = await callRevitImpl('revit.context.get', {});
+  if (context.active === false) throw new Error(context.message ?? 'Open a project in Revit first.');
+  const warnings = [];
+  const typesByCategory = {};
+  async function searchCategory(category, types) {
+    const items = [];
+    for (let page = 0; page < maxPagesPerCategory; page++) {
+      let result;
+      try {
+        result = await callRevitImpl('revit.search', { category, types, limit: pageSize, offset: page * pageSize });
+        if (category === 'OST_Materials' && !Array.isArray(result?.items)) throw new Error('Material search did not return an item list.');
+      } catch (error) {
+        if (error.name === 'AbortError' || error.code === 'no_active_document') throw error;
+        warnings.push(`${category}: ${error.message ?? error}`);
+        if (!types) return [];
+        break;
+      }
+      if (context.document?.identity && result.documentIdentity && result.documentIdentity !== context.document.identity) {
+        throw new Error('The active Revit document changed during live catalog discovery.');
+      }
+      items.push(...result.items);
+      if (result.hasMore !== true) break;
+      if (page + 1 === maxPagesPerCategory) {
+        warnings.push(`${category}: search reached the page limit.`);
+        if (category === 'OST_Materials') return [];
+      }
+    }
+    return items;
+  }
+  for (const category of Object.keys(categories)) {
+    typesByCategory[category] = await searchCategory(category, true);
+  }
+  const grids = await searchCategory('OST_Grids', false);
+  const materials = includeMaterials === true ? await searchCategory('OST_Materials', false) : context.materials;
+  return synthesizeRevitCatalogFromSnapshot({ ...context, typesByCategory, grids, materials, warnings });
+}

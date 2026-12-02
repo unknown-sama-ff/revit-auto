@@ -3,11 +3,11 @@ using Autodesk.Revit.DB;
 
 namespace RevitAutoV27;
 
-// Native Revit JoinGeometryUtils adapter (join / unjoin / switch_order).
+// Native Revit JoinGeometryUtils adapter (join / unjoin / switch_order / ensure_first_cuts).
 // Transactions belong to ModelExecutor / RevitCommandRouter; never saves or creates sub-transactions.
 internal sealed class GeometryJoinService
 {
-    private sealed record Binding(long FirstId, long SecondId, string Action, bool WasJoinedBefore, bool? FirstWasCuttingBefore, bool NoOp, bool SkippedUnjoinable, string? SkippedReason, JsonElement Reviewed);
+    private sealed record Binding(long FirstId, long SecondId, string Action, bool EnsureFirstCutting, bool SwitchedOrder, bool WasJoinedBefore, bool? FirstWasCuttingBefore, bool NoOp, bool SkippedUnjoinable, string? SkippedReason, JsonElement Reviewed);
     private readonly List<Binding> completed = [];
     private Document? capturedDocument;
 
@@ -28,11 +28,13 @@ internal sealed class GeometryJoinService
         var first = input.FirstId is long fid ? doc.GetElement(new ElementId(fid)) : null;
         var second = input.SecondId is long sid ? doc.GetElement(new ElementId(sid)) : null;
         bool? currentlyJoined = null;
+        bool? firstCurrentlyCutting = null;
         if (first is not null && second is not null)
         {
             RequireJoinableElement(first, "firstElementId");
             RequireJoinableElement(second, "secondElementId");
             currentlyJoined = JoinGeometryUtils.AreElementsJoined(doc, first, second);
+            if (currentlyJoined == true) firstCurrentlyCutting = SafeIsCutting(doc, first, second);
         }
         return new
         {
@@ -40,8 +42,10 @@ internal sealed class GeometryJoinService
             firstElement = input.FirstRef,
             secondElement = input.SecondRef,
             action = input.Action,
+            ensureFirstCutting = input.EnsureFirstCutting,
             ignoreAlreadyJoined = input.IgnoreAlreadyJoined,
             currentlyJoined,
+            firstCurrentlyCutting,
             nativeApi = "JoinGeometryUtils",
             engineeringComplianceVerified = false
         };
@@ -59,19 +63,16 @@ internal sealed class GeometryJoinService
         var wasJoined = JoinGeometryUtils.AreElementsJoined(doc, first, second);
         bool? firstWasCutting = wasJoined ? SafeIsCutting(doc, first, second) : null;
         var noOp = false;
+        var switchedOrder = false;
         var skippedUnjoinable = false;
         string? skippedReason = null;
 
         switch (input.Action)
         {
             case "join":
-                if (wasJoined)
-                {
-                    if (!input.IgnoreAlreadyJoined)
-                        throw Invalid($"Elements {first.Id.Value} and {second.Id.Value} are already joined.");
-                    noOp = true;
-                }
-                else
+            case "ensure_first_cuts":
+                var wantFirstCutting = input.EnsureFirstCutting || string.Equals(input.Action, "ensure_first_cuts", StringComparison.Ordinal);
+                if (!wasJoined)
                 {
                     try
                     {
@@ -82,6 +83,38 @@ internal sealed class GeometryJoinService
                     {
                         skippedUnjoinable = true;
                         skippedReason = ex.Message;
+                        noOp = true;
+                    }
+                }
+                else if (!wantFirstCutting)
+                {
+                    if (!input.IgnoreAlreadyJoined)
+                        throw Invalid($"Elements {first.Id.Value} and {second.Id.Value} are already joined.");
+                    noOp = true;
+                }
+
+                if (!skippedUnjoinable && wantFirstCutting)
+                {
+                    var isCuttingNow = SafeIsCutting(doc, first, second);
+                    if (isCuttingNow == false)
+                    {
+                        try
+                        {
+                            JoinGeometryUtils.SwitchJoinOrder(doc, first, second);
+                            switchedOrder = true;
+                        }
+                        catch (Exception ex) when (input.SkipIfUnjoinable &&
+                            ex is Autodesk.Revit.Exceptions.ArgumentException or Autodesk.Revit.Exceptions.InvalidOperationException)
+                        {
+                            skippedUnjoinable = true;
+                            skippedReason = ex.Message;
+                            if (wasJoined) noOp = true;
+                        }
+                    }
+                    else if (wasJoined)
+                    {
+                        if (!input.IgnoreAlreadyJoined)
+                            throw Invalid($"Elements {first.Id.Value} and {second.Id.Value} are already joined with first element cutting.");
                         noOp = true;
                     }
                 }
@@ -131,7 +164,7 @@ internal sealed class GeometryJoinService
 
         if (!noOp) doc.Regenerate();
 
-        var binding = new Binding(first.Id.Value, second.Id.Value, input.Action, wasJoined, firstWasCutting, noOp, skippedUnjoinable, skippedReason, op.Clone());
+        var binding = new Binding(first.Id.Value, second.Id.Value, input.Action, input.EnsureFirstCutting, switchedOrder, wasJoined, firstWasCutting, noOp, skippedUnjoinable, skippedReason, op.Clone());
         var evidence = Verify(doc, binding);
         completed.Add(binding);
 
@@ -169,13 +202,16 @@ internal sealed class GeometryJoinService
             binding.FirstId, binding.SecondId, binding.Action,
             binding.WasJoinedBefore, isJoinedAfter,
             binding.FirstWasCuttingBefore, firstIsCuttingAfter, binding.NoOp,
-            binding.SkippedUnjoinable, binding.SkippedReason);
+            binding.SkippedUnjoinable, binding.SkippedReason,
+            binding.EnsureFirstCutting, binding.SwitchedOrder);
         GeometryJoinRules.Require(state);
         return new
         {
             firstElementId = binding.FirstId,
             secondElementId = binding.SecondId,
             action = binding.Action,
+            ensureFirstCutting = binding.EnsureFirstCutting,
+            switchedOrder = binding.SwitchedOrder,
             noOp = binding.NoOp,
             skippedUnjoinable = binding.SkippedUnjoinable,
             skippedReason = binding.SkippedReason,

@@ -14,6 +14,8 @@ Original project source code and documentation are licensed under Apache-2.0 unl
 
 Sources reviewed for research/design are not included-code claims unless separately listed here. This notice is self-contained and does not claim upstream complete functionality has been validated.
 
+For hosted opening type replacement, [`ChangeElementTypeHandler.cs`](https://github.com/bimwright/rvt-mcp/blob/6d9ce8cecae90c78ce7752f613b4d67f1a3f3ce8/src/shared/Handlers/Elements/ChangeElementTypeHandler.cs) was reviewed as a reference for Autodesk's `IsValidType` and `ChangeTypeId` sequence. The local implementation applies that API sequence to explicitly selected same-size hosted openings and uses the local transaction and native readback path.
+
 ## Local tag association extraction adapted from rvt-mcp
 
 `v27/DocumentationCreationReadbackService.cs` adapts the local `HostElementId` extraction and `RoomTag.Room` association pattern from `src/shared/Handlers/Annotations/FindUntaggedElementsHandler.cs` in [bimwright/rvt-mcp](https://github.com/bimwright/rvt-mcp/blob/4affa2aaae3f6e7b798d1067ce7e324ad92f0f91/src/shared/Handlers/Annotations/FindUntaggedElementsHandler.cs).
@@ -122,3 +124,7 @@ The following offline-compiled modules selectively adapt handlers from [bimwrigh
 - `v27/MepDisconnectsService.cs` and `v27/MepDisconnectsRules.cs`: selectively adapt `src/shared/Handlers/Mep/FindMepDisconnectsHandler.cs` (blob `349d7bb5c157d7ac3fff9d1879aaff9fd8448e70`). Modifications require explicit document pins and explicit graphical `viewId` (no `ActiveView` fallback), add bounded pagination, and separate unreadable/failed `IsConnected` or `Domain` reads into `unknownConnectorElements`/`unknownConnectorCount` rather than treating unknown reads as disconnected.
 
 These adaptations are offline-tested and compiled for Revit 2027.3; native Revit acceptance, failure rollback, visual checks, and persistence remain pending.
+
+## Coplanar contour Boolean operations
+
+The CAD slab and roof planner uses `union` and `intersection` from `polygon-clipping` 0.15.7 (MIT). The npm dependency is pinned in `mcp/package-lock.json` and carries its full license. The local planner selects merge candidates, bounds seam repairs, and validates profiles and area before replacing any originals. [Pinned upstream source](https://github.com/mfogel/polygon-clipping/tree/25f2a460ca7bd750d958d3d83b0037a32fcf75f6)

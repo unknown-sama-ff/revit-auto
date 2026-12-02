@@ -3,14 +3,169 @@ using System.Text.Json;
 namespace RevitAutoV27;
 
 internal readonly record struct ArchitectureEdgeReadback(double StartXmm, double StartYmm, double StartZmm, double EndXmm, double EndYmm, double EndZmm);
-internal readonly record struct ArchitectureWallReadback(long TypeId, long LevelId, double HeightMm, double OffsetMm, bool Flipped, bool Structural, ArchitectureEdgeReadback Location, long? TopLevelId = null, double TopOffsetMm = 0);
-internal readonly record struct ArchitectureFloorReadback(long TypeId, long LevelId, IReadOnlyList<ArchitectureEdgeReadback> Boundary, double OffsetMm = 0, bool Structural = false);
+internal readonly record struct ArchitectureWallReadback(long TypeId, long LevelId, double HeightMm, double OffsetMm, bool Flipped, bool Structural, ArchitectureEdgeReadback Location, long? TopLevelId = null, double TopOffsetMm = 0, IReadOnlyList<ArchitectureEdgeReadback>? Profile = null, int? LocationLine = null);
+internal readonly record struct ArchitectureFloorReadback(long TypeId, long LevelId, IReadOnlyList<ArchitectureEdgeReadback> Boundary, double OffsetMm = 0, bool Structural = false, int InnerLoopCount = 0, IReadOnlyList<IReadOnlyList<ArchitectureEdgeReadback>>? InnerLoops = null);
 internal readonly record struct ArchitectureHostedReadback(long TypeId, long HostId, long LevelId, long CategoryId, ArchitecturePlacementReadback Placement);
+internal readonly record struct HostedOpeningTypeReadback(
+    string UniqueId, ArchitectureHostedReadback Hosted, double WidthMm, double HeightMm,
+    bool FacingFlipped, bool HandFlipped, bool Mirrored, string? Mark);
 
 internal static class ArchitecturePrimaryReadbackRules
 {
     private static BridgeException Invalid(string message) => new("invalid_operation", message);
     private const double ToleranceMm = 0.01;
+
+    public static (IReadOnlyList<(double X, double Y, double Z)> Points, double NormalX, double NormalY) ValidateWallProfile(JsonElement op)
+    {
+        foreach (var forbidden in new[] { "start", "end", "heightMm", "offsetMm", "topLevelId", "topOffsetMm", "locationLine" })
+        {
+            if (JsonDefaults.Has(op, forbidden))
+                throw Invalid($"create_wall profile mode cannot be combined with '{forbidden}'.");
+        }
+        if (!op.TryGetProperty("profile", out var profileEl) || profileEl.ValueKind != JsonValueKind.Array)
+            throw Invalid("create_wall profile must be an array of 3..256 XYZ points.");
+
+        var raw = new List<(double X, double Y, double Z)>();
+        foreach (var pt in profileEl.EnumerateArray())
+        {
+            PlanRules.Point(pt);
+            if (!JsonDefaults.Has(pt, "zMm"))
+                throw Invalid("Every create_wall profile point requires explicit xMm, yMm, and zMm.");
+            raw.Add((PlanRules.Number(pt, "xMm"), PlanRules.Number(pt, "yMm"), PlanRules.Number(pt, "zMm")));
+        }
+        if (raw.Count is < 3 or > 256)
+            throw Invalid("create_wall profile requires 3..256 points.");
+        if (raw.Count > 3 && ClosePoint(raw[0].X, raw[0].Y, raw[0].Z, raw[^1].X, raw[^1].Y, raw[^1].Z))
+            raw.RemoveAt(raw.Count - 1);
+        if (raw.Count < 3)
+            throw Invalid("create_wall profile requires at least 3 distinct vertices.");
+
+        for (var i = 0; i < raw.Count; i++)
+        {
+            var a = raw[i];
+            var b = raw[(i + 1) % raw.Count];
+            var len = Math.Sqrt(Math.Pow(b.X - a.X, 2) + Math.Pow(b.Y - a.Y, 2) + Math.Pow(b.Z - a.Z, 2));
+            if (!double.IsFinite(len) || len < 1.0)
+                throw Invalid($"create_wall profile edge {i} is shorter than 1 mm.");
+        }
+
+        // Find the widest horizontal XY pair to anchor the vertical wall plane cleanly.
+        var maxDistSq = -1.0;
+        var p0 = raw[0];
+        var p1 = raw[0];
+        for (var i = 0; i < raw.Count; i++)
+        {
+            for (var j = i + 1; j < raw.Count; j++)
+            {
+                var dx = raw[j].X - raw[i].X;
+                var dy = raw[j].Y - raw[i].Y;
+                var dSq = dx * dx + dy * dy;
+                if (dSq > maxDistSq) { maxDistSq = dSq; p0 = raw[i]; p1 = raw[j]; }
+            }
+        }
+        var dXY = Math.Sqrt(maxDistSq);
+        if (!double.IsFinite(dXY) || dXY < 1.0)
+            throw Invalid("create_wall profile must span at least 1 mm horizontally.");
+
+        var ux = (p1.X - p0.X) / dXY;
+        var uy = (p1.Y - p0.Y) / dXY;
+        var nx = -uy;
+        var ny = ux;
+
+        var proj = new (double S, double Z)[raw.Count];
+        var minZ = double.PositiveInfinity;
+        var maxZ = double.NegativeInfinity;
+        for (var i = 0; i < raw.Count; i++)
+        {
+            var dx = raw[i].X - p0.X;
+            var dy = raw[i].Y - p0.Y;
+            var offPlane = Math.Abs(dx * nx + dy * ny);
+            if (!double.IsFinite(offPlane) || offPlane > 0.5)
+                throw Invalid($"create_wall profile vertex {i} deviates {offPlane:F2} mm from the vertical wall plane (max 0.5 mm).");
+            proj[i] = (dx * ux + dy * uy, raw[i].Z);
+            if (raw[i].Z < minZ) minZ = raw[i].Z;
+            if (raw[i].Z > maxZ) maxZ = raw[i].Z;
+        }
+        if (maxZ - minZ < 1.0)
+            throw Invalid("create_wall profile must span at least 1 mm vertically.");
+
+        double area2 = 0;
+        for (var i = 0; i < proj.Length; i++)
+        {
+            var a = proj[i];
+            var b = proj[(i + 1) % proj.Length];
+            area2 += a.S * b.Z - b.S * a.Z;
+        }
+        if (!double.IsFinite(area2) || Math.Abs(area2) * 0.5 < 1.0)
+            throw Invalid("create_wall profile must enclose a non-degenerate vertical area (>= 1 mm^2).");
+
+        // Reject self-intersecting non-adjacent edges in the vertical (s, z) plane.
+        for (var i = 0; i < proj.Length; i++)
+        {
+            var a1 = proj[i];
+            var a2 = proj[(i + 1) % proj.Length];
+            for (var j = i + 2; j < proj.Length; j++)
+            {
+                if (i == 0 && j == proj.Length - 1) continue;
+                var b1 = proj[j];
+                var b2 = proj[(j + 1) % proj.Length];
+                if (SegmentsIntersect2D(a1, a2, b1, b2))
+                    throw Invalid($"create_wall profile edges {i} and {j} self-intersect.");
+            }
+        }
+
+        return (raw, nx, ny);
+    }
+
+    public static void RequireProfiledWall(JsonElement op, ArchitectureWallReadback actual)
+    {
+        var (expectedPoints, _, _) = ValidateWallProfile(op);
+        var expectedEdges = expectedPoints.Select((pt, index) =>
+        {
+            var next = expectedPoints[(index + 1) % expectedPoints.Count];
+            return new ArchitectureEdgeReadback(pt.X, pt.Y, pt.Z, next.X, next.Y, next.Z);
+        }).ToArray();
+        var expectedTypeId = JsonDefaults.Int64(op, "wallTypeId") ?? throw Invalid("Wall type readback requires wallTypeId.");
+        var expectedLevelId = JsonDefaults.Int64(op, "levelId") ?? throw Invalid("Wall level readback requires levelId.");
+        var expectedStructural = JsonDefaults.Bool(op, "structural");
+        var boundaryOk = actual.Profile is not null && SameBoundary(expectedEdges, actual.Profile);
+        if (expectedTypeId <= 0 || expectedLevelId <= 0 ||
+            actual.TypeId != expectedTypeId || actual.LevelId != expectedLevelId ||
+            actual.Structural != expectedStructural || !boundaryOk)
+        {
+            var actualEdgeCount = actual.Profile?.Count ?? 0;
+            var expectedSample = expectedEdges.Length > 0
+                ? $"({expectedEdges[0].StartXmm:F1},{expectedEdges[0].StartYmm:F1},{expectedEdges[0].StartZmm:F1})->({expectedEdges[0].EndXmm:F1},{expectedEdges[0].EndYmm:F1},{expectedEdges[0].EndZmm:F1})"
+                : "none";
+            var actualSample = actual.Profile is { Count: > 0 }
+                ? $"({actual.Profile[0].StartXmm:F1},{actual.Profile[0].StartYmm:F1},{actual.Profile[0].StartZmm:F1})->({actual.Profile[0].EndXmm:F1},{actual.Profile[0].EndYmm:F1},{actual.Profile[0].EndZmm:F1})"
+                : "none";
+            throw Invalid(
+                $"Native profiled wall type, level, structural flag or sketch boundary differs from the reviewed operation; roll back. " +
+                $"Expected type={expectedTypeId} level={expectedLevelId} structural={expectedStructural} edges={expectedEdges.Length} first={expectedSample}; " +
+                $"actual type={actual.TypeId} level={actual.LevelId} structural={actual.Structural} edges={actualEdgeCount} first={actualSample}.");
+        }
+    }
+
+    private static bool SegmentsIntersect2D((double S, double Z) a1, (double S, double Z) a2, (double S, double Z) b1, (double S, double Z) b2)
+    {
+        static double Cross((double S, double Z) o, (double S, double Z) p, (double S, double Z) q) =>
+            (p.S - o.S) * (q.Z - o.Z) - (p.Z - o.Z) * (q.S - o.S);
+        static bool OnSeg((double S, double Z) p, (double S, double Z) q, (double S, double Z) r) =>
+            r.S <= Math.Max(p.S, q.S) + 1e-6 && r.S >= Math.Min(p.S, q.S) - 1e-6 &&
+            r.Z <= Math.Max(p.Z, q.Z) + 1e-6 && r.Z >= Math.Min(p.Z, q.Z) - 1e-6;
+        var d1 = Cross(a1, a2, b1);
+        var d2 = Cross(a1, a2, b2);
+        var d3 = Cross(b1, b2, a1);
+        var d4 = Cross(b1, b2, a2);
+        if (((d1 > 1e-6 && d2 < -1e-6) || (d1 < -1e-6 && d2 > 1e-6)) &&
+            ((d3 > 1e-6 && d4 < -1e-6) || (d3 < -1e-6 && d4 > 1e-6))) return true;
+        if (Math.Abs(d1) <= 1e-6 && OnSeg(a1, a2, b1)) return true;
+        if (Math.Abs(d2) <= 1e-6 && OnSeg(a1, a2, b2)) return true;
+        if (Math.Abs(d3) <= 1e-6 && OnSeg(b1, b2, a1)) return true;
+        if (Math.Abs(d4) <= 1e-6 && OnSeg(b1, b2, a2)) return true;
+        return false;
+    }
 
     public static void RequireWall(JsonElement op, ArchitectureWallReadback actual)
     {
@@ -24,7 +179,7 @@ internal static class ArchitecturePrimaryReadbackRules
             PlanRules.Number(op, "heightMm"), JsonDefaults.Double(op, "offsetMm") ?? 0,
             JsonDefaults.Bool(op, "flip"), JsonDefaults.Bool(op, "structural"),
             new(start.X, start.Y, start.Z, end.X, end.Y, end.Z),
-            topLevelId, topOffsetMm);
+            topLevelId, topOffsetMm, LocationLine: WallLocationLine(op));
         RequireWall(expected, actual);
     }
 
@@ -38,6 +193,7 @@ internal static class ArchitecturePrimaryReadbackRules
         if (expected.TypeId <= 0 || expected.LevelId <= 0 || actual.TypeId != expected.TypeId || actual.LevelId != expected.LevelId ||
             !topOk || !Close(actual.HeightMm, expected.HeightMm) || !Close(actual.OffsetMm, expected.OffsetMm) ||
             actual.Structural != expected.Structural ||
+            (expected.LocationLine is int locationLine && actual.LocationLine != locationLine) ||
             !(direct && actual.Flipped == expected.Flipped || reverse && actual.Flipped != expected.Flipped))
             throw Invalid(
                 $"Native wall type, level, height, offset, flags or location differs from the reviewed operation; roll back. " +
@@ -47,11 +203,103 @@ internal static class ArchitecturePrimaryReadbackRules
                 $"end=({actual.Location.EndXmm:F2},{actual.Location.EndYmm:F2},{actual.Location.EndZmm:F2}) H={actual.HeightMm:F2} topLevel={actual.TopLevelId?.ToString() ?? "unconnected"}.");
     }
 
+    internal static int? WallLocationLine(JsonElement operation)
+    {
+        if (!operation.TryGetProperty("locationLine", out var val)) return null;
+        if (val.ValueKind != JsonValueKind.String || val.GetString() is not { } name)
+            throw Invalid("create_wall locationLine must be a string.");
+        return name switch
+        {
+            "WallCenterline" => 0,
+            "CoreCenterline" => 1,
+            "FinishFaceExterior" => 2,
+            "FinishFaceInterior" => 3,
+            "CoreFaceExterior" => 4,
+            "CoreFaceInterior" => 5,
+            _ => throw Invalid($"Unsupported create_wall locationLine '{name}'. Expected WallCenterline, CoreCenterline, FinishFaceExterior, FinishFaceInterior, CoreFaceExterior, or CoreFaceInterior.")
+        };
+    }
+
+    internal static IReadOnlyList<IReadOnlyList<(double X, double Y)>> FloorInnerLoops(JsonElement operation)
+    {
+        if (!operation.TryGetProperty("innerLoops", out var loopsEl))
+            return [];
+        if (loopsEl.ValueKind != JsonValueKind.Array)
+            throw Invalid("create_floor innerLoops must be an array of closed point loops.");
+        var result = new List<IReadOnlyList<(double X, double Y)>>();
+        var loopIndex = 0;
+        foreach (var loopEl in loopsEl.EnumerateArray())
+        {
+            if (loopEl.ValueKind != JsonValueKind.Array)
+                throw Invalid($"create_floor innerLoops[{loopIndex}] must be an array of 3+ points.");
+            var pts = new List<(double X, double Y)>();
+            foreach (var p in loopEl.EnumerateArray())
+            {
+                PlanRules.Point(p);
+                pts.Add((PlanRules.Number(p, "xMm"), PlanRules.Number(p, "yMm")));
+            }
+            if (pts.Count > 3 && Close(pts[0].X, pts[^1].X) && Close(pts[0].Y, pts[^1].Y))
+                pts.RemoveAt(pts.Count - 1);
+            if (pts.Count < 3)
+                throw Invalid($"create_floor innerLoops[{loopIndex}] requires at least 3 distinct points.");
+            result.Add(pts);
+            loopIndex++;
+            if (result.Count > 32)
+                throw Invalid("create_floor innerLoops supports at most 32 cutout loops.");
+        }
+        return result;
+    }
+
+    // Revit's horizontal-boundary validator already checks curve intersections.
+    internal static void RequireFloorCutoutContainment(IReadOnlyList<(double X, double Y)> boundary,
+        IReadOnlyList<IReadOnlyList<(double X, double Y)>> innerLoops)
+    {
+        static bool Contains(IReadOnlyList<(double X, double Y)> loop, (double X, double Y) point)
+        {
+            var inside = false;
+            for (var i = 0; i < loop.Count; i++)
+            {
+                var a = loop[i];
+                var b = loop[(i + 1) % loop.Count];
+                if ((a.Y > point.Y) != (b.Y > point.Y) &&
+                    point.X < a.X + (b.X - a.X) * (point.Y - a.Y) / (b.Y - a.Y))
+                    inside = !inside;
+            }
+            return inside;
+        }
+
+        for (var i = 0; i < innerLoops.Count; i++)
+        {
+            var point = innerLoops[i][0];
+            if (!Contains(boundary, point) ||
+                innerLoops.Where((_, index) => index != i).Any(loop => Contains(loop, point)))
+                throw Invalid($"Floor innerLoops[{i}] must be a cutout inside the outer boundary and outside every other cutout.");
+        }
+    }
+
+    internal static bool FloorStructural(JsonElement operation) =>
+        JsonDefaults.Get(operation, "structural").ValueKind switch
+        {
+            JsonValueKind.True => true,
+            JsonValueKind.False or JsonValueKind.Undefined => false,
+            _ => throw Invalid("create_floor structural must be a boolean.")
+        };
+
+    internal static double FloorOffsetMm(JsonElement operation)
+    {
+        var value = JsonDefaults.Get(operation, "offsetMm");
+        if (value.ValueKind == JsonValueKind.Undefined) return 0;
+        if (value.ValueKind != JsonValueKind.Number || !value.TryGetDouble(out var offsetMm) || !double.IsFinite(offsetMm))
+            throw Invalid("create_floor offsetMm must be a finite number.");
+        return offsetMm;
+    }
+
     public static void RequireFloor(JsonElement op, ArchitectureFloorReadback actual)
     {
         var expectedPoints = JsonDefaults.Array(op, "boundary").Select(Point).ToArray();
         // FloorLoop already accepts and removes an explicitly repeated closing point.
         if (expectedPoints.Length > 3 && expectedPoints[0] == expectedPoints[^1]) expectedPoints = expectedPoints[..^1];
+        if (expectedPoints.Length < 3) throw Invalid("Floor readback requires at least three boundary points.");
         var expected = expectedPoints.Select((point, index) =>
         {
             var next = expectedPoints[(index + 1) % expectedPoints.Length];
@@ -59,14 +307,38 @@ internal static class ArchitecturePrimaryReadbackRules
         }).ToArray();
         var typeId = JsonDefaults.Int64(op, "floorTypeId") ?? throw Invalid("Floor type readback requires floorTypeId.");
         var levelId = JsonDefaults.Int64(op, "levelId") ?? throw Invalid("Floor level readback requires levelId.");
-        RequireFloor(new ArchitectureFloorReadback(typeId, levelId, expected), actual);
+        var z = expectedPoints[0].Z;
+        var innerLoops = FloorInnerLoops(op).Select(loop => (IReadOnlyList<ArchitectureEdgeReadback>)loop.Select((p, i) =>
+        {
+            var next = loop[(i + 1) % loop.Count];
+            return new ArchitectureEdgeReadback(p.X, p.Y, z, next.X, next.Y, z);
+        }).ToArray()).ToArray();
+        RequireFloor(new ArchitectureFloorReadback(typeId, levelId, expected, OffsetMm: FloorOffsetMm(op),
+            Structural: FloorStructural(op), InnerLoopCount: innerLoops.Length, InnerLoops: innerLoops), actual);
     }
 
     public static void RequireFloor(ArchitectureFloorReadback expected, ArchitectureFloorReadback actual)
     {
         if (expected.TypeId <= 0 || expected.LevelId <= 0 || actual.TypeId != expected.TypeId || actual.LevelId != expected.LevelId ||
-            !Close(expected.OffsetMm, actual.OffsetMm) || actual.Structural != expected.Structural || !SameBoundary(expected.Boundary, actual.Boundary))
-            throw Invalid("Native floor type, level or ordered boundary differs from the reviewed operation; roll back.");
+            !Close(expected.OffsetMm, actual.OffsetMm) || actual.Structural != expected.Structural ||
+            actual.InnerLoopCount != expected.InnerLoopCount || !SameBoundary(expected.Boundary, actual.Boundary) ||
+            expected.InnerLoopCount > 0 && !SameFloorCutouts(expected, actual))
+            throw Invalid("Native floor type, level, offset, structural flag, boundary or cutout geometry differs from the reviewed operation; roll back.");
+    }
+
+    private static bool SameFloorCutouts(ArchitectureFloorReadback expected, ArchitectureFloorReadback actual)
+    {
+        if (expected.InnerLoops is null || actual.InnerLoops is null ||
+            expected.InnerLoops.Count != expected.InnerLoopCount || actual.InnerLoops.Count != expected.InnerLoopCount)
+            return false;
+        var unmatched = actual.InnerLoops.ToList();
+        foreach (var loop in expected.InnerLoops)
+        {
+            var index = unmatched.FindIndex(candidate => SameBoundary(loop, candidate));
+            if (index < 0) return false;
+            unmatched.RemoveAt(index);
+        }
+        return true;
     }
 
     public static void RequireHosted(ArchitectureHostedReadback expected, ArchitectureHostedReadback actual)
@@ -75,6 +347,20 @@ internal static class ArchitecturePrimaryReadbackRules
             actual.TypeId != expected.TypeId || actual.HostId != expected.HostId || actual.LevelId != expected.LevelId || actual.CategoryId != expected.CategoryId)
             throw Invalid("Native door/window type, wall host, level or category differs from the reviewed placement; roll back.");
         ArchitecturePlacementReadbackRules.Require(expected.Placement, actual.Placement);
+    }
+
+    internal static bool SameOpeningSize(double widthMm, double heightMm, double otherWidthMm, double otherHeightMm) =>
+        widthMm > 0 && heightMm > 0 && otherWidthMm > 0 && otherHeightMm > 0 &&
+        Math.Abs(widthMm - otherWidthMm) <= 1.0 && Math.Abs(heightMm - otherHeightMm) <= 1.0;
+
+    internal static void RequireHostedOpeningType(HostedOpeningTypeReadback expected, HostedOpeningTypeReadback actual)
+    {
+        RequireHosted(expected.Hosted, actual.Hosted);
+        if (string.IsNullOrEmpty(expected.UniqueId) || actual.UniqueId != expected.UniqueId ||
+            !SameOpeningSize(expected.WidthMm, expected.HeightMm, actual.WidthMm, actual.HeightMm) ||
+            expected.FacingFlipped != actual.FacingFlipped || expected.HandFlipped != actual.HandFlipped ||
+            expected.Mirrored != actual.Mirrored || expected.Mark != actual.Mark)
+            throw Invalid("Hosted opening identity, nominal size, orientation or mark changed during type replacement; roll back.");
     }
 
     private static bool SameBoundary(IReadOnlyList<ArchitectureEdgeReadback> expected, IReadOnlyList<ArchitectureEdgeReadback> actual)

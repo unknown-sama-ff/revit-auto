@@ -23,7 +23,7 @@ const INPUT_KEYS = {
   'structure.build': ['columns','beams','isolatedFoundations','wallFoundations','floors','joins'],
   'structure.reinforcement': ['rebarSets','stirrups'],
   'architecture.ceilings': ['ceilings'],
-  'materials.create': ['materials', 'copies', 'assignments'],
+  'materials.create': ['materials', 'copies', 'assignments', 'compoundAssignments'],
   'architecture.roofs': ['roofs'],
   'documentation.annotations': ['textNotes', 'detailLines'],
   'mep.electrical_runs': ['cableTrays', 'conduits', 'fittings', 'connections'],
@@ -120,6 +120,7 @@ export async function previewRegisteredWriteWorkflow(args, workflow, call, signa
   if(args.name==='structure.build'){
     const extra=[];
     if(input.wallFoundations?.length)extra.push('controlled-wall-foundation');
+    if(input.isolatedFoundations?.some(footing=>Object.hasOwn(footing,'expectedPlanSize')))extra.push('foundation-plan-size-readback');
     if(input.columns?.length)extra.push('controlled-structural-columns');
     if(input.joins?.length)extra.push('controlled-geometry-join');
     await requireStructuralHostFeature(call,signal,extra);
