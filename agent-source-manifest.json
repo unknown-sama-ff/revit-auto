@@ -1,15 +1,15 @@
 {
   "schemaVersion": 1,
   "kind": "reusable-agent-source",
-  "generatedAtUtc": "2026-12-02T12:40:16.469Z",
+  "generatedAtUtc": "2026-12-02T13:59:48.701Z",
   "publicationPerformed": false,
   "counts": {
-    "files": 370,
-    "productionModules": 76,
+    "files": 376,
+    "productionModules": 79,
     "auxiliaryModules": 4,
-    "includedModules": 122,
+    "includedModules": 128,
     "nativeSources": 205,
-    "portableTestFiles": 42
+    "portableTestFiles": 45
   },
   "externalPackages": [
     "@modelcontextprotocol/sdk",
@@ -52,8 +52,8 @@
     {
       "path": "docs/agent-modeling-guide.md",
       "source": "public-docs/agent-modeling-guide.md",
-      "bytes": 46276,
-      "sha256": "d4d01056df26785f2f6e8cbfc22e41f1cbf2a7baa9451e5be9c00a7ea300a275"
+      "bytes": 48581,
+      "sha256": "1199daa5bc2c7e62d13c09f1f12e525585a6b942ae913e4355efbbb0b35d3ea3"
     },
     {
       "path": "docs/annotation-creation.md",
@@ -202,14 +202,20 @@
     {
       "path": "mcp/cad-build-cli.mjs",
       "source": "mcp/cad-build-cli.mjs",
-      "bytes": 11877,
-      "sha256": "f12135b86775f16ccdce28c333dcb8d5e2402e6f59c7207e7c1af8538b4daf12"
+      "bytes": 13915,
+      "sha256": "c2e53146a78e17270f0a70fbac6d61bdac4ee530a99ca03826e014e3630bbe9f"
     },
     {
       "path": "mcp/cad-build-pipeline.mjs",
       "source": "mcp/cad-build-pipeline.mjs",
-      "bytes": 79415,
-      "sha256": "93ae1f58d72493982da5f78b5740a95959d38baf84fd528aa21707687031ee7d"
+      "bytes": 83131,
+      "sha256": "f61a9d2c36fc59b852ce3b46d96ac91f920260e5fde22a42c03b0a17964d672c"
+    },
+    {
+      "path": "mcp/cad-delivery-stage.mjs",
+      "source": "mcp/cad-delivery-stage.mjs",
+      "bytes": 6322,
+      "sha256": "5f2b2b622332085f51845da38ba85a6b104862e9316e5335df623599e9efd2dc"
     },
     {
       "path": "mcp/cad-execute-cli.mjs",
@@ -220,14 +226,20 @@
     {
       "path": "mcp/cad-execution-runner.mjs",
       "source": "mcp/cad-execution-runner.mjs",
-      "bytes": 19937,
-      "sha256": "652ee3d5fdf9d3fb16426aaba6484d8f67dc7ac579ad2e30f53f06defc814880"
+      "bytes": 24608,
+      "sha256": "13f8ff722d669a1f3707d6785d0165d4078a1ccee94c69a2987a4d93ad16e146"
+    },
+    {
+      "path": "mcp/cad-foundation-stage.mjs",
+      "source": "mcp/cad-foundation-stage.mjs",
+      "bytes": 6953,
+      "sha256": "ba3c2135e7ed7dbd3e22c0fa51cb04e01a0467da6424fef3b43b9891bcf6e06e"
     },
     {
       "path": "mcp/cad-live-catalog.mjs",
       "source": "mcp/cad-live-catalog.mjs",
-      "bytes": 14248,
-      "sha256": "6b457fabb0fe277233981d0d394b78351fc03a92293c4b4d6ec272d09ff86976"
+      "bytes": 19162,
+      "sha256": "e57d39153308d0167262a0e4ac9f9ece0f8a569f38f795c4e6d47035fd80eadc"
     },
     {
       "path": "mcp/cad-mapping-spec.mjs",
@@ -246,6 +258,12 @@
       "source": "mcp/cad-multistory-orchestrator.mjs",
       "bytes": 67884,
       "sha256": "7ebb91be07263211999f70881a80b80fba6d105651d224a54d1e027e66335bac"
+    },
+    {
+      "path": "mcp/cad-opening-types.mjs",
+      "source": "mcp/cad-opening-types.mjs",
+      "bytes": 5283,
+      "sha256": "d546cd7f80bcfdb0c60a5b596fe702ebb6fed79274d6ff3431f9f50124031333"
     },
     {
       "path": "mcp/cad-preflight.mjs",
@@ -274,14 +292,14 @@
     {
       "path": "mcp/cad-structural-solver.mjs",
       "source": "mcp/cad-structural-solver.mjs",
-      "bytes": 70354,
-      "sha256": "10073c3512843b53cb79764632f3718638e275729f741453f855e8c7615491ed"
+      "bytes": 72006,
+      "sha256": "0e0a4922aff03d3ebb9401a6b16598a096e9604d5dc38091f65d5b90cace3cd7"
     },
     {
       "path": "mcp/cad-topology-solver.mjs",
       "source": "mcp/cad-topology-solver.mjs",
-      "bytes": 132992,
-      "sha256": "3427db9bc7e1b057a7e6b40e2fabef70b5cfa1580c061024cde5881eef721480"
+      "bytes": 134111,
+      "sha256": "89b90abd5f6a13649ea4c1ee7289aad28055745ec306311685de77667e493aa7"
     },
     {
       "path": "mcp/candidate-planning.mjs",
@@ -569,8 +587,8 @@
     {
       "path": "mcp/revit-custom.mjs",
       "source": "mcp/revit-custom.mjs",
-      "bytes": 75600,
-      "sha256": "c45610ae7a397080da776584930470348863df1e4b4617c4d448446ed5a7f75c"
+      "bytes": 76040,
+      "sha256": "7d4544ae3261eb79ce4f865769c90fa77270658dbd28514ca78403fc7835a653"
     },
     {
       "path": "mcp/roof-creation.mjs",
@@ -659,8 +677,14 @@
     {
       "path": "mcp/tests/cad-build-pipeline.test.mjs",
       "source": "mcp/tests/cad-build-pipeline.test.mjs",
-      "bytes": 29432,
-      "sha256": "f964320ead8b9cd0d3ed5d3d32a30b54b10f1cf1c6be6003dab7fa00b02ba9b4"
+      "bytes": 33369,
+      "sha256": "1fa6a105dd41aa56a7b0cff4ccb05b24b7765fa502bb895f42d146d6a8a9e43d"
+    },
+    {
+      "path": "mcp/tests/cad-delivery-stage.test.mjs",
+      "source": "mcp/tests/cad-delivery-stage.test.mjs",
+      "bytes": 10143,
+      "sha256": "0936a46daea2d5f8480c09382bbe2c13474474d9d7d1bd027150507067f8531c"
     },
     {
       "path": "mcp/tests/cad-execution-runner.test.mjs",
@@ -669,16 +693,28 @@
       "sha256": "96646dbb63f6ef4a69981a8840118f105699bc532f8d68da327e308fcbdd698d"
     },
     {
+      "path": "mcp/tests/cad-foundation-stage.test.mjs",
+      "source": "mcp/tests/cad-foundation-stage.test.mjs",
+      "bytes": 5918,
+      "sha256": "4b4f6062a3711138cc0820a445f5a153812e2fee6f6a951ac29c1ef6032bedef"
+    },
+    {
       "path": "mcp/tests/cad-live-catalog.test.mjs",
       "source": "mcp/tests/cad-live-catalog.test.mjs",
-      "bytes": 15397,
-      "sha256": "7847cf8988ca8e8ea6dfd366a6754b611ddb86a7787fcd1b6253b7c36056e857"
+      "bytes": 19188,
+      "sha256": "a3f81340bc71312f30760efc5d1a3388bfdba5912ef32242d511072388181837"
     },
     {
       "path": "mcp/tests/cad-mep-stage.test.mjs",
       "source": "mcp/tests/cad-mep-stage.test.mjs",
       "bytes": 11207,
       "sha256": "663f2fb7a52459ea827a4d159bf91541971350c7ae73a10f06f42fedf6ae7cce"
+    },
+    {
+      "path": "mcp/tests/cad-opening-types.test.mjs",
+      "source": "mcp/tests/cad-opening-types.test.mjs",
+      "bytes": 9049,
+      "sha256": "aeff891286c4304064d31f2b0566b24e7fc67755b5bda9d4cb61dc85818b3512"
     },
     {
       "path": "mcp/tests/cad-preflight.test.mjs",
@@ -929,8 +965,8 @@
     {
       "path": "skills/revit-cad-auto-modeling/SKILL.md",
       "source": "skills/revit-cad-auto-modeling/SKILL.md",
-      "bytes": 37350,
-      "sha256": "ebfa429b0a39892d090c7378e25ba7d55e85e6f0edca4b29182972e9ade54bee"
+      "bytes": 38148,
+      "sha256": "cb2189cbd24c1c0d7372bb3787ffef9035f06bf8de15cda31e3fa1877207000a"
     },
     {
       "path": "tests/CoreTests/AnnotationCreationRulesTests.cs",

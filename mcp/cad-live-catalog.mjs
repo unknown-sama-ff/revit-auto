@@ -8,6 +8,7 @@ const categories = {
   OST_StairsRailing: /^(?:railings?|栏杆|栏杆扶手)$/i,
   OST_StructuralColumns: /^(?:structural columns?|结构柱)$/i,
   OST_StructuralFraming: /^(?:structural framing|结构框架)$/i,
+  OST_StructuralFoundation: /^(?:structural foundations?|结构基础)$/i,
   OST_Doors: /^(?:doors?|门)$/i,
   OST_Windows: /^(?:windows?|窗)$/i
 };
@@ -23,6 +24,33 @@ const normalized = value => String(value ?? '').normalize('NFKC').trim();
 const gridNameOrder = new Intl.Collator('en', { numeric: true });
 const typeName = entry => entry.type || entry.name || '';
 const description = entry => [entry.family, entry.type, entry.name].filter(Boolean).join(' ');
+const stripFoundation = /条(?:形)?基|wall[ _-]+foundation|strip[ _-]+footing/i;
+const capOrFooting = /承台|独基|独立基础|footing|pile[ _-]+cap/i;
+const pileFoundation = /桩|\bpiles?\b/i;
+
+function foundationBindings(entries) {
+  const wall = entries.find(entry => stripFoundation.test(description(entry)));
+  const ranked = rankEntries(entries.filter(entry => entry.className !== 'WallFoundationType' &&
+    !stripFoundation.test(description(entry))), name =>
+    capOrFooting.test(name) ? 2 : pileFoundation.test(name) ? -1 : Number(/foundation|基础/i.test(name)));
+  const map = new Map();
+  // A pile symbol is not a cap or footing, even if it has a rectangular size label.
+  const isolated = ranked.filter(entry => capOrFooting.test(description(entry)) || !pileFoundation.test(description(entry)));
+  for (const entry of isolated) {
+    const labels = [typeName(entry), entry.family].map(normalized);
+    const code = labels.map(label => label.match(/(?<![a-z0-9])(CT|JC|DJ|ZJ|ZH|GZJ)[ _-]*(\d+[a-z]?)(?![a-z0-9])/i))
+      .find(Boolean);
+    const pair = labels.map(label => readPair(label, 300, 12000)).find(Boolean);
+    for (const key of [code && (code[1] + code[2]).toUpperCase(), pair && pair.join('x')]) {
+      if (key && !map.has(key)) map.set(key, entry.id);
+    }
+  }
+  const isolatedIds = new Set(isolated.map(entry => entry.id));
+  return {
+    defaultId: ranked[0]?.id ?? null, map: Object.fromEntries(map), wallId: wall?.id ?? null,
+    pileIds: ranked.filter(entry => !isolatedIds.has(entry.id)).map(entry => entry.id)
+  };
+}
 
 /** Read an unambiguous millimeter thickness from a basic wall type label. */
 export function parseWallWidthFromTypeName(name) {
@@ -77,6 +105,7 @@ export function parseOpeningTypeMetadata(entry) {
 }
 
 function inferCategory(entry) {
+  if (entry.className === 'WallFoundationType') return 'OST_StructuralFoundation';
   const byClass = Object.keys(systemClasses).find(key => systemClasses[key] === entry.className);
   return byClass ?? Object.keys(categories).find(key => key === entry.category || categories[key].test(entry.category));
 }
@@ -116,6 +145,7 @@ function openingBindings(entries, isDoor) {
     defaultId: (isDoor ? regular.find(opening => opening.isSingleLeaf) ?? regular.find(opening => !opening.isDoubleLeaf) : regular[0])?.id ?? null,
     doubleId: openings.find(opening => opening.isDoubleLeaf && !opening.isFireDoor)?.id
       ?? openings.find(opening => opening.isDoubleLeaf)?.id ?? null,
+    singleIds: openings.filter(opening => opening.isSingleLeaf).map(opening => opening.id),
     fireId: openings.find(opening => opening.isFireDoor)?.id ?? null,
     louverId: openings.find(opening => opening.isLouver)?.id ?? null
   };
@@ -140,7 +170,8 @@ export function synthesizeRevitCatalogFromSnapshot(snapshot = {}) {
   for (const entry of merged.values()) {
     const key = entry.bucket ?? inferCategory(entry);
     const expectedClass = systemClasses[key] ?? 'FamilySymbol';
-    if (groups[key] && (!entry.className || entry.className === expectedClass) && entry.placement !== 'ViewBased') {
+    const wallFoundationType = key === 'OST_StructuralFoundation' && entry.className === 'WallFoundationType';
+    if (groups[key] && (!entry.className || entry.className === expectedClass || wallFoundationType) && entry.placement !== 'ViewBased') {
       groups[key].push(entry);
     }
   }
@@ -159,6 +190,7 @@ export function synthesizeRevitCatalogFromSnapshot(snapshot = {}) {
     ?? wallTypes[Math.floor(wallTypes.length / 2)];
   const column = structuralBindings(groups.OST_StructuralColumns);
   const beam = structuralBindings(groups.OST_StructuralFraming);
+  const foundation = foundationBindings(groups.OST_StructuralFoundation);
   const door = openingBindings(groups.OST_Doors, true);
   const window = openingBindings(groups.OST_Windows, false);
   const levels = [...new Map((snapshot.levels ?? []).filter(level => validId(level?.id) && Number.isFinite(level.elevationMm))
@@ -188,8 +220,18 @@ export function synthesizeRevitCatalogFromSnapshot(snapshot = {}) {
   const louverMaterialHasModelPattern = louverMaterialId !== null && (
     (louverMaterialId === snapshot.louverMaterialId && snapshot.louverMaterialHasModelPattern === true) ||
     materialEntries.get(louverMaterialId)?.hasModelPattern === true);
+  const deliveryViewTypes = {};
+  const viewFamilyTypes = [...merged.values()].filter(entry => entry.className === 'ViewFamilyType')
+    .sort((a, b) => a.id - b.id);
+  for (const [key, family] of [
+    ['floorPlanViewFamilyTypeId', 'FloorPlan'], ['view3dFamilyTypeId', 'ThreeDimensional'], ['sectionViewFamilyTypeId', 'Section']
+  ]) {
+    const type = viewFamilyTypes.find(entry => entry.viewFamily === family);
+    if (type) deliveryViewTypes[key] = type.id;
+  }
   return {
     levels, grids, wallTypes, defaultWallTypeId: defaultWall?.id ?? null,
+    ...deliveryViewTypes,
     curtainWallTypeId: rankEntries(curtainTypes, name => /竖梃|横梃|网格|mullion|grid/i.test(name) ? 1 : 0)[0]?.id ?? null,
     floorTypeId: rankEntries(groups.OST_Floors, name =>
       2 * Number(/结构|混凝土|通用|structural|concrete|generic|slab/i.test(name))
@@ -199,9 +241,14 @@ export function synthesizeRevitCatalogFromSnapshot(snapshot = {}) {
     stairTypeId: groups.OST_Stairs[0]?.id ?? null,
     defaultColumnSymbolId: column.defaultId, columnSymbolMap: column.map,
     defaultBeamSymbolId: beam.defaultId, beamSymbolMap: beam.map,
+    defaultFoundationSymbolId: foundation.defaultId, foundationSymbolMap: foundation.map, wallFoundationTypeId: foundation.wallId,
+    ...(foundation.pileIds.length && { pileFoundationSymbolIds: foundation.pileIds }),
     defaultDoorSymbolId: door.defaultId, doubleDoorSymbolId: door.doubleId,
+    ...(door.singleIds.length && { singleLeafDoorSymbolIds: door.singleIds }),
     fireDoorSymbolId: door.fireId, doorSymbolMap: door.map,
     defaultWindowSymbolId: window.defaultId, louverWindowSymbolId: window.louverId, windowSymbolMap: window.map,
+    ...(snapshot.doorDimensionParams !== undefined && { doorDimensionParams: snapshot.doorDimensionParams }),
+    ...(snapshot.windowDimensionParams !== undefined && { windowDimensionParams: snapshot.windowDimensionParams }),
     louverMaterialId, louverMaterialHasModelPattern,
     metadata: {
       source: 'revit_live_readonly', capturedAt: new Date().toISOString(),
@@ -215,9 +262,23 @@ export function synthesizeRevitCatalogFromSnapshot(snapshot = {}) {
   };
 }
 
+function openingDimensionParams(item) {
+  const dimension = pattern => {
+    const matches = (Array.isArray(item?.parameters) ? item.parameters : [])
+      .filter(parameter => pattern.test(normalized(parameter?.name)));
+    if (matches.length !== 1) return null;
+    const { id, name, readOnly, storageType } = matches[0];
+    return Number.isSafeInteger(id) && id !== 0 && readOnly !== true && (!storageType || storageType === 'Double')
+      ? { parameterId: id, name } : null;
+  };
+  const width = dimension(/^(?:width|宽度)$/i);
+  const height = dimension(/^(?:height|高度)$/i);
+  return width && height && width.parameterId !== height.parameterId ? { width, height } : null;
+}
+
 /** Read the active document through context and bounded category searches. */
 export async function fetchLiveRevitCatalog({ callRevitImpl = callRevit, pageSize = 200, maxPagesPerCategory = 10,
-  includeMaterials = false } = {}) {
+  includeMaterials = false, includeOpeningTypeParams = false } = {}) {
   if (!Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 500 ||
       !Number.isSafeInteger(maxPagesPerCategory) || maxPagesPerCategory < 1 || (maxPagesPerCategory - 1) * pageSize > 100000) {
     throw new RangeError('Live catalog pagination exceeds the supported Revit search bounds.');
@@ -232,7 +293,7 @@ export async function fetchLiveRevitCatalog({ callRevitImpl = callRevit, pageSiz
       let result;
       try {
         result = await callRevitImpl('revit.search', { category, types, limit: pageSize, offset: page * pageSize });
-        if (category === 'OST_Materials' && !Array.isArray(result?.items)) throw new Error('Material search did not return an item list.');
+        if (!Array.isArray(result?.items)) throw new Error('Search did not return an item list.');
       } catch (error) {
         if (error.name === 'AbortError' || error.code === 'no_active_document') throw error;
         warnings.push(`${category}: ${error.message ?? error}`);
@@ -256,5 +317,28 @@ export async function fetchLiveRevitCatalog({ callRevitImpl = callRevit, pageSiz
   }
   const grids = await searchCategory('OST_Grids', false);
   const materials = includeMaterials === true ? await searchCategory('OST_Materials', false) : context.materials;
-  return synthesizeRevitCatalogFromSnapshot({ ...context, typesByCategory, grids, materials, warnings });
+  const catalog = synthesizeRevitCatalogFromSnapshot({ ...context, typesByCategory, grids, materials, warnings });
+  const openingTypes = [
+    ['doorDimensionParams', catalog.defaultDoorSymbolId],
+    ['windowDimensionParams', catalog.defaultWindowSymbolId]
+  ].filter(([, id]) => validId(id));
+  if (!includeOpeningTypeParams || !openingTypes.length) return catalog;
+
+  let inspection;
+  try {
+    inspection = await callRevitImpl('revit.inspect', { elementIds: [...new Set(openingTypes.map(([, id]) => id))] });
+  } catch (error) {
+    if (error.name === 'AbortError' || error.code === 'no_active_document') throw error;
+    catalog.metadata.warnings.push(`Opening type inspection: ${error.message ?? error}`);
+  }
+  if (context.document?.identity && inspection?.documentIdentity &&
+      inspection.documentIdentity !== context.document.identity) {
+    throw new Error('The active Revit document changed during live catalog discovery.');
+  }
+  const items = Array.isArray(inspection?.items) ? inspection.items : [];
+  for (const [field, id] of openingTypes) {
+    catalog[field] = openingDimensionParams(items.find(item => item?.summary?.id === id));
+    if (!catalog[field]) catalog.metadata.warnings.push(`Opening type ${id}: writable Width/Height parameter IDs unavailable.`);
+  }
+  return catalog;
 }

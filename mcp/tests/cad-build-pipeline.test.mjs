@@ -330,6 +330,64 @@ test('buildDatumOperations matches existing grids across width, case and whitesp
   assert.deepEqual(all.skippedExistingGridNames, ['ａ１', 'B2', 'c3', 'Ｄ４']);
 });
 
+test('pipeline exports validated foundation and opening pre-batches before dependent operations', async t => {
+  const outputDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cad-pipeline-pre-batches-'));
+  t.after(() => fs.rm(outputDir, { recursive: true, force: true }));
+  const arch = makeSyntheticArchPlanRecords();
+  arch.find(record => record.a?.[0]?.val === 'M1021').a[0].val = 'M1521';
+  const ox = 30000;
+  const foundation = [
+    makeGridBubble('1', ox, -1000), makeGridBubble('2', ox + 6000, -1000),
+    makeGridBubble('A', ox - 1000, 0), makeGridBubble('B', ox - 1000, 8000),
+    { t: 'TEXT', l: 'TITLE', p: [ox + 3000, -3000], v: 'Footing Plan' },
+    { t: 'LWPOLYLINE', l: 'BASE', c: true, pts: [[ox + 900, 2000], [ox + 2100, 2000], [ox + 2100, 2800], [ox + 900, 2800]] }
+  ];
+  const dimensionParams = { width: { parameterId: -21, name: 'Width' }, height: { parameterId: -22, name: 'Height' } };
+  const input = {
+    sourceRecords: [
+      { role: 'arch_plan', records: arch },
+      { role: 'arch_elev_sec', records: makeSyntheticElevationRecords() },
+      { role: 'arch_notes_schedule', records: makeSyntheticScheduleRecords() },
+      { records: foundation }
+    ],
+    foundationElevationMm: -5100, outputDir,
+    revitCatalog: {
+      levels: [-4500, 0, 4200, 8400].map((elevationMm, i) => ({ id: i + 10, elevationMm })),
+      defaultWallTypeId: 20, defaultColumnSymbolId: 21, defaultBeamSymbolId: 22, defaultDoorSymbolId: 23,
+      defaultWindowSymbolId: 24, doubleDoorSymbolId: 25, defaultFoundationSymbolId: 26,
+      doorDimensionParams: dimensionParams, windowDimensionParams: dimensionParams
+    }
+  };
+  const result = await runCadBuildPipeline(input, { allowLocalFs: true, allowArbitraryOutputDir: true });
+  assert.equal(result.classification.files[3].role, 'struct_framing');
+  assert.equal(result.summary.validationPassRatePct, 100);
+  assert.equal(result.foundationInventory.resolvedCapSpec, true);
+  assert.equal(result.blockers.some(blocker => blocker.category === 'structural_foundation_spec'), false);
+  const manifest = JSON.parse(await fs.readFile(path.join(outputDir, 'manifest.json'), 'utf8'));
+  const structure = manifest.executionPlan.stages.find(stage => stage.stageKey === '02_structure');
+  const architecture = manifest.executionPlan.stages.find(stage => stage.stageKey === '03_architecture');
+  assert.equal(structure.batches[0].batchId, '02_structure_batch_00_foundations');
+  assert.equal(architecture.batches[0].batchId, '03_architecture_batch_00_opening_types');
+  assert.deepEqual(manifest.openingTypeBindings, result.openingTypeBindings);
+  const placed = result.executionPlan.stages.find(stage => stage.stageKey === '03_architecture').batches.slice(1)
+    .flatMap(batch => batch.operations).filter(op => op.operationType === 'create_family_instance');
+  for (const [mark, symbolId] of [['M1521', 25], ['M1021', 23], ['C1821', 24]]) {
+    assert.ok(placed.some(op => op.mark === mark && op.symbolId === symbolId), mark);
+  }
+  for (const meta of [...structure.batches, ...architecture.batches]) {
+    const batch = JSON.parse(await fs.readFile(path.join(outputDir, 'stages', meta.batchId + '.json'), 'utf8'));
+    validateOperations(batch.operations);
+  }
+  const missing = await runCadBuildPipeline({
+    ...input, outputDir: undefined, revitCatalog: { ...input.revitCatalog, defaultFoundationSymbolId: null, doubleDoorSymbolId: null }
+  });
+  assert.ok(missing.blockers.some(blocker => blocker.category === 'revit_catalog_gap' && /OST_StructuralFoundation/.test(blocker.message)));
+  assert.equal(missing.summary.structFoundationCapsEmitted, 0);
+  assert.equal(missing.openingTypeBindings.some(binding => binding.code === 'M1521'), false);
+  assert.equal(missing.executionPlan.stages.flatMap(stage => stage.batches).flatMap(batch => batch.operations)
+    .some(op => op.operationType === 'create_family_instance' && op.mark === 'M1521'), false);
+});
+
 test('runCadBuildPipeline preserves all five building stages when MEP has no sources', async () => {
   const result = await runCadBuildPipeline({
     sourceRecords: [
@@ -359,7 +417,8 @@ test('runCadBuildPipeline preserves all five building stages when MEP has no sou
     ['03_architecture', 2, 40],
     ['04_stairs_and_shafts', 1, 2],
     ['05_rooms', 2, 2],
-    ['06_mep', 0, 0]
+    ['06_mep', 0, 0],
+    ['07_delivery', 0, 0]
   ]);
   assert.equal(result.summary.mepSourceCount, 0);
   assert.equal(result.summary.mepRunsEmitted, 0);

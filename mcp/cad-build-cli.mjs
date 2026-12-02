@@ -12,7 +12,7 @@ Usage:
 
 Inputs (repeatable; positional paths also supported):
   -i, --input <path>        Directory of CAD files (.jsonl/.dwg/.dxf) or a single CAD file
-  -c, --catalog <file.json> Optional Revit catalog JSON (levels, grids, building types and MEP types)
+  -c, --catalog <file.json> Optional Revit catalog JSON (levels, grids, building, MEP and view types)
   --from-revit-live        Discover types in the open Revit document (read-only, exclusive with --catalog)
   -o, --output <dir>        Write manifest.json, report.md, and stages/*.json to this directory
 
@@ -22,8 +22,13 @@ Options:
   --default-height <mm>     Fallback story height in mm when elevation drawings are absent (default: 3600)
   --extract-dwg             Run read-only revit_cad_preflight automatically for raw .dwg/.dxf files
   --emit-struct-columns     Emit create_structural_column ops from aligned structural column plans
+  --no-foundations          Disable Stage 2 isolated foundation candidates
+  --foundation-elevation-mm <mm>  Explicit absolute elevation for isolated foundations
+  --no-opening-types        Disable Stage 3 opening schedule type copies
   --no-rooms                Disable Stage 5 create_room placement
   --no-mep                  Disable Stage 6 MEP run and fitting planning
+  --include-delivery        Enable Stage 7 plan views, 3D overview, sections and schedules
+  --plan-scale <n>          Stage 7 floor plan scale denominator (default: 100)
   --no-auto-slabs           Disable automated slab and roof perimeter closure
   --no-merge-slabs          Keep extracted slab and roof contours separate
   --no-louver-pattern       Disable automatic louver fill pattern binding
@@ -43,8 +48,11 @@ export function parseCliArgs(argv) {
     defaultFloorHeightMm: 3600,
     extractDwg: false,
     emitStructuralColumns: false,
+    includeFoundations: true,
+    autoCreateOpeningTypes: true,
     autoPlaceRooms: true,
     autoConnectMep: true,
+    includeDelivery: false,
     autoCloseSlabsAndRoofs: true,
     mergeAdjacentContours: true,
     autoConfigureLouverPattern: true,
@@ -87,6 +95,17 @@ export function parseCliArgs(argv) {
       opts.extractDwg = true;
     } else if (arg === '--emit-struct-columns') {
       opts.emitStructuralColumns = true;
+    } else if (arg === '--no-foundations') {
+      opts.includeFoundations = false;
+    } else if (arg === '--foundation-elevation-mm') {
+      const raw = argv[++i];
+      const elevation = Number(raw);
+      if (!raw?.trim() || !Number.isFinite(elevation) || Math.abs(elevation) > 1e8) {
+        throw new Error('--foundation-elevation-mm requires a finite absolute elevation in millimeters.');
+      }
+      opts.foundationElevationMm = elevation;
+    } else if (arg === '--no-opening-types') {
+      opts.autoCreateOpeningTypes = false;
     } else if (arg === '--no-auto-slabs') {
       opts.autoCloseSlabsAndRoofs = false;
     } else if (arg === '--no-merge-slabs') {
@@ -97,6 +116,12 @@ export function parseCliArgs(argv) {
       opts.autoPlaceRooms = false;
     } else if (arg === '--no-mep') {
       opts.autoConnectMep = false;
+    } else if (arg === '--include-delivery') {
+      opts.includeDelivery = true;
+    } else if (arg === '--plan-scale') {
+      const scale = Number(argv[++i]);
+      if (!Number.isInteger(scale) || scale < 1 || scale > 24000) throw new Error('--plan-scale must be an integer in [1, 24000].');
+      opts.planScale = scale;
     } else if (arg === '--no-join') {
       opts.emitJoinGeometry = false;
     } else if (arg === '--json') {
@@ -134,6 +159,10 @@ function formatConsoleDashboard(result) {
   out.push(`Stairs          : ${s.stairAlignedFrameCount}/${s.stairDetectedFrameCount} frames aligned -> ${s.stairsEmitted} stairs + ${s.stairOpeningsEmitted} shaft openings`);
   out.push(`Auto Closure    : ${s.autoFloorsEmitted} slabs, ${s.autoRoofsEmitted} roofs, ${s.autoInnerOpeningsNested} nested openings`);
   out.push(`MEP             : ${s.mepSourceCount} source(s), ${s.mepRunsEmitted} runs, ${s.mepFittingsEmitted} fittings${result.mepSummary.enabled ? '' : ' (disabled)'}`);
+  if (result.executionPlan.stages.find(stage => stage.stageKey === '07_delivery')?.operationCount) {
+    const { planViewCount, view3dCount, sectionCount, scheduleCount, sheetCount } = result.deliverySummary;
+    out.push(`Delivery        : ${planViewCount} plans, ${view3dCount} 3D, ${sectionCount} sections, ${scheduleCount} schedules, ${sheetCount} sheets`);
+  }
   out.push(`Validation Gate : ${s.validatedOperations}/${s.totalOperations} ops PASSED (${s.validationPassRatePct}%) across ${s.totalBatches} batches`);
   out.push('  Stages:');
   for (const st of result.executionPlan.stages) {
@@ -205,7 +234,8 @@ export async function runCli(argv, io = { stdout: process.stdout, stderr: proces
   }
 
   try {
-    const revitCatalog = opts.fromRevitLive ? await fetchLiveRevitCatalogImpl() : null;
+    const revitCatalog = opts.fromRevitLive
+      ? await fetchLiveRevitCatalogImpl({ includeOpeningTypeParams: opts.autoCreateOpeningTypes }) : null;
     const result = await runCadBuildPipeline({
       ...(inputDir ? { inputDir } : {}),
       ...(files.length > 0 ? { files } : {}),
@@ -217,8 +247,13 @@ export async function runCli(argv, io = { stdout: process.stdout, stderr: proces
       defaultFloorHeightMm: opts.defaultFloorHeightMm,
       extractDwg: opts.extractDwg,
       emitStructuralColumns: opts.emitStructuralColumns,
+      includeFoundations: opts.includeFoundations,
+      foundationElevationMm: opts.foundationElevationMm,
+      autoCreateOpeningTypes: opts.autoCreateOpeningTypes,
       autoPlaceRooms: opts.autoPlaceRooms,
       autoConnectMep: opts.autoConnectMep,
+      includeDelivery: opts.includeDelivery,
+      planScale: opts.planScale,
       autoCloseSlabsAndRoofs: opts.autoCloseSlabsAndRoofs,
       mergeAdjacentContours: opts.mergeAdjacentContours,
       autoConfigureLouverPattern: opts.autoConfigureLouverPattern,

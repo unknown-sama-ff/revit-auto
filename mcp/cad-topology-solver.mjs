@@ -213,13 +213,17 @@ function matchLayer(layer, layerList) {
   });
 }
 
-function extractClosedRects(primitives, layerList, xform, crop, { minMm = 80, maxMm = 3000 } = {}) {
+export function extractClosedRects(primitives, layerList, xform, crop, {
+  minMm = 80, maxMm = 3000, requireRectangularContour = false
+} = {}) {
   const rects = [];
   for (const prim of primitives) {
     const t = prim.t || prim.type;
     const layer = prim.l || prim.layer || '0';
     if (!matchLayer(layer, layerList)) continue;
     if (t === 'LWPOLYLINE' || t === 'POLYLINE') {
+      if (requireRectangularContour && (prim.c === false || prim.closed === false ||
+          (Array.isArray(prim.b) && prim.b.some(value => value !== 0)))) continue;
       const rawPts = prim.pts || [];
       if (rawPts.length < 4) continue;
       const pts = rawPts.map(xform);
@@ -246,6 +250,8 @@ function extractClosedRects(primitives, layerList, xform, crop, { minMm = 80, ma
       if (w < minMm || h < minMm || w > maxMm || h > maxMm) continue;
       const dot = Math.abs((e0x * e1x + e0y * e1y) / (w * h));
       if (dot > 0.08) continue;
+      if (requireRectangularContour &&
+          hypot(pts[3].x - pts[0].x - e1x, pts[3].y - pts[0].y - e1y) > 2) continue;
       const rot = normAngleRad(Math.atan2(e0y, e0x)) / DEG;
       const orthoRot = Math.abs(rot) <= 1 || Math.abs(rot - 90) <= 1 || Math.abs(rot - 180) <= 1 ? 0 : round2(rot);
       const widthMm = orthoRot === 0 ? Math.round(maxX - minX) : Math.round(w);
@@ -1715,19 +1721,28 @@ function nestFloorOpenings(rawFloors, explicitOpenings, autoNest = true) {
 function resolveOpeningSymbolId(o, input) {
   if (o.ambiguousSpecialtyTags) return null;
   const map = o.kind === 'door' ? input.doorSymbolMap : input.windowSymbolMap;
-  const requireExplicitMapping = explicitOpeningTypes.has(classifyOpeningCode(o.tagCode).category);
+  const tag = classifyOpeningCode(o.tagCode);
+  const requireExplicitMapping = explicitOpeningTypes.has(tag.category);
+  const wideDoor = o.kind === 'door' && Math.max(o.widthMm || 0, tag.widthMm || 0) >= 1400 &&
+    !['fire_shutter', 'curtain_wall', 'door_window_combo'].includes(tag.category);
+  const doubleSymbol = input.doubleDoorSymbolId;
+  const usable = id => Number.isSafeInteger(id) && id > 0 &&
+    (!wideDoor || (id !== input.doorSymbolId && !input.singleLeafDoorSymbolIds?.includes(id)));
+  if (wideDoor && !usable(doubleSymbol)) return null;
+  if (o.tagCode && usable(map?.[o.tagCode])) return map[o.tagCode];
+  const category = o.kind === 'door' ? 'OST_Doors' : 'OST_Windows';
+  const plannedSource = input.plannedOpeningTypes?.[`${category}:${o.tagCode}`];
+  if (usable(plannedSource) && (!wideDoor || plannedSource === doubleSymbol)) return plannedSource;
   if (map && typeof map === 'object') {
-    if (o.tagCode && Number.isSafeInteger(map[o.tagCode]) && map[o.tagCode] > 0) return map[o.tagCode];
     const pfx = o.tagCode?.match(/^[A-Za-z]+/)?.[0]?.toUpperCase();
-    if (pfx && Number.isSafeInteger(map[pfx]) && map[pfx] > 0) return map[pfx];
+    if (pfx && usable(map[pfx]) && (!wideDoor || requireExplicitMapping)) return map[pfx];
     if (requireExplicitMapping) return null;
+    if (wideDoor) return doubleSymbol;
     const widthKey = String(Math.round(o.widthMm / 100) * 100);
     if (Number.isSafeInteger(map[widthKey]) && map[widthKey] > 0) return map[widthKey];
   }
   if (requireExplicitMapping) return null;
-  if (o.kind === 'door' && o.widthMm >= 1400 && Number.isSafeInteger(input.doubleDoorSymbolId) && input.doubleDoorSymbolId > 0) {
-    return input.doubleDoorSymbolId;
-  }
+  if (wideDoor) return doubleSymbol;
   return o.kind === 'door' ? input.doorSymbolId : input.windowSymbolId;
 }
 
@@ -2999,6 +3014,8 @@ export async function solveCadTopology(input) {
       } else if (parsedTag.category === 'door_window_combo' && canDecomposeCombo && spanW >= 1400) {
         const requestedDoorW = Number.isFinite(input.comboDoorWidthMm) ? input.comboDoorWidthMm : 900;
         const doorW = Math.min(spanW - 400, Math.max(800, requestedDoorW));
+        const doorType = doorW >= 1400 ? input.doubleDoorSymbolId : comboDoorSym;
+        if (!Number.isSafeInteger(doorType) || doorType <= 0 || (doorW >= 1400 && doorType === comboDoorSym)) continue;
         const winW = spanW - doorW;
         const doorOffset = -halfSpan + doorW * 0.5;
         const winOffset = halfSpan - winW * 0.5;
@@ -3008,7 +3025,7 @@ export async function solveCadTopology(input) {
         operations.push({
           operationType: 'create_family_instance',
           id: doorOpId,
-          symbolId: comboDoorSym,
+          symbolId: doorType,
           hostElementId: `@${o.hostWallId}`,
           levelId,
           xMm: round2(o.xMm + ux * doorOffset),

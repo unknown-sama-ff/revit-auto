@@ -15,6 +15,53 @@ const auditFields = [
 ];
 const nativeId = value => Number.isSafeInteger(value) && value > 0;
 const closeElevation = (a, b) => Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) <= 50;
+const openingCode = value => typeof value === 'string' ? value.normalize('NFKC').trim().toUpperCase() : '';
+
+function readOpeningBindings(manifest, batches) {
+  const bindings = new Map();
+  const copies = new Map();
+  for (const batch of batches) {
+    if (batch.stageKey !== '03_architecture') continue;
+    for (const op of batch.operations ?? []) {
+      if (op.operationType !== 'duplicate_architecture_type') continue;
+      if (!copies.has(op.id)) copies.set(op.id, []);
+      copies.get(op.id).push({ op, batchId: batch.batchId });
+    }
+  }
+  const placements = new Map();
+  for (const binding of manifest.openingTypeBindings ?? []) {
+    const matches = copies.get(binding?.opId);
+    const { op, batchId } = matches?.[0] ?? {};
+    const code = openingCode(binding?.code);
+    const sameCode = placements.get(code) ?? [];
+    if (matches?.length !== 1 || !code || bindings.has(op.id) ||
+        sameCode.some(row => row.sourceTypeId === binding.sourceTypeId || row.category === binding.category) ||
+        op.sourceTypeId !== binding.sourceTypeId || op.name !== binding.typeName || op.category !== binding.category ||
+        !['OST_Doors', 'OST_Windows'].includes(binding.category)) {
+      throw new Error('Opening type binding does not match a unique architecture type copy.');
+    }
+    const row = { ...binding, batchId };
+    bindings.set(op.id, row);
+    placements.set(code, [...sameCode, row]);
+  }
+  return { bindings, placements };
+}
+
+function createdOpeningIds(operations, receipt, bindings) {
+  const created = new Map();
+  for (const op of operations) {
+    if (op.operationType !== 'duplicate_architecture_type' || !bindings.has(op.id)) continue;
+    const reference = Object.hasOwn(receipt.references ?? {}, op.id) ? receipt.references[op.id] : undefined;
+    const row = receipt.createdElements?.find(element => element.operationId === op.id);
+    const id = reference ?? row?.createdElementId ?? row?.elementId ?? row?.id;
+    if (!nativeId(id) || id === op.sourceTypeId || [...created.values()].includes(id) ||
+        (Array.isArray(receipt.createdElementIds) && !receipt.createdElementIds.includes(id))) {
+      throw new Error('Commit receipt did not identify the created opening type for ' + op.id + '. Inspect the original plan.');
+    }
+    created.set(op.id, id);
+  }
+  return created;
+}
 
 export function collectSyntheticIdsFromManifest(manifest) {
   const binding = manifest.catalogBinding;
@@ -123,9 +170,9 @@ async function readArtifacts(dir) {
       throw new Error('Invalid stage metadata.');
     }
     stageKeys.add(stage.stageKey);
-    const ordered = [...stage.batches].sort((a, b) =>
-      (a.batchIndex ?? Number(a.batchId?.match(/_batch_(\d+)$/)?.[1])) -
-      (b.batchIndex ?? Number(b.batchId?.match(/_batch_(\d+)$/)?.[1])));
+    const order = batch => batch.batchIndex ?? Number(batch.batchId?.match(/_batch_(\d+)(?:_|$)/)?.[1]);
+    const ordered = [...stage.batches].sort((a, b) => order(a) - order(b) ||
+      String(a.batchId).localeCompare(String(b.batchId), 'en', { numeric: true }));
     for (const meta of ordered) {
       const { batchId } = meta;
       if (typeof batchId !== 'string' || !/^[a-z0-9_-]+$/i.test(batchId) || batchIds.has(batchId)) {
@@ -220,6 +267,7 @@ export async function runStagedExecution({
     const { manifest, batches, stageKeys, digest } = await readArtifacts(dir);
     if (stagesFilter?.some(stage => !stageKeys.has(stage))) throw new Error('Unknown stage in stages filter.');
     const selected = batches.filter(batch => !stagesFilter || stagesFilter.includes(batch.stageKey));
+    const { bindings: openingBindings, placements: openingPlacements } = readOpeningBindings(manifest, batches);
     result.batchesTotal = selected.length;
     const { syntheticLevelMap, isDryRunSyntheticCatalog } = collectSyntheticIdsFromManifest(manifest);
     const ctx = await invoke('revit.context.get', {});
@@ -254,6 +302,13 @@ export async function runStagedExecution({
       return block('blocked_unresolved_confirm', 'Inspect the original plan ID in the checkpoint before resuming.');
     }
     const levelIdMap = new Map(Object.entries(preserve ? existing.remappedLevelIds : {}).map(([id, native]) => [Number(id), native]));
+    const openingTypeIdMap = new Map(Object.entries(preserve ? existing.createdOpeningTypes ?? {} : {}));
+    for (const [opId, id] of openingTypeIdMap) {
+      const binding = openingBindings.get(opId);
+      if (!binding || !nativeId(id) || id === binding.sourceTypeId || records.get(binding.batchId)?.status !== 'committed') {
+        return block('blocked_resume_state_mismatch', 'The checkpoint contains an unverified opening type binding.');
+      }
+    }
     for (const [id, binding] of syntheticLevelMap) {
       const liveId = matchLevel(ctx.levels ?? [], binding);
       if (!levelIdMap.has(id) && nativeId(liveId)) levelIdMap.set(id, liveId);
@@ -261,9 +316,11 @@ export async function runStagedExecution({
 
     const persist = async () => {
       result.remappedLevelIds = Object.fromEntries(levelIdMap);
+      result.createdOpeningTypes = Object.fromEntries(openingTypeIdMap);
       await atomicWrite(checkpointPath, JSON.stringify({
         version: 1, mode, documentIdentity: identity, artifactDigest: digest,
-        finalRevision: revision, remappedLevelIds: result.remappedLevelIds, batches: [...records.values()]
+        finalRevision: revision, remappedLevelIds: result.remappedLevelIds,
+        createdOpeningTypes: result.createdOpeningTypes, batches: [...records.values()]
       }, null, 2) + '\n');
     };
     const pinned = context => context?.active === true && context.document?.identity === identity &&
@@ -284,6 +341,11 @@ export async function runStagedExecution({
       let needsCancel = false;
       let confirmationSent = false;
       try {
+        if (mode === 'execute' && stageKey === '02_structure' && batchId.startsWith('02_structure_batch_00_foundations') &&
+            !Number.isFinite(manifest.foundationInventory?.explicitElevationMm)) {
+          row.status = 'blocked_unresolved_foundation_spec';
+          throw new Error('Confirm an explicit foundation elevation and rebuild the foundation artifacts before execution.');
+        }
         const { operations, remappedCount, unmappedSyntheticIds } = remapBatchOperations(batch.operations, levelIdMap, {
           syntheticLevelIds: new Set(syntheticLevelMap.keys()), isDryRunSyntheticCatalog
         });
@@ -292,6 +354,23 @@ export async function runStagedExecution({
         if (unmappedSyntheticIds.length) {
           row.unmappedSyntheticIds = unmappedSyntheticIds;
           throw new Error('Unmapped synthetic IDs: ' + unmappedSyntheticIds.join(', '));
+        }
+        if (stageKey === '03_architecture' && openingPlacements.size) {
+          row.status = 'blocked_unresolved_opening_type';
+          for (const op of operations) {
+            if (op.operationType !== 'create_family_instance') continue;
+            const candidates = (openingPlacements.get(openingCode(op.symbolCode ?? op.mark)) ?? [])
+              .filter(binding => !op.category || op.category === binding.category);
+            const binding = candidates.find(row => row.sourceTypeId === op.symbolId) ??
+              (op.symbolCode && candidates.length === 1 ? candidates[0] : null);
+            if (!binding && op.symbolCode) throw new Error('Could not match the opening type code ' + op.symbolCode + '.');
+            if (!binding) continue;
+            const id = openingTypeIdMap.get(binding.opId);
+            if (!nativeId(id)) throw new Error('Missing committed opening type ID for ' + binding.code + '.');
+            op.symbolId = id;
+            delete op.symbolCode;
+            row.remappedCount++;
+          }
         }
         row.status = 'failed_validation';
         validateOperations(operations);
@@ -347,6 +426,7 @@ export async function runStagedExecution({
           }
           revision = next.revision;
           result.finalRevision = revision;
+          for (const [opId, id] of createdOpeningIds(operations, receipt, openingBindings)) openingTypeIdMap.set(opId, id);
           row.status = 'committed';
         }
       } catch (error) {

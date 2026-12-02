@@ -1,4 +1,9 @@
 import { readCadText } from './local-files.mjs';
+import { extractClosedRects } from './cad-topology-solver.mjs';
+
+const pileLayer = /(?:^|[-_ ])PILE(?:$|[-_ ])|桩/i;
+const capLayer = /^BASE(?:[-_](?:DE|DASH))?$|承台|独基|基础|foundation|footing|pile[-_ ]cap/i;
+const stripFootingLayer = /条(?:形)?基|wall[-_ ]foundation|strip[-_ ]footing/i;
 
 function round2(v) {
   return Math.round(v * 100) / 100;
@@ -433,12 +438,12 @@ export function parseStructuralTitle(rawText) {
   if (/[。；]|总说明|设计说明|专篇|目录|详图汇总|修改|移动/u.test(text)) return null;
 
   // Require an explicit drawing/plan/schedule keyword so stray revision notes ("悬挑楼梯h=250mm", "加梁加柱") never masquerade as plan titles.
-  const hasDrawingKeyword = /平面|配筋|施工图|模板|结构图|剖面|柱表|平法|PLAN|SECTION|FRAMING|SLAB|COLUMN|FOUNDATION|PILE/i.test(text);
+  const hasDrawingKeyword = /平面|配筋|施工图|模板|结构图|剖面|柱表|平法|PLAN|SECTION|FRAMING|SLAB|COLUMN|FOUNDATION|PILE|FOOTING/i.test(text);
   if (!hasDrawingKeyword) return null;
 
   let planKind = 'unknown';
   if (/楼梯|STAIR/i.test(text)) planKind = 'stair_struct';
-  else if (/桩位|承台|基础|底板|FOUNDATION|PILE/i.test(text)) planKind = 'foundation_plan';
+  else if (/桩位|承台|基础|底板|FOUNDATION|PILE|FOOTING/i.test(text)) planKind = 'foundation_plan';
   else if (/柱平法|柱布置|柱表|墙柱平法|COLUMN/i.test(text)) planKind = 'column_plan';
   else if (/梁平法|梁配筋|FRAMING|BEAM/i.test(text)) planKind = 'beam_plan';
   else if (/板配筋|模板|结构平面布置|SLAB/i.test(text)) planKind = 'slab_plan';
@@ -508,7 +513,8 @@ export function detectStructuralFrames(records, options = {}) {
   const mergeGapMm = Number.isFinite(options.mergeGapMm) ? options.mergeGapMm : 10000;
   const beamLayerRe = options.beamLayerRegex || /BEAM|结构梁|框架梁/i;
   const colLayerRe = options.columnLayerRegex || /^COLU?$|^COL_|结构柱|S-COLS/i;
-  const axisLayerRe = options.axisLayerRegex || /AXIS|轴线|DOTE/i;
+  const axisLayerRe = options.axisLayerRegex || (options.includeFoundation
+    ? /AXIS|GRID|轴线|轴号|DOTE/i : /AXIS|轴线|DOTE/i);
   const sectionLayerRe = options.sectionLayerRegex || /截面|BEAM_TEXT|梁标注/i;
   const includeStairStruct = options.includeStairStruct === true;
   const includeFoundation = options.includeFoundation === true;
@@ -548,7 +554,9 @@ export function detectStructuralFrames(records, options = {}) {
 
     if ((t === 'LINE' && axisLayerRe.test(l)) ||
         (t === 'LINE' && beamLayerRe.test(l) && !/TEXT|DIM|STEEL/i.test(l)) ||
-        ((t === 'LWPOLYLINE' || t === 'POLYLINE') && colLayerRe.test(l))) {
+        ((t === 'LWPOLYLINE' || t === 'POLYLINE') && colLayerRe.test(l)) ||
+        (includeFoundation && ((t === 'INSERT' && axisLayerRe.test(l)) ||
+          ((t === 'LWPOLYLINE' || t === 'POLYLINE') && capLayer.test(l))))) {
       const bb = getRecordBBox(r);
       if (bb) boxes.push(bb);
     }
@@ -608,7 +616,9 @@ export function detectStructuralFrames(records, options = {}) {
 
   // Keep substantial structural plan clusters (span >= 10 m and >= 15 primitives)
   const planClusters = clusters
-    .filter(c => c.count >= 15 && (c.maxX - c.minX) >= 6000 && (c.maxY - c.minY) >= 6000)
+    .filter(c => includeFoundation
+      ? c.count >= 2 && c.maxX > c.minX && c.maxY > c.minY
+      : c.count >= 15 && (c.maxX - c.minX) >= 6000 && (c.maxY - c.minY) >= 6000)
     .sort((a, b) => a.minX - b.minX || b.minY - a.minY);
 
   const pad = 12000;
@@ -1369,9 +1379,10 @@ export function extractStructuralColumns(frameRecords, options = {}) {
  * explicit specification blockers when pile length / cap thickness / RFA family specs are absent.
  */
 export function extractStructuralFoundations(records, options = {}) {
-  const pileLayerRe = options.pileLayerRegex || /^PILE|桩/i;
-  const capLayerRe = options.capLayerRegex || /^BASE(?:_DE|_DASH)?$|承台|独基|独立基础|基础/i;
+  const pileLayerRe = options.pileLayerRegex || pileLayer;
+  const capLayerRe = options.capLayerRegex || capLayer;
   const scale = options.scaleMmPerUnit ?? 1;
+  const placementCandidates = options.placementCandidates === true;
 
   const piles = [];
   const caps = [];
@@ -1398,20 +1409,22 @@ export function extractStructuralFoundations(records, options = {}) {
       continue;
     }
 
-    if (pileLayerRe.test(l)) {
-      if (t === 'CIRCLE' && Array.isArray(r.c) && Number.isFinite(r.r)) {
+    const isPileLayer = pileLayerRe.test(l) && !/承台|pile[-_ ]cap/i.test(l);
+    const isCapLayer = capLayerRe.test(l) && !isPileLayer && !stripFootingLayer.test(l);
+    if (isPileLayer) {
+      const pt = getRecordPoint(r);
+      if (t === 'CIRCLE' && pt && Number.isFinite(r.r)) {
         const dia = Math.round(r.r * 2 * scale);
         if (dia >= 200 && dia <= 3000) {
-          piles.push({ cx: r.c[0], cy: r.c[1], diameterMm: dia, sourceKind: 'circle', layer: l });
+          piles.push({ cx: pt[0], cy: pt[1], diameterMm: dia, sourceKind: 'circle', layer: l });
           pileDiametersMm.add(dia);
         }
       } else if (t === 'INSERT') {
-        const pt = getRecordPoint(r);
         if (pt) {
           piles.push({ cx: pt[0], cy: pt[1], diameterMm: null, sourceKind: 'insert', blockName: r.n || r.name || null, layer: l });
         }
       }
-    } else if (capLayerRe.test(l)) {
+    } else if (isCapLayer) {
       if (t === 'LWPOLYLINE' || t === 'POLYLINE') {
         const pts = getPolylinePoints(r);
         if (pts && pts.length >= 3) {
@@ -1422,8 +1435,17 @@ export function extractStructuralFoundations(records, options = {}) {
           }
           const wMm = Math.round((maxX - minX) * scale);
           const dMm = Math.round((maxY - minY) * scale);
-          if (wMm >= 400 && dMm >= 400 && wMm <= 12000 && dMm <= 12000) {
-            caps.push({ cx: (minX + maxX) * 0.5, cy: (minY + maxY) * 0.5, widthMm: wMm, depthMm: dMm, layer: l });
+          const minMm = placementCandidates ? 300 : 400;
+          const maxMm = placementCandidates ? Math.ceil(12000 * Math.SQRT2) : 12000;
+          if (wMm >= minMm && dMm >= minMm && wMm <= maxMm && dMm <= maxMm) {
+            const cap = { cx: (minX + maxX) * 0.5, cy: (minY + maxY) * 0.5, widthMm: wMm, depthMm: dMm, layer: l };
+            if (placementCandidates) {
+              const [rectangle] = extractClosedRects([{ ...r, t, l, pts }], [l],
+                ([x, y]) => ({ x: x * scale, y: y * scale }), null,
+                { minMm, maxMm: 12000, requireRectangularContour: true });
+              Object.assign(cap, { rectangle, bounds: [minX, minY, maxX, maxY] });
+            }
+            caps.push(cap);
           }
         }
       }
@@ -1449,7 +1471,12 @@ export function extractStructuralFoundations(records, options = {}) {
     pileDiametersMm: [...pileDiametersMm].sort((a, b) => a - b),
     blockers,
     piles: piles.slice(0, 500),
-    caps: caps.slice(0, 500)
+    caps: placementCandidates ? caps.map(cap => {
+      const [minX, minY, maxX, maxY] = cap.bounds;
+      const codes = new Set(callouts.filter(({ x, y }) =>
+        x >= minX && x <= maxX && y >= minY && y <= maxY).map(({ code }) => code));
+      return { ...cap, code: codes.size === 1 ? [...codes][0] : null, ambiguousCode: codes.size > 1 };
+    }) : caps.slice(0, 500)
   };
 }
 

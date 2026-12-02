@@ -189,7 +189,9 @@ test('fetch paginates read-only searches, preserves context data and warns on fa
     }
   });
   assert.deepEqual(calls[0], ['revit.context.get', {}]);
-  assert.equal(calls.length, 13);
+  assert.equal(calls.length, 14);
+  assert.ok(calls.some(([method, args]) =>
+    method === 'revit.search' && args.category === 'OST_StructuralFoundation' && args.types));
   assert.deepEqual(calls.filter(([, args]) => args.category === 'OST_Doors').map(([, args]) => args.offset), [0, 1]);
   assert.deepEqual(calls.filter(([, args]) => args.category === 'OST_Grids').map(([, args]) => args.offset), [0, 1]);
   assert.deepEqual(catalog.grids, [{ id: 41, name: 'A1' }, { id: 40, name: 'A2' }]);
@@ -240,6 +242,70 @@ test('fetch discards partial grids after a nonfatal search failure', async () =>
 test('CLI live flag is exclusive with a catalog file', () => {
   assert.equal(parseCliArgs(['--from-revit-live', 'drawing.jsonl']).fromRevitLive, true);
   assert.throws(() => parseCliArgs(['--catalog', 'types.json', '--from-revit-live']), /cannot be combined/);
+  const optedOut = parseCliArgs(['--no-foundations', '--foundation-elevation-mm', '-850', '--no-opening-types']);
+  assert.equal(optedOut.includeFoundations, false);
+  assert.equal(optedOut.foundationElevationMm, -850);
+  assert.equal(optedOut.autoCreateOpeningTypes, false);
+  assert.throws(() => parseCliArgs(['--foundation-elevation-mm', '--no-opening-types']), /finite absolute elevation/);
+});
+
+test('foundation discovery separates pile caps, piles and wall foundations', () => {
+  const types = [
+    { id: 1, className: 'FamilySymbol', name: 'Round Pile 450' },
+    { id: 2, className: 'FamilySymbol', name: '承台 CT-5 1200×1000' },
+    { id: 3, className: 'WallFoundationType', name: 'Strip Footing 600×300' },
+    { id: 4, className: 'FamilySymbol', name: 'Isolated Footing DJ-8 1400x1400' }
+  ];
+  const doorDimensionParams = { width: { parameterId: -10, name: '宽度' }, height: { parameterId: -11, name: '高度' } };
+  const windowDimensionParams = { width: { parameterId: -12, name: 'Width' }, height: { parameterId: -13, name: 'Height' } };
+  const catalog = synthesizeRevitCatalogFromSnapshot({ typesByCategory: { OST_StructuralFoundation: types },
+    doorDimensionParams, windowDimensionParams });
+  assert.equal(catalog.defaultFoundationSymbolId, 2);
+  assert.deepEqual(catalog.foundationSymbolMap, { CT5: 2, '1200x1000': 2, DJ8: 4, '1400x1400': 4 });
+  assert.equal(catalog.wallFoundationTypeId, 3);
+  assert.deepEqual(catalog.pileFoundationSymbolIds, [1]);
+  assert.equal(catalog.metadata.countsByCategory.OST_StructuralFoundation, 4);
+  assert.deepEqual(catalog.doorDimensionParams, doorDimensionParams);
+  assert.deepEqual(catalog.windowDimensionParams, windowDimensionParams);
+});
+
+test('opening dimension inspection is opt-in, bounded and only returns writable native IDs', async () => {
+  for (const includeOpeningTypeParams of [false, true]) {
+    const inspections = [];
+    const catalog = await fetchLiveRevitCatalog({ includeOpeningTypeParams, async callRevitImpl(method, args) {
+      if (method === 'revit.context.get') return { active: true };
+      if (method === 'revit.inspect') {
+        inspections.push(args);
+        return { items: [
+          { summary: { id: 20 }, parameters: [
+            { id: -11, name: '宽度', storageType: 'Double', readOnly: false },
+            { id: -12, name: '高度', storageType: 'Double', readOnly: false }
+          ] },
+          { summary: { id: 21 }, parameters: [
+            { id: -11, name: 'Width', storageType: 'Double', readOnly: true },
+            { id: -12, name: 'Height', storageType: 'Double', readOnly: false }
+          ] }
+        ] };
+      }
+      assert.equal(method, 'revit.search');
+      if (args.category === 'OST_Doors') return { items: [{ id: 20, name: 'Single Leaf Door' }] };
+      if (args.category === 'OST_Windows') return { items: [{ id: 21, name: 'Fixed Window' }] };
+      if (args.category === 'OST_StructuralFoundation') return { items: [{ id: 22, name: 'Pile Cap' }] };
+      return { items: [] };
+    } });
+    assert.equal(catalog.defaultFoundationSymbolId, 22);
+    if (includeOpeningTypeParams) {
+      assert.deepEqual(inspections, [{ elementIds: [20, 21] }]);
+      assert.deepEqual(catalog.doorDimensionParams,
+        { width: { parameterId: -11, name: '宽度' }, height: { parameterId: -12, name: '高度' } });
+      assert.equal(catalog.windowDimensionParams, null);
+      assert.match(catalog.metadata.warnings[0], /Width\/Height/);
+    } else {
+      assert.deepEqual(inspections, []);
+      assert.equal(catalog.doorDimensionParams, undefined);
+      assert.equal(catalog.windowDimensionParams, undefined);
+    }
+  }
 });
 
 test('CLI writes a live catalog and validated pipeline artifacts using an injected fetch', async () => {

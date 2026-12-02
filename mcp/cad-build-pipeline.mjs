@@ -15,6 +15,9 @@ import { mergeBaselineTextTokens, solveStairDetails } from './cad-stair-solver.m
 import { validateOperations } from './workflows.mjs';
 import { synthesizeBuildingSlabsAndRoofs } from './cad-slab-roof-closure.mjs';
 import { bindMepCatalog, buildMepStageOperations, hasMepPlanLabel, isMepLayer, isMepPlanTitle } from './cad-mep-stage.mjs';
+import { buildFoundationStageOperations } from './cad-foundation-stage.mjs';
+import { buildOpeningTypeCopyPlan } from './cad-opening-types.mjs';
+import { buildDeliveryStageOperations } from './cad-delivery-stage.mjs';
 
 const round2 = (n) => Math.round(n * 100) / 100;
 
@@ -148,6 +151,7 @@ export function classifyCadSourceRecords(records, meta = {}) {
   let mepCurveCount = 0;
   let mepTitleHits = 0;
   let foundationEnts = 0;
+  let foundationPlanTitle = false;
   let textCount = 0;
   let linePolyCount = 0;
   let insertCount = 0;
@@ -172,7 +176,7 @@ export function classifyCadSourceRecords(records, meta = {}) {
     if (/^colu?$|^col_|s[-_]?col|结构柱|框柱|柱/i.test(l)) colEnts++;
     if (/立面|剖面|elev|sect/i.test(l)) elevLayerEnts++;
     if (/stair|楼梯/i.test(l)) stairEnts++;
-    if (/pile|base[-_]?de|base[-_]?dash|承台|桩|独基|基础/i.test(l)) foundationEnts++;
+    if (/pile|^base$|base[-_]?de|base[-_]?dash|footing|承台|桩|独基|基础/i.test(l)) foundationEnts++;
     const mepLayer = isMepLayer(l);
     if (mepLayer || /pipe|duct|hvac|tray|cond|sprinkler|给水|排水|消防|暖通|风管|桥架|电气|强电|弱电/i.test(l)) mepEnts++;
 
@@ -186,6 +190,7 @@ export function classifyCadSourceRecords(records, meta = {}) {
           const val = cleanCadText(String(a?.val ?? a?.value ?? ''));
           if (!val) continue;
           if (isMepPlanTitle(val)) mepTitleHits++;
+          if (/基础.*平面|桩位.*图|承台.*平面|(?:foundation|pile|footing)[ _-]+(?:layout|plan)/i.test(val)) foundationPlanTitle = true;
           if (/梁平法|框架柱平法|墙柱平法|板配筋|结构平面|桩基|基础平面|结构施工图|FRAMING PLAN|STRUCTURAL PLAN/i.test(val)) structTitleHits += 3;
           if (/立面图|剖面图|ELEVATION|SECTION/i.test(val) && !/楼梯/.test(val)) elevSecTitleHits += 2;
           if (/平面图|FLOOR PLAN/i.test(val) && /层|屋面|地下|FLOOR|LEVEL/i.test(val) && !/结构|梁|板|柱|楼梯|卫生间/.test(val)) archFloorTitleHits += 2;
@@ -198,6 +203,7 @@ export function classifyCadSourceRecords(records, meta = {}) {
       const v = cleanCadText(String(r.v ?? r.s ?? r.text ?? ''));
       if (!v) continue;
       if (isMepPlanTitle(v)) mepTitleHits++;
+      if (/基础.*平面|桩位.*图|承台.*平面|(?:foundation|pile|footing)[ _-]+(?:layout|plan)/i.test(v)) foundationPlanTitle = true;
       if (normalizeFloorLabelToken(v)) floorLevelLabelHits++;
       if (parseElevationNumberM(v) !== null) elevValueHits++;
       if (/梁平法|框架柱平法|墙柱平法|板配筋|结构平面|桩基设计|基础平面|KL\d|WKL\d|KZ-?\d/i.test(v)) structTitleHits++;
@@ -237,6 +243,7 @@ export function classifyCadSourceRecords(records, meta = {}) {
   if (beamEnts >= 20 || beamRatio >= 0.08) scores.struct_framing += 55 + Math.min(40, beamRatio * 200);
   if (structTitleHits >= 3) scores.struct_framing += Math.min(60, structTitleHits * 2);
   if (foundationEnts >= 10 && beamEnts >= 5) scores.struct_framing += 15;
+  if (foundationEnts > 0 && foundationPlanTitle) scores.struct_framing = Math.max(90, scores.struct_framing);
 
   // Architectural elevations & sections
   if (elevLayerRatio >= 0.20) scores.arch_elev_sec += 55 + Math.min(30, elevLayerRatio * 60);
@@ -734,6 +741,7 @@ export function resolveCatalogBindings(mappingSpec, semanticReport, levels, revi
   const fireDoorSymbolId = revitCatalog?.fireDoorSymbolId;
   const louverWindowSymbolId = revitCatalog?.louverWindowSymbolId;
   const hasSymbol = id => Number.isSafeInteger(id) && id > 0;
+  const bindingId = id => hasSymbol(id) ? id : null;
 
   // Column & beam size maps from live catalog or synthetic map
   const columnSymbolMap = (revitCatalog?.columnSymbolMap && typeof revitCatalog.columnSymbolMap === 'object')
@@ -793,6 +801,7 @@ export function resolveCatalogBindings(mappingSpec, semanticReport, levels, revi
     ...(Object.keys(beamSymbolMap).length > 0 ? { beamSymbolMap } : {}),
     ...(doorSymbolId ? { doorSymbolId } : {}),
     ...(doubleDoorSymbolId ? { doubleDoorSymbolId } : {}),
+    ...(revitCatalog?.singleLeafDoorSymbolIds?.length ? { singleLeafDoorSymbolIds: revitCatalog.singleLeafDoorSymbolIds } : {}),
     ...(hasSymbol(fireDoorSymbolId) ? { fireDoorSymbolId } : {}),
     ...(Object.keys(doorSymbolMap).length > 0 ? { doorSymbolMap } : {}),
     ...(windowSymbolId ? { windowSymbolId } : {}),
@@ -841,6 +850,10 @@ export function resolveCatalogBindings(mappingSpec, semanticReport, levels, revi
     columnSymbolMap,
     stairTypeId,
     ...(options.bindMepTypes || revitCatalog?.mep ? { mep: bindMepCatalog(isLiveCatalog ? revitCatalog : null, allocSynthetic) } : {}),
+    defaultFoundationSymbolId: isLiveCatalog ? bindingId(revitCatalog?.defaultFoundationSymbolId) : allocSynthetic(),
+    foundationSymbolMap: { ...revitCatalog?.foundationSymbolMap },
+    wallFoundationTypeId: bindingId(revitCatalog?.wallFoundationTypeId),
+    pileFoundationSymbolIds: revitCatalog?.pileFoundationSymbolIds ?? [],
     catalogGaps
   };
 }
@@ -902,17 +915,21 @@ export function buildStagedExecutionPlan({
   orchestrationResult,
   autoSlabs,
   mepStageResult,
+  deliveryStageResult,
+  foundationStage,
+  openingTypePlan,
   louverPatternOperations = [],
   maxOpsPerBatch = 900,
   includeOperations = true
 }) {
   const stageBuckets = [
     { key: '01_datums', title: '标高与轴网基准 (Datums)', batches: [] },
-    { key: '02_structure', title: '主体结构框架 (Columns & Beams)', batches: [] },
-    { key: '03_architecture', title: '建筑围护与门窗洞口 (Walls, Curtain Walls, Openings, Railings)', batches: [] },
+    { key: '02_structure', title: '主体结构 (Foundations, Columns & Beams)', batches: [...(foundationStage?.batches ?? [])] },
+    { key: '03_architecture', title: '建筑围护与门窗洞口 (Walls, Curtain Walls, Openings, Railings)', batches: [...(openingTypePlan?.batches ?? [])] },
     { key: '04_stairs_and_shafts', title: '楼梯与竖向井道 (Stairs & Shaft Openings)', batches: [] },
     { key: '05_rooms', title: '室内空间房间 (Architectural Rooms)', batches: [] },
-    { key: '06_mep', title: '机电管综自动连接 (MEP Runs & Fittings)', batches: mepStageResult?.batches ?? [] }
+    { key: '06_mep', title: '机电管综自动连接 (MEP Runs & Fittings)', batches: mepStageResult?.batches ?? [] },
+    { key: '07_delivery', title: '交付视图与明细表 (Views, Schedules & Sheets)', batches: deliveryStageResult?.batches ?? [] }
   ];
 
   // Stage 1: Datums
@@ -1022,6 +1039,7 @@ export function buildStagedExecutionPlan({
   const stages = stageBuckets.map((st) => {
     let stageOps = 0;
     let stageValidOps = 0;
+    let standardBatchIndex = 0;
     const validatedBatches = st.batches.map((b, idx) => {
       totalBatches++;
       const ops = b.operations || [];
@@ -1039,7 +1057,7 @@ export function buildStagedExecutionPlan({
         errorMessage = err.message;
         validationErrors.push({ stage: st.key, batchIndex: idx + 1, floorKey: b.floorKey, error: err.message });
       }
-      const batchId = `${st.key}_batch_${String(idx + 1).padStart(2, '0')}`;
+      const batchId = b.batchId ?? `${st.key}_batch_${String(++standardBatchIndex).padStart(2, '0')}`;
       const base = {
         batchId,
         floorKey: b.floorKey,
@@ -1160,6 +1178,12 @@ export function renderBuildPipelineMarkdownReport(result) {
     lines.push('');
   }
 
+  if (result.executionPlan.stages.find(stage => stage.stageKey === '07_delivery')?.operationCount) {
+    const { planViewCount, view3dCount, sectionCount, scheduleCount, sheetCount } = result.deliverySummary;
+    lines.push(`- **交付 (Delivery)**：平面 ${planViewCount}，三维 ${view3dCount}，剖面 ${sectionCount}，明细表 ${scheduleCount}，图纸 ${sheetCount}。`);
+    lines.push('');
+  }
+
   if (Array.isArray(result.floors) && result.floors.length > 0) {
     lines.push('## 5. 逐层跨专业工程量与门窗 BOM 对账');
     lines.push('');
@@ -1175,8 +1199,9 @@ export function renderBuildPipelineMarkdownReport(result) {
     lines.push('');
   }
 
-  if (result.warnings?.length) {
-    lines.push('## 流水线提示', '', ...result.warnings.map(message => `- ${message}`), '');
+  const warnings = [...(result.warnings ?? []), ...(result.openingTypeWarnings ?? [])];
+  if (warnings.length) {
+    lines.push('## 流水线提示', '', ...warnings.map(message => `- ${message}`), '');
   }
   if (result.blockers.length > 0) {
     lines.push('## 6. 商业级阻塞项与待补全清单');
@@ -1419,6 +1444,8 @@ export async function runCadBuildPipeline(input = {}, internalOptions = {}) {
   });
   const louverPattern = planLouverPattern(semanticReport, revitCatalog, input);
   const warnings = louverPattern.warning ? [louverPattern.warning] : [];
+  const isLiveCatalog = catalogBinding.catalogMode === 'live_revit_catalog';
+  const openingTypePlan = buildOpeningTypeCopyPlan({ semanticReport, revitCatalog, isLiveCatalog, options: input });
 
   for (const gap of catalogBinding.catalogGaps) {
     blockers.push({ severity: 'P1', category: 'revit_catalog_gap', message: gap });
@@ -1452,7 +1479,9 @@ export async function runCadBuildPipeline(input = {}, internalOptions = {}) {
   }
   const mergedSolverDefaults = {
     ...catalogBinding.solverDefaults,
-    openingSillMap: { ...scheduleAutoSillMap, ...(catalogBinding.solverDefaults.openingSillMap || {}) }
+    openingSillMap: { ...scheduleAutoSillMap, ...(catalogBinding.solverDefaults.openingSillMap || {}) },
+    plannedOpeningTypes: Object.fromEntries(openingTypePlan.typeBindings.map(binding =>
+      [`${binding.category}:${binding.code}`, binding.sourceTypeId]))
   };
 
   let orchestrationResult = null;
@@ -1488,13 +1517,17 @@ export async function runCadBuildPipeline(input = {}, internalOptions = {}) {
     blockers.push({ severity: 'P0', category: 'missing_arch_plans', message: '未识别到建筑平面图，无法建立建筑主体墙柱与全局定位轴网。' });
   }
 
-  // Collect foundation blockers from structural inventory
+  const foundationStage = buildFoundationStageOperations({
+    structRecordGroups: byRole.struct_framing.map(source => source.records),
+    globalGridTable: orchestrationResult.globalGridTable,
+    boundLevels: catalogBinding.boundLevels, revitCatalog: catalogBinding, isLiveCatalog, options: input
+  });
+  warnings.push(...foundationStage.warnings);
+  blockers.push(...foundationStage.blockers);
+  catalogBinding.catalogGaps.push(...foundationStage.catalogGaps);
+  if (foundationStage.catalogGaps.length) catalogBinding.readyForLiveRevitExecution = false;
+
   const foundationInv = orchestrationResult?.structuralAlignment?.foundationInventory || (structRecords.length > 0 ? extractStructuralFoundations(structRecords) : null);
-  if (foundationInv && Array.isArray(foundationInv.blockers)) {
-    for (const msg of foundationInv.blockers) {
-      blockers.push({ severity: 'P1', category: 'structural_foundation_spec', message: msg });
-    }
-  }
 
   // Step 7: Stage 1 Datum operations (Levels + Grids)
   const datumResult = buildDatumOperations(
@@ -1548,6 +1581,11 @@ export async function runCadBuildPipeline(input = {}, internalOptions = {}) {
   for (const message of mepStageResult.catalogGaps) {
     blockers.push({ severity: 'P1', category: 'revit_catalog_gap', message });
   }
+  const deliveryStageResult = buildDeliveryStageOperations({
+    boundLevels: catalogBinding.boundLevels, globalGridTable: orchestrationResult.globalGridTable,
+    revitCatalog, isLiveCatalog, options: input
+  });
+  warnings.push(...deliveryStageResult.warnings);
 
   // Step 8: Package dependency-ordered stages & run 100% validateOperations() gate
   const executionPlan = buildStagedExecutionPlan({
@@ -1555,6 +1593,9 @@ export async function runCadBuildPipeline(input = {}, internalOptions = {}) {
     orchestrationResult,
     autoSlabs,
     mepStageResult,
+    deliveryStageResult,
+    foundationStage,
+    openingTypePlan,
     louverPatternOperations: louverPattern.operations,
     maxOpsPerBatch: input.maxOpsPerBatch ?? 900,
     includeOperations: input.includeOperations !== false
@@ -1579,7 +1620,7 @@ export async function runCadBuildPipeline(input = {}, internalOptions = {}) {
   if (byRole.arch_notes_schedule.length > 0 || (semanticReport.openings?.distinctCodeCount || 0) > 0) score += 10;
   if ((orchestrationResult.summary?.structuralAlignedFrameCount || 0) > 0) score += 15;
   if ((orchestrationResult.summary?.stairFramesAligned || 0) > 0) score += 5;
-  if (executionPlan.summary.allValid && executionPlan.summary.totalOperations > 0) score += 10;
+  if (executionPlan.summary.allValid && executionPlan.stages.some(stage => stage.stageKey !== '07_delivery' && stage.operationCount)) score += 10;
 
   const archResiduals = (orchestrationResult.floors || [])
     .map(f => f.registration?.residualMaxMm)
@@ -1593,8 +1634,11 @@ export async function runCadBuildPipeline(input = {}, internalOptions = {}) {
     generatedAtUtc: new Date().toISOString(),
     elapsedMs,
     warnings,
+    ...(openingTypePlan.warnings.length > 0 && { openingTypeWarnings: openingTypePlan.warnings }),
+    ...(openingTypePlan.typeBindings.length > 0 && { openingTypeBindings: openingTypePlan.typeBindings }),
     autoSlabsSummary,
     mepSummary: mepStageResult.summary,
+    deliverySummary: deliveryStageResult.summary,
     summary: {
       mepSourceCount: mepStageResult.summary.sourceCount,
       mepRunsEmitted: mepStageResult.summary.runsEmitted,
@@ -1619,6 +1663,7 @@ export async function runCadBuildPipeline(input = {}, internalOptions = {}) {
       structBeamsEmitted: orchestrationResult.summary?.structuralBeamsEmitted ?? 0,
       structFoundationPileCount: foundationInv?.pileCount ?? 0,
       structFoundationCapCount: foundationInv?.capCount ?? 0,
+      structFoundationCapsEmitted: foundationStage.operations.length,
       stairDetectedFrameCount: orchestrationResult.summary?.stairFramesDetected ?? 0,
       stairAlignedFrameCount: orchestrationResult.summary?.stairFramesAligned ?? 0,
       stairsEmitted: orchestrationResult.summary?.stairsEmitted ?? 0,
@@ -1662,7 +1707,11 @@ export async function runCadBuildPipeline(input = {}, internalOptions = {}) {
       capCount: foundationInv.capCount,
       distinctCalloutCodes: foundationInv.distinctCalloutCodes,
       pileDiametersMm: foundationInv.pileDiametersMm,
-      blockers: foundationInv.blockers
+      alignedCapCount: foundationStage.alignedCapCount,
+      skippedCapCount: foundationStage.skippedCapCount,
+      resolvedCapSpec: foundationStage.resolvedCapSpec,
+      explicitElevationMm: Number.isFinite(input.foundationElevationMm) ? input.foundationElevationMm : null,
+      blockers: foundationStage.blockers.filter(blocker => blocker.category === 'structural_foundation_spec').map(blocker => blocker.message)
     } : null,
     floors: (orchestrationResult.floors || []).map(f => ({
       floorKey: f.floorKey,
