@@ -1710,7 +1710,8 @@ export async function alignAndSolveStructuralCad(input = {}) {
                   symbolId: sym.symbolId,
                   levelId: levelInfo.levelId,
                   start: beamRecord.start,
-                  end: beamRecord.end
+                  end: beamRecord.end,
+                  ...(input.beamDisallowJoin !== false ? { disallowJoin: true } : {})
                 });
                 emittedBeams++;
                 totalBeamsEmitted++;

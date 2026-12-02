@@ -162,7 +162,7 @@ export function synthesizeRevitCatalogFromSnapshot(snapshot = {}) {
     merged.set(entry.id, { ...previous, ...fields, bucket: bucket ?? previous?.bucket });
   };
   for (const entry of snapshot.elementTypes ?? []) add(entry);
-  for (const entry of snapshot.familyTypes ?? []) add(entry);
+  for (const entry of snapshot.familyTypes ?? []) add({ className: 'FamilySymbol', ...entry });
   for (const [bucket, entries] of Object.entries(snapshot.typesByCategory ?? {})) {
     for (const entry of entries) add(entry, bucket);
   }
@@ -237,7 +237,7 @@ export function synthesizeRevitCatalogFromSnapshot(snapshot = {}) {
       2 * Number(/结构|混凝土|通用|structural|concrete|generic|slab/i.test(name))
       - 4 * Number(/雨篷|雨棚|占位|铺装|装饰|placeholder|canopy|paving|finish/i.test(name)))[0]?.id ?? null,
     roofTypeId: groups.OST_Roofs[0]?.id ?? null,
-    railingTypeId: groups.OST_StairsRailing[0]?.id ?? null,
+    railingTypeId: rankEntries(groups.OST_StairsRailing, name => /1100|1200|防护|guard/i.test(name) ? 2 : /玻璃|glass/i.test(name) ? -1 : 0)[0]?.id ?? null,
     stairTypeId: groups.OST_Stairs[0]?.id ?? null,
     defaultColumnSymbolId: column.defaultId, columnSymbolMap: column.map,
     defaultBeamSymbolId: beam.defaultId, beamSymbolMap: beam.map,

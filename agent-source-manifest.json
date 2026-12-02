@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "kind": "reusable-agent-source",
-  "generatedAtUtc": "2026-12-02T13:59:48.701Z",
+  "generatedAtUtc": "2026-12-02T15:06:34.157Z",
   "publicationPerformed": false,
   "counts": {
     "files": 376,
@@ -208,8 +208,8 @@
     {
       "path": "mcp/cad-build-pipeline.mjs",
       "source": "mcp/cad-build-pipeline.mjs",
-      "bytes": 83131,
-      "sha256": "f61a9d2c36fc59b852ce3b46d96ac91f920260e5fde22a42c03b0a17964d672c"
+      "bytes": 84681,
+      "sha256": "69271bacbfd5283ac736036581e0aa2a33278a1c1677c6ae4cba03687378d434"
     },
     {
       "path": "mcp/cad-delivery-stage.mjs",
@@ -226,8 +226,8 @@
     {
       "path": "mcp/cad-execution-runner.mjs",
       "source": "mcp/cad-execution-runner.mjs",
-      "bytes": 24608,
-      "sha256": "13f8ff722d669a1f3707d6785d0165d4078a1ccee94c69a2987a4d93ad16e146"
+      "bytes": 24632,
+      "sha256": "2722490c44e41e42801ac286afba2035e019df7ca2c3089c9093f6b3433fc33a"
     },
     {
       "path": "mcp/cad-foundation-stage.mjs",
@@ -238,8 +238,8 @@
     {
       "path": "mcp/cad-live-catalog.mjs",
       "source": "mcp/cad-live-catalog.mjs",
-      "bytes": 19162,
-      "sha256": "e57d39153308d0167262a0e4ac9f9ece0f8a569f38f795c4e6d47035fd80eadc"
+      "bytes": 19297,
+      "sha256": "ad545009ea6c5ec5fa21b6cf4366b4fa2027124864c7ddfd55034e16d8837ed4"
     },
     {
       "path": "mcp/cad-mapping-spec.mjs",
@@ -292,14 +292,14 @@
     {
       "path": "mcp/cad-structural-solver.mjs",
       "source": "mcp/cad-structural-solver.mjs",
-      "bytes": 72006,
-      "sha256": "0e0a4922aff03d3ebb9401a6b16598a096e9604d5dc38091f65d5b90cace3cd7"
+      "bytes": 72093,
+      "sha256": "9783ba28cc2247439b6e6c65f9293b4a0d2252b0cbb776d842208e9415f6318e"
     },
     {
       "path": "mcp/cad-topology-solver.mjs",
       "source": "mcp/cad-topology-solver.mjs",
-      "bytes": 134111,
-      "sha256": "89b90abd5f6a13649ea4c1ee7289aad28055745ec306311685de77667e493aa7"
+      "bytes": 137448,
+      "sha256": "f39b97e125eaeee8bff2faa9839364d96ce9de42c03b6ec4e0adc30ca4bdbed0"
     },
     {
       "path": "mcp/candidate-planning.mjs",
@@ -678,7 +678,7 @@
       "path": "mcp/tests/cad-build-pipeline.test.mjs",
       "source": "mcp/tests/cad-build-pipeline.test.mjs",
       "bytes": 33369,
-      "sha256": "1fa6a105dd41aa56a7b0cff4ccb05b24b7765fa502bb895f42d146d6a8a9e43d"
+      "sha256": "9e21b38541de1c8ec65eb23d3b1c40e4831eac872b05726271820f29ca5ee25c"
     },
     {
       "path": "mcp/tests/cad-delivery-stage.test.mjs",

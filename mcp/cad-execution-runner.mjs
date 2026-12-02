@@ -15,7 +15,7 @@ const auditFields = [
 ];
 const nativeId = value => Number.isSafeInteger(value) && value > 0;
 const closeElevation = (a, b) => Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) <= 50;
-const openingCode = value => typeof value === 'string' ? value.normalize('NFKC').trim().toUpperCase() : '';
+const openingCode = value => typeof value === 'string' ? value.normalize('NFKC').trim().replace(/#\d+x?$/i, '').toUpperCase() : '';
 
 function readOpeningBindings(manifest, batches) {
   const bindings = new Map();

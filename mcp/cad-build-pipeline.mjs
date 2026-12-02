@@ -816,6 +816,7 @@ export function resolveCatalogBindings(mappingSpec, semanticReport, levels, revi
     chainRailingSegments: true,
     decomposeDoorWindowCombos: true,
     emitJoinGeometry: options.emitJoinGeometry !== false,
+    wallDisallowJoin: options.wallDisallowJoin !== false,
     ...(options.solverDefaults || {}),
     facadeFinishZones: facadeOption('facadeFinishZones'),
     exteriorColumnFinishMaterialId: facadeOption('facadeDefaultColumnMaterialId', 'exteriorColumnFinishMaterialId'),
@@ -1021,11 +1022,46 @@ export function buildStagedExecutionPlan({
     }
   }
 
-  // Stage 4: Stairs & Shaft Openings
+  // Stage 4: Stairs & Shaft Openings (each create_stair MUST be isolated in its own batch because native StairsEditScope is atomic)
   const stairBatches = orchestrationResult?.stairReport?.stagedBatches || [];
+  const nonStairStage4Ops = [];
   for (const b of stairBatches) {
-    if (Array.isArray(b.operations) && b.operations.length > 0) {
-      stageBuckets[3].batches.push({ ...b, floorKey: 'STAIRS' });
+    for (const op of (b.operations || [])) {
+      if (op?.operationType === 'create_stair') {
+        stageBuckets[3].batches.push({
+          floorKey: 'STAIRS',
+          summary: `Atomic stair scope (${op.id || 'stair'})`,
+          operations: [op],
+          operationTypes: { create_stair: 1 }
+        });
+      } else if (op) {
+        nonStairStage4Ops.push(op);
+      }
+    }
+  }
+  if (nonStairStage4Ops.length > 0) {
+    const openingBatches = splitFloorOperationsIntoBatches(nonStairStage4Ops, 'SHAFTS', maxOpsPerBatch);
+    for (const ob of openingBatches) stageBuckets[3].batches.push({ ...ob, floorKey: 'SHAFTS' });
+  }
+
+  // Ensure every create_family_instance mark is globally unique across all stages/floors
+  // (Revit enforces project-wide uniqueness on instance Mark; suffix duplicates as CODE#2, CODE#3...).
+  const globalUsedMarks = new Set();
+  for (const st of stageBuckets) {
+    for (const b of st.batches) {
+      for (const op of (b.operations || [])) {
+        if (op?.operationType !== 'create_family_instance' || typeof op.mark !== 'string' || !op.mark.trim()) continue;
+        const base = op.mark.trim();
+        let candidate = base;
+        if (globalUsedMarks.has(candidate.toUpperCase())) {
+          for (let seq = 2; ; seq++) {
+            candidate = `${base}#${seq}x`;
+            if (!globalUsedMarks.has(candidate.toUpperCase())) break;
+          }
+          op.mark = candidate;
+        }
+        globalUsedMarks.add(candidate.toUpperCase());
+      }
     }
   }
 

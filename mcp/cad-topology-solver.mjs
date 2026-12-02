@@ -2659,6 +2659,10 @@ export async function solveCadTopology(input) {
     const hasColumns = emittedColumnIds.size > 0;
 
     for (const w of orderedWalls) {
+      const wallLenMm = hypot(w.x2 - w.x1, w.y2 - w.y1);
+      const forceDisallowJoin = input.wallDisallowJoin === true ||
+        (w.disallowJoinStart && w.disallowJoinEnd) ||
+        wallLenMm <= Math.max(450, (w.thicknessMm || 200) * 2.5);
       const wallOp = {
         operationType: 'create_wall',
         id: w.opId,
@@ -2670,10 +2674,14 @@ export async function solveCadTopology(input) {
         ...(baseOffsetMm !== 0 ? { offsetMm: baseOffsetMm } : {}),
         ...(w.structural ? { structural: true } : {}),
         ...(input.wallLocationLine ? { locationLine: input.wallLocationLine } : {}),
-        ...(w.disallowJoinStart ? { disallowJoinStart: true } : {}),
-        ...(w.disallowJoinEnd ? { disallowJoinEnd: true } : {}),
-        ...(!w.disallowJoinStart && w.joinTypeStart ? { joinTypeStart: w.joinTypeStart } : {}),
-        ...(!w.disallowJoinEnd && w.joinTypeEnd ? { joinTypeEnd: w.joinTypeEnd } : {}),
+        ...(forceDisallowJoin
+          ? { disallowJoin: true }
+          : {
+              ...(w.disallowJoinStart ? { disallowJoinStart: true } : {}),
+              ...(w.disallowJoinEnd ? { disallowJoinEnd: true } : {}),
+              ...(!w.disallowJoinStart && w.joinTypeStart ? { joinTypeStart: w.joinTypeStart } : {}),
+              ...(!w.disallowJoinEnd && w.joinTypeEnd ? { joinTypeEnd: w.joinTypeEnd } : {})
+            }),
         topologyPriority: w.priority ?? w.thicknessMm,
         start: { xMm: w.x1, yMm: w.y1 },
         end: { xMm: w.x2, yMm: w.y2 }
@@ -2694,6 +2702,7 @@ export async function solveCadTopology(input) {
             ? { topLevelId, topOffsetMm }
             : { heightMm }),
           ...(baseOffsetMm !== 0 ? { offsetMm: baseOffsetMm } : {}),
+          disallowJoin: true,
           start: { xMm: cw.x1, yMm: cw.y1 },
           end: { xMm: cw.x2, yMm: cw.y2 }
         });
@@ -2822,7 +2831,58 @@ export async function solveCadTopology(input) {
       const railingOffsetMm = Number.isFinite(input.railingOffsetMm)
         ? input.railingOffsetMm
         : (hasCurbs ? baseOffsetMm + curbHeightMm : 0);
+      const isSimpleRailingPath = (pts) => {
+        if (!Array.isArray(pts) || pts.length < 2) return false;
+        const eps = 5.0;
+        const samePt = (a, b) => Math.hypot(a.xMm - b.xMm, a.yMm - b.yMm) <= eps;
+        const isClosed = pts.length >= 4 && samePt(pts[0], pts[pts.length - 1]);
+        for (let i = 0; i < pts.length - 1; i++) {
+          if (Math.hypot(pts[i + 1].xMm - pts[i].xMm, pts[i + 1].yMm - pts[i].yMm) < 20) return false;
+        }
+        // Reject vertex degree > 2 (any duplicate vertex other than exact closing start==end)
+        for (let i = 0; i < pts.length; i++) {
+          for (let j = i + 1; j < pts.length; j++) {
+            if (isClosed && i === 0 && j === pts.length - 1) continue;
+            if (samePt(pts[i], pts[j])) return false;
+          }
+        }
+        // Reject sharp foldbacks (near-180 deg reversal)
+        const segCount = pts.length - 1;
+        for (let i = 0; i < segCount - 1; i++) {
+          const ax = pts[i + 1].xMm - pts[i].xMm, ay = pts[i + 1].yMm - pts[i].yMm;
+          const bx = pts[i + 2].xMm - pts[i + 1].xMm, by = pts[i + 2].yMm - pts[i + 1].yMm;
+          const cos = (ax * bx + ay * by) / (Math.hypot(ax, ay) * Math.hypot(bx, by));
+          if (cos < -0.95) return false;
+        }
+        if (isClosed) {
+          const ax = pts[segCount].xMm - pts[segCount - 1].xMm, ay = pts[segCount].yMm - pts[segCount - 1].yMm;
+          const bx = pts[1].xMm - pts[0].xMm, by = pts[1].yMm - pts[0].yMm;
+          if ((ax * bx + ay * by) / (Math.hypot(ax, ay) * Math.hypot(bx, by)) < -0.95) return false;
+        }
+        // Reject non-adjacent segment intersections (including T-junctions)
+        const orient = (p, q, r) => (q.xMm - p.xMm) * (r.yMm - p.yMm) - (q.yMm - p.yMm) * (r.xMm - p.xMm);
+        const onSeg = (p, q, r) => q.xMm <= Math.max(p.xMm, r.xMm) + eps && q.xMm >= Math.min(p.xMm, r.xMm) - eps &&
+          q.yMm <= Math.max(p.yMm, r.yMm) + eps && q.yMm >= Math.min(p.yMm, r.yMm) - eps;
+        const segsTouch = (a, b, c, d) => {
+          const o1 = orient(a, b, c), o2 = orient(a, b, d), o3 = orient(c, d, a), o4 = orient(c, d, b);
+          const tol = 1e-3;
+          if (((o1 > tol && o2 < -tol) || (o1 < -tol && o2 > tol)) && ((o3 > tol && o4 < -tol) || (o3 < -tol && o4 > tol))) return true;
+          if (Math.abs(o1) <= tol && onSeg(a, c, b)) return true;
+          if (Math.abs(o2) <= tol && onSeg(a, d, b)) return true;
+          if (Math.abs(o3) <= tol && onSeg(c, a, d)) return true;
+          if (Math.abs(o4) <= tol && onSeg(c, b, d)) return true;
+          return false;
+        };
+        for (let i = 0; i < segCount; i++) {
+          for (let j = i + 2; j < segCount; j++) {
+            if (isClosed && i === 0 && j === segCount - 1) continue;
+            if (segsTouch(pts[i], pts[i + 1], pts[j], pts[j + 1])) return false;
+          }
+        }
+        return true;
+      };
       for (const rp of railingPaths) {
+        if (!isSimpleRailingPath(rp.points)) continue;
         operations.push({
           operationType: 'create_railing',
           id: rp.opId,

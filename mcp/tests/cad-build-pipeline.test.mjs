@@ -415,7 +415,7 @@ test('runCadBuildPipeline preserves all five building stages when MEP has no sou
     ['01_datums', 1, 9],
     ['02_structure', 1, 5],
     ['03_architecture', 2, 40],
-    ['04_stairs_and_shafts', 1, 2],
+    ['04_stairs_and_shafts', 2, 2],
     ['05_rooms', 2, 2],
     ['06_mep', 0, 0],
     ['07_delivery', 0, 0]
