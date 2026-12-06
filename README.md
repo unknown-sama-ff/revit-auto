@@ -1,5 +1,7 @@
 # revit-auto
 
+**English** | [简体中文](README.zh-CN.md)
+
 A local Revit 2027 automation toolkit for turning CAD evidence into native BIM, checking model quality, and handing off drawings and quantities. It pairs a Node.js MCP server with a native Revit add-in. Use a disposable model copy first.
 
 > **Demo Video (46s):** [Watch on Bilibili (`BV1zsC5zeE7M`)](https://www.bilibili.com/video/BV1zsC5zeE7M/) · [Download 1080p MP4 (`v0.1.0` Release)](https://github.com/unknown-sama-ff/revit-auto/releases/download/v0.1.0/revi-revit-auto-promo-16x9.mp4)
