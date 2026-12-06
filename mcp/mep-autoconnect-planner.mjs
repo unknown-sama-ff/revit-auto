@@ -289,6 +289,74 @@ function buildConnectorCriteria(revitDomain, kind, run, pt, toleranceMm) {
   };
 }
 
+// Build adjacent spans only, not an all-pairs set of overlapping risers.
+// XY is already in the common host frame; preserve each run's absolute Z.
+function generateVerticalRisers(segments, kind, tolerance, minLength) {
+  const points = segments.flatMap((run, index) =>
+    run.start.zMm === run.end.zMm && dist2(run.start, run.end) >= minLength
+      ? ['start', 'end'].map(key => ({ index, key, run, pt: run[key] }))
+      : []);
+  const risers = [], skipped = [];
+  const used = new Set();
+  const usedIds = new Set(segments.map(s => s.id).filter(Boolean));
+  let nextId = 1;
+  for (const first of points) {
+    if (used.has(first)) continue;
+    const component = [first];
+    used.add(first);
+    for (const source of component) {
+      for (const point of points) {
+        if (!used.has(point) && source.run.networkKey === point.run.networkKey &&
+          dist2(source.pt, point.pt) <= tolerance) {
+          used.add(point);
+          component.push(point);
+        }
+      }
+    }
+    const levels = [...new Set(component.map(p => p.pt.zMm))].sort((a, b) => a - b);
+    if (levels.length < 2) continue;
+    const reject = (reason, details) => skipped.push({
+      point: { ...first.pt }, degree: component.length,
+      connectedIds: [...new Set(component.map(p => p.run.id).filter(Boolean))], reason, details
+    });
+    if (component.some((a, i) => component.slice(i + 1).some(b => dist2(a.pt, b.pt) > tolerance))) {
+      reject('ambiguous_riser_xy_cluster', 'Transitive XY proximity exceeds the requested tolerance; align the endpoints explicitly.');
+      continue;
+    }
+    if (component.some(p => !sameSize(first.run, p.run, kind)) ||
+      levels.some((z, i) => i && z - levels[i - 1] < minLength)) {
+      reject('incompatible_riser_stack', 'A stack has changing sizes or an insufficient adjacent vertical span; design that transition explicitly.');
+      continue;
+    }
+    const xMm = first.pt.xMm, yMm = first.pt.yMm;
+    if (segments.some(run => run.start.zMm !== run.end.zMm &&
+      Math.min(run.start.zMm, run.end.zMm) < levels.at(-1) &&
+      Math.max(run.start.zMm, run.end.zMm) > levels[0] &&
+      dist2(run.start, first.pt) <= tolerance && dist2(run.end, first.pt) <= tolerance)) {
+      reject('riser_stack_conflicts_existing_vertical_run', 'An input vertical run already spans the stack; route it explicitly to avoid duplicate geometry.');
+      continue;
+    }
+    if (component.some(({ run, key, pt }) => dist2({ xMm, yMm }, run[key === 'start' ? 'end' : 'start']) < minLength && dist2(pt, { xMm, yMm }) > 0)) {
+      reject('riser_snap_shortens_run', 'Endpoint alignment would shorten a connected horizontal run below the minimum segment length.');
+      continue;
+    }
+    for (const { index, key, pt } of component) {
+      segments[index][key] = { ...pt, xMm, yMm, strictRiserJunction: true };
+    }
+    for (let i = 1; i < levels.length; i++) {
+      const lower = component.find(p => p.pt.zMm === levels[i - 1]);
+      let id;
+      do { id = `riser_${nextId++}`; } while (usedIds.has(id));
+      risers.push({
+        ...lower.run, id, isGeneratedRiser: true,
+        start: { xMm, yMm, zMm: levels[i - 1], strictRiserJunction: true },
+        end: { xMm, yMm, zMm: levels[i], strictRiserJunction: true }
+      });
+    }
+  }
+  return { risers, skipped };
+}
+
 function renderMepSvg({ runs, fittingPoints, riserPoints, skippedJunctions, domain }) {
   const xs = [];
   const ys = [];
@@ -335,6 +403,40 @@ export async function planMepAutoConnect(input) {
   if (!kind) throw new Error("planMepAutoConnect requires domain: 'pipe', 'duct', 'cable_tray', or 'conduit'.");
 
   let inputRuns = Array.isArray(input.runs) ? input.runs : null;
+  if (input.floorInputs !== undefined) {
+    if (inputRuns || input.geometryJsonlPath || input.primitives) {
+      throw new Error('floorInputs cannot be combined with runs or top-level CAD geometry.');
+    }
+    if (!Array.isArray(input.floorInputs) || input.floorInputs.length < 2 || input.floorInputs.length > 16) {
+      throw new Error('floorInputs requires 2..16 independently calibrated floors.');
+    }
+    inputRuns = [];
+    const levelIds = new Set();
+    let inlineRecords = 0;
+    for (const floor of input.floorInputs) {
+      if (!Number.isSafeInteger(floor?.levelId) || floor.levelId <= 0 || levelIds.has(floor.levelId) ||
+        !Number.isFinite(floor.elevationMm)) {
+        throw new Error('Each floor requires a distinct native levelId and finite absolute elevationMm.');
+      }
+      const c = floor.calibration;
+      if (![c?.origin?.x, c?.origin?.y, c?.offsetMm?.x, c?.offsetMm?.y, c?.scaleMmPerUnit, c?.rotationDegrees].every(Number.isFinite) ||
+        c.scaleMmPerUnit <= 0 || (c.sourceYAxis !== undefined && !['up', 'down'].includes(c.sourceYAxis))) {
+        throw new Error('Each floor requires explicit CAD-to-host calibration: origin, offsetMm, positive scaleMmPerUnit and rotationDegrees.');
+      }
+      const hasInline = Array.isArray(floor.primitives);
+      const hasFile = typeof floor.geometryJsonlPath === 'string' && floor.geometryJsonlPath.trim().length > 0;
+      inlineRecords += hasInline ? floor.primitives.length : 0;
+      if (hasInline === hasFile || inlineRecords > 100000) {
+        throw new Error('Each floor requires one geometry source; floorInputs permits at most 100000 inline primitives total.');
+      }
+      const extracted = await extractMepRunsFromCad({ ...input, ...floor }, kind);
+      if (!extracted.length || inputRuns.length + extracted.length > 500) {
+        throw new Error('Each floor must produce runs and the total across floors must be at most 500.');
+      }
+      inputRuns.push(...extracted);
+      levelIds.add(floor.levelId);
+    }
+  }
   if ((!inputRuns || inputRuns.length === 0) && (input.geometryJsonlPath || Array.isArray(input.primitives))) {
     inputRuns = await extractMepRunsFromCad(input, kind);
   }
@@ -374,44 +476,15 @@ export async function planMepAutoConnect(input) {
     return fixed;
   });
 
-  // Step 1b: Optional vertical riser generation when two same-network runs meet in XY at different elevations Z.
-  const generatedRisers = [];
-  if (autoGenerateRisers) {
-    const riserKeys = new Set();
-    const baseCount = segments.length;
-    for (let i = 0; i < baseCount; i++) {
-      for (let j = i + 1; j < baseCount; j++) {
-        const a = segments[i];
-        const b = segments[j];
-        if (a.networkKey !== b.networkKey) continue;
-        for (const endA of ['start', 'end']) {
-          for (const endB of ['start', 'end']) {
-            const pA = a[endA];
-            const pB = b[endB];
-            const dz = Math.abs(pA.zMm - pB.zMm);
-            if (dist2(pA, pB) <= junctionToleranceMm && dz >= minSegmentLengthMm) {
-              const rx = round2((pA.xMm + pB.xMm) * 0.5);
-              const ry = round2((pA.yMm + pB.yMm) * 0.5);
-              const zLow = Math.min(pA.zMm, pB.zMm);
-              const zHigh = Math.max(pA.zMm, pB.zMm);
-              const key = `${a.networkKey}:${Math.round(rx)}:${Math.round(ry)}:${Math.round(zLow)}:${Math.round(zHigh)}`;
-              if (riserKeys.has(key)) continue;
-              riserKeys.add(key);
-              const riser = {
-                ...a,
-                id: `riser_${generatedRisers.length + 1}`,
-                start: { xMm: rx, yMm: ry, zMm: round2(zLow) },
-                end: { xMm: rx, yMm: ry, zMm: round2(zHigh) },
-                isGeneratedRiser: true
-              };
-              generatedRisers.push(riser);
-              segments.push(riser);
-            }
-          }
-        }
-      }
-    }
+  // Step 1b: align approved cross-level XY clusters and generate adjacent spans.
+  const riserXyToleranceMm = input.riserXyToleranceMm ?? Math.min(1, junctionToleranceMm);
+  if (!Number.isFinite(riserXyToleranceMm) || riserXyToleranceMm <= 0 || riserXyToleranceMm > 1) {
+    throw new Error('riserXyToleranceMm must be greater than 0 and at most 1 mm.');
   }
+  const { risers: generatedRisers, skipped: skippedRisers } = autoGenerateRisers
+    ? generateVerticalRisers(segments, kind, riserXyToleranceMm, minSegmentLengthMm)
+    : { risers: [], skipped: [] };
+  segments.push(...generatedRisers);
 
   // Step 2: Detect T-junctions where an endpoint of a NON-collinear run B lands in the interior of run A,
   // and split run A cleanly into two segments meeting at the exact T-vertex so NewTeeFitting works.
@@ -430,7 +503,7 @@ export async function planMepAutoConnect(input) {
         const pt = segB[endKey];
         const proj = projectPointOnSeg3(pt, segA.start, segA.end);
         if (!proj) continue;
-        if (proj.dist <= junctionToleranceMm && proj.t * proj.segLen > minSegmentLengthMm && (1 - proj.t) * proj.segLen > minSegmentLengthMm) {
+        if (proj.dist <= (segA.isGeneratedRiser || pt.strictRiserJunction ? 1e-7 : junctionToleranceMm) && proj.t * proj.segLen > minSegmentLengthMm && (1 - proj.t) * proj.segLen > minSegmentLengthMm) {
           splitPoints[i].push({ t: proj.t, pt: proj.proj });
         }
       }
@@ -462,7 +535,8 @@ export async function planMepAutoConnect(input) {
   const nodes = [];
   const findOrCreateNode = (pt, networkKey) => {
     for (const n of nodes) {
-      if (n.networkKey === networkKey && dist3(n.point, pt) <= junctionToleranceMm) {
+      if (n.networkKey === networkKey && dist3(n.point, pt) <= (n.point.strictRiserJunction || pt.strictRiserJunction ? 1e-7 : junctionToleranceMm)) {
+        if (pt.strictRiserJunction) n.point.strictRiserJunction = true;
         return n;
       }
     }
@@ -549,20 +623,21 @@ export async function planMepAutoConnect(input) {
   const fittingOperations = [];
   const connectionOperations = [];
   const fittingPoints = [];
-  const skippedJunctions = [];
+  const skippedJunctions = [...skippedRisers];
 
   for (const node of nodes) {
     const eps = node.endpoints;
+    const nodeToleranceMm = node.point.strictRiserJunction ? Math.min(1, connectorToleranceMm) : connectorToleranceMm;
     if (eps.length === 1 && existingTargets.length > 0) {
       const ep = eps[0];
-      const hit = existingTargets.find(t => t?.point && dist3(t.point, node.point) <= connectorToleranceMm);
+      const hit = existingTargets.find(t => t?.point && dist3(t.point, node.point) <= nodeToleranceMm);
       if (hit && Number.isSafeInteger(hit.elementId) && hit.elementId > 0) {
         const mode = hit.connectionMode === 'elbow' || hit.connectionMode === 'union' || hit.connectionMode === 'transition'
           ? 'create_fitting'
           : 'connect_elements';
         const firstSide = Number.isSafeInteger(hit.connectorId) && hit.connectorId >= 0
           ? { firstConnectorId: hit.connectorId }
-          : { firstConnector: hit.connector || buildConnectorCriteria(revitDomain, kind, ep.run, hit.point, connectorToleranceMm) };
+          : { firstConnector: hit.connector || buildConnectorCriteria(revitDomain, kind, ep.run, hit.point, nodeToleranceMm) };
         const connOp = {
           operationType: mode,
           id: `conn_${connectionOperations.length + 1}`,
@@ -570,7 +645,7 @@ export async function planMepAutoConnect(input) {
           firstElementId: hit.elementId,
           ...firstSide,
           secondElementId: `@${ep.run.opId}`,
-          secondConnector: buildConnectorCriteria(revitDomain, kind, ep.run, node.point, connectorToleranceMm)
+          secondConnector: buildConnectorCriteria(revitDomain, kind, ep.run, node.point, nodeToleranceMm)
         };
         connectionOperations.push(connOp);
         fittingPoints.push(node.point);
@@ -625,9 +700,9 @@ export async function planMepAutoConnect(input) {
         id: `fit_${fittingOperations.length + 1}`,
         fittingType,
         firstElementId: `@${e1.run.opId}`,
-        firstConnector: buildConnectorCriteria(revitDomain, kind, e1.run, node.point, connectorToleranceMm),
+        firstConnector: buildConnectorCriteria(revitDomain, kind, e1.run, node.point, nodeToleranceMm),
         secondElementId: `@${e2.run.opId}`,
-        secondConnector: buildConnectorCriteria(revitDomain, kind, e2.run, node.point, connectorToleranceMm)
+        secondConnector: buildConnectorCriteria(revitDomain, kind, e2.run, node.point, nodeToleranceMm)
       });
       fittingPoints.push(node.point);
     } else if (eps.length === 3) {
@@ -656,11 +731,11 @@ export async function planMepAutoConnect(input) {
         id: `fit_${fittingOperations.length + 1}`,
         fittingType: 'tee',
         firstElementId: `@${mainPair[0].run.opId}`,
-        firstConnector: buildConnectorCriteria(revitDomain, kind, mainPair[0].run, node.point, connectorToleranceMm),
+        firstConnector: buildConnectorCriteria(revitDomain, kind, mainPair[0].run, node.point, nodeToleranceMm),
         secondElementId: `@${mainPair[1].run.opId}`,
-        secondConnector: buildConnectorCriteria(revitDomain, kind, mainPair[1].run, node.point, connectorToleranceMm),
+        secondConnector: buildConnectorCriteria(revitDomain, kind, mainPair[1].run, node.point, nodeToleranceMm),
         thirdElementId: `@${branch.run.opId}`,
-        thirdConnector: buildConnectorCriteria(revitDomain, kind, branch.run, node.point, connectorToleranceMm)
+        thirdConnector: buildConnectorCriteria(revitDomain, kind, branch.run, node.point, nodeToleranceMm)
       });
       fittingPoints.push(node.point);
     } else if (eps.length === 4) {
@@ -689,13 +764,13 @@ export async function planMepAutoConnect(input) {
         id: `fit_${fittingOperations.length + 1}`,
         fittingType: 'cross',
         firstElementId: `@${pairA[0].run.opId}`,
-        firstConnector: buildConnectorCriteria(revitDomain, kind, pairA[0].run, node.point, connectorToleranceMm),
+        firstConnector: buildConnectorCriteria(revitDomain, kind, pairA[0].run, node.point, nodeToleranceMm),
         secondElementId: `@${pairA[1].run.opId}`,
-        secondConnector: buildConnectorCriteria(revitDomain, kind, pairA[1].run, node.point, connectorToleranceMm),
+        secondConnector: buildConnectorCriteria(revitDomain, kind, pairA[1].run, node.point, nodeToleranceMm),
         thirdElementId: `@${pairB[0].run.opId}`,
-        thirdConnector: buildConnectorCriteria(revitDomain, kind, pairB[0].run, node.point, connectorToleranceMm),
+        thirdConnector: buildConnectorCriteria(revitDomain, kind, pairB[0].run, node.point, nodeToleranceMm),
         fourthElementId: `@${pairB[1].run.opId}`,
-        fourthConnector: buildConnectorCriteria(revitDomain, kind, pairB[1].run, node.point, connectorToleranceMm)
+        fourthConnector: buildConnectorCriteria(revitDomain, kind, pairB[1].run, node.point, nodeToleranceMm)
       });
       fittingPoints.push(node.point);
     } else {

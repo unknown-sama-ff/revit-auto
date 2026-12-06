@@ -68,7 +68,7 @@ internal static class RevitCommandRouter
                 return CommandResult.Success(DocumentLifecycleService.Dispatch(app, method, parameters, cancellation)).PrepareBounded();
             return method switch
             {
-                "revit.bridge.info" => CommandResult.Success(new { protocol = "revit-auto-2027-v2", version = "0.4.0", informationalVersion = typeof(App).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion, moduleVersionId = typeof(App).Module.ModuleVersionId.ToString(), features = new[] { "build-fingerprint", "cad-safe-batch-preview", "readonly-query-pins", "plan-confirm-document-path-pin", "document-change-history", "room-boundaries", "native-type-resolver", "view-image-export", "batch-view-image-export", "controlled-structural-columns", "controlled-structural-elements", "foundation-plan-size-readback", "foundation-vertical-extent-readback", "controlled-structural-foundation-family-generation", "controlled-wall-foundation", "controlled-rebar-creation", "controlled-ceiling-creation", "controlled-material-creation", "controlled-material-assignment", "isolated-material-appearance", "controlled-compound-material-assignment", "controlled-compound-layers", "wall-profile-creation", "controlled-railing-creation", "controlled-curtain-wall-config", "curtain-wall-audit-geometry", "controlled-railing-type-config", "commercial-cad-to-bim-v1", "controlled-element-transforms", "controlled-face-painting", "controlled-material-appearance", "material-fill-patterns", "controlled-fill-pattern-creation", "controlled-direct-shape", "controlled-slab-shape", "controlled-toposolid", "controlled-room-separation", "controlled-model-lines", "controlled-view-creation", "controlled-view-display", "controlled-elevation-callout-views", "controlled-view-templates-and-filters", "controlled-roof-creation", "readonly-material-quantities", "readonly-facade-catalog", "readonly-links-audit", "readonly-cad-link-geometry", "confined-cad-jsonl-export", "controlled-geometry-join", "deterministic-join-cut-order", "wall-per-end-join-control", "multi-discipline-topology-and-mep-fittings", "controlled-ifc-export", "confined-ifc-export", "controlled-pdf-export", "controlled-dwg-export", "controlled-nwc-export", "r19-full-revit-api-suite", "readonly-analytical-audit", "readonly-mep-system-balance", "readonly-cad-trace-index", "readonly-boq-extract", "readonly-schedule-data", "controlled-2d-annotations", "controlled-electrical-runs", "readonly-mep-disconnects", "architecture-type-copy", "architecture-primary-readback", "structural-floor-readback", "room-creation-readback", "grid-creation-readback", "opening-creation-readback", "opening-profile-failure-evidence", "opening-host-surface-readback", "explicit-grid-geometry", "controlled-titleblock-change", "controlled-hosted-opening-type-change", "controlled-hosted-opening-resize", "legacy-point-placement", "lighting-evidence", "panel-schedule-naming", "plan-lifetime-policy", "view-settings", "view-configuration", "viewport-geometry", "drawing-placement-move", "viewport-label-offset", "tag-leader-readback", "tag-target-readback", "tag-head-position-snapshot", "room-tag-leader-geometry-snapshot", "annotation-input-contracts", "dimension-creation-readback", "grid-dimension-reference-snapshot", "explicit-crop-bounds", "connector-resolution", "connector-criteria-connections", "fitting-connection-readback", "finite-parameter-values", "connector-orientation-evidence", "assigned-piping-classification", "connection-port-reservations", "assigned-system-type-evidence", "mechanical-port-audit-tristate", "ui-thread-audit-snapshot", "bounded-element-dependencies", "element-bounds-snapshot", "controlled-lighting-move", "native-stair-connections", "family-text-notes", "family-text-known-empty-owner", "family-text-pagination-view-bounds", "element-storage-schema-audit", "document-version-diff", "sheet-layout-diagnostics", "local-test-copy-lifecycle", "native-opening", "electrical-circuit-audit", "collision-check", "collision-boolean-diagnostics", "flow-direction-diagnostic", "controlled-family-loading", "external-family-metadata-audit", "external-template-metadata-audit", "duct-dimension-contracts", "multiport-fitting-readback", "known-unassigned-equipment-connection", "family-catalog-snapshot", "native-change-receipts", "parameter-noop-receipts", "stair-cleanup-evidence", "explicit-stair-geometry", "native-stair-tread-minimum", "controlled-stairs-edit-scope" }, planLifetimeMinutes = RuntimeFiles.ReadSettings().PlanLifetimeMinutes, connectorInspectionPolicy = "capability-aware-v2", documentIdentityPolicy = "native-session-equality", confirmationMode = "chat", requiresRevitConfirmation = false, revitVersion = app.Application.VersionNumber, revitBuild = app.Application.VersionBuild, pid = Environment.ProcessId }),
+                "revit.bridge.info" => CommandResult.Success(new { protocol = "revit-auto-2027-v2", version = "0.4.0", informationalVersion = typeof(App).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion, moduleVersionId = typeof(App).Module.ModuleVersionId.ToString(), features = new[] { "build-fingerprint", "cad-safe-batch-preview", "readonly-query-pins", "plan-confirm-document-path-pin", "document-change-history", "room-boundaries", "native-type-resolver", "view-image-export", "batch-view-image-export", "controlled-structural-columns", "controlled-structural-elements", "foundation-plan-size-readback", "foundation-vertical-extent-readback", "controlled-structural-foundation-family-generation", "controlled-wall-foundation", "controlled-rebar-creation", "controlled-ceiling-creation", "controlled-material-creation", "controlled-material-assignment", "isolated-material-appearance", "controlled-compound-material-assignment", "controlled-compound-layers", "wall-profile-creation", "controlled-railing-creation", "controlled-curtain-wall-config", "curtain-wall-audit-geometry", "controlled-railing-type-config", "commercial-cad-to-bim-v1", "controlled-element-transforms", "controlled-face-painting", "controlled-material-appearance", "material-fill-patterns", "controlled-fill-pattern-creation", "controlled-direct-shape", "controlled-slab-shape", "controlled-toposolid", "controlled-room-separation", "controlled-model-lines", "controlled-view-creation", "controlled-view-display", "controlled-elevation-callout-views", "controlled-view-templates-and-filters", "controlled-roof-creation", "readonly-material-quantities", "readonly-facade-catalog", "readonly-links-audit", "readonly-cad-link-geometry", "confined-cad-jsonl-export", "controlled-geometry-join", "deterministic-join-cut-order", "wall-per-end-join-control", "multi-discipline-topology-and-mep-fittings", "controlled-ifc-export", "confined-ifc-export", "controlled-pdf-export", "controlled-dwg-export", "controlled-nwc-export", "r19-full-revit-api-suite", "readonly-analytical-audit", "readonly-mep-system-balance", "readonly-cad-trace-index", "readonly-boq-extract", "readonly-schedule-data", "controlled-2d-annotations", "controlled-electrical-runs", "readonly-mep-disconnects", "architecture-type-copy", "architecture-primary-readback", "structural-floor-readback", "room-creation-readback", "grid-creation-readback", "opening-creation-readback", "opening-profile-failure-evidence", "opening-host-surface-readback", "explicit-grid-geometry", "controlled-titleblock-change", "controlled-hosted-opening-type-change", "controlled-hosted-opening-resize", "legacy-point-placement", "lighting-evidence", "panel-schedule-naming", "plan-lifetime-policy", "view-settings", "view-configuration", "viewport-geometry", "drawing-placement-move", "viewport-label-offset", "tag-leader-readback", "tag-target-readback", "tag-head-position-snapshot", "room-tag-leader-geometry-snapshot", "annotation-input-contracts", "dimension-creation-readback", "grid-dimension-reference-snapshot", "explicit-crop-bounds", "connector-resolution", "connector-criteria-connections", "fitting-connection-readback", "finite-parameter-values", "connector-orientation-evidence", "assigned-piping-classification", "connection-port-reservations", "assigned-system-type-evidence", "mechanical-port-audit-tristate", "ui-thread-audit-snapshot", "bounded-element-dependencies", "element-bounds-snapshot", "controlled-lighting-move", "native-stair-connections", "family-text-notes", "family-text-known-empty-owner", "family-text-pagination-view-bounds", "element-storage-schema-audit", "document-version-diff", "sheet-layout-diagnostics", "local-test-copy-lifecycle", "native-opening", "electrical-circuit-audit", "collision-check", "collision-exact-clearance", "collision-boolean-diagnostics", "flow-direction-diagnostic", "controlled-family-loading", "external-family-metadata-audit", "external-template-metadata-audit", "duct-dimension-contracts", "multiport-fitting-readback", "known-unassigned-equipment-connection", "family-catalog-snapshot", "native-change-receipts", "parameter-noop-receipts", "stair-cleanup-evidence", "explicit-stair-geometry", "native-stair-tread-minimum", "controlled-stairs-edit-scope" }, planLifetimeMinutes = RuntimeFiles.ReadSettings().PlanLifetimeMinutes, connectorInspectionPolicy = "capability-aware-v2", documentIdentityPolicy = "native-session-equality", confirmationMode = "chat", requiresRevitConfirmation = false, revitVersion = app.Application.VersionNumber, revitBuild = app.Application.VersionBuild, pid = Environment.ProcessId }),
                 "revit.context.get" => CommandResult.Success(RevitQueryService.Context(app)),
                 "revit.family.text_notes" => CommandResult.Success(FamilyTextService.Get(app, parameters, cancellation)),
                 "revit.search" => CommandResult.Success(RevitQueryService.Search(app, parameters)),
@@ -100,7 +100,7 @@ internal static class RevitCommandRouter
                 "revit.element.storage_schemas" => CommandResult.Success(ElementStorageSchemaService.Get(app, parameters, cancellation)),
                 "revit.document.version_diff" => CommandResult.Success(DocumentVersionDiffService.Get(app, parameters, cancellation)),
                 "revit.connector.resolve" => CommandResult.Success(ConnectorResolutionService.Resolve(app, parameters)),
-                "revit.collision.check" => CommandResult.Success(CollisionCheckService.Check(app, parameters, cancellation)),
+                "revit.collision.check" => CheckCollisionWithStatus(app, parameters, cancellation),
                 "revit.family.library.get" => CommandResult.Success(FamilyLibraryService.Catalog(app, parameters)),
                 "revit.external_asset.metadata" => CommandResult.Success(ExternalFamilyMetadataService.Get(app, parameters, cancellation)),
                 "revit.electrical.audit" => CommandResult.Success(ElectricalAuditService.Run(app, parameters, cancellation)),
@@ -260,6 +260,23 @@ internal static class RevitCommandRouter
         throw new BridgeException("document_path_changed", "The active document path does not match the allowed execution path.");
     }
 
+    private static CommandResult CheckCollisionWithStatus(UIApplication app, JsonElement parameters, CancellationToken cancellation)
+    {
+        using var status = ConnectionStatus.BeginActivity("碰撞检查");
+        status.Progress(0, 0, "准备候选");
+        try
+        {
+            var result = CommandResult.Success(CollisionCheckService.Check(app, parameters, cancellation));
+            status.End("查询完成；模型未改动");
+            return result;
+        }
+        catch
+        {
+            status.End("查询失败；模型未改动");
+            throw;
+        }
+    }
+
     private static CommandResult Confirm(UIApplication app, JsonElement parameters, CancellationToken cancellation)
     {
         var plan = Find(parameters);
@@ -295,7 +312,9 @@ internal static class RevitCommandRouter
         var failureCapture = new TransactionFailures();
         var progress = new ExecutionProgress();
         string? failedOperationType=null;long? failedElementId=null;
-        using var group = new TransactionGroup(doc, plan.Summary);
+        var undoLabel = StatusViewModel.UndoBatchLabel(plan.PlanId, plan.Operations.Count);
+        using var status = ConnectionStatus.BeginActivity("批量建模");
+        using var group = new TransactionGroup(doc, undoLabel);
         using var transaction = new Transaction(doc, plan.Summary);
         try
         {
@@ -306,6 +325,7 @@ internal static class RevitCommandRouter
             {
                 progress.Begin(progress.CompletedOperationCount + 1);
                 failedOperationType=JsonDefaults.String(op,"operationType");
+                status.Progress(progress.CompletedOperationCount + 1, plan.Operations.Count, failedOperationType);
                 failedElementId=JsonDefaults.Int64(op,"elementId");
                 cancellation.ThrowIfCancellationRequested();
                 executor.Validate(op);
@@ -318,6 +338,7 @@ internal static class RevitCommandRouter
                 progress.Complete();
                 failedOperationType=null;failedElementId=null;
             }
+            status.Progress(plan.Operations.Count, plan.Operations.Count, "正在校验模型");
             doc.Regenerate();
             cancellation.ThrowIfCancellationRequested();
             executor.VerifyArchitectureCopiesBeforeCommit();
@@ -382,6 +403,8 @@ internal static class RevitCommandRouter
             cancellation.ThrowIfCancellationRequested();
             if (group.Assimilate() != TransactionStatus.Committed) throw new InvalidOperationException("Unable to commit transaction group.");
             plan.Status = "committed";
+            ConnectionStatus.RecordCommitted(doc, undoLabel, createdIds.Concat(changedIds));
+            status.End($"成功 · 创建 {createdIds.Length} · 修改 {changedIds.Except(createdIds).Count()} · 新增原生警告 {failureCapture.WarningCount}");
             plan.Receipt = Receipt(capture.Recorder.Snapshot(Revision(doc), "committed", created, changed));
             var committedResult = CommandResult.Success(plan.Receipt).PrepareBounded();
             Log.Write($"Committed plan={plan.PlanId}; created={created.Count}; changed={changed.Count}; confirmation=chat");
@@ -407,6 +430,8 @@ internal static class RevitCommandRouter
             }
             catch { rolledBack = false; }
             plan.Status = "failed";
+            status.End(rolledBack ? $"失败，已回滚 · 创建 0 · 修改 0 · 保留新增警告 0（事务报告 {failureCapture.WarningCount}）"
+                : $"失败，未能确认回滚 · 构件和警告状态未知（事务报告 {failureCapture.WarningCount}）");
             Log.Write($"Failed plan={plan.PlanId}; rolledBack={rolledBack}; error={ex}");
             plan.Receipt = new { planId = plan.PlanId, status = plan.Status, rolledBack, completedOperationCount = progress.CompletedOperationCount, failedOperationIndex = progress.FailedOperationIndex, failedOperationType, failedElementId, createdElementIds = Array.Empty<long>(), nativeChanges = capture.Recorder.Snapshot(Revision(doc), "failed", created, changed), warnings = failureCapture.Messages, code = "execution_failed", causeCode = (ex as BridgeException)?.Code, causeDetails = (ex as BridgeException)?.Details, message = ex.Message };
             Log.Write($"Plan={plan.PlanId}; completed={progress.CompletedOperationCount}; failedOperationIndex={progress.FailedOperationIndex}");
@@ -418,6 +443,8 @@ internal static class RevitCommandRouter
         var operation = plan.Operations[0];
         var references = new Dictionary<string, ElementId>(StringComparer.Ordinal);
         var failedOperationType = JsonDefaults.String(operation, "operationType");
+        using var status = ConnectionStatus.BeginActivity("楼梯建模");
+        status.Progress(1, 1, failedOperationType);
         try
         {
             plan.Status = "executing";
@@ -425,6 +452,8 @@ internal static class RevitCommandRouter
             var receipt = executor.ExecuteStair(operation, cancellation);
             if (JsonDefaults.String(operation, "id") is { } key && receipt.Created.FirstOrDefault() > 0) references[key] = new ElementId(receipt.Created[0]);
             plan.Status = "committed";
+            ConnectionStatus.RecordCommitted(doc, null, receipt.Created.Concat(receipt.Changed));
+            status.End($"成功 · 创建 {receipt.Created.Distinct().Count()} · 修改 {receipt.Changed.Except(receipt.Created).Count()} · 新增原生警告未单独统计");
             plan.Receipt = new { planId = plan.PlanId, status = "committed", completedOperationCount = 1, createdElementIds = receipt.Created.Distinct(), changedElementIds = receipt.Changed.Distinct(), references = references.ToDictionary(x => x.Key, x => x.Value.Value), operationEvidence = receipt.Evidence is null ? Array.Empty<object>() : new[] { new { operationIndex = 1, operationType = failedOperationType, evidence = receipt.Evidence } }, nativeChanges = capture.Snapshot(Revision(doc), "committed", receipt.Created, receipt.Changed), warnings = plan.Warnings.ToArray(), confirmationMode = "chat", saved = false, atomicScope = "StairsEditScope" };
             Log.Write($"Committed stair plan={plan.PlanId}; created={receipt.Created.Count}; confirmation=chat");
             return CommandResult.Success(plan.Receipt);
@@ -435,6 +464,7 @@ internal static class RevitCommandRouter
             var cleanupEvidence = (ex as StairExecutionFailure)?.Cleanup ?? StairCleanupEvidence.Unknown();
             var original = ex is StairExecutionFailure failure ? failure.InnerException ?? ex : ex;
             plan.Receipt = new { planId = plan.PlanId, status = plan.Status, rollbackStatus = cleanupEvidence.RollbackStatus, rollbackVerified = false, cleanupEvidence, completedOperationCount = 0, failedOperationIndex = 1, failedOperationType, createdElementIds = Array.Empty<long>(), nativeChanges = capture.Snapshot(Revision(doc), "failed", [], []), warnings = plan.Warnings.Concat((ex as StairExecutionFailure)?.Warnings ?? []).Distinct().ToArray(), code = "execution_failed", causeCode = (ex as StairExecutionFailure)?.CauseCode ?? (original as BridgeException)?.Code, causeDetails = (ex as StairExecutionFailure)?.CauseDetails ?? (original as BridgeException)?.Details, message = ex.Message, atomicScope = "StairsEditScope" };
+            status.End("失败；回滚结果见执行回执");
             Log.Write($"Failed stair plan={plan.PlanId}; rollbackStatus={cleanupEvidence.RollbackStatus}; rollbackVerified=false; error={ex}");
             return CommandResult.Failure("execution_failed", ex.Message, plan.Receipt);
         }
@@ -442,15 +472,27 @@ internal static class RevitCommandRouter
     private sealed class TransactionFailures : IFailuresPreprocessor
     {
         public List<string> Messages { get; } = [];
+        private readonly HashSet<string> warnings = new(StringComparer.Ordinal);
+        private bool warningObservationFailed;
+        public string WarningCount => warningObservationFailed ? "未知" : warnings.Count.ToString();
         public FailureProcessingResult PreprocessFailures(FailuresAccessor accessor)
         {
             var failures = accessor.GetFailureMessages();
             Messages.AddRange(failures.Select(f => f.GetDescriptionText()));
+            var encounteredWarnings = failures.Where(f => f.GetSeverity() == FailureSeverity.Warning).ToArray();
+            try
+            {
+                // Warning observation is display-only; inability to observe cannot change
+                // the existing failure handling or claim zero warnings.
+                foreach (var warning in encounteredWarnings)
+                    warnings.Add(warning.GetFailureDefinitionId().Guid + "|" + string.Join(",", warning.GetFailingElementIds().Select(id => id.Value).Order()));
+            }
+            catch (Exception) { warningObservationFailed = true; }
             if (failures.Any(f => f.GetSeverity() == FailureSeverity.Error || f.GetSeverity() == FailureSeverity.DocumentCorruption))
                 return FailureProcessingResult.ProceedWithRollBack;
             // Return ordinary transaction warnings in the execution receipt rather than opening Revit's warning dialog.
             // Errors are never dismissed or auto-resolved; they trigger rollback above.
-            foreach (var failure in failures.Where(f => f.GetSeverity() == FailureSeverity.Warning))
+            foreach (var failure in encounteredWarnings)
                 accessor.DeleteWarning(failure);
             return FailureProcessingResult.Continue;
         }

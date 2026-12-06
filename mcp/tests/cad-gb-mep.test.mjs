@@ -1,0 +1,64 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { classifyGbCadLayer, parseGbCadSpec, reviewGbCadMep } from '../cad-gb-mep.mjs';
+import { runCadPreflight, cadPreflightRequestSchema } from '../cad-preflight.mjs';
+
+const regions = [
+  { id:'L1', name:'首层平面图', min:[0,0], max:[500,500] },
+  { id:'D1', name:'节点大样', min:[250,250], max:[400,400] },
+  { id:'S1', name:'设备表', min:[501,0], max:[600,500] }
+];
+const line = (h,l,p1,p2) => ({t:'LINE',h,l,p1,p2});
+const label = (h,l,p,v) => ({t:'MTEXT',h,l,p,v});
+const sample = [
+  line('1','给水',[10,20],[110,20]),
+  label('2','给水注释',[25,22],'DN100'),
+  line('3','暖通-送风',[10,50],[110,50]),
+  label('4','暖通',[15,51],'500x320'),
+  line('5','弱电-桥架',[10,80],[110,80]),
+  label('6','弱电',[15,81],'CT300×100'),
+  line('7','强电-线管',[10,110],[110,110]),
+  label('8','强电',[15,111],'SC25'),
+  line('9','暖通',[245,245],[280,280]),
+  label('A','图签',[20,22],'DN125'),
+  label('B','给水',[525,20],'DN200'),
+  {t:'INSERT',h:'C',l:'0',p:[13,14],b:'TCH_PIPE'},
+  {t:'ACAD_PROXY_ENTITY',h:'D',l:'0'},
+  {...label('E','给水',[25,20],'DN150'),fb:'nested-definition'},
+  line('F','风管',[1000,0],[1100,0])
+];
+test('normalizes Chinese layer semantics and nominal specifications without resolving ambiguous labels', () => {
+  assert.equal(classifyGbCadLayer('强电桥架'), 'power');
+  assert.equal(classifyGbCadLayer('给排水-暖通'), 'ambiguous');
+  assert.deepEqual(parseGbCadSpec('规格 ＤＮ１００'), {kind:'pipe',nominalMm:100});
+  assert.equal(parseGbCadSpec('DN100 / DN125'), null);
+  assert.equal(parseGbCadSpec('500x320x200'), null);
+});
+test('review binds native JSONL labels only inside an evidence-backed plan, excludes details and flags proxies', () => {
+  const r=reviewGbCadMep({entities:sample,regions,maxBindingDistance:5});
+  assert.deepEqual(r.bindings.map(x=>[x.routeId,x.labelId,x.spec]), [
+    ['1','2',{kind:'pipe',nominalMm:100}],['3','4',{kind:'rectangular',widthMm:500,heightMm:320}],
+    ['5','6',{kind:'tray',widthMm:300,heightMm:100}],['7','8',{kind:'conduit',nominalMm:25}]
+  ]);
+  assert.deepEqual(r.rows.slice(8).map(x=>x.reason??x.status),['detail','frame','schedule','plan','missing-geometry','plan','no-confirmed-plan-region']);
+  assert.equal(r.proxyCount,2);
+  assert.match(r.proxyGuidance,/Tianzheng/);
+});
+test('overlapping plan evidence, tied labels and bounded pair budget fail closed', () => {
+  const s=[...sample,label('10','给水',[25,18],'DN50')];
+  assert.equal(reviewGbCadMep({entities:s,regions,maxBindingDistance:5}).unresolved[0].reason,'equidistant-labels');
+  const overlapping=[...regions,{id:'2',kind:'plan',min:[1,1],max:[150,150]}];
+  assert.equal(reviewGbCadMep({entities:s,regions:overlapping,maxBindingDistance:5}).routeCount,0);
+  assert.equal(reviewGbCadMep({entities:s,regions,maxBindingDistance:5,maxPairChecks:1}).bindingStatus,'budget-exhausted');
+  assert.equal(reviewGbCadMep({entities:s,regions,maxBindingDistance:5,maxPairChecks:1}).bindings.length,0);
+  assert.equal(reviewGbCadMep({entities:s,maxBindingDistance:5}).bindings.length,0);
+  const titleOnly=reviewGbCadMep({entities:[label('PLAN','0',[5,5],'首层给排水平面图'),...s],maxBindingDistance:5});
+  assert.deepEqual(titleOnly.regionTitleHints.map(x=>[x.id,x.kind]),[['PLAN','plan']]);
+  assert.equal(titleOnly.routeCount,0);
+});
+test('preflight accepts explicit review options and discloses missing geometry', async () => {
+  const gbMepReview=cadPreflightRequestSchema.gbMepReview.parse({regions,maxBindingDistance:5});
+  const result=await runCadPreflight({preflightData:{entities:sample},gbMepReview});
+  assert.equal(result.gbMepReview.bindings.length,4);
+  assert.equal((await runCadPreflight({preflightData:{insunits:4},gbMepReview})).gbMepReview.bindingStatus,'incomplete-geometry');
+});

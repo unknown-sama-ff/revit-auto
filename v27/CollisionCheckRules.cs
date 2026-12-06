@@ -137,3 +137,122 @@ internal static class CollisionCheckRules
         return clearanceMm > 0 ? CollisionPairState.ClearanceCandidate : CollisionPairState.NoIntersectionAboveTolerance;
     }
 }
+internal readonly record struct ClearancePoint(double X, double Y, double Z)
+{
+    public static ClearancePoint operator +(ClearancePoint a, ClearancePoint b) => new(a.X+b.X,a.Y+b.Y,a.Z+b.Z);
+    public static ClearancePoint operator -(ClearancePoint a, ClearancePoint b) => new(a.X-b.X,a.Y-b.Y,a.Z-b.Z);
+    public static ClearancePoint operator *(ClearancePoint a, double b) => new(a.X*b,a.Y*b,a.Z*b);
+    public double Dot(ClearancePoint b) => X*b.X+Y*b.Y+Z*b.Z;
+    public ClearancePoint Cross(ClearancePoint b) => new(Y*b.Z-Z*b.Y,Z*b.X-X*b.Z,X*b.Y-Y*b.X);
+    public double LengthSquared => Dot(this);
+}
+internal readonly record struct ClearanceEdge(ClearancePoint Start, ClearancePoint End)
+{
+    public ClearancePoint Project(ClearancePoint p)
+    {
+        var v = End - Start;
+        return v.LengthSquared == 0 ? Start : Start + v * Math.Clamp((p - Start).Dot(v) / v.LengthSquared,0,1);
+    }
+}
+internal readonly record struct ClearanceWitness(ClearancePoint Target, ClearancePoint Candidate)
+{
+    public double DistanceSquared => (Target-Candidate).LengthSquared;
+    public double Distance => Math.Sqrt(DistanceSquared);
+}
+internal static class ExactClearanceRules
+{
+    // A lower bound, never a published distance or witness.
+    public static double BoundsLowerBound(CollisionBounds a, CollisionBounds b)
+    {
+        static double Gap(double a0, double a1, double b0, double b1) => Math.Max(0,Math.Max(a0-b1,b0-a1));
+        var x = Gap(a.MinX,a.MaxX,b.MinX,b.MaxX);
+        var y = Gap(a.MinY,a.MaxY,b.MinY,b.MaxY);
+        var z = Gap(a.MinZ,a.MaxZ,b.MinZ,b.MaxZ);
+        return Math.Sqrt(x*x+y*y+z*z);
+    }
+
+    public static ClearanceWitness ClosestEdges(ClearanceEdge first, ClearanceEdge second)
+    {
+        var min = new ClearanceWitness(first.Start, second.Project(first.Start));
+        void Consider(ClearancePoint a, ClearancePoint b)
+        {
+            var witness = new ClearanceWitness(a,b);
+            if (witness.DistanceSquared < min.DistanceSquared) min = witness;
+        }
+        Consider(first.End,second.Project(first.End));
+        Consider(first.Project(second.Start),second.Start);
+        Consider(first.Project(second.End),second.End);
+        var u = first.End - first.Start;
+        var v = second.End - second.Start;
+        var n = u.Cross(v);
+        var determinant = n.LengthSquared;
+        if (determinant > 0)
+        {
+            var bridge = second.Start - first.Start;
+            var s = bridge.Cross(v).Dot(n) / determinant;
+            var t = bridge.Cross(u).Dot(n) / determinant;
+            if (s is >= 0 and <= 1 && t is >= 0 and <= 1)
+                Consider(first.Start+u*s,second.Start+v*t);
+        }
+        return min;
+    }
+
+    // The reverse triangle inequality gives the global lower bound:
+    // every point in each finite cylinder is within its radius of the finite axis.
+    // A radial witness certifies that bound, even for a circular tube with a bore.
+    // End-rim/axial cases are not certified by this method.
+    public static ClearanceWitness? TransverseCylinders(ClearanceEdge first, double firstRadius,
+        ClearanceEdge second, double secondRadius)
+    {
+        var axes = ClosestEdges(first,second);
+        var distance = axes.Distance;
+        if (!double.IsFinite(distance) || !double.IsFinite(firstRadius) || !double.IsFinite(secondRadius)
+            || firstRadius <= 0 || secondRadius <= 0 || distance < firstRadius+secondRadius) return null;
+        var direction = (axes.Candidate-axes.Target)*(1/distance);
+        static ClearancePoint? Radial(ClearancePoint direction, ClearancePoint axis)
+        {
+            if (!(axis.LengthSquared > 0)) return null;
+            var radial = direction-axis*(direction.Dot(axis)/axis.LengthSquared);
+            return radial.LengthSquared > 0 ? radial*(1/Math.Sqrt(radial.LengthSquared)) : null;
+        }
+        var firstNormal = Radial(direction,first.End-first.Start);
+        var secondNormal = Radial(direction,second.End-second.Start);
+        if (firstNormal is null || secondNormal is null) return null;
+        var result = new ClearanceWitness(axes.Target+firstNormal.Value*firstRadius,axes.Candidate-secondNormal.Value*secondRadius);
+        var lower = distance-firstRadius-secondRadius;
+        return Math.Abs(result.Distance-lower) <= 1e-5 ? result : null;
+    }
+
+    // For disjoint (including zero-volume tangency) planar straight-edge
+    // polyhedra, a global minimum exists at a vertex/face or edge/edge pair.
+    public static ClearanceWitness? Measure(IReadOnlyList<ClearanceEdge> first, IReadOnlyList<ClearanceEdge> second,
+        IReadOnlyList<Func<ClearancePoint,ClearancePoint?>> firstFaces, IReadOnlyList<Func<ClearancePoint,ClearancePoint?>> secondFaces,
+        Action budget)
+    {
+        ClearanceWitness? min = null;
+        void Consider(ClearanceWitness w)
+        {
+            if (double.IsFinite(w.DistanceSquared) && (min is null || w.DistanceSquared < min.Value.DistanceSquared)) min = w;
+        }
+        foreach (var edge in first)
+        {
+            budget();
+            foreach (var other in second) Consider(ClosestEdges(edge, other));
+            foreach (var face in secondFaces)
+            {
+                if (face(edge.Start) is { } start) Consider(new(edge.Start,start));
+                if (face(edge.End) is { } end) Consider(new(edge.End,end));
+            }
+        }
+        foreach (var edge in second)
+        {
+            budget();
+            foreach (var face in firstFaces)
+            {
+                if (face(edge.Start) is { } start) Consider(new(start,edge.Start));
+                if (face(edge.End) is { } end) Consider(new(end,edge.End));
+            }
+        }
+        return min;
+    }
+}

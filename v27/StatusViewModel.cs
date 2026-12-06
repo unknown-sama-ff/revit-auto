@@ -59,6 +59,19 @@ public static class StatusViewModel
         return (string.IsNullOrEmpty(version) ? fallbackVersion : version, shortHash);
     }
 
+    public static string UndoBatchLabel(string planId, int operationCount)
+    {
+        // Constrain labels shown in Revit's native Undo stack, even for future
+        // plan identifiers originating outside the built-in plan factory.
+        var shortId = new string(planId.Where(c => char.IsAsciiLetterOrDigit(c) || c == '-').Take(12).ToArray());
+        if (shortId.Length == 0) shortId = "plan";
+        return $"Revit-Auto · {operationCount} 项 · {shortId}";
+    }
+
+    public static string FormatActivityProgress(string stage, int current, int total, string? operation, TimeSpan elapsed) =>
+        (total > 0 ? $"{stage} · 执行中 {current}/{total}" : $"{stage} · 执行中") +
+        (string.IsNullOrWhiteSpace(operation) ? "" : $": {operation}") + $" · {elapsed.TotalSeconds:F1} 秒";
+
     public static string FormatClipboardSummary(PluginStatusSnapshot snapshot)
     {
         var sb = new StringBuilder();

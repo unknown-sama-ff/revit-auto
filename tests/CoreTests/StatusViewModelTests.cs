@@ -20,6 +20,22 @@ static class StatusViewModelTests
             if (v2 != "0.4.0" || h2 != "") throw new Exception("Null fallback mismatch");
         });
 
+        test("StatusViewModel native Undo label carries batch count and bounded plan identifier", () =>
+        {
+            var label = StatusViewModel.UndoBatchLabel("abcdef0123456789\nprivate", 12);
+            if (label != "Revit-Auto · 12 项 · abcdef012345")
+                throw new Exception("Unexpected native Undo label: " + label);
+            if (StatusViewModel.UndoBatchLabel("☃", 1) != "Revit-Auto · 1 项 · plan")
+                throw new Exception("An empty safe plan prefix must be replaced");
+        });
+
+        test("StatusViewModel displays progress stage, operation and elapsed time", () =>
+        {
+            var label = StatusViewModel.FormatActivityProgress("批量建模", 3, 12, "create_duct", TimeSpan.FromSeconds(2));
+            if (!label.StartsWith("批量建模 · 执行中 3/12: create_duct · ") || !label.EndsWith(" 秒"))
+                throw new Exception("Unexpected live progress label: " + label);
+        });
+
         test("StatusViewModel formats concise clipboard summary without legacy confirmation fluff", () =>
         {
             var snapshot = new PluginStatusSnapshot(

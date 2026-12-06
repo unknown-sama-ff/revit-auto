@@ -31,3 +31,22 @@ test('MCP confirmation instructions require one chat approval and no new confirm
   assert.match(safety.contents[0].text,/chat approval/i);
   assert.doesNotMatch(safety.contents[0].text,/defaults No/);
 });
+test('native batch status observes committed work only and keeps verification inside Undo group',async()=>{
+  const source=await fs.readFile(path.join(root,'v27/RevitCommandRouter.cs'),'utf8');
+  const group=source.indexOf('new TransactionGroup(doc, undoLabel)');
+  const verification=source.indexOf('VerifyArchitecturePrimary("after-transaction-commit")', group);
+  const assimilate=source.indexOf('group.Assimilate()',group);
+  const record=source.indexOf('ConnectionStatus.RecordCommitted(doc, undoLabel',group);
+  assert(group >= 0 && group < verification && verification < assimilate && assimilate < record);
+  assert.match(source,/if \(group\.GetStatus\(\) == TransactionStatus\.Started\) group\.RollBack\(\)/);
+});
+test('recent-element modeless panel pins requests to the same batch and document',async()=>{
+  const source=await fs.readFile(path.join(root,'v27/ConnectionStatus.cs'),'utf8');
+  assert.match(source,/ExternalEvent\.Create\(new LocateRecent\(\)\)/);
+  assert.doesNotMatch(source,/ShowDialog\(|TaskDialog\.Show\(/);
+  assert.match(source,/ReferenceEquals\(requested, recent\)/);
+  assert.match(source,/requested\.Identity != RevitCommandRouter\.Identity\(uiDoc\.Document\)/);
+  assert.match(source,/GetElement\(id\) is Element and not ElementType/);
+  assert.match(source,/Selection\.SetElementIds\(ids\)/);
+  assert.match(source,/ShowElements\(ids\)/);
+});

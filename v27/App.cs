@@ -82,6 +82,7 @@ public sealed class App : IExternalApplication
     private void DocumentClosed(object? sender, DocumentClosedEventArgs e) => RevitCommandRouter.Closed(e.Status == RevitAPIEventStatus.Succeeded);
     private void Idling(object? sender, IdlingEventArgs e)
     {
+        ConnectionStatus.ObserveDocument(sender as UIApplication);
         if (!houseGenerationAttempted && sender is UIApplication uiApplication)
         {
             string? output = Environment.GetEnvironmentVariable("REVIT_HOUSE_OUTPUT");
@@ -97,6 +98,7 @@ public sealed class App : IExternalApplication
     public void HotStart() => Initialize(null, null!);
     public void HotStop()
     {
+        ConnectionStatus.Shutdown();
         DocumentLifecycleService.Shutdown();
         server?.Dispose(); server = null;
         handler?.Dispose(); handler = null;
@@ -123,6 +125,7 @@ public sealed class App : IExternalApplication
 
     public Result OnShutdown(UIControlledApplication application)
     {
+        ConnectionStatus.Shutdown();
         // Prevent new work and close connections first. Keep lifecycle event
         // listeners installed until their final durable record has been flushed.
         DocumentLifecycleService.Shutdown();

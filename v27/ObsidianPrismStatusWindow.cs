@@ -47,6 +47,11 @@ internal sealed class ObsidianPrismStatusWindow : Window
 
     private readonly PluginStatusSnapshot snapshot;
     private Button? copyButton;
+    private Button? locateButton;
+    private TextBlock? activityText;
+    private TextBlock? undoText;
+    private TextBlock? locateMessage;
+    internal event Action? LocateRequested;
     private DispatcherTimer? copyResetTimer;
 
     public ObsidianPrismStatusWindow(PluginStatusSnapshot snapshot, IntPtr ownerHandle)
@@ -161,6 +166,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
         if (snapshot.State == EngineState.Error && !string.IsNullOrWhiteSpace(snapshot.ErrorMessage))
             bodyStack.Children.Add(BuildErrorCard(snapshot.ErrorMessage));
 
+        bodyStack.Children.Add(BuildActivityCard());
         bodyStack.Children.Add(BuildFooter());
 
         clipGrid.Children.Add(ambientAura);
@@ -390,6 +396,41 @@ internal sealed class ObsidianPrismStatusWindow : Window
         return border;
     }
 
+    private UIElement BuildActivityCard()
+    {
+        var stack = new StackPanel { Margin = new Thickness(0, 14, 0, 0) };
+        activityText = new TextBlock { Foreground = TextPrimary, TextWrapping = TextWrapping.Wrap };
+        undoText = new TextBlock { Foreground = TextSecondary, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 0) };
+        locateMessage = new TextBlock { Foreground = TextMuted, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 0) };
+        locateButton = CreateActionButton("定位最近构件", primary: false);
+        locateButton.HorizontalAlignment = HorizontalAlignment.Left;
+        locateButton.Margin = new Thickness(0, 8, 0, 0);
+        locateButton.Click += (_, _) => LocateRequested?.Invoke();
+        stack.Children.Add(activityText);
+        stack.Children.Add(undoText);
+        stack.Children.Add(locateButton);
+        stack.Children.Add(locateMessage);
+        return stack;
+    }
+
+    internal void UpdateActivity(string activity, string undo, bool idle, bool sameDocument, bool render)
+    {
+        if (activityText is not null) activityText.Text = activity;
+        if (undoText is not null) undoText.Text = undo;
+        if (locateButton is not null) locateButton.IsEnabled = idle;
+        if (locateMessage is not null && !sameDocument)
+            locateMessage.Text = "当前文档没有最近构件记录";
+        // Render priority stays above Input; do not allow arbitrary input events while a
+        // native API operation/transaction is on the stack.
+        if (render && IsVisible)
+            Dispatcher.Invoke(() => { }, DispatcherPriority.Render);
+    }
+
+    internal void ShowLocateMessage(string message)
+    {
+        if (locateMessage is not null) locateMessage.Text = message;
+    }
+
     private UIElement BuildFooter()
     {
         var grid = new Grid { Margin = new Thickness(0, 22, 0, 0) };
@@ -411,7 +452,6 @@ internal sealed class ObsidianPrismStatusWindow : Window
 
         var closeBtn = CreateActionButton("关闭", primary: true);
         closeBtn.IsDefault = true;
-        closeBtn.IsCancel = true;
         closeBtn.MinWidth = 96;
         closeBtn.Click += (_, _) => Close();
         Grid.SetColumn(closeBtn, 1);

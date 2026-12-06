@@ -1,10 +1,13 @@
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
+import { createInterface } from 'node:readline';
 import path from 'node:path';
 import {permittedPath, readCadText} from './local-files.mjs';
 import { z } from 'zod';
 import { buildStallReceipt, CircuitBreaker, classifyCadConsoleLog } from './stall-recovery.mjs';
+import { reviewGbCadMep } from './cad-gb-mep.mjs';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '..');
 const PREFLIGHT_SCRIPT = path.join(REPO_ROOT, 'tools', 'inspect-cad-preflight.ps1');
@@ -174,6 +177,11 @@ export const CAD_PREFLIGHT_GUIDE = {
   version: '2026-11-27',
   priorityMainline: 'agent-driven-mcp-auto-modeling',
   apiIntegrationDeferred: true,
+  gbMepReview: {
+    purpose: '只读识别国标常用机电图层、规格、图面区域提示与天正代理；结果不是落模指令。',
+    regionEvidence: '用 regions 提交已核实的平面/非平面区域的原图坐标。图框边带应单独标注，不要把整个平面外包矩形当作要剥离的图框。没有已确认平面边界时仅报告候选标题和分类。',
+    bindingEvidence: 'maxBindingDistance 使用图纸坐标单位；只绑定已确认平面内、语义相容的直线与文字。等距、跨区、重复争用、代理或几何截断均不推断。'
+  },
   mandatoryPreModelingGate: [
     {
       step: 1,
@@ -255,8 +263,38 @@ export const cadPreflightRequestSchema = {
   requiredSkills: z.array(z.string().trim().min(1).max(120)).max(50).optional(),
   timeoutSeconds: z.number().int().min(1).max(300).optional(),
   stallTimeoutSeconds: z.number().int().min(5).max(300).optional(),
+  gbMepReview: z.object({
+    regions: z.array(z.object({
+      id: z.string().min(1).max(100),
+      kind: z.enum(['plan', 'frame', 'detail', 'schedule', 'unknown']).optional(),
+      name: z.string().max(200).optional(),
+      min: z.tuple([z.number().finite(), z.number().finite()]),
+      max: z.tuple([z.number().finite(), z.number().finite()])
+    })).max(256).optional(),
+    maxBindingDistance: z.number().finite().positive().optional(),
+    maxPairChecks: z.number().int().min(1).max(1000000).optional()
+  }).optional(),
   autoRecover: z.boolean().optional()
 };
+
+async function readGbMepGeometry(file, signal) {
+  const input = createReadStream(file, { signal });
+  const lines = createInterface({ input, crlfDelay: Infinity });
+  const entities = [];
+  let invalidRows = 0;
+  try {
+    for await (const line of lines) {
+      if (!line.trim()) continue;
+      if (entities.length + invalidRows >= 150000)
+        return { entities, invalidRows, geometryTruncated: true };
+      try { entities.push(JSON.parse(line)); } catch { invalidRows++; }
+    }
+    return { entities, invalidRows, geometryTruncated: false };
+  } finally {
+    lines.close();
+    input.destroy();
+  }
+}
 
 function fail(code, message, details) {
   const err = new Error(message);
@@ -1161,6 +1199,22 @@ export async function runCadPreflight(args = {}, signal, dependencies = {}) {
   });
   if (extraWarnings.length) {
     report.warnings = [...extraWarnings, ...report.warnings];
+  }
+
+  if (args.gbMepReview !== undefined) {
+    const embedded = rawData?.entities;
+    const data = sourceEvidence?.geometryJsonlPath
+      ? await readGbMepGeometry(sourceEvidence.geometryJsonlPath, signal)
+      : { entities: Array.isArray(embedded) ? embedded.slice(0, 150000) : [],
+          invalidRows: 0, geometryTruncated: Array.isArray(embedded) && embedded.length > 150000 };
+    const hasGeometry = Boolean(sourceEvidence?.geometryJsonlPath || Array.isArray(embedded));
+    const incomplete = !hasGeometry || data.geometryTruncated || data.invalidRows !== 0;
+    const settings = args.gbMepReview;
+    const review = reviewGbCadMep({ ...settings, entities: data.entities,
+      maxBindingDistance: incomplete ? undefined : settings.maxBindingDistance });
+    report.gbMepReview = { ...review, invalidRows: data.invalidRows,
+      geometryTruncated: data.geometryTruncated, geometryAvailable: hasGeometry,
+      ...(incomplete && { bindingStatus: 'incomplete-geometry' }) };
   }
 
   return {

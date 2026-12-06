@@ -8,7 +8,7 @@ export const collisionInputSchema = z.object({
   targetElementIds: ids(50).min(1),
   excludeElementIds: ids(500).optional(),
   candidateCategories: z.array(z.enum(collisionCategories)).max(collisionCategories.length).refine(values => new Set(values).size === values.length, 'Duplicate categories are not allowed.').optional(),
-  clearanceMm: z.number().finite().min(0).max(10000).optional(),
+  clearanceMm: z.number().finite().min(0).max(10000).optional().describe("Positive values require native minimum-distance evidence where supported. Unsupported geometry remains unknown; bounding boxes are never reported as exact distances."),
   toleranceMm: z.number().finite().gt(0).max(10).optional(),
   maxCandidates: z.number().int().min(1).max(1000).optional(),
   linkInstanceId: id.optional(),

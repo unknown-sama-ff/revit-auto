@@ -26,6 +26,52 @@ ScheduleDataRulesTests.Run(Test);
 AnnotationCreationRulesTests.Run(Test);
 ElectricalRunRulesTests.Run(Test);
 MepDisconnectsRulesTests.Run(Test);
+Test("exact clearance finds skew edge interiors and preserves witness orientation", () =>
+{
+    var a = new ClearanceEdge(new(-10,0,0),new(10,0,0));
+    var b = new ClearanceEdge(new(0,-10,2.51),new(0,10,2.51));
+    var witness = ExactClearanceRules.ClosestEdges(a,b);
+    if (Math.Abs(witness.Distance-2.51) > 1e-9 || witness.Target != new ClearancePoint(0,0,0)
+        || witness.Candidate != new ClearancePoint(0,0,2.51)) throw new Exception("Wrong exact skew witness.");
+    var reverse = ExactClearanceRules.ClosestEdges(b,a);
+    if (reverse.Target != witness.Candidate || reverse.Candidate != witness.Target) throw new Exception("Witness lost orientation.");
+});
+Test("exact clearance finds a face interior even when edge distance is much larger", () =>
+{
+    var first = new ClearanceEdge[] {new(new(0,0,7.125),new(2,2,7.125))};
+    var second = new ClearanceEdge[] {new(new(-10,-10,0),new(-10,10,0))};
+    var planes = new Func<ClearancePoint,ClearancePoint?>[] {p => p.X is >= -10 and <= 10 && p.Y is >= -10 and <= 10 ? new(p.X,p.Y,0) : null};
+    var witness = ExactClearanceRules.Measure(first,second,[],planes,()=>{}) ?? throw new Exception("Missing witness.");
+    if (Math.Abs(witness.Distance-7.125) > 1e-9 || witness.Target != new ClearancePoint(0,0,7.125)
+        || witness.Candidate != new ClearancePoint(0,0,0)) throw new Exception("Face minimum was missed.");
+});
+Test("rigidly transformed native-feature witnesses preserve distance; box overlap does not prove clearance", () =>
+{
+    static ClearancePoint Transform(ClearancePoint p) => new(5000+(p.X-p.Y)/Math.Sqrt(2),-300+(p.X+p.Y)/Math.Sqrt(2),400+p.Z);
+    var a = new ClearanceEdge(Transform(new(-5,0,0)),Transform(new(5,0,0)));
+    var b = new ClearanceEdge(Transform(new(0,-5,0.125)),Transform(new(0,5,0.125)));
+    var witness = ExactClearanceRules.ClosestEdges(a,b);
+    if (Math.Abs(witness.Distance-0.125) > 1e-9 || (witness.Target-Transform(new(0,0,0))).LengthSquared > 1e-12)
+        throw new Exception("Distance changed under rigid transform.");
+    var box = new CollisionBounds(0,0,0,1,1,1);
+    if (ExactClearanceRules.BoundsLowerBound(box,box) != 0
+        || Math.Abs(ExactClearanceRules.BoundsLowerBound(box,new(4,5,0,5,6,1))-5) > 1e-9) throw new Exception("Invalid broad-phase bound.");
+});
+Test("transverse native cylinder certificate finds exact outer-surface clearance and refuses axial/end-rim inference", () =>
+{
+    var a = new ClearanceEdge(new(-100,0,0),new(100,0,0));
+    var skew = new ClearanceEdge(new(0,-100,25.125),new(0,100,25.125));
+    var result = ExactClearanceRules.TransverseCylinders(a,12,skew,10) ?? throw new Exception("No skew cylinder certificate.");
+    if (Math.Abs(result.Distance-3.125)>1e-8 || result.Target != new ClearancePoint(0,0,12)
+        || result.Candidate != new ClearancePoint(0,0,15.125)) throw new Exception("Wrong radial witness.");
+    var parallel = new ClearanceEdge(new(-50,25,0),new(50,25,0));
+    if (ExactClearanceRules.TransverseCylinders(a,12,parallel,10) is not { } result2 || Math.Abs(result2.Distance-3)>1e-8)
+        throw new Exception("Parallel cylinders are not certified despite axial overlap.");
+    var axial = new ClearanceEdge(new(120,0,0),new(220,0,0));
+    var offset = new ClearanceEdge(new(120,25,0),new(220,25,0));
+    if (ExactClearanceRules.TransverseCylinders(a,12,axial,10) is not null
+        || ExactClearanceRules.TransverseCylinders(a,12,offset,10) is not null) throw new Exception("Uncertified axial/rim case accepted.");
+});
 Test("linked collision scope keys include the link instance and reject duplicates or malformed ids", () =>
 {
     var ok = CollisionCheckRules.Parse(Json("""{"documentIdentity":"d","targetElementIds":[7],"linkedCandidates":[{"linkInstanceId":10,"linkedElementId":7},{"linkInstanceId":11,"linkedElementId":7}]}"""));

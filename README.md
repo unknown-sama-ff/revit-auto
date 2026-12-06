@@ -2,6 +2,8 @@
 
 A local Revit 2027 automation toolkit for turning CAD evidence into native BIM, checking model quality, and handing off drawings and quantities. It pairs a Node.js MCP server with a native Revit add-in. Use a disposable model copy first.
 
+> **Demo Video (46s):** [Watch on Bilibili (`BV1zsC5zeE7M`)](https://www.bilibili.com/video/BV1zsC5zeE7M/) · [Download 1080p MP4 (`v0.1.0` Release)](https://github.com/unknown-sama-ff/revit-auto/releases/download/v0.1.0/revi-revit-auto-promo-16x9.mp4)
+
 ```mermaid
 flowchart LR
   A["CAD / MCP client"] --> B["Preflight and semantic candidates"]
@@ -21,11 +23,14 @@ flowchart LR
 | HVAC | Snowdon sample closed-loop benchmark, including native duct routing and an inline damper. |
 | Plumbing | Snowdon sample native pipe and fitting benchmark, including pressure and gravity-routing checks. |
 | Electrical | Snowdon sample benchmark for native tray, conduit and circuit-related workflows. |
-| Clash and links | An actual solid intersection was detected in a rotated and translated link, then cleared in the same bounded scan. Unloaded links, unknown geometry and truncated sweeps never count as clear. |
+| Clash and links | Snowdon: detected a native solid intersection against a rotated and translated link; separately measured 155.7 mm against a 300 mm clearance requirement and verified 305.7 mm after an approved shift of the connected route. Unloaded links, unsupported solid geometry and truncated sweeps do not count as clear. |
+| Revit panel and undo | Observed progress live; located recently created elements; verified one native Undo removed all three items of a test batch. If the current view cannot show them, Revit may ask whether to find another view. |
 | Views and delivery | Native views and audited export artifacts exercised; the examples below are view images, not construction deliverables. |
 | BOQ | Native element quantities can be extracted; local pricing tables and units require separate verification. |
 
-The controlled CAD-to-MEP replay rebuilt one closed route per discipline (duct, pipe and cable tray), with all 48 physical ports connected. It used reviewed mappings from the exported drawing, not unattended recognition of a complete floor. The matrix describes tested cases, not universal model or drawing coverage.
+The controlled CAD-to-MEP replay rebuilt one closed route per discipline (duct, pipe and cable tray), with all 48 physical ports connected. It used reviewed mappings from the exported drawing, not unattended recognition of a complete floor. Snowdon also verified a closed L1–L2 pipe loop generated from aligned floor inputs, with all 16 physical ports connected and no added Revit warnings. The Chinese CAD preflight separates reviewed plan regions from details, schedules and borders, and reports possible proprietary proxy entities for review. Chinese MEP layer and size labels were exercised with synthetic data, not a complete domestic MEP drawing set.
+
+Exact nearest points are reported only for certified solid features. Automatic avoidance in the verified case moves a complete host-side connected component in Z, after preview; it does not create a split-and-reconnect dogleg or certify engineering compliance. The matrix describes tested cases, not universal model or drawing coverage.
 
 ## Showcase
 

@@ -1,15 +1,15 @@
 {
   "schemaVersion": 1,
   "kind": "reusable-agent-source",
-  "generatedAtUtc": "2026-12-06T20:22:41.350Z",
+  "generatedAtUtc": "2026-12-06T22:11:12.632Z",
   "publicationPerformed": false,
   "counts": {
-    "files": 463,
-    "productionModules": 89,
+    "files": 467,
+    "productionModules": 91,
     "auxiliaryModules": 5,
-    "includedModules": 148,
+    "includedModules": 152,
     "nativeSources": 259,
-    "portableTestFiles": 54
+    "portableTestFiles": 56
   },
   "externalPackages": [
     "@modelcontextprotocol/sdk",
@@ -308,6 +308,12 @@
       "sha256": "e7e0dc12d753daeb8cd67059c495c14eacd47f2621252e1d82c690b4d1faa931"
     },
     {
+      "path": "mcp/cad-gb-mep.mjs",
+      "source": "mcp/cad-gb-mep.mjs",
+      "bytes": 8836,
+      "sha256": "d48e8758e285fa4c0db4fd91862d612957b9e8d38d0b6bc1ada09ea1599463d4"
+    },
+    {
       "path": "mcp/cad-live-catalog.mjs",
       "source": "mcp/cad-live-catalog.mjs",
       "bytes": 30852,
@@ -340,8 +346,8 @@
     {
       "path": "mcp/cad-preflight.mjs",
       "source": "mcp/cad-preflight.mjs",
-      "bytes": 58714,
-      "sha256": "53637a26294ab2478590f849c627372d1813e27fc9a67b9110086ccaa459a3b6"
+      "bytes": 61641,
+      "sha256": "1db5f72493f2577c6d0687a2532ed0a17339a5fb6cb3a9bc4f8afa2a212a180f"
     },
     {
       "path": "mcp/cad-r19-extensions.mjs",
@@ -406,8 +412,8 @@
     {
       "path": "mcp/collision-request.mjs",
       "source": "mcp/collision-request.mjs",
-      "bytes": 1886,
-      "sha256": "5cd6101935568ab6a5294ad8bad4b0e3e22719ca064be3061f264a2cc648c971"
+      "bytes": 2064,
+      "sha256": "7bb364d292cadb955bf8ee2890a6066d0a453998345379e31e166d5691567851"
     },
     {
       "path": "mcp/delivery-export.mjs",
@@ -592,8 +598,8 @@
     {
       "path": "mcp/mep-autoconnect-planner.mjs",
       "source": "mcp/mep-autoconnect-planner.mjs",
-      "bytes": 32364,
-      "sha256": "cb8560616f2616472a0a0c0cd026e87eb24d17eeeae9373ea6590e118c781b95"
+      "bytes": 37035,
+      "sha256": "4c8a9e143fbe78b68a2288b322ee39ad87c5a1d965b866298ba0f27d675be020"
     },
     {
       "path": "mcp/mep-connection-contracts.mjs",
@@ -612,6 +618,12 @@
       "source": "mcp/mep-readonly.mjs",
       "bytes": 10076,
       "sha256": "b7b1c77683b2b1f935192e622b59498e89338af8586400f1f4a181df30dd31ae"
+    },
+    {
+      "path": "mcp/mep-reroute-planner.mjs",
+      "source": "mcp/mep-reroute-planner.mjs",
+      "bytes": 7980,
+      "sha256": "17550fd2c64ac74308bdd480cfa09b6ec70745b469c509d6b1e05be9f540d9b1"
     },
     {
       "path": "mcp/model-audit.mjs",
@@ -683,8 +695,8 @@
     {
       "path": "mcp/revit-custom.mjs",
       "source": "mcp/revit-custom.mjs",
-      "bytes": 83660,
-      "sha256": "b8ef138e9ab09b506df28548a3d56a162b6c3a9638d309f7b4135433726c8979"
+      "bytes": 84702,
+      "sha256": "4eb8ff62047c0b4a790f643a4fc12283739bde00d25658db111f3d7bbac97555"
     },
     {
       "path": "mcp/roof-creation.mjs",
@@ -819,6 +831,12 @@
       "sha256": "fdf20b6b388d6db5da8880acd1e1de5f6596cfcc53b65b05e0e971e04fced3d9"
     },
     {
+      "path": "mcp/tests/cad-gb-mep.test.mjs",
+      "source": "mcp/tests/cad-gb-mep.test.mjs",
+      "bytes": 3937,
+      "sha256": "225b30c4a80503e05423ad433c06a0a4e8f5b4790d700d6084189cee4e34739e"
+    },
+    {
       "path": "mcp/tests/cad-live-catalog.test.mjs",
       "source": "mcp/tests/cad-live-catalog.test.mjs",
       "bytes": 26060,
@@ -881,8 +899,8 @@
     {
       "path": "mcp/tests/chat-confirmation.test.mjs",
       "source": "mcp/tests/chat-confirmation.test.mjs",
-      "bytes": 2022,
-      "sha256": "d6c3929289367cdc8b48a85dc85f246ccb372dc7e09c1c9fec4892c76eecb97a"
+      "bytes": 3419,
+      "sha256": "7163fe10c314e4b9f91e5a8620feea1166641cee07cf870fb901d2536263053a"
     },
     {
       "path": "mcp/tests/commercial-cad2bim.test.mjs",
@@ -985,6 +1003,12 @@
       "source": "mcp/tests/mep-native-integration.test.mjs",
       "bytes": 2045,
       "sha256": "245d026341af125095d8090e58af75226845ef51c9fe03b97032b27827fb9f8d"
+    },
+    {
+      "path": "mcp/tests/mep-reroute-planner.test.mjs",
+      "source": "mcp/tests/mep-reroute-planner.test.mjs",
+      "bytes": 3729,
+      "sha256": "59a7d1fa0093fc39d71a9ef1969522c5f728e5fcc7dc9e58b30468a8834488f4"
     },
     {
       "path": "mcp/tests/native-dwg-export-adapter.test.mjs",
@@ -1127,8 +1151,8 @@
     {
       "path": "README.md",
       "source": "README.md",
-      "bytes": 4465,
-      "sha256": "dd71a5f6f99eb3792148e5e854811f1d18ffd8a47272a3c4bbdb4b664e983f94"
+      "bytes": 5757,
+      "sha256": "9601a2efadb9873c28119e47155af09204a824fcc54772daa2c3dc3f268569ba"
     },
     {
       "path": "scripts/install-revit2027.ps1",
@@ -1463,8 +1487,8 @@
     {
       "path": "tests/CoreTests/Program.cs",
       "source": "tests/CoreTests/Program.cs",
-      "bytes": 86167,
-      "sha256": "e57025e7343f0ee1e1c5819268a344830b86d35a6bf88129f6820f49f6788d3e"
+      "bytes": 89714,
+      "sha256": "fdf6e556a67c03b9d5286e8d16cfa2a9a941adcd2739da7e30525823db975d0f"
     },
     {
       "path": "tests/CoreTests/RebarCreationRulesTests.cs",
@@ -1511,8 +1535,8 @@
     {
       "path": "tests/CoreTests/StatusViewModelTests.cs",
       "source": "tests/CoreTests/StatusViewModelTests.cs",
-      "bytes": 2138,
-      "sha256": "a27742825426539a3409e75845cb2275947320edff8bcd9690247b3d89cc00b4"
+      "bytes": 3122,
+      "sha256": "b8d6713ddfb1871b0dd2e55129d169894474cdba250f16045a60fc597426c4c3"
     },
     {
       "path": "tests/CoreTests/StructuralElementRulesTests.cs",
@@ -1637,8 +1661,8 @@
     {
       "path": "v27/App.cs",
       "source": "v27/App.cs",
-      "bytes": 8197,
-      "sha256": "6a4fbde9c9edaf043dc9924b16f7d03e40230b35ccca0ba2d8195cfa93c2bce8"
+      "bytes": 8341,
+      "sha256": "bf22b8ded47c3abcbdbcec4276040ddb6e233a5aedc087e2713903ed79a4119a"
     },
     {
       "path": "v27/ArchitecturalGeometryAuditRules.cs",
@@ -1763,14 +1787,14 @@
     {
       "path": "v27/CollisionCheckRules.cs",
       "source": "v27/CollisionCheckRules.cs",
-      "bytes": 9291,
-      "sha256": "5dd1de78c397a56a4428c01edf1e9e00608df2e1e2fe173abcafd5ba6a9b1389"
+      "bytes": 15142,
+      "sha256": "fb2d16c2c0803db9d0e550c9d3d870d1c784d5aae60f780f52b8b9a338665b1a"
     },
     {
       "path": "v27/CollisionCheckService.cs",
       "source": "v27/CollisionCheckService.cs",
-      "bytes": 27956,
-      "sha256": "77133d8b316834b456daf4f5f430dc1088099cf95bf224cd88588adaf6fc8bb9"
+      "bytes": 42308,
+      "sha256": "b64d79dbd1d0aa23330fcd860b218af7974a9367c68d63bc35541a9ddb5f4a63"
     },
     {
       "path": "v27/ConnectionPortReservationRules.cs",
@@ -1781,8 +1805,8 @@
     {
       "path": "v27/ConnectionStatus.cs",
       "source": "v27/ConnectionStatus.cs",
-      "bytes": 1752,
-      "sha256": "0a79465606b87609f5b550c68614c6d55568b70e2eb89577a43c6273ede1b499"
+      "bytes": 8857,
+      "sha256": "051686d2d0c220d258ca9219b21e90d318ea40fa74f3f3351e2bb8d32a9337e8"
     },
     {
       "path": "v27/ConnectorReadPolicy.cs",
@@ -2315,8 +2339,8 @@
     {
       "path": "v27/ObsidianPrismStatusWindow.cs",
       "source": "v27/ObsidianPrismStatusWindow.cs",
-      "bytes": 26469,
-      "sha256": "43715901a7e8cb6c839166a4c70836209697535574a68ce04dad5c6100e2e360"
+      "bytes": 28506,
+      "sha256": "4ec5ac0bd395ee889dcfbc001aecacf78fe5b863e947927722b485fdd81d08ec"
     },
     {
       "path": "v27/OpeningHostSurfaceReadbackService.cs",
@@ -2471,8 +2495,8 @@
     {
       "path": "v27/RevitCommandRouter.cs",
       "source": "v27/RevitCommandRouter.cs",
-      "bytes": 48818,
-      "sha256": "9cb64fe1e6f5ba7d8e5e559921a6972976c0918b53f3cb877c1e9732727f2223"
+      "bytes": 51652,
+      "sha256": "6eaf492c2a5e38b8374b8c539b581c97ea2eb607ad3d410e4087905241959e5a"
     },
     {
       "path": "v27/RevitQueryService.cs",
@@ -2603,8 +2627,8 @@
     {
       "path": "v27/StatusViewModel.cs",
       "source": "v27/StatusViewModel.cs",
-      "bytes": 2818,
-      "sha256": "2540e0dd3298ae348225784091622ca262a05554c0187c7e3466435cf96062a2"
+      "bytes": 3636,
+      "sha256": "7bab7a085fdfd8f7e917967253c65dffdfc8200f409dc9be4dc6043c07bb9f44"
     },
     {
       "path": "v27/StructuralAdvancedRules.cs",

@@ -28,6 +28,8 @@ internal static class CollisionCheckService
     private const int MaxUnknownBounds = 100;
     private const int MaxGeometryObjects = 4096;
     private const int MaxTargetCandidatePairs = 5000;
+    private const int MaxClearanceFeaturesPerSolid = 256;
+    private const int MaxClearanceFeatureChecks = 500000;
     private sealed record NativeSolid(Solid Solid, CollisionBounds Bounds);
     private sealed class GeometrySnapshot : IDisposable
     {
@@ -60,7 +62,8 @@ internal static class CollisionCheckService
         var clock = Stopwatch.StartNew();
         var unknown = new List<object>();
         var collisions = new List<object>();
-        var clearanceCandidates = new List<object>();
+        var clearanceViolations = new List<object>();
+        var clearanceMeasurements = new List<object>();
         var boxes = new Dictionary<long, CollisionBounds>();
         var snapshots = new Dictionary<(long Link, long Element), GeometrySnapshot>();
         var categories = input.CandidateCategories.Select(name => NativeCategories[name]).ToArray();
@@ -199,10 +202,13 @@ internal static class CollisionCheckService
             var pairsToScan = selectedPairs.Take(MaxTargetCandidatePairs).ToArray();
             var workTruncated = false;
             var solidPairCount = 0;
+            var clearanceSolidPairCount = 0;
+            var clearanceFeatureCheckCount = 0;
             var scannedPairCount = 0;
             var clearedPairCount = 0;
             foreach (var pair in pairsToScan)
             {
+                if (scannedPairCount % 16 == 0) ConnectionStatus.ReportCollisionProgress(scannedPairCount, pairsToScan.Length);
                 CheckBudget(clock, cancellation);
                 if (!snapshots.TryGetValue(pair.Key, out var candidateGeometry))
                 {
@@ -265,16 +271,81 @@ internal static class CollisionCheckService
                 {
                     case CollisionPairState.Collision:
                         collisions.Add(new { targetElementId = pair.Target.Id.Value, candidateElementId = pair.Candidate.Id.Value, linkInstanceId = pair.LinkInstanceId,
-                            evidence = "exact-solid-intersection", intersectionVolumeMm3 = maxVolume,
+                            classification = "hard_clash", evidence = "exact-solid-intersection", intersectionVolumeMm3 = maxVolume,
                             intersectionVolumeAggregation = "maximum-solid-pair-not-union", minimumVolumeMm3 = CollisionCheckRules.VolumeThreshold(input.ToleranceMm),
                             point = collisionPoint is null ? null : Point(collisionPoint), pointEvidence = "approximate-intersection-centroid",
                             targetGeometryStatus = "complete", candidateGeometryStatus = "complete", elements = pairInfo });
                         break;
                     case CollisionPairState.ClearanceCandidate:
-                        clearanceCandidates.Add(new { targetElementId = pair.Target.Id.Value, candidateElementId = pair.Candidate.Id.Value, linkInstanceId = pair.LinkInstanceId,
-                            evidence = "expanded-bounding-box-candidate", clearanceMm = input.ClearanceMm,
-                            elements = pairInfo, note = "保守包围盒候选，不是精确净距或工程合规证明。" });
+                    {
+                        if (maxVolume > 0)
+                        {
+                            unknown.Add(Unknown(pair.Target.Id.Value, pair.Candidate.Id.Value, "clearance", "positive-intersection-below-hard-clash-volume-threshold", linkInstanceId: pair.LinkInstanceId));
+                            break;
+                        }
+                        ClearanceWitness? minimum = null;
+                        var unmeasuredLowerBound = double.PositiveInfinity;
+                        object? clearanceDiagnostic = null;
+                        foreach (var first in targetGeometry.Solids)
+                        {
+                            foreach (var second in candidateGeometry.Solids)
+                            {
+                                CheckBudget(clock, cancellation);
+                                var lower = ExactClearanceRules.BoundsLowerBound(first.Bounds, second.Bounds);
+                                // Never publish the bounds distance. It only rules out a smaller violation.
+                                if (lower > Math.Min(input.ClearanceMm, minimum?.Distance ?? double.PositiveInfinity) + 1e-6) continue;
+                                if (clearanceSolidPairCount >= CollisionCheckRules.MaxSolidPairs
+                                    || clearanceFeatureCheckCount >= MaxClearanceFeatureChecks)
+                                {
+                                    workTruncated = true;
+                                    break;
+                                }
+                                clearanceSolidPairCount++;
+                                ClearanceWitness? measurement;
+                                object? diagnostic = null;
+                                try
+                                {
+                                    measurement = MeasureCertifiedSolids(first.Solid, second.Solid,
+                                        () => CheckBudget(clock, cancellation), ref clearanceFeatureCheckCount, out diagnostic);
+                                }
+                                catch (Exception error) when (error is not OperationCanceledException and not BridgeException)
+                                {
+                                    measurement = null;
+                                    diagnostic = new { reason = "native-clearance-measure-error:" + error.GetType().Name };
+                                }
+                                if (measurement is null && lower < unmeasuredLowerBound)
+                                {
+                                    unmeasuredLowerBound = lower;
+                                    clearanceDiagnostic = diagnostic;
+                                }
+                                else if (measurement is not null && (minimum is null || measurement.Value.DistanceSquared < minimum.Value.DistanceSquared))
+                                    minimum = measurement;
+                            }
+                            if (workTruncated) break;
+                        }
+                        var certifiedLimit = Math.Min(input.ClearanceMm, minimum?.Distance ?? double.PositiveInfinity);
+                        workTruncated |= clearanceFeatureCheckCount >= MaxClearanceFeatureChecks;
+                        if (workTruncated || unmeasuredLowerBound <= certifiedLimit + 1e-6)
+                        {
+                            unknown.Add(Unknown(pair.Target.Id.Value, pair.Candidate.Id.Value, "clearance",
+                                workTruncated ? "clearance-work-limit" : "exact-clearance-unsupported-or-unavailable-solid", linkInstanceId: pair.LinkInstanceId, clearanceDiagnostic: clearanceDiagnostic));
+                            break;
+                        }
+                        if (minimum is { } witness && witness.Distance <= input.ClearanceMm)
+                        {
+                            // Boundary equality is compliant; no tolerance padding is used to suppress a violation.
+                            var violation = witness.Distance < input.ClearanceMm;
+                            var result = new { targetElementId = pair.Target.Id.Value, candidateElementId = pair.Candidate.Id.Value,
+                                linkInstanceId = pair.LinkInstanceId, classification = violation ? "clearance_violation" : "clear",
+                                evidence = "exact-native-solid-feature-distance", clearanceMm = input.ClearanceMm,
+                                minimumDistanceMm = witness.Distance, nearestTargetPoint = Point(witness.Target), nearestCandidatePoint = Point(witness.Candidate),
+                                elements = pairInfo };
+                            clearanceMeasurements.Add(result);
+                            if (violation) { clearanceViolations.Add(result); break; }
+                        }
+                        clearedPairCount++;
                         break;
+                    }
                     case CollisionPairState.Unknown:
                         unknown.Add(Unknown(pair.Target.Id.Value, pair.Candidate.Id.Value, "pair", booleanError ?? "intersection-unknown", booleanDetails, pair.LinkInstanceId));
                         break;
@@ -282,6 +353,7 @@ internal static class CollisionCheckService
                 }
                 if (workTruncated) break;
             }
+            ConnectionStatus.ReportCollisionProgress(scannedPairCount, pairsToScan.Length);
             var truncated = inventoryTruncated || linkedInventoryTruncated || linkedPairCollectionTruncated || linkedMissingBoundsCount > MaxUnknownBounds || missingBoundsCount > MaxUnknownBounds || allCandidates.Length > selectedCandidates.Count || pairTruncated || workTruncated;
             if (RevitCommandRouter.Identity(doc) != identity || RevitCommandRouter.Revision(doc) != revision
                 || app.ActiveUIDocument?.Document is not { } current || !current.Equals(doc))
@@ -294,10 +366,11 @@ internal static class CollisionCheckService
                     candidateCategories = input.CandidateCategories, clearanceMm = input.ClearanceMm, toleranceMm = input.ToleranceMm,
                     maxCandidates = input.MaxCandidates, targetGroupExcludedFromExternalCandidates = true, linkedScopeIsExplicitPairsOnly = input.LinkInstanceId is null, linkInstanceId = input.LinkInstanceId,
                     includesLinkedModels = input.LinkedCandidates.Length > 0 || input.LinkInstanceId.HasValue, linkedCandidates = input.LinkedCandidates, includesInsulationOrFabricationParts = false, truncated },
-                collisions, clearanceCandidates, unknown,
+                collisions, clearanceViolations, clearanceMeasurements, clearanceCandidates = clearanceViolations, unknown,
                 diagnostics = new { candidateCount = allCandidates.Length, scannedCandidateCount = snapshots.Keys.Count(key => key.Link != 0 || !input.TargetElementIds.Contains(key.Element)),
                     candidatePairCount = pairs.Count, scannedPairCount, geometryReadCount = snapshots.Count, solidPairCount,
-                    exactIntersectionCount = collisions.Count, clearanceCandidateCount = clearanceCandidates.Count,
+                    exactIntersectionCount = collisions.Count, clearanceCandidateCount = clearanceViolations.Count, clearanceViolationCount = clearanceViolations.Count,
+                    clearanceSolidPairCount, clearanceFeatureCheckCount,
                     noIntersectionAboveTolerancePairCount = clearedPairCount, unknownCount = unknown.Count,
                     missingBoundsCount, inventoryCount = Math.Min(inventoryCount, MaxInventoryElements), inventoryTruncated,
                     linkedInventoryCount, linkedMissingBoundsCount, linkedInventoryTruncated, linkedPairCollectionTruncated, pairTruncated, workTruncated, truncated, complete = !truncated && unknown.Count == 0 },
@@ -305,6 +378,167 @@ internal static class CollisionCheckService
         }
         finally { foreach (var snapshot in snapshots.Values) snapshot.Dispose(); }
     }
+    private sealed record PlanarSolid(ClearanceEdge[] Edges, Func<ClearancePoint,ClearancePoint?>[] Faces);
+    private static ClearanceWitness? MeasureCertifiedSolids(Solid first, Solid second, Action budget, ref int featureCount, out object? diagnostic)
+    {
+        diagnostic = null;
+        var a = ReadPlanarSolid(first, budget);
+        var b = ReadPlanarSolid(second, budget);
+        if (a is null || b is null)
+        {
+            var firstCylinder = ReadCylinder(first,budget,out var firstReason);
+            var secondCylinder = ReadCylinder(second,budget,out var secondReason);
+            var measured = firstCylinder is not null && secondCylinder is not null
+                ? ExactClearanceRules.TransverseCylinders(firstCylinder.Axis,firstCylinder.RadiusMm,secondCylinder.Axis,secondCylinder.RadiusMm)
+                : null;
+            var radialWitnessWasOutsideTrims = measured is { } witness
+                && (!OnOuterSide(firstCylinder!, witness.Target, budget) || !OnOuterSide(secondCylinder!, witness.Candidate, budget));
+            if (radialWitnessWasOutsideTrims) measured = null;
+            if (measured is null)
+            {
+                diagnostic = new { reason = radialWitnessWasOutsideTrims ? "radial-witness-outside-trimmed-side"
+                    : firstCylinder is not null && secondCylinder is not null
+                    ? "transverse-cylinder-witness-unproven" : "unsupported-solid-shape-pair",
+                    targetSolid = BriefShape(first, a is not null, firstReason),
+                    candidateSolid = BriefShape(second, b is not null, secondReason) };
+            }
+            return measured;
+        }
+        var checks = a.Edges.Length * (b.Edges.Length + 2*b.Faces.Length) + 2*b.Edges.Length*a.Faces.Length;
+        if (checks > MaxClearanceFeatureChecks - featureCount)
+        {
+            featureCount = MaxClearanceFeatureChecks;
+            return null;
+        }
+        featureCount += checks;
+        return ExactClearanceRules.Measure(a.Edges,b.Edges,a.Faces,b.Faces,budget);
+    }
+
+    private static object BriefShape(Solid solid, bool planarCertified, string cylinderReason) => new
+    {
+        faceCount = solid.Faces.Size, edgeCount = solid.Edges.Size, planarCertified, cylinderReason,
+        faceTypes = solid.Faces.Cast<Face>().Take(8).Select(face=>face.GetType().Name).ToArray()
+    };
+    private sealed record CertifiedCylinder(ClearanceEdge Axis, double RadiusMm, CylindricalFace[] OuterSides);
+    private static bool OnOuterSide(CertifiedCylinder shape, ClearancePoint point, Action budget)
+    {
+        var p = new XYZ(point.X/304.8,point.Y/304.8,point.Z/304.8);
+        foreach (var side in shape.OuterSides)
+        {
+            budget();
+            var projection = side.Project(p);
+            if (projection is not null && Finite(projection.XYZPoint) && side.IsInside(projection.UVPoint)
+                && p.DistanceTo(projection.XYZPoint)*304.8 <= 1e-5) return true;
+        }
+        return false;
+    }
+    private static CertifiedCylinder? ReadCylinder(Solid solid, Action budget, out string reason)
+    {
+        // Derive the containing finite right circular cylinder from native face/edge
+        // topology, not tessellation or aggregate surface measures. Actual outer
+        // witnesses are subsequently required to lie on the trimmed native faces.
+        const double nearMm = 1e-5;
+        const double angular = 1e-10;
+        reason = "unsupported-face-or-edge-count";
+        if (solid.Faces.Size is < 3 or > 8 || solid.Edges.Size is < 2 or > 16) return null;
+        var sides = solid.Faces.Cast<Face>().OfType<CylindricalFace>().ToArray();
+        var caps = solid.Faces.Cast<Face>().OfType<PlanarFace>().ToArray();
+        reason = "not-only-cylindrical-sides-and-planar-caps";
+        if (sides.Length == 0 || caps.Length < 2 || sides.Length+caps.Length != solid.Faces.Size) return null;
+        var origin = sides[0].Origin;
+        var axis = sides[0].Axis.Normalize();
+        reason = "non-finite-cylinder-axis";
+        if (!Finite(origin) || !Finite(axis)) return null;
+        double Height(XYZ point) => (point-origin).DotProduct(axis);
+        double OffsetMm(XYZ point) => (point-origin-axis*Height(point)).GetLength()*304.8;
+        var low = caps.Min(cap=>Height(cap.Origin));
+        var high = caps.Max(cap=>Height(cap.Origin));
+        bool AtEnd(double height) => Math.Min(Math.Abs(height-low),Math.Abs(height-high))*304.8 <= nearMm;
+        var heightMm = (high-low)*304.8;
+        reason = "invalid-cap-normal-or-height";
+        if (!double.IsFinite(heightMm) || heightMm <= nearMm
+            || caps.Any(cap => !AtEnd(Height(cap.Origin)) || Math.Abs(Math.Abs(cap.FaceNormal.DotProduct(axis))-1) > angular)) return null;
+        var radii = new List<(double Radius,CylindricalFace Side)>();
+        reason = "noncircular-or-noncoaxial-side";
+        foreach (var side in sides)
+        {
+            budget();
+            var x = side.get_Radius(0).GetLength()*304.8;
+            var y = side.get_Radius(1).GetLength()*304.8;
+            if (!double.IsFinite(x) || !double.IsFinite(y) || x <= nearMm || Math.Abs(x-y) > nearMm
+                || OffsetMm(side.Origin) > nearMm || Math.Abs(Math.Abs(side.Axis.Normalize().DotProduct(axis))-1)>angular) return null;
+            radii.Add((x,side));
+        }
+        var outer = radii.Max(row=>row.Radius);
+        reason = "unsupported-cap-arc-or-seam";
+        foreach (Edge edge in solid.Edges)
+        {
+            budget();
+            using var curve = edge.AsCurve();
+            if (curve is Arc arc)
+            {
+                if (!AtEnd(Height(arc.Center)) || OffsetMm(arc.Center) > nearMm
+                    || Math.Abs(Math.Abs(arc.Normal.DotProduct(axis))-1)>angular
+                    || arc.Radius*304.8 > outer+nearMm) return null;
+            }
+            else if (curve is Line line && line.IsBound)
+            {
+                var a = line.GetEndPoint(0);
+                var b = line.GetEndPoint(1);
+                var az=Height(a);
+                var bz=Height(b);
+                if (!AtEnd(az) || !AtEnd(bz) || OffsetMm(a)>outer+nearMm || OffsetMm(b)>outer+nearMm) return null;
+                // A planar cap's straight trims remain in the disk by convexity;
+                // a straight line between different stations must be an axial seam.
+                if (Math.Abs(az-bz)*304.8 > nearMm && Math.Abs(Math.Abs(line.Direction.DotProduct(axis))-1)>angular) return null;
+            }
+            else return null;
+        }
+        reason = "certified";
+        return new(new(Mm(origin+axis*low),Mm(origin+axis*high)),outer,
+            radii.Where(row=>Math.Abs(row.Radius-outer)<=nearMm).Select(row=>row.Side).ToArray());
+    }
+
+    private static PlanarSolid? ReadPlanarSolid(Solid solid, Action budget)
+    {
+        if (solid.Edges.Size < 3 || solid.Edges.Size > MaxClearanceFeaturesPerSolid
+            || solid.Faces.Size < 4 || solid.Faces.Size > MaxClearanceFeaturesPerSolid) return null;
+        var edges = new List<ClearanceEdge>();
+        var faces = new List<Func<ClearancePoint, ClearancePoint?>>();
+        foreach (Edge edge in solid.Edges)
+        {
+            budget();
+            using var curve = edge.AsCurve();
+            if (curve is not Line || !curve.IsBound) return null;
+            var a = curve.GetEndPoint(0);
+            var b = curve.GetEndPoint(1);
+            if (!Finite(a) || !Finite(b)) return null;
+            var segment = new ClearanceEdge(Mm(a),Mm(b));
+            if ((segment.End-segment.Start).LengthSquared > 0) edges.Add(segment);
+            else return null;
+        }
+        foreach (Face face in solid.Faces)
+        {
+            budget();
+            if (face is not PlanarFace plane || !Finite(plane.Origin) || !Finite(plane.FaceNormal)) return null;
+            var origin = plane.Origin;
+            var u = plane.XVector;
+            var v = plane.YVector;
+            if (!Finite(u) || !Finite(v) || Math.Abs(u.DotProduct(v)) > 1e-10
+                || Math.Abs(u.GetLength()-1) > 1e-10 || Math.Abs(v.GetLength()-1) > 1e-10) return null;
+            faces.Add(p =>
+            {
+                // Orthogonal projection in the native orthonormal plane frame;
+                // the native inside query applies all original face trimming loops.
+                var delta = new XYZ(p.X/304.8,p.Y/304.8,p.Z/304.8)-origin;
+                var uv = new UV(delta.DotProduct(u),delta.DotProduct(v));
+                return plane.IsInside(uv) ? Mm(plane.Evaluate(uv)) : null;
+            });
+        }
+        return new([.. edges],[.. faces]);
+    }
+    private static ClearancePoint Mm(XYZ point) => new(point.X*304.8,point.Y*304.8,point.Z*304.8);
+    private static object Point(ClearancePoint point) => new { xMm = point.X, yMm = point.Y, zMm = point.Z };
     private static Element ModelElement(Document doc, long id)
     {
         var element = doc.GetElement(new ElementId(id)) ?? throw new BridgeException("element_not_found", $"Element {id} is missing in the current project.");
@@ -393,8 +627,8 @@ internal static class CollisionCheckService
     private static object Point(XYZ point) => new { xMm = point.X * 304.8, yMm = point.Y * 304.8, zMm = point.Z * 304.8 };
     private static object Describe(Element element) => new { id = element.Id.Value, category = element.Category?.Name,
         categoryId = element.Category?.Id.Value, className = element.GetType().Name };
-    private static object Unknown(long? target, long? candidate, string role, string reason, CollisionBooleanFailureDetails? details = null, long? linkInstanceId = null)
-        => new { targetElementId = target, candidateElementId = candidate, linkInstanceId, role, reason, details };
+    private static object Unknown(long? target, long? candidate, string role, string reason, CollisionBooleanFailureDetails? details = null, long? linkInstanceId = null, object? clearanceDiagnostic = null)
+        => new { targetElementId = target, candidateElementId = candidate, linkInstanceId, role, reason, details, clearanceDiagnostic };
     private static void CheckBudget(Stopwatch clock, CancellationToken cancellation)
     {
         cancellation.ThrowIfCancellationRequested();
