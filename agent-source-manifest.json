@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "kind": "reusable-agent-source",
-  "generatedAtUtc": "2026-12-06T12:52:35.824Z",
+  "generatedAtUtc": "2026-12-06T13:10:34.401Z",
   "publicationPerformed": false,
   "counts": {
     "files": 447,
@@ -2297,8 +2297,8 @@
     {
       "path": "v27/ParametricFamilyGeneratorService.cs",
       "source": "v27/ParametricFamilyGeneratorService.cs",
-      "bytes": 14330,
-      "sha256": "08148096c860a88db95209b0b22c4b3e1ae2100bc58b8e4dad759bb82c9ed227"
+      "bytes": 22878,
+      "sha256": "c12524491d52ccf974b87d7b1470c59d42bac1025bc84d8ff07a9236e732171a"
     },
     {
       "path": "v27/PhaseAndDesignOptionRules.cs",

@@ -4,7 +4,7 @@ using Autodesk.Revit.DB;
 
 namespace RevitAutoV27;
 
-// Controlled execution service for Slice #41 (+ R21 double_door upgrade): generate_parametric_family.
+// Controlled execution service for Slice #41 (+ R21 double_door full-parametric & material upgrade): generate_parametric_family.
 internal static class ParametricFamilyGeneratorService
 {
     private static BridgeException Invalid(string message) => new("invalid_operation", message);
@@ -65,12 +65,13 @@ internal static class ParametricFamilyGeneratorService
             famDoc = doc.Application.NewFamilyDocument(templatePath)
                 ?? throw Invalid("Application.NewFamilyDocument returned null.");
 
+            int alignedConstraintCount = 0;
             using (var tx = new Transaction(famDoc, "Generate Parametric Geometry"))
             {
                 tx.Start();
                 if (geomKind == "double_door")
                 {
-                    BuildDoubleDoorFamily(famDoc, op, widthFt, depthFt, heightFt, frameWidthFt, leafThicknessFt);
+                    alignedConstraintCount = BuildDoubleDoorFamily(famDoc, op, widthFt, depthFt, heightFt, frameWidthFt, leafThicknessFt);
                 }
                 else
                 {
@@ -126,6 +127,8 @@ internal static class ParametricFamilyGeneratorService
                     geometryKind = geomKind,
                     templateUsed = Path.GetFileName(templatePath),
                     savedRfaPath = !string.IsNullOrWhiteSpace(saveRfaPath) ? rfaPath : null,
+                    alignedConstraintCount,
+                    materialParams = geomKind == "double_door" ? new[] { "门框材质", "门扇材质" } : Array.Empty<string>(),
                     loadedIntoProject = loadedFamilyId.HasValue,
                     familyId = loadedFamilyId,
                     loadedTypes
@@ -139,7 +142,7 @@ internal static class ParametricFamilyGeneratorService
         }
     }
 
-    private static void BuildDoubleDoorFamily(
+    private static int BuildDoubleDoorFamily(
         Document famDoc,
         JsonElement op,
         double defaultWidthFt,
@@ -153,7 +156,6 @@ internal static class ParametricFamilyGeneratorService
         var heightParam = FindDoorDimensionParam(fm, BuiltInParameter.DOOR_HEIGHT, "高度", "Height");
         var thicknessParam = FindDoorDimensionParam(fm, BuiltInParameter.FAMILY_THICKNESS_PARAM, "厚度", "Thickness");
 
-        // Build base 3D geometry in the default door template coordinate frame (X=width centered at 0, Y=wall depth centered at 0, Z=height from 0)
         if (fm.CurrentType is null) fm.NewType("Default");
         if (widthParam is not null) fm.Set(widthParam, defaultWidthFt);
         if (heightParam is not null) fm.Set(heightParam, defaultHeightFt);
@@ -161,6 +163,42 @@ internal static class ParametricFamilyGeneratorService
         {
             try { fm.Set(thicknessParam, leafThicknessFt); } catch { /* ignore if formula-driven */ }
         }
+
+        // Native type material parameters so every door type (fire steel, wood, aluminum+glass) can be styled independently.
+        var frameMatParam = fm.get_Parameter("门框材质")
+            ?? fm.AddParameter("门框材质", GroupTypeId.Materials, SpecTypeId.Reference.Material, false);
+        var leafMatParam = fm.get_Parameter("门扇材质")
+            ?? fm.AddParameter("门扇材质", GroupTypeId.Materials, SpecTypeId.Reference.Material, false);
+
+        // Derived leaf height parameter = Height - frameWidthFt so header and leaves always track any type height.
+        FamilyParameter? leafHeightParam = null;
+        if (heightParam is not null)
+        {
+            leafHeightParam = fm.get_Parameter("门扇高度")
+                ?? fm.AddParameter("门扇高度", GroupTypeId.Geometry, SpecTypeId.Length, false);
+            try
+            {
+                var frameMm = Math.Round(UnitUtils.ConvertFromInternalUnits(frameWidthFt, UnitTypeId.Millimeters), 1);
+                fm.SetFormula(leafHeightParam, $"{heightParam.Definition.Name} - {frameMm} mm");
+            }
+            catch
+            {
+                fm.Set(leafHeightParam, Math.Max(Mm(200.0), defaultHeightFt - frameWidthFt));
+            }
+        }
+
+        famDoc.Regenerate();
+
+        // Locate standard Door template reference planes (Left / Right / Center (Left/Right)) for full parametric width flexing.
+        var refPlanes = new FilteredElementCollector(famDoc).OfClass(typeof(ReferencePlane)).Cast<ReferencePlane>().ToList();
+        var leftPlane = FindRefPlaneByX(refPlanes, -defaultWidthFt * 0.5, ["左", "Left"]);
+        var rightPlane = FindRefPlaneByX(refPlanes, defaultWidthFt * 0.5, ["右", "Right"]);
+        var centerPlane = FindRefPlaneByX(refPlanes, 0.0, ["中心(左/右)", "中心 (左/右)", "Center (Left/Right)"]);
+
+        var planView = new FilteredElementCollector(famDoc)
+            .OfClass(typeof(ViewPlan))
+            .Cast<ViewPlan>()
+            .FirstOrDefault(v => !v.IsTemplate);
 
         var halfW = defaultWidthFt * 0.5;
         var halfD = defaultDepthFt * 0.5;
@@ -173,24 +211,74 @@ internal static class ParametricFamilyGeneratorService
         var factory = famDoc.FamilyCreate;
 
         // 1. Left & right vertical door jambs (door frame)
-        _ = factory.NewExtrusion(true, BuildRectCurveArrArray(-halfW, -halfW + frameWidthFt, -halfD, halfD), baseSp, defaultHeightFt);
-        _ = factory.NewExtrusion(true, BuildRectCurveArrArray(halfW - frameWidthFt, halfW, -halfD, halfD), baseSp, defaultHeightFt);
+        var leftJamb = factory.NewExtrusion(true, BuildRectCurveArrArray(-halfW, -halfW + frameWidthFt, -halfD, halfD), baseSp, defaultHeightFt);
+        var rightJamb = factory.NewExtrusion(true, BuildRectCurveArrArray(halfW - frameWidthFt, halfW, -halfD, halfD), baseSp, defaultHeightFt);
 
-        // 2. Top header frame
-        var topPlane = Plane.CreateByNormalAndOrigin(XYZ.BasisZ, new XYZ(0, 0, leafTopZ));
-        var topSp = SketchPlane.Create(famDoc, topPlane);
-        _ = factory.NewExtrusion(true, BuildRectCurveArrArray(-halfW + frameWidthFt, halfW - frameWidthFt, -halfD, halfD), topSp, frameWidthFt);
+        // 2. Top header frame (extruded from leafTopZ to defaultHeightFt on baseSp so StartOffset/EndOffset bind directly to parameters)
+        var topHeader = factory.NewExtrusion(true, BuildRectCurveArrArray(-halfW, halfW, -halfD, halfD), baseSp, defaultHeightFt);
+        topHeader.StartOffset = leafTopZ;
+        topHeader.EndOffset = defaultHeightFt;
 
         // 3. Left & right double door leaves (two distinct panels with 4mm center seam)
         var leftOuterX = -halfW + frameWidthFt;
         var rightOuterX = halfW - frameWidthFt;
+        Extrusion? leftLeaf = null;
+        Extrusion? rightLeaf = null;
         if (-centerGapHalf > leftOuterX + Mm(20.0))
         {
-            _ = factory.NewExtrusion(true, BuildRectCurveArrArray(leftOuterX, -centerGapHalf, -halfLeaf, halfLeaf), baseSp, leafTopZ);
+            leftLeaf = factory.NewExtrusion(true, BuildRectCurveArrArray(leftOuterX, -centerGapHalf, -halfLeaf, halfLeaf), baseSp, leafTopZ);
         }
         if (rightOuterX > centerGapHalf + Mm(20.0))
         {
-            _ = factory.NewExtrusion(true, BuildRectCurveArrArray(centerGapHalf, rightOuterX, -halfLeaf, halfLeaf), baseSp, leafTopZ);
+            rightLeaf = factory.NewExtrusion(true, BuildRectCurveArrArray(centerGapHalf, rightOuterX, -halfLeaf, halfLeaf), baseSp, leafTopZ);
+        }
+
+        // Bind materials and parametric height offsets to all extrusions
+        BindMaterial(fm, leftJamb, frameMatParam);
+        BindMaterial(fm, rightJamb, frameMatParam);
+        BindMaterial(fm, topHeader, frameMatParam);
+        if (leftLeaf is not null) BindMaterial(fm, leftLeaf, leafMatParam);
+        if (rightLeaf is not null) BindMaterial(fm, rightLeaf, leafMatParam);
+
+        if (heightParam is not null)
+        {
+            BindExtrusionOffset(fm, leftJamb, BuiltInParameter.EXTRUSION_END_PARAM, heightParam);
+            BindExtrusionOffset(fm, rightJamb, BuiltInParameter.EXTRUSION_END_PARAM, heightParam);
+            BindExtrusionOffset(fm, topHeader, BuiltInParameter.EXTRUSION_END_PARAM, heightParam);
+        }
+        if (leafHeightParam is not null)
+        {
+            BindExtrusionOffset(fm, topHeader, BuiltInParameter.EXTRUSION_START_PARAM, leafHeightParam);
+            if (leftLeaf is not null) BindExtrusionOffset(fm, leftLeaf, BuiltInParameter.EXTRUSION_END_PARAM, leafHeightParam);
+            if (rightLeaf is not null) BindExtrusionOffset(fm, rightLeaf, BuiltInParameter.EXTRUSION_END_PARAM, leafHeightParam);
+        }
+
+        famDoc.Regenerate();
+
+        // Lock horizontal faces to template Left/Right/Center reference planes so width flexing automatically scales frame & both leaves!
+        var alignedCount = 0;
+        if (planView is not null)
+        {
+            // Create inner jamb reference planes locked at fixed frameWidthFt from Left & Right planes
+            if (leftPlane is not null)
+            {
+                if (TryAlignFaceToPlane(famDoc, planView, leftJamb, -XYZ.BasisX, leftPlane)) alignedCount++;
+                if (TryAlignFaceToPlane(famDoc, planView, topHeader, -XYZ.BasisX, leftPlane)) alignedCount++;
+                if (TryLockFaceOffset(famDoc, planView, leftJamb, XYZ.BasisX, leftPlane)) alignedCount++;
+                if (leftLeaf is not null && TryLockFaceOffset(famDoc, planView, leftLeaf, -XYZ.BasisX, leftPlane)) alignedCount++;
+            }
+            if (rightPlane is not null)
+            {
+                if (TryAlignFaceToPlane(famDoc, planView, rightJamb, XYZ.BasisX, rightPlane)) alignedCount++;
+                if (TryAlignFaceToPlane(famDoc, planView, topHeader, XYZ.BasisX, rightPlane)) alignedCount++;
+                if (TryLockFaceOffset(famDoc, planView, rightJamb, -XYZ.BasisX, rightPlane)) alignedCount++;
+                if (rightLeaf is not null && TryLockFaceOffset(famDoc, planView, rightLeaf, XYZ.BasisX, rightPlane)) alignedCount++;
+            }
+            if (centerPlane is not null)
+            {
+                if (leftLeaf is not null && TryLockFaceOffset(famDoc, planView, leftLeaf, XYZ.BasisX, centerPlane)) alignedCount++;
+                if (rightLeaf is not null && TryLockFaceOffset(famDoc, planView, rightLeaf, -XYZ.BasisX, centerPlane)) alignedCount++;
+            }
         }
 
         // 4. Plan symbolic 90-degree double-leaf swing arcs on the horizontal base sketch plane
@@ -213,7 +301,7 @@ internal static class ParametricFamilyGeneratorService
         }
         catch { /* symbolic plan arcs are best-effort */ }
 
-        // 5. Populate requested catalog types (each driving native door opening width & height)
+        // 5. Populate requested catalog types (each flexing width & height cleanly)
         if (op.TryGetProperty("types", out var typesEl) && typesEl.ValueKind == JsonValueKind.Array)
         {
             foreach (var t in typesEl.EnumerateArray())
@@ -226,6 +314,95 @@ internal static class ParametricFamilyGeneratorService
                 if (heightParam is not null) fm.Set(heightParam, th);
             }
         }
+
+        return alignedCount;
+    }
+
+    private static ReferencePlane? FindRefPlaneByX(List<ReferencePlane> planes, double targetXFt, string[] preferredNames)
+    {
+        foreach (var name in preferredNames)
+        {
+            var byName = planes.FirstOrDefault(p => string.Equals(p.Name?.Trim(), name, StringComparison.OrdinalIgnoreCase));
+            if (byName is not null) return byName;
+        }
+        return planes.FirstOrDefault(p =>
+            Math.Abs(p.Normal.Y) < 0.01 &&
+            Math.Abs(p.Normal.Z) < 0.01 &&
+            Math.Abs(p.BubbleEnd.X - targetXFt) < Mm(5.0));
+    }
+
+    private static PlanarFace? FindSideFace(Extrusion ext, XYZ targetNormal)
+    {
+        var opts = new Options { ComputeReferences = true, IncludeNonVisibleObjects = false };
+        var geom = ext.get_Geometry(opts);
+        if (geom is null) return null;
+        foreach (var obj in geom)
+        {
+            if (obj is Solid solid)
+            {
+                foreach (Face f in solid.Faces)
+                {
+                    if (f is PlanarFace pf && pf.FaceNormal.DotProduct(targetNormal) > 0.99 && pf.Reference is not null)
+                        return pf;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static bool TryAlignFaceToPlane(Document famDoc, View view, Extrusion ext, XYZ faceNormal, ReferencePlane plane)
+    {
+        try
+        {
+            var face = FindSideFace(ext, faceNormal);
+            if (face?.Reference is null) return false;
+            var align = famDoc.FamilyCreate.NewAlignment(view, plane.GetReference(), face.Reference);
+            if (align is not null) align.IsLocked = true;
+            return align is not null;
+        }
+        catch { return false; }
+    }
+
+    private static bool TryLockFaceOffset(Document famDoc, View view, Extrusion ext, XYZ faceNormal, ReferencePlane plane)
+    {
+        try
+        {
+            var face = FindSideFace(ext, faceNormal);
+            if (face?.Reference is null) return false;
+            var x1 = plane.BubbleEnd.X;
+            var x2 = face.Origin.X;
+            if (Math.Abs(x2 - x1) < 1e-5) return TryAlignFaceToPlane(famDoc, view, ext, faceNormal, plane);
+            var line = Line.CreateBound(new XYZ(x1, 0, 0), new XYZ(x2, 0, 0));
+            var refs = new ReferenceArray();
+            refs.Append(plane.GetReference());
+            refs.Append(face.Reference);
+            var dim = famDoc.FamilyCreate.NewDimension(view, line, refs);
+            if (dim is not null) dim.IsLocked = true;
+            return dim is not null;
+        }
+        catch { return false; }
+    }
+
+    private static void BindMaterial(FamilyManager fm, Extrusion ext, FamilyParameter matParam)
+    {
+        try
+        {
+            var p = ext.get_Parameter(BuiltInParameter.MATERIAL_ID_PARAM);
+            if (p is not null && !p.IsReadOnly)
+                fm.AssociateElementParameterToFamilyParameter(p, matParam);
+        }
+        catch { /* ignore */ }
+    }
+
+    private static void BindExtrusionOffset(FamilyManager fm, Extrusion ext, BuiltInParameter bip, FamilyParameter famParam)
+    {
+        try
+        {
+            var p = ext.get_Parameter(bip);
+            if (p is not null && !p.IsReadOnly)
+                fm.AssociateElementParameterToFamilyParameter(p, famParam);
+        }
+        catch { /* ignore */ }
     }
 
     private static FamilyParameter? FindDoorDimensionParam(FamilyManager fm, BuiltInParameter bip, string zhName, string enName)
