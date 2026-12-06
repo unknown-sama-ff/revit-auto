@@ -140,6 +140,7 @@ internal sealed class TcpCommandServer(RevitCommandHandler handler) : IDisposabl
     private readonly BridgeSettings settings = RuntimeFiles.ReadSettings();
     private TcpListener? listener;
     private int connectionId;
+    public int Port => settings.Port;
     public void Start()
     {
         listener = new TcpListener(IPAddress.Loopback, settings.Port);

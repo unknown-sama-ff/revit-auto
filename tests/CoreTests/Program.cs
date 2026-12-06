@@ -72,6 +72,7 @@ Phase2BatchARulesTests.Run(Test);
 Phase2BatchBRulesTests.Run(Test);
 Phase3UpgradeRulesTests.Run(Test);
 BoqExtractRulesTests.Run(Test);
+StatusViewModelTests.Run(Test);
 CommercialCadToBimRulesTests.Run(Test);
 var valid = Json("""[{"operationType":"create_level","id":"level1","name":"AI Level","elevationMm":0},{"operationType":"create_grid","id":"grid1","name":"AI Grid","start":{"xMm":0,"yMm":0},"end":{"xMm":3000,"yMm":0}}]""");
 Test("valid read-only plan data", () => { if (PlanRules.Validate(valid).Count != 2) throw new Exception(); });

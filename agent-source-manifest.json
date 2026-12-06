@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
   "kind": "reusable-agent-source",
-  "generatedAtUtc": "2026-12-06T13:10:34.401Z",
+  "generatedAtUtc": "2026-12-06T13:46:22.067Z",
   "publicationPerformed": false,
   "counts": {
-    "files": 447,
+    "files": 452,
     "productionModules": 89,
     "auxiliaryModules": 5,
     "includedModules": 148,
-    "nativeSources": 253,
+    "nativeSources": 258,
     "portableTestFiles": 54
   },
   "externalPackages": [
@@ -1181,8 +1181,8 @@
     {
       "path": "tests/CoreTests/CoreTests.csproj",
       "source": "tests/CoreTests/CoreTests.csproj",
-      "bytes": 10328,
-      "sha256": "6523bcf44f31ef8e3a880435d4839b860400725a5710487e2c8bab0be6591cf3"
+      "bytes": 10403,
+      "sha256": "1e1907ad9c7fee160252c90cbc7e9547897b8dc1ce8058eebe2fa3e3122a69b4"
     },
     {
       "path": "tests/CoreTests/CreationSourceProtectionTests.cs",
@@ -1403,8 +1403,8 @@
     {
       "path": "tests/CoreTests/Program.cs",
       "source": "tests/CoreTests/Program.cs",
-      "bytes": 83145,
-      "sha256": "cbf612862adb02e2647aa28f9f9348580a781d8dae0e0055d3007ecf111e75cd"
+      "bytes": 83178,
+      "sha256": "1e4b6801b63ba8a8979395c2cd5867384424fbb6b48997387eee2e5945dffd80"
     },
     {
       "path": "tests/CoreTests/RebarCreationRulesTests.cs",
@@ -1447,6 +1447,12 @@
       "source": "tests/CoreTests/StairConnectionRulesTests.cs",
       "bytes": 7429,
       "sha256": "5e1710589be7707a5380ade177c72ffe47544c662023647a3dbdb6305c25eb2a"
+    },
+    {
+      "path": "tests/CoreTests/StatusViewModelTests.cs",
+      "source": "tests/CoreTests/StatusViewModelTests.cs",
+      "bytes": 2089,
+      "sha256": "a0dfa3b3e783ea62d4d593c80ea0fbb49eacce2d301aba119edf9d4460cd9a1a"
     },
     {
       "path": "tests/CoreTests/StructuralElementRulesTests.cs",
@@ -1571,8 +1577,8 @@
     {
       "path": "v27/App.cs",
       "source": "v27/App.cs",
-      "bytes": 5067,
-      "sha256": "fd0f94e3b324f73dbf7a29936b05c79a8c9c28343b411594ebebdf80684a6789"
+      "bytes": 5918,
+      "sha256": "b7dd45dad8fb5ca14f1569be88dd0e4f56c9a84f335f1e99cf94415ce41069d9"
     },
     {
       "path": "v27/ArchitecturalGeometryAuditRules.cs",
@@ -1715,8 +1721,8 @@
     {
       "path": "v27/ConnectionStatus.cs",
       "source": "v27/ConnectionStatus.cs",
-      "bytes": 661,
-      "sha256": "45cc1827f70d75ce243388e9163158d6c8339a0cd80e7303d9d81fc272b52bbe"
+      "bytes": 1701,
+      "sha256": "1c03c5545230072482b5770c5d967a6ce7faecc90e48aa1db9c189a0d02a9b8c"
     },
     {
       "path": "v27/ConnectorReadPolicy.cs",
@@ -2099,8 +2105,8 @@
     {
       "path": "v27/Infrastructure.cs",
       "source": "v27/Infrastructure.cs",
-      "bytes": 11756,
-      "sha256": "b6536198f4c81fe4c9834dd3051e2604eb52d248e27d295c90767d6a05c13c05"
+      "bytes": 11794,
+      "sha256": "b2a2c33ca80bdbd3e886a805db28269003390ebea257962fe058fc37a04e0085"
     },
     {
       "path": "v27/LifecycleQueuePolicy.cs",
@@ -2247,6 +2253,12 @@
       "sha256": "b6a5087b99b495139aad765a6991027106cdede176195faa91ccfb5aa05433bf"
     },
     {
+      "path": "v27/ObsidianPrismStatusWindow.cs",
+      "source": "v27/ObsidianPrismStatusWindow.cs",
+      "bytes": 25761,
+      "sha256": "d24c32ec741e240140f771fd188d5f5965edeef02a090d507cb96e980d7e5b6b"
+    },
+    {
       "path": "v27/OpeningHostSurfaceReadbackService.cs",
       "source": "v27/OpeningHostSurfaceReadbackService.cs",
       "bytes": 6907,
@@ -2331,6 +2343,18 @@
       "sha256": "ff48337fbccb0d560f9f8748e2ad820080055109dfbed7da078b6d2405096bf7"
     },
     {
+      "path": "v27/PluginIconAssets.cs",
+      "source": "v27/PluginIconAssets.cs",
+      "bytes": 58401,
+      "sha256": "7f7f9498943e18215e5a498c1a7c381dd4935df40c5acb5bb351afc79db774f7"
+    },
+    {
+      "path": "v27/PluginIconLoader.cs",
+      "source": "v27/PluginIconLoader.cs",
+      "bytes": 1132,
+      "sha256": "583e2b83356669e6299d1dfa793bfe3acd136c936c477530b30464c9aff5572c"
+    },
+    {
       "path": "v27/ProjectCoordinationAndPurgeRules.cs",
       "source": "v27/ProjectCoordinationAndPurgeRules.cs",
       "bytes": 6315,
@@ -2381,8 +2405,8 @@
     {
       "path": "v27/RevitAutoV27.csproj",
       "source": "v27/RevitAutoV27.csproj",
-      "bytes": 4297,
-      "sha256": "c5eea97a3bd198a4dba32e8bd600316874a6bc617803268ffece26c8aa968b6f"
+      "bytes": 4482,
+      "sha256": "e4da23f2fecb9dbc1cd9552774271e08349b718af9c31ff37dcdc18348f52662"
     },
     {
       "path": "v27/RevitCommandRouter.cs",
@@ -2509,6 +2533,12 @@
       "source": "v27/StairRules.cs",
       "bytes": 6218,
       "sha256": "a88b396b4c8ead7c5a9241fdb92de023ea3bceea27ab690cb49af1fafaef55e3"
+    },
+    {
+      "path": "v27/StatusViewModel.cs",
+      "source": "v27/StatusViewModel.cs",
+      "bytes": 2737,
+      "sha256": "9a6e1ee2457f351827c5c7312acdda5d9d5a6526b3f27eb3e522e0040390e126"
     },
     {
       "path": "v27/StructuralAdvancedRules.cs",

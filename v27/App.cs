@@ -12,7 +12,11 @@ public sealed class App : IExternalApplication
     private RevitCommandHandler? handler;
     private TcpCommandServer? server;
     private ExternalEvent? externalEvent;
-    public static string ConnectionMessage { get; private set; } = "插件等待 Revit 初始化。";
+    public static EngineState CurrentEngineState { get; private set; } = EngineState.Initializing;
+    public static int? BridgePort { get; private set; }
+    public static string? InformationalVersion { get; private set; }
+    public static string? LastError { get; private set; }
+    public static string ConnectionMessage { get; private set; } = "等待 Revit 初始化";
     public Result OnStartup(UIControlledApplication application)
     {
         application.ControlledApplication.ApplicationInitialized += Initialize;
@@ -25,8 +29,18 @@ public sealed class App : IExternalApplication
         application.DialogBoxShowing += DocumentLifecycleEvents.OnDialog;
         application.ApplicationClosing += DocumentLifecycleEvents.OnApplicationClosing;
         application.Idling += Idling;
-        var panel = application.CreateRibbonPanel("Revit AI");
-        panel.AddItem(new PushButtonData("RevitAutoStatus", "AI 连接状态", Assembly.GetExecutingAssembly().Location, typeof(ConnectionStatus).FullName!));
+        var panel = application.CreateRibbonPanel("Revit-Auto");
+        var buttonData = new PushButtonData(
+            "RevitAutoStatus",
+            "Revit-Auto",
+            Assembly.GetExecutingAssembly().Location,
+            typeof(ConnectionStatus).FullName!)
+        {
+            ToolTip = "查看 Revit-Auto 本地桥接与当前模型状态",
+            LargeImage = PluginIconLoader.LoadEmbeddedIcon("revit-auto-icon-32.png"),
+            Image = PluginIconLoader.LoadEmbeddedIcon("revit-auto-icon-16.png")
+        };
+        panel.AddItem(buttonData);
         return Result.Succeeded;
     }
     private void Initialize(object? sender, ApplicationInitializedEventArgs e)
@@ -40,10 +54,24 @@ public sealed class App : IExternalApplication
             handler.Attach(externalEvent);
             server = new TcpCommandServer(handler);
             server.Start();
-            var build=Assembly.GetExecutingAssembly().GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "unknown-build";
-            ConnectionMessage = $"安全执行引擎 {build} 已启动。localhost + 私有令牌；模型写入只需聊天确认，不再弹 Revit 二次确认窗口。";
+            InformationalVersion = Assembly.GetExecutingAssembly()
+                .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+            BridgePort = server.Port;
+            LastError = null;
+            CurrentEngineState = EngineState.Running;
+            ConnectionMessage = $"Revit-Auto 已就绪 (127.0.0.1:{server.Port})";
         }
-        catch (Exception ex) { ConnectionMessage = "插件连接失败：" + ex.Message; handler?.Dispose(); server?.Dispose(); externalEvent?.Dispose(); Log.Write("Initialization failed: " + ex); }
+        catch (Exception ex)
+        {
+            CurrentEngineState = EngineState.Error;
+            BridgePort = null;
+            LastError = ex.Message;
+            ConnectionMessage = "连接失败：" + ex.Message;
+            handler?.Dispose();
+            server?.Dispose();
+            externalEvent?.Dispose();
+            Log.Write("Initialization failed: " + ex);
+        }
     }
     private void DocumentChanged(object? sender, DocumentChangedEventArgs e)
     {

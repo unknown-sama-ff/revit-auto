@@ -1,0 +1,683 @@
+using System.Diagnostics;
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Media.Effects;
+using System.Windows.Shapes;
+using System.Windows.Threading;
+
+namespace RevitAutoV27;
+
+internal sealed class ObsidianPrismStatusWindow : Window
+{
+    // Obsidian Prism design tokens (matching Antigravity Obsidian Prism dark palette)
+    private static readonly Color Tonal0 = Color.FromRgb(0x08, 0x09, 0x0C);
+    private static readonly Color Tonal1 = Color.FromRgb(0x0D, 0x0F, 0x14);
+    private static readonly Color Tonal2 = Color.FromRgb(0x13, 0x16, 0x1E);
+    private static readonly Color Tonal3 = Color.FromRgb(0x1A, 0x1E, 0x29);
+    private static readonly Color Tonal4 = Color.FromRgb(0x22, 0x28, 0x38);
+
+    private static readonly Color ForegroundPrimary = Color.FromRgb(0xF2, 0xF2, 0xF5);
+    private static readonly Color ForegroundSecondary = Color.FromRgb(0xC4, 0xC4, 0xCE);
+    private static readonly Color ForegroundMuted = Color.FromRgb(0x8A, 0x8A, 0x98);
+
+    private static readonly Color PrismCobalt = Color.FromRgb(0x42, 0x85, 0xF4);
+    private static readonly Color PrismSky = Color.FromRgb(0x66, 0x9D, 0xF6);
+    private static readonly Color PrismIris = Color.FromRgb(0x9B, 0x72, 0xCB);
+    private static readonly Color PrismCoral = Color.FromRgb(0xEA, 0x43, 0x35);
+    private static readonly Color PrismAmber = Color.FromRgb(0xFB, 0xBC, 0x04);
+    private static readonly Color PrismEmerald = Color.FromRgb(0x50, 0xA3, 0x7B);
+
+    private static readonly SolidColorBrush BorderSubtle = FreezeBrush(Color.FromArgb(0x24, 0xDA, 0xE4, 0xFF));
+    private static readonly SolidColorBrush BorderCard = FreezeBrush(Color.FromArgb(0x18, 0xDA, 0xE4, 0xFF));
+    private static readonly SolidColorBrush SurfaceCard = FreezeBrush(Tonal2);
+    private static readonly SolidColorBrush SurfacePill = FreezeBrush(Tonal3);
+    private static readonly SolidColorBrush SurfacePillHover = FreezeBrush(Tonal4);
+    private static readonly SolidColorBrush TextPrimary = FreezeBrush(ForegroundPrimary);
+    private static readonly SolidColorBrush TextSecondary = FreezeBrush(ForegroundSecondary);
+    private static readonly SolidColorBrush TextMuted = FreezeBrush(ForegroundMuted);
+    private static readonly SolidColorBrush AccentBrush = FreezeBrush(PrismSky);
+
+    private static readonly FontFamily SansFont = new("Segoe UI Variable Text, Segoe UI, Microsoft YaHei UI");
+    private static readonly FontFamily MonoFont = new("Cascadia Code, Consolas, Microsoft YaHei UI");
+
+    private readonly PluginStatusSnapshot snapshot;
+    private Button? copyButton;
+    private DispatcherTimer? copyResetTimer;
+
+    public ObsidianPrismStatusWindow(PluginStatusSnapshot snapshot, IntPtr ownerHandle)
+    {
+        this.snapshot = snapshot;
+
+        Title = "Revit-Auto";
+        Width = 468;
+        SizeToContent = SizeToContent.Height;
+        WindowStyle = WindowStyle.None;
+        AllowsTransparency = true;
+        Background = Brushes.Transparent;
+        ResizeMode = ResizeMode.NoResize;
+        ShowInTaskbar = false;
+        FontFamily = SansFont;
+        Opacity = 0;
+
+        if (ownerHandle != IntPtr.Zero)
+        {
+            new WindowInteropHelper(this).Owner = ownerHandle;
+            WindowStartupLocation = WindowStartupLocation.CenterOwner;
+        }
+        else
+        {
+            WindowStartupLocation = WindowStartupLocation.CenterScreen;
+        }
+
+        Content = BuildLayout();
+
+        PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Escape)
+            {
+                e.Handled = true;
+                Close();
+            }
+        };
+
+        Loaded += (_, _) =>
+        {
+            var fade = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(140))
+            {
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+            };
+            BeginAnimation(OpacityProperty, fade);
+        };
+
+        Closed += (_, _) => copyResetTimer?.Stop();
+    }
+
+    private UIElement BuildLayout()
+    {
+        // Outer shell with Obsidian drop shadow
+        var shell = new Border
+        {
+            Margin = new Thickness(18),
+            CornerRadius = new CornerRadius(16),
+            BorderBrush = BorderSubtle,
+            BorderThickness = new Thickness(1),
+            Background = CreateShellBrush(),
+            SnapsToDevicePixels = true,
+            Effect = new DropShadowEffect
+            {
+                Color = Colors.Black,
+                BlurRadius = 28,
+                ShadowDepth = 10,
+                Opacity = 0.62,
+                Direction = 270
+            }
+        };
+
+        // Clip inner content cleanly to rounded shell
+        var clipGrid = new Grid();
+        var bodyStack = new StackPanel { Margin = new Thickness(20, 18, 20, 18) };
+
+        // 1. Prismatic top light bar (signature Obsidian Prism accent)
+        var prismBar = new Border
+        {
+            Height = 2,
+            Margin = new Thickness(24, 0, 24, 0),
+            VerticalAlignment = VerticalAlignment.Top,
+            CornerRadius = new CornerRadius(0, 0, 2, 2),
+            Background = CreatePrismSpectrumBrush()
+        };
+
+        // Subtle ambient horizon aura behind header
+        var ambientAura = new Border
+        {
+            Height = 110,
+            VerticalAlignment = VerticalAlignment.Top,
+            CornerRadius = new CornerRadius(16, 16, 0, 0),
+            IsHitTestVisible = false,
+            Background = new RadialGradientBrush
+            {
+                Center = new Point(0.18, 0.0),
+                GradientOrigin = new Point(0.18, 0.0),
+                RadiusX = 0.72,
+                RadiusY = 0.95,
+                GradientStops = new GradientStopCollection
+                {
+                    new(Color.FromArgb(0x22, PrismCobalt.R, PrismCobalt.G, PrismCobalt.B), 0.0),
+                    new(Color.FromArgb(0x10, PrismIris.R, PrismIris.G, PrismIris.B), 0.48),
+                    new(Color.FromArgb(0x00, Tonal1.R, Tonal1.G, Tonal1.B), 1.0)
+                }
+            }
+        };
+
+        bodyStack.Children.Add(BuildHeader());
+        bodyStack.Children.Add(BuildBridgeCard());
+        bodyStack.Children.Add(BuildDocumentCard());
+
+        if (snapshot.State == EngineState.Error && !string.IsNullOrWhiteSpace(snapshot.ErrorMessage))
+            bodyStack.Children.Add(BuildErrorCard(snapshot.ErrorMessage));
+
+        bodyStack.Children.Add(BuildFooter());
+
+        clipGrid.Children.Add(ambientAura);
+        clipGrid.Children.Add(prismBar);
+        clipGrid.Children.Add(bodyStack);
+
+        shell.Child = clipGrid;
+        return shell;
+    }
+
+    private UIElement BuildHeader()
+    {
+        var headerGrid = new Grid
+        {
+            Margin = new Thickness(0, 2, 0, 16),
+            Background = Brushes.Transparent,
+            Cursor = Cursors.SizeAll
+        };
+        headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        headerGrid.MouseLeftButtonDown += (_, e) =>
+        {
+            if (e.ButtonState == MouseButtonState.Pressed)
+                DragMove();
+        };
+
+        // Mascot avatar badge
+        var avatarFrame = new Border
+        {
+            Width = 52,
+            Height = 52,
+            CornerRadius = new CornerRadius(12),
+            Background = FreezeBrush(Tonal0),
+            BorderBrush = FreezeBrush(Color.FromArgb(0x55, PrismSky.R, PrismSky.G, PrismSky.B)),
+            BorderThickness = new Thickness(1),
+            Margin = new Thickness(0, 0, 14, 0),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+
+        var iconSource = PluginIconLoader.LoadEmbeddedIcon("revit-auto-icon-128.png");
+        if (iconSource is not null)
+        {
+            var img = new Image
+            {
+                Source = iconSource,
+                Stretch = Stretch.UniformToFill,
+                Margin = new Thickness(1)
+            };
+            RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
+            avatarFrame.Child = img;
+        }
+        else
+        {
+            avatarFrame.Child = new TextBlock
+            {
+                Text = "R",
+                FontSize = 22,
+                FontWeight = FontWeights.Bold,
+                Foreground = AccentBrush,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+        }
+        Grid.SetColumn(avatarFrame, 0);
+
+        // Title + status pill
+        var titleStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+
+        var titleRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        titleRow.Children.Add(new TextBlock
+        {
+            Text = "Revit-Auto",
+            FontSize = 17,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = TextPrimary,
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        titleRow.Children.Add(CreatePill($"v{snapshot.Version}", SurfacePill, TextMuted, isMono: true, leftMargin: 8));
+        titleStack.Children.Add(titleRow);
+
+        var statusRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Margin = new Thickness(0, 6, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        statusRow.Children.Add(CreateStatusBadge(snapshot.State, snapshot.StateLabel));
+        statusRow.Children.Add(new TextBlock
+        {
+            Text = $"Revit {snapshot.RevitVersion} · 本地桥接",
+            FontSize = 11.5,
+            Foreground = TextMuted,
+            Margin = new Thickness(8, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        titleStack.Children.Add(statusRow);
+        Grid.SetColumn(titleStack, 1);
+
+        // Close button
+        var closeBtn = CreateIconCloseButton();
+        Grid.SetColumn(closeBtn, 2);
+
+        headerGrid.Children.Add(avatarFrame);
+        headerGrid.Children.Add(titleStack);
+        headerGrid.Children.Add(closeBtn);
+        return headerGrid;
+    }
+
+    private UIElement BuildBridgeCard()
+    {
+        var card = CreateSectionCard("桥接服务");
+        var grid = new Grid { Margin = new Thickness(0, 10, 0, 0) };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+        AddMetricCell(grid, 0, 0, "监听地址", snapshot.EndpointDisplay, AccentBrush, isMono: true);
+        AddMetricCell(grid, 0, 1, "构建版本", snapshot.VersionDisplay, TextSecondary, isMono: true);
+        AddMetricCell(grid, 1, 0, "通信协议", snapshot.Protocol, TextSecondary, isMono: true, topMargin: 10);
+        AddMetricCell(grid, 1, 1, "宿主进程", $"PID {snapshot.ProcessId}", TextMuted, isMono: true, topMargin: 10);
+
+        ((StackPanel)card.Child).Children.Add(grid);
+        return card;
+    }
+
+    private UIElement BuildDocumentCard()
+    {
+        var card = CreateSectionCard("当前工作区", topMargin: 10);
+        var stack = (StackPanel)card.Child;
+
+        // Document title row + saved badge
+        var docRow = new Grid { Margin = new Thickness(0, 8, 0, 0) };
+        docRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        docRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var docInfo = new StackPanel();
+        docInfo.Children.Add(new TextBlock
+        {
+            Text = "活动文档",
+            FontSize = 11,
+            Foreground = TextMuted
+        });
+        docInfo.Children.Add(new TextBlock
+        {
+            Text = snapshot.DocumentDisplay,
+            FontSize = 13.5,
+            FontWeight = FontWeights.Medium,
+            Foreground = snapshot.DocumentTitle is null ? TextMuted : TextPrimary,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            ToolTip = snapshot.DocumentDisplay,
+            Margin = new Thickness(0, 2, 8, 0)
+        });
+        Grid.SetColumn(docInfo, 0);
+        docRow.Children.Add(docInfo);
+
+        if (snapshot.DocumentTitle is not null)
+        {
+            var badgeStack = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                VerticalAlignment = VerticalAlignment.Bottom
+            };
+            if (snapshot.DocumentRevision is long rev)
+                badgeStack.Children.Add(CreatePill($"Rev #{rev}", SurfacePill, TextMuted, isMono: true));
+
+            if (snapshot.DocumentSaved is bool saved)
+            {
+                var color = saved ? PrismEmerald : PrismAmber;
+                var bg = FreezeBrush(Color.FromArgb(0x22, color.R, color.G, color.B));
+                badgeStack.Children.Add(CreatePill(saved ? "已保存" : "未保存", bg, FreezeBrush(color), isMono: false, leftMargin: 6));
+            }
+            Grid.SetColumn(badgeStack, 1);
+            docRow.Children.Add(badgeStack);
+        }
+        stack.Children.Add(docRow);
+
+        // Subtle divider
+        stack.Children.Add(new Border
+        {
+            Height = 1,
+            Background = BorderCard,
+            Margin = new Thickness(0, 10, 0, 9)
+        });
+
+        // Runtime path row
+        stack.Children.Add(new TextBlock
+        {
+            Text = "运行目录",
+            FontSize = 11,
+            Foreground = TextMuted
+        });
+        stack.Children.Add(new TextBlock
+        {
+            Text = snapshot.RuntimeDirectory,
+            FontFamily = MonoFont,
+            FontSize = 11.5,
+            Foreground = TextSecondary,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            ToolTip = snapshot.RuntimeDirectory,
+            Margin = new Thickness(0, 2, 0, 0)
+        });
+
+        return card;
+    }
+
+    private UIElement BuildErrorCard(string errorMessage)
+    {
+        var border = new Border
+        {
+            Margin = new Thickness(0, 10, 0, 0),
+            Padding = new Thickness(12, 10, 12, 10),
+            CornerRadius = new CornerRadius(10),
+            Background = FreezeBrush(Color.FromArgb(0x1E, PrismCoral.R, PrismCoral.G, PrismCoral.B)),
+            BorderBrush = FreezeBrush(Color.FromArgb(0x55, PrismCoral.R, PrismCoral.G, PrismCoral.B)),
+            BorderThickness = new Thickness(1)
+        };
+        border.Child = new TextBlock
+        {
+            Text = errorMessage,
+            FontSize = 12,
+            Foreground = FreezeBrush(Color.FromRgb(0xFF, 0xB4, 0xAD)),
+            TextWrapping = TextWrapping.Wrap
+        };
+        return border;
+    }
+
+    private UIElement BuildFooter()
+    {
+        var grid = new Grid { Margin = new Thickness(0, 16, 0, 0) };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var leftActions = new StackPanel { Orientation = Orientation.Horizontal };
+
+        var openDirBtn = CreateActionButton("打开日志目录", primary: false);
+        openDirBtn.Click += (_, _) => OpenRuntimeDirectory();
+        leftActions.Children.Add(openDirBtn);
+
+        copyButton = CreateActionButton("复制状态", primary: false);
+        copyButton.Margin = new Thickness(8, 0, 0, 0);
+        copyButton.Click += (_, _) => CopyStatusToClipboard();
+        leftActions.Children.Add(copyButton);
+
+        Grid.SetColumn(leftActions, 0);
+
+        var closeBtn = CreateActionButton("关闭", primary: true);
+        closeBtn.IsDefault = true;
+        closeBtn.IsCancel = true;
+        closeBtn.MinWidth = 74;
+        closeBtn.Click += (_, _) => Close();
+        Grid.SetColumn(closeBtn, 1);
+
+        grid.Children.Add(leftActions);
+        grid.Children.Add(closeBtn);
+        return grid;
+    }
+
+    private void OpenRuntimeDirectory()
+    {
+        try
+        {
+            Directory.CreateDirectory(snapshot.RuntimeDirectory);
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = snapshot.RuntimeDirectory,
+                UseShellExecute = true
+            });
+        }
+        catch (Exception ex)
+        {
+            Log.Write("Failed to open runtime directory: " + ex.Message);
+        }
+    }
+
+    private void CopyStatusToClipboard()
+    {
+        try
+        {
+            Clipboard.SetText(StatusViewModel.FormatClipboardSummary(snapshot));
+            if (copyButton is null) return;
+            copyButton.Content = "已复制 ✓";
+            copyResetTimer?.Stop();
+            copyResetTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1600) };
+            copyResetTimer.Tick += (_, _) =>
+            {
+                copyResetTimer.Stop();
+                if (copyButton is not null) copyButton.Content = "复制状态";
+            };
+            copyResetTimer.Start();
+        }
+        catch (Exception ex)
+        {
+            Log.Write("Failed to copy status: " + ex.Message);
+        }
+    }
+
+    private static Border CreateSectionCard(string heading, double topMargin = 0)
+    {
+        var stack = new StackPanel();
+        stack.Children.Add(new TextBlock
+        {
+            Text = heading,
+            FontSize = 11.5,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = TextMuted
+        });
+
+        return new Border
+        {
+            Margin = new Thickness(0, topMargin, 0, 0),
+            Padding = new Thickness(14, 12, 14, 12),
+            CornerRadius = new CornerRadius(11),
+            Background = SurfaceCard,
+            BorderBrush = BorderCard,
+            BorderThickness = new Thickness(1),
+            Child = stack
+        };
+    }
+
+    private static void AddMetricCell(Grid grid, int row, int col, string label, string value, Brush valueBrush, bool isMono, double topMargin = 0)
+    {
+        var panel = new StackPanel { Margin = new Thickness(col == 1 ? 10 : 0, topMargin, 0, 0) };
+        panel.Children.Add(new TextBlock
+        {
+            Text = label,
+            FontSize = 11,
+            Foreground = TextMuted
+        });
+        panel.Children.Add(new TextBlock
+        {
+            Text = value,
+            FontFamily = isMono ? MonoFont : SansFont,
+            FontSize = 12.5,
+            FontWeight = FontWeights.Medium,
+            Foreground = valueBrush,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            Margin = new Thickness(0, 2, 0, 0)
+        });
+        Grid.SetRow(panel, row);
+        Grid.SetColumn(panel, col);
+        grid.Children.Add(panel);
+    }
+
+    private static Border CreateStatusBadge(EngineState state, string label)
+    {
+        var color = state switch
+        {
+            EngineState.Running => PrismEmerald,
+            EngineState.Error => PrismCoral,
+            _ => PrismAmber
+        };
+
+        var panel = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        panel.Children.Add(new Ellipse
+        {
+            Width = 6.5,
+            Height = 6.5,
+            Fill = FreezeBrush(color),
+            Margin = new Thickness(0, 0, 5, 0),
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        panel.Children.Add(new TextBlock
+        {
+            Text = label,
+            FontSize = 11,
+            FontWeight = FontWeights.Medium,
+            Foreground = FreezeBrush(color),
+            VerticalAlignment = VerticalAlignment.Center
+        });
+
+        return new Border
+        {
+            Padding = new Thickness(8, 2.5, 8, 2.5),
+            CornerRadius = new CornerRadius(999),
+            Background = FreezeBrush(Color.FromArgb(0x22, color.R, color.G, color.B)),
+            BorderBrush = FreezeBrush(Color.FromArgb(0x40, color.R, color.G, color.B)),
+            BorderThickness = new Thickness(1),
+            Child = panel
+        };
+    }
+
+    private static Border CreatePill(string text, Brush background, Brush foreground, bool isMono, double leftMargin = 0) => new()
+    {
+        Margin = new Thickness(leftMargin, 0, 0, 0),
+        Padding = new Thickness(7, 2, 7, 2),
+        CornerRadius = new CornerRadius(999),
+        Background = background,
+        VerticalAlignment = VerticalAlignment.Center,
+        Child = new TextBlock
+        {
+            Text = text,
+            FontFamily = isMono ? MonoFont : SansFont,
+            FontSize = 10.5,
+            Foreground = foreground
+        }
+    };
+
+    private Button CreateIconCloseButton()
+    {
+        var btn = new Button
+        {
+            Content = "✕",
+            Width = 28,
+            Height = 28,
+            FontSize = 12,
+            Foreground = TextMuted,
+            Background = Brushes.Transparent,
+            BorderThickness = new Thickness(0),
+            Cursor = Cursors.Hand,
+            VerticalAlignment = VerticalAlignment.Top,
+            ToolTip = "关闭 (Esc)"
+        };
+        btn.Template = BuildRoundedButtonTemplate(
+            normalBg: Brushes.Transparent,
+            hoverBg: SurfacePillHover,
+            pressedBg: SurfacePill,
+            borderBrush: Brushes.Transparent,
+            cornerRadius: 8);
+        btn.Click += (_, _) => Close();
+        return btn;
+    }
+
+    private static Button CreateActionButton(string text, bool primary)
+    {
+        var normalBg = primary ? FreezeBrush(Color.FromRgb(0x2B, 0x6C, 0xE6)) : SurfacePill;
+        var hoverBg = primary ? FreezeBrush(PrismCobalt) : SurfacePillHover;
+        var pressedBg = primary ? FreezeBrush(Color.FromRgb(0x1D, 0x4E, 0xD8)) : SurfaceCard;
+        var border = primary ? FreezeBrush(Color.FromArgb(0x55, PrismSky.R, PrismSky.G, PrismSky.B)) : BorderCard;
+
+        var btn = new Button
+        {
+            Content = text,
+            Height = 32,
+            Padding = new Thickness(14, 0, 14, 0),
+            FontSize = 12,
+            FontWeight = primary ? FontWeights.SemiBold : FontWeights.Normal,
+            Foreground = primary ? Brushes.White : TextSecondary,
+            Cursor = Cursors.Hand
+        };
+        btn.Template = BuildRoundedButtonTemplate(normalBg, hoverBg, pressedBg, border, cornerRadius: 8);
+        return btn;
+    }
+
+    private static ControlTemplate BuildRoundedButtonTemplate(
+        Brush normalBg, Brush hoverBg, Brush pressedBg, Brush borderBrush, double cornerRadius)
+    {
+        var template = new ControlTemplate(typeof(Button));
+        var borderFactory = new FrameworkElementFactory(typeof(Border), "chrome");
+        borderFactory.SetValue(Border.CornerRadiusProperty, new CornerRadius(cornerRadius));
+        borderFactory.SetValue(Border.BackgroundProperty, normalBg);
+        borderFactory.SetValue(Border.BorderBrushProperty, borderBrush);
+        borderFactory.SetValue(Border.BorderThicknessProperty, new Thickness(1));
+        borderFactory.SetValue(Border.SnapsToDevicePixelsProperty, true);
+
+        var presenterFactory = new FrameworkElementFactory(typeof(ContentPresenter));
+        presenterFactory.SetValue(ContentPresenter.HorizontalAlignmentProperty, HorizontalAlignment.Center);
+        presenterFactory.SetValue(ContentPresenter.VerticalAlignmentProperty, VerticalAlignment.Center);
+        presenterFactory.SetValue(FrameworkElement.MarginProperty, new TemplateBindingExtension(Control.PaddingProperty));
+        borderFactory.AppendChild(presenterFactory);
+
+        template.VisualTree = borderFactory;
+
+        var hoverTrigger = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
+        hoverTrigger.Setters.Add(new Setter(Border.BackgroundProperty, hoverBg, "chrome"));
+        template.Triggers.Add(hoverTrigger);
+
+        var pressedTrigger = new Trigger { Property = Button.IsPressedProperty, Value = true };
+        pressedTrigger.Setters.Add(new Setter(Border.BackgroundProperty, pressedBg, "chrome"));
+        template.Triggers.Add(pressedTrigger);
+
+        return template;
+    }
+
+    private static LinearGradientBrush CreateShellBrush()
+    {
+        var brush = new LinearGradientBrush
+        {
+            StartPoint = new Point(0, 0),
+            EndPoint = new Point(0, 1),
+            GradientStops = new GradientStopCollection
+            {
+                new(Color.FromRgb(0x14, 0x17, 0x20), 0.0),
+                new(Tonal1, 0.28),
+                new(Color.FromRgb(0x0A, 0x0C, 0x10), 1.0)
+            }
+        };
+        brush.Freeze();
+        return brush;
+    }
+
+    private static LinearGradientBrush CreatePrismSpectrumBrush()
+    {
+        var brush = new LinearGradientBrush
+        {
+            StartPoint = new Point(0, 0.5),
+            EndPoint = new Point(1, 0.5),
+            GradientStops = new GradientStopCollection
+            {
+                new(Colors.Transparent, 0.0),
+                new(PrismCobalt, 0.20),
+                new(PrismIris, 0.48),
+                new(PrismCoral, 0.72),
+                new(PrismAmber, 0.88),
+                new(Colors.Transparent, 1.0)
+            }
+        };
+        brush.Freeze();
+        return brush;
+    }
+
+    private static SolidColorBrush FreezeBrush(Color color)
+    {
+        var brush = new SolidColorBrush(color);
+        brush.Freeze();
+        return brush;
+    }
+}
