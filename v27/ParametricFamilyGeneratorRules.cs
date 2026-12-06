@@ -2,10 +2,10 @@ using System.Text.Json;
 
 namespace RevitAutoV27;
 
-// Pure validation rules for Slice #41: generate_parametric_family.
+// Pure validation rules for Slice #41 (+ R21 double_door upgrade): generate_parametric_family.
 internal static class ParametricFamilyGeneratorRules
 {
-    public static readonly string[] GeometryKinds = ["box_extrusion", "canopy_extrusion", "louver_array"];
+    public static readonly string[] GeometryKinds = ["box_extrusion", "canopy_extrusion", "louver_array", "double_door"];
 
     private static BridgeException Invalid(string message) => new("invalid_operation", message);
 
@@ -17,7 +17,8 @@ internal static class ParametricFamilyGeneratorRules
 
         ValidateAllowed(op, [
             "operationType", "id", "dependencies", "familyName", "templatePath",
-            "geometryKind", "widthMm", "depthMm", "heightMm", "count", "spacingMm", "loadIntoProject"
+            "geometryKind", "widthMm", "depthMm", "heightMm", "count", "spacingMm",
+            "loadIntoProject", "saveRfaPath", "frameWidthMm", "leafThicknessMm", "types"
         ]);
 
         var name = JsonDefaults.String(op, "familyName");
@@ -38,6 +39,12 @@ internal static class ParametricFamilyGeneratorRules
             if (string.IsNullOrWhiteSpace(s) || !s.EndsWith(".rft", StringComparison.OrdinalIgnoreCase))
                 throw Invalid("generate_parametric_family templatePath must end with .rft.");
         }
+        if (op.TryGetProperty("saveRfaPath", out var srp))
+        {
+            var s = srp.ValueKind == JsonValueKind.String ? srp.GetString() : null;
+            if (string.IsNullOrWhiteSpace(s) || !s.EndsWith(".rfa", StringComparison.OrdinalIgnoreCase))
+                throw Invalid("generate_parametric_family saveRfaPath must end with .rfa.");
+        }
         if (op.TryGetProperty("count", out var cnt))
         {
             if (cnt.ValueKind != JsonValueKind.Number || !cnt.TryGetInt32(out var cv) || cv < 1 || cv > 50)
@@ -45,8 +52,39 @@ internal static class ParametricFamilyGeneratorRules
         }
         if (op.TryGetProperty("spacingMm", out _))
             ValidateDimension(op, "spacingMm", 20.0, 10000.0);
+        if (op.TryGetProperty("frameWidthMm", out _))
+            ValidateDimension(op, "frameWidthMm", 20.0, 200.0);
+        if (op.TryGetProperty("leafThicknessMm", out _))
+            ValidateDimension(op, "leafThicknessMm", 20.0, 120.0);
         if (op.TryGetProperty("loadIntoProject", out var lip) && lip.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
             throw Invalid("generate_parametric_family loadIntoProject must be a boolean.");
+
+        if (op.TryGetProperty("types", out var typesEl))
+        {
+            if (typesEl.ValueKind != JsonValueKind.Array)
+                throw Invalid("generate_parametric_family types must be an array.");
+            var count = 0;
+            var seenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var item in typesEl.EnumerateArray())
+            {
+                if (++count > 30)
+                    throw Invalid("generate_parametric_family types supports at most 30 entries.");
+                if (item.ValueKind != JsonValueKind.Object)
+                    throw Invalid("Every entry in types must be an object.");
+                ValidateAllowed(item, ["name", "widthMm", "heightMm", "depthMm"]);
+                var tn = JsonDefaults.String(item, "name");
+                if (string.IsNullOrWhiteSpace(tn) || tn.Length > 100)
+                    throw Invalid("Each type entry requires a non-empty name (<=100 chars).");
+                if (!seenNames.Add(tn))
+                    throw Invalid($"Duplicate type name '{tn}' in generate_parametric_family.types.");
+                ValidateDimension(item, "widthMm", 200.0, 20000.0);
+                ValidateDimension(item, "heightMm", 200.0, 20000.0);
+                if (item.TryGetProperty("depthMm", out _))
+                    ValidateDimension(item, "depthMm", 20.0, 2000.0);
+            }
+            if (count == 0)
+                throw Invalid("generate_parametric_family types must not be empty when provided.");
+        }
     }
 
     private static void ValidateDimension(JsonElement op, string field, double min, double max)

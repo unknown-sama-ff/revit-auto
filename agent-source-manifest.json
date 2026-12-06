@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "kind": "reusable-agent-source",
-  "generatedAtUtc": "2026-12-06T12:17:36.860Z",
+  "generatedAtUtc": "2026-12-06T12:52:35.824Z",
   "publicationPerformed": false,
   "counts": {
     "files": 447,
@@ -1391,8 +1391,8 @@
     {
       "path": "tests/CoreTests/Phase2BatchBRulesTests.cs",
       "source": "tests/CoreTests/Phase2BatchBRulesTests.cs",
-      "bytes": 4586,
-      "sha256": "cec7c0011fa6b1dfbef977f27c5147115c8c58a7892f4707f76b661718702754"
+      "bytes": 5575,
+      "sha256": "bdcb131ce70cd1a98bdc7a9a93d41ac1a84f8d337a18136690053554f931d298"
     },
     {
       "path": "tests/CoreTests/Phase3UpgradeRulesTests.cs",
@@ -2291,14 +2291,14 @@
     {
       "path": "v27/ParametricFamilyGeneratorRules.cs",
       "source": "v27/ParametricFamilyGeneratorRules.cs",
-      "bytes": 3240,
-      "sha256": "3166b574a7e2605f38222b012c8c93ec7d20ed330a2b7b744fcc4bf10428b7ea"
+      "bytes": 5492,
+      "sha256": "114d0f876c6316d202befef98bdbc93710e04580a5c77c6a645be59eff7d7e63"
     },
     {
       "path": "v27/ParametricFamilyGeneratorService.cs",
       "source": "v27/ParametricFamilyGeneratorService.cs",
-      "bytes": 6504,
-      "sha256": "05233b6a4ca54b2993b532edf55c33530a32e725e759777d26f2322a1fa60bb2"
+      "bytes": 14330,
+      "sha256": "08148096c860a88db95209b0b22c4b3e1ae2100bc58b8e4dad759bb82c9ed227"
     },
     {
       "path": "v27/PhaseAndDesignOptionRules.cs",

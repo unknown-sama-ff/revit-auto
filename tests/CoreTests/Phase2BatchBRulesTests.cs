@@ -59,8 +59,11 @@ internal static class Phase2BatchBRulesTests
         {
             PlanRules.Validate(Json("""[{"operationType":"generate_parametric_family","familyName":"Custom_Canopy_01","geometryKind":"canopy_extrusion","widthMm":3000,"depthMm":1500,"heightMm":200,"loadIntoProject":true}]"""));
             PlanRules.Validate(Json("""[{"operationType":"generate_parametric_family","familyName":"Facade_Louver_01","geometryKind":"louver_array","widthMm":1200,"depthMm":80,"heightMm":40,"count":8,"spacingMm":150}]"""));
+            PlanRules.Validate(Json("""[{"operationType":"generate_parametric_family","familyName":"双扇平开门_标准","geometryKind":"double_door","widthMm":1500,"depthMm":200,"heightMm":2300,"frameWidthMm":50,"leafThicknessMm":45,"saveRfaPath":"C:\\temp\\double-door.rfa","types":[{"name":"1500x2300","widthMm":1500,"heightMm":2300},{"name":"1800x2400","widthMm":1800,"heightMm":2400}]}]"""));
             Throws("invalid_operation", () => PlanRules.Validate(Json("""[{"operationType":"generate_parametric_family","familyName":"Bad Name!","widthMm":1000,"depthMm":500,"heightMm":200}]""")));
             Throws("invalid_operation", () => PlanRules.Validate(Json("""[{"operationType":"generate_parametric_family","familyName":"OK_Name","geometryKind":"sphere","widthMm":1000,"depthMm":500,"heightMm":200}]""")));
+            Throws("invalid_operation", () => PlanRules.Validate(Json("""[{"operationType":"generate_parametric_family","familyName":"OK_Door","geometryKind":"double_door","widthMm":1500,"depthMm":200,"heightMm":2300,"saveRfaPath":"C:\\temp\\bad.txt"}]""")));
+            Throws("invalid_operation", () => PlanRules.Validate(Json("""[{"operationType":"generate_parametric_family","familyName":"OK_Door","geometryKind":"double_door","widthMm":1500,"depthMm":200,"heightMm":2300,"types":[{"name":"dup","widthMm":1500,"heightMm":2300},{"name":"dup","widthMm":1800,"heightMm":2400}]}]""")));
         });
     }
 }
