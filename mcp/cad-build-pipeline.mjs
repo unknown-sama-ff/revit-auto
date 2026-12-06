@@ -22,6 +22,7 @@ import { buildRoomCeilingOperations, dedupeAndNudgeRooms } from './cad-room-ceil
 import { buildOpeningTypeCopyPlan, specialtyOpeningSourceKey } from './cad-opening-types.mjs';
 import { buildDeliveryStageOperations } from './cad-delivery-stage.mjs';
 import { buildFacadeMaterialStage, facadeMaterialStageOptions } from './cad-facade-material-stage.mjs';
+export { buildShaftOpeningOperations, buildToposolidSubdivisionOperations, buildCadTraceMetadataOperations, buildParametricFamilyFallbackOperation } from './cad-r19-extensions.mjs';
 
 const round2 = (n) => Math.round(n * 100) / 100;
 

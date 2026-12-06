@@ -1,15 +1,15 @@
 {
   "schemaVersion": 1,
   "kind": "reusable-agent-source",
-  "generatedAtUtc": "2026-12-06T10:25:35.437Z",
+  "generatedAtUtc": "2026-12-06T10:38:20.346Z",
   "publicationPerformed": false,
   "counts": {
-    "files": 433,
-    "productionModules": 83,
+    "files": 436,
+    "productionModules": 84,
     "auxiliaryModules": 5,
-    "includedModules": 138,
+    "includedModules": 141,
     "nativeSources": 249,
-    "portableTestFiles": 50
+    "portableTestFiles": 52
   },
   "externalPackages": [
     "@modelcontextprotocol/sdk",
@@ -208,8 +208,8 @@
     {
       "path": "mcp/bridge.mjs",
       "source": "mcp/bridge.mjs",
-      "bytes": 28433,
-      "sha256": "81b5847b1a5ac9d06be10e85189ecaa389e03cd05de0a9c80b3b7adcce2fdcd8"
+      "bytes": 28772,
+      "sha256": "ada3c3526971b9f640783eb36665255dfe7fce4ead0b8afab748cc767be20a45"
     },
     {
       "path": "mcp/cad-build-cli.mjs",
@@ -220,14 +220,14 @@
     {
       "path": "mcp/cad-build-pipeline.mjs",
       "source": "mcp/cad-build-pipeline.mjs",
-      "bytes": 108650,
-      "sha256": "762a8c8e7933ee3307bcfc5f9de266f7ca998f4447b2bd01f946c1ba741fa4f3"
+      "bytes": 108832,
+      "sha256": "557f4a2e5a182f0af0e417baa168707ac5698f142088204d0730d9125c735eca"
     },
     {
       "path": "mcp/cad-delivery-stage.mjs",
       "source": "mcp/cad-delivery-stage.mjs",
-      "bytes": 7874,
-      "sha256": "35606de4739d7fbb6738887dfabef5106b0fae4b0fed81886b89810f3c7ec117"
+      "bytes": 11859,
+      "sha256": "ba7742be47d50ad3d3412d2b83e99fb70d85f9c9f69f780793ef860bb61acc08"
     },
     {
       "path": "mcp/cad-execute-cli.mjs",
@@ -244,8 +244,8 @@
     {
       "path": "mcp/cad-facade-material-stage.mjs",
       "source": "mcp/cad-facade-material-stage.mjs",
-      "bytes": 12594,
-      "sha256": "c82682eaaa0005a03a05f78bf013d95c1523d244e05683befd6c6e33614d3d3c"
+      "bytes": 14397,
+      "sha256": "e483f06125eb95d7fbe621256e1a9a7c85c69db44908eaf59da9119d28d93be8"
     },
     {
       "path": "mcp/cad-family-autoload.mjs",
@@ -274,8 +274,8 @@
     {
       "path": "mcp/cad-mep-stage.mjs",
       "source": "mcp/cad-mep-stage.mjs",
-      "bytes": 12552,
-      "sha256": "651c77292bb55bfd748f18aaf8b43aa3de9104b4ca91f47a485b76ca44613609"
+      "bytes": 14512,
+      "sha256": "dcb08ee2844f467e36f0f7082940927a6478e03901c0742f1df1672d3f2e4f52"
     },
     {
       "path": "mcp/cad-multistory-orchestrator.mjs",
@@ -294,6 +294,12 @@
       "source": "mcp/cad-preflight.mjs",
       "bytes": 51374,
       "sha256": "0165fafce98ae9eb843231168a04c2667188a4a8b2330d545e7577f11e9163f6"
+    },
+    {
+      "path": "mcp/cad-r19-extensions.mjs",
+      "source": "mcp/cad-r19-extensions.mjs",
+      "bytes": 3937,
+      "sha256": "d30d63d1c05bd7cae52db859a5b0fbf0e40f303354807df1d0d57a97a82e40d7"
     },
     {
       "path": "mcp/cad-room-ceiling-stage.mjs",
@@ -328,8 +334,8 @@
     {
       "path": "mcp/cad-structural-solver.mjs",
       "source": "mcp/cad-structural-solver.mjs",
-      "bytes": 86053,
-      "sha256": "99a1bd2e61eeadd4b184ac733db77d1e1072e2a394dbb2715389eae9dff286e6"
+      "bytes": 88056,
+      "sha256": "084ebee8725242fd61c18179a39266e53655eb59fa555d71fbaa8b50df332b66"
     },
     {
       "path": "mcp/cad-topology-solver.mjs",
@@ -629,8 +635,8 @@
     {
       "path": "mcp/revit-custom.mjs",
       "source": "mcp/revit-custom.mjs",
-      "bytes": 76811,
-      "sha256": "57261b51fb7a58c8bdd5dfc1379bc1962054ca9c5874070c50977a6ef5795e21"
+      "bytes": 77367,
+      "sha256": "7c783c4183081d69fe799142364ba2a2b0700c797067188b15f24e2775e29ab5"
     },
     {
       "path": "mcp/roof-creation.mjs",
@@ -843,6 +849,12 @@
       "sha256": "d45e153ebc455975efafcdace24c7d79357daeb2eaa26a52caf33b8b417c04de"
     },
     {
+      "path": "mcp/tests/delivery-export-formats.test.mjs",
+      "source": "mcp/tests/delivery-export-formats.test.mjs",
+      "bytes": 3486,
+      "sha256": "45c0c7d812585176b459a663c69bdd4c50397a45cae9d534c77ac5db13a632aa"
+    },
+    {
       "path": "mcp/tests/delivery-preflight.test.mjs",
       "source": "mcp/tests/delivery-preflight.test.mjs",
       "bytes": 4114,
@@ -939,6 +951,12 @@
       "sha256": "1fd05c870fb845363846cc0dbaa51e8af886795a3abc91418baaacdd7fc39c1b"
     },
     {
+      "path": "mcp/tests/r19-pipeline-integration.test.mjs",
+      "source": "mcp/tests/r19-pipeline-integration.test.mjs",
+      "bytes": 6203,
+      "sha256": "5e76f8a7b8965fd299fe37e7003aba11abe2d36339af722b7c0190d2cde44704"
+    },
+    {
       "path": "mcp/tests/rebar-creation.test.mjs",
       "source": "mcp/tests/rebar-creation.test.mjs",
       "bytes": 5757,
@@ -1019,8 +1037,8 @@
     {
       "path": "mcp/workflows.mjs",
       "source": "mcp/workflows.mjs",
-      "bytes": 48284,
-      "sha256": "bcd95ef7619317bfe63f8db8f4926aead1cca1119ab9d19faa5bac1366995170"
+      "bytes": 49352,
+      "sha256": "59c3ae066e364b25c83a0188397f65779ecdeab43d33a1693914ef135a84ef65"
     },
     {
       "path": "NOTICE",

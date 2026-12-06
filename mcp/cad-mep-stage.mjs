@@ -259,3 +259,59 @@ export async function buildMepStageOperations({ sources, catalogBinding, globalG
   }
   return { batches, summary, catalogGaps: [...catalogGaps.values()] };
 }
+
+/**
+ * Compile R19 advanced MEP routing operations: curve breaks for beam avoidance,
+ * inline valves/dampers, thermal insulation/lining, and flex connections to terminals.
+ */
+export function buildMepR19RoutingOperations({
+  breaks = [],
+  inlineAccessories = [],
+  insulations = [],
+  flexConnections = []
+} = {}) {
+  const ops = [];
+  for (const [idx, item] of breaks.entries()) {
+    ops.push({
+      operationType: 'break_mep_curve',
+      id: item.id ?? `mep_break_${idx + 1}`,
+      elementId: item.elementId,
+      ...(item.breakPoint ? { breakPoint: item.breakPoint } : { fraction: item.fraction ?? 0.5 })
+    });
+  }
+  for (const [idx, item] of inlineAccessories.entries()) {
+    ops.push({
+      operationType: 'insert_inline_accessory',
+      id: item.id ?? `mep_inline_${idx + 1}`,
+      mepCurveId: item.mepCurveId,
+      ...(item.symbolId ? { symbolId: item.symbolId } : { family: item.family, type: item.type }),
+      ...(item.position ? { position: item.position } : { fraction: item.fraction ?? 0.5 }),
+      connectEnds: item.connectEnds !== false
+    });
+  }
+  for (const [idx, item] of insulations.entries()) {
+    ops.push({
+      operationType: 'add_mep_insulation',
+      id: item.id ?? `mep_insul_${idx + 1}`,
+      elementId: item.elementId,
+      insulationTypeId: item.insulationTypeId,
+      thicknessMm: item.thicknessMm,
+      mode: item.mode ?? 'insulation'
+    });
+  }
+  for (const [idx, item] of flexConnections.entries()) {
+    ops.push({
+      operationType: 'create_flex_mep',
+      id: item.id ?? `mep_flex_${idx + 1}`,
+      kind: item.kind,
+      typeId: item.typeId,
+      systemTypeId: item.systemTypeId,
+      levelId: item.levelId,
+      points: item.points,
+      ...(item.diameterMm !== undefined ? { diameterMm: item.diameterMm } : {}),
+      ...(item.widthMm !== undefined ? { widthMm: item.widthMm } : {}),
+      ...(item.heightMm !== undefined ? { heightMm: item.heightMm } : {})
+    });
+  }
+  return ops;
+}

@@ -2100,3 +2100,57 @@ export function verifyCadStructuralTypeCopy(binding, committedId, inspected) {
   }
   return committedId;
 }
+
+/**
+ * Compile structural-vs-architectural join priority operations (`switch_join_order`)
+ * so columns/beams cut infill walls and slabs cut non-structural partitions.
+ */
+export function buildStructuralJoinPriorityOperations(pairs = []) {
+  if (!Array.isArray(pairs) || pairs.length === 0) return [];
+  return pairs.map((pair, idx) => ({
+    operationType: 'switch_join_order',
+    id: pair.id ?? `struct_join_priority_${idx + 1}`,
+    firstElementId: pair.cuttingElementId ?? pair.firstElementId,
+    secondElementId: pair.cutElementId ?? pair.secondElementId,
+    autoJoinIfNeeded: pair.autoJoinIfNeeded !== false
+  }));
+}
+
+/**
+ * Compile advanced structural R19 operations (area reinforcement, beam systems, braces).
+ */
+export function buildStructuralAdvancedOperations({ areaReinforcements = [], beamSystems = [], braces = [] } = {}) {
+  const ops = [];
+  for (const [idx, item] of areaReinforcements.entries()) {
+    ops.push({
+      operationType: 'create_area_reinforcement',
+      id: item.id ?? `area_rebar_${idx + 1}`,
+      hostElementId: item.hostElementId,
+      boundary: item.boundary,
+      ...(item.majorDirection ? { majorDirection: item.majorDirection } : {}),
+      ...(item.rebarBarTypeId ? { rebarBarTypeId: item.rebarBarTypeId } : {})
+    });
+  }
+  for (const [idx, item] of beamSystems.entries()) {
+    ops.push({
+      operationType: 'create_beam_system',
+      id: item.id ?? `beam_system_${idx + 1}`,
+      levelId: item.levelId,
+      boundary: item.boundary,
+      ...(item.beamTypeId ? { beamTypeId: item.beamTypeId } : {}),
+      ...(item.direction ? { direction: item.direction } : {}),
+      ...(item.spacingMm !== undefined ? { spacingMm: item.spacingMm } : {})
+    });
+  }
+  for (const [idx, item] of braces.entries()) {
+    ops.push({
+      operationType: 'create_structural_brace',
+      id: item.id ?? `struct_brace_${idx + 1}`,
+      levelId: item.levelId,
+      symbolId: item.symbolId,
+      start: item.start,
+      end: item.end
+    });
+  }
+  return ops;
+}

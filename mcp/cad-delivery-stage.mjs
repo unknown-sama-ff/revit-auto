@@ -52,6 +52,20 @@ function buildSectionCuts(grid, levels) {
   return cuts.map(cut => ({ ...cut, minZMm, maxZMm }));
 }
 
+function buildElevationMarkerBounds(globalGridTable) {
+  const xs = (globalGridTable?.vertical ?? []).map(grid => grid.coordMm).filter(Number.isFinite);
+  const ys = (globalGridTable?.horizontal ?? []).map(grid => grid.coordMm).filter(Number.isFinite);
+  if (xs.length < 2 || ys.length < 2) return null;
+  const minX = Math.min(...xs), maxX = Math.max(...xs);
+  const minY = Math.min(...ys), maxY = Math.max(...ys);
+  const span = Math.max(maxX - minX, maxY - minY);
+  if (!Number.isFinite(span) || span < 100) return null;
+  return {
+    center: { xMm: Math.round((minX + maxX) / 2), yMm: Math.round((minY + maxY) / 2) },
+    offsetMm: Math.min(500000, Math.max(2000, Math.round(span / 2 + 5000)))
+  };
+}
+
 export function buildDeliveryStageOperations({
   boundLevels = [], globalGridTable = null, revitCatalog = null, isLiveCatalog = false, options = {}
 } = {}) {
@@ -110,6 +124,49 @@ export function buildDeliveryStageOperations({
     }
   }
 
+  if (options.includeElevations === true) {
+    const firstPlan = operations.find(op => op.operationType === 'create_view_plan');
+    const elevBounds = buildElevationMarkerBounds(globalGridTable);
+    const elevationViewFamilyTypeId = catalogId('elevationViewFamilyTypeId');
+    if (!firstPlan || !elevBounds) {
+      warnings.push('Stage 7 skipped exterior elevations: requires at least one floor plan and a valid XY grid span.');
+    } else if (isLiveCatalog && elevationViewFamilyTypeId === undefined) {
+      warnings.push('Stage 7 skipped exterior elevations: Revit catalog is missing elevationViewFamilyTypeId (Elevation).');
+    } else {
+      const directions = Array.isArray(options.elevationDirections) && options.elevationDirections.length
+        ? options.elevationDirections : ['North', 'South', 'East', 'West'];
+      const scale = viewScale(options.elevationScale ?? options.sectionScale, 'elevationScale');
+      operations.push({
+        operationType: 'create_elevation_views',
+        id: 'views_elevation_exterior',
+        planViewId: `@${firstPlan.id}`,
+        center: elevBounds.center,
+        offsetMm: elevBounds.offsetMm,
+        directions,
+        namePrefix: options.elevationNamePrefix ?? 'AI-立面',
+        scale,
+        ...(elevationViewFamilyTypeId && { viewFamilyTypeId: elevationViewFamilyTypeId })
+      });
+      summary.elevationCount = directions.length;
+    }
+  }
+
+  if (options.roomColorFillScheme && typeof options.roomColorFillScheme === 'object') {
+    const firstPlan = operations.find(op => op.operationType === 'create_view_plan');
+    if (firstPlan) {
+      const cfg = options.roomColorFillScheme;
+      operations.push({
+        operationType: 'configure_color_fill_scheme',
+        id: 'color_fill_plan_1',
+        viewId: `@${firstPlan.id}`,
+        category: cfg.category ?? 'OST_Rooms',
+        ...(cfg.schemeName ? { schemeName: cfg.schemeName } : {}),
+        ...(Array.isArray(cfg.entries) ? { entries: cfg.entries } : {})
+      });
+      summary.colorFillCount = 1;
+    }
+  }
+
   if (options.includeSchedules !== false) {
     for (const [key, category, name, fields] of schedules) {
       operations.push({ operationType: 'create_schedule', id: `schedule_${key}`, category, name, fields: [...fields] });
@@ -120,6 +177,36 @@ export function buildDeliveryStageOperations({
         operations.push({ operationType: 'create_schedule', id: `schedule_${key}`, category, name, fields: [...fields] });
         summary.scheduleCount++;
       }
+    }
+    if (options.scheduleFormatting === true) {
+      let formatted = 0;
+      for (const schedOp of operations.filter(op => op.operationType === 'create_schedule')) {
+        const sortField = schedOp.fields.includes('Family and Type') ? 'Family and Type' : schedOp.fields[0];
+        if (!sortField) continue;
+        operations.push({
+          operationType: 'configure_schedule_formatting',
+          id: `format_${schedOp.id}`,
+          scheduleId: `@${schedOp.id}`,
+          sortGroups: [{ fieldName: sortField, ascending: true, footer: true }],
+          showGrandTotal: true,
+          showGrandTotalCount: true,
+          itemizeEveryInstance: false
+        });
+        formatted++;
+      }
+      summary.formattedScheduleCount = formatted;
+    }
+  }
+
+  if (Array.isArray(options.exportFormats) && options.exportFormats.length) {
+    const allowedFormats = new Set(['pdf', 'dwg', 'nwc', 'ifc']);
+    const formats = [...new Set(options.exportFormats.map(f => String(f).toLowerCase()).filter(f => allowedFormats.has(f)))];
+    if (formats.length) {
+      result.deliveryExportRecipe = {
+        formats,
+        endpoints: formats.map(f => `revit.export.${f}`),
+        combinePdf: options.combinePdf !== false
+      };
     }
   }
 

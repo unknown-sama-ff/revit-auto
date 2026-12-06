@@ -14,6 +14,7 @@ const READONLY_NATIVE_METHODS = new Set([
   'revit.context.get', 'revit.electrical.audit', 'revit.element.dependencies', 'revit.element.storage_schemas', 'revit.document.version_diff',
   'revit.family.library.get', 'revit.family.text_notes', 'revit.flow.diagnose', 'revit.inspect', 'revit.room.get', 'revit.material.quantities', 'revit.cad.facade_catalog',
   'revit.links.list', 'revit.links.elements', 'revit.links.cad_geometry', 'revit.schedule.data', 'revit.mep.disconnects',
+  'revit.structural.analytical_audit', 'revit.mep.system_balance',
   'revit.saved.verify', 'revit.search', 'revit.sheet.layout', 'revit.stairs.connections', 'revit.type.resolve', 'revit.view.get'
 ]);
 const SAFE_READONLY_RETRY_METHODS = new Set([...READONLY_NATIVE_METHODS, 'revit.plan.get']);
@@ -42,6 +43,10 @@ export async function callRevit(method,params = {},signal,{requiredFeatures=[],i
     requiredFeatures=[...new Set([...requiredFeatures,'readonly-links-audit'])];
   if(method==='revit.links.cad_geometry')
     requiredFeatures=[...new Set([...requiredFeatures,'readonly-cad-link-geometry'])];
+  if(method==='revit.structural.analytical_audit')
+    requiredFeatures=[...new Set([...requiredFeatures,'readonly-analytical-audit'])];
+  if(method==='revit.mep.system_balance')
+    requiredFeatures=[...new Set([...requiredFeatures,'readonly-mep-system-balance'])];
   if(method==='revit.links.cad_geometry' && params.outputJsonlPath !== undefined)
     requiredFeatures=[...new Set([...requiredFeatures,'confined-cad-jsonl-export'])];
   if(method==='revit.export.ifc')

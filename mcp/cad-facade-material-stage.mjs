@@ -228,3 +228,43 @@ export function buildFacadeMaterialStage(input) {
     unmappedFinishKeys: [...calloutKeys].filter(value => !recipes.has(value)).sort(compare)
   };
 }
+
+/**
+ * Compile curtain wall unequal gridlines and panel replacements (doors/operable windows/louvers)
+ * into validated R19 `edit_curtain_grid` operations.
+ */
+export function buildCurtainGridEditOperations(curtainEdits = []) {
+  if (!Array.isArray(curtainEdits) || curtainEdits.length === 0) return [];
+  const operations = curtainEdits.map((spec, idx) => ({
+    operationType: 'edit_curtain_grid',
+    id: spec.id ?? `curtain_grid_edit_${idx + 1}`,
+    wallId: spec.wallId,
+    ...(Array.isArray(spec.addGridLines) && spec.addGridLines.length ? { addGridLines: spec.addGridLines } : {}),
+    ...(Array.isArray(spec.replacePanels) && spec.replacePanels.length ? { replacePanels: spec.replacePanels } : {})
+  }));
+  validateOperations(operations);
+  return operations;
+}
+
+/**
+ * Compile parapet copings, facade cornices, baseboards, and exterior reveals
+ * into validated R19 `create_wall_sweep` operations.
+ */
+export function buildWallSweepOperations(sweepSpecs = []) {
+  if (!Array.isArray(sweepSpecs) || sweepSpecs.length === 0) return [];
+  const operations = sweepSpecs.map((spec, idx) => ({
+    operationType: 'create_wall_sweep',
+    id: spec.id ?? `wall_sweep_${idx + 1}`,
+    ...(spec.wallId !== undefined ? { wallId: spec.wallId } : { wallIds: spec.wallIds }),
+    sweepType: spec.sweepType ?? 'Sweep',
+    orientation: spec.orientation ?? 'Horizontal',
+    wallSide: spec.wallSide ?? 'Exterior',
+    distanceMm: spec.distanceMm,
+    ...(spec.fromTop !== undefined ? { fromTop: spec.fromTop } : {}),
+    ...(spec.profileId !== undefined ? { profileId: spec.profileId } : {}),
+    ...(spec.materialId !== undefined ? { materialId: spec.materialId } : {}),
+    ...(spec.cutsWall !== undefined ? { cutsWall: spec.cutsWall } : {})
+  }));
+  validateOperations(operations);
+  return operations;
+}
