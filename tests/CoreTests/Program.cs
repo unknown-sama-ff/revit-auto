@@ -26,6 +26,35 @@ ScheduleDataRulesTests.Run(Test);
 AnnotationCreationRulesTests.Run(Test);
 ElectricalRunRulesTests.Run(Test);
 MepDisconnectsRulesTests.Run(Test);
+Test("linked collision scope keys include the link instance and reject duplicates or malformed ids", () =>
+{
+    var ok = CollisionCheckRules.Parse(Json("""{"documentIdentity":"d","targetElementIds":[7],"linkedCandidates":[{"linkInstanceId":10,"linkedElementId":7},{"linkInstanceId":11,"linkedElementId":7}]}"""));
+    if (ok.LinkedCandidates.Length != 2 || ok.LinkedCandidates[0].LinkInstanceId != 10) throw new Exception("Lost linked scope");
+    foreach (var rows in new [] {
+        """[]""", """[{"linkInstanceId":1,"linkedElementId":-1}]""", """[{"linkInstanceId":1,"linkedElementId":7,"extra":0}]""",
+        """[{"linkInstanceId":1,"linkedElementId":7},{"linkInstanceId":1,"linkedElementId":7}]"""
+    }) Throws("invalid_collision_request", () => CollisionCheckRules.Parse(Json("{\"documentIdentity\":\"d\",\"targetElementIds\":[7],\"linkedCandidates\":" + rows + "}")));
+});
+Test("inline fitting accepts only two viable host remnants around the insert", () =>
+{
+    MepAdvancedRoutingRules.RequireInlineFit(2000,2000,47.625,47.625,0.8);
+    Throws("invalid_operation", () => MepAdvancedRoutingRules.RequireInlineFit(48,2000,47.625,47.625,0.8));
+    Throws("invalid_operation", () => MepAdvancedRoutingRules.RequireInlineFit(2000,48,47.625,47.625,0.8));
+    Throws("invalid_operation", () => MepAdvancedRoutingRules.RequireInlineFit(2000,2000,0,47.625,0.8));
+    Throws("invalid_operation", () => MepAdvancedRoutingRules.RequireInlineFit(2000,2000,47.625,double.NaN,0.8));
+});
+Test("space-based HVAC zones require distinct members and a valid optional name", () =>
+{
+    MepSystemsAndSpacesRules.Validate(Json("""{"operationType":"create_hvac_zone","levelId":3,"phaseId":9,"spaceIds":[8,"@newSpace"],"name":"Test HVAC"}"""));
+    foreach (var bad in new[] {
+        """{"operationType":"create_hvac_zone","levelId":3}""",
+        """{"operationType":"create_hvac_zone","levelId":3,"spaceIds":[]}""",
+        """{"operationType":"create_hvac_zone","levelId":3,"spaceIds":[8,8]}""",
+        """{"operationType":"create_hvac_zone","levelId":3,"spaceIds":["@a","@a"]}""",
+        """{"operationType":"create_hvac_zone","levelId":3,"spaceIds":[null]}""",
+        """{"operationType":"create_hvac_zone","levelId":3,"spaceIds":[8],"name":" "}"""
+    }) Throws("invalid_operation", () => MepSystemsAndSpacesRules.Validate(Json(bad)));
+});
 CreationSourceProtectionTests.Run(Test);
 ArchitectureTypeCopyRulesTests.Run(Test);
 CadSafeBatchTests.Run(Test);
@@ -34,6 +63,15 @@ ArchitecturePrimaryReadbackRulesTests.Run(Test);
 GridCreationReadbackRulesTests.Run(Test);
 OpeningCreationReadbackRulesTests.Run(Test);
 DuctDimensionRulesTests.Run(Test);
+Test("native duct shape rejects diameter on nonround types and requires diameter for a round type", () =>
+{
+    MepAdvancedRoutingRules.RequireDuctShape("Round",true);
+    MepAdvancedRoutingRules.RequireDuctShape("Rectangular",false);
+    MepAdvancedRoutingRules.RequireDuctShape("Oval",false);
+    Throws("invalid_duct_dimensions", () => MepAdvancedRoutingRules.RequireDuctShape("Rectangular",true));
+    Throws("invalid_duct_dimensions", () => MepAdvancedRoutingRules.RequireDuctShape("Round",false));
+    Throws("invalid_duct_dimensions", () => MepAdvancedRoutingRules.RequireDuctShape("Invalid",false));
+});
 OpeningProfileFailureDiagnosticsTests.Run(Test);
 OpeningHostSurfaceRulesTests.Run(Test);
 RoomCreationReadbackRulesTests.Run(Test);

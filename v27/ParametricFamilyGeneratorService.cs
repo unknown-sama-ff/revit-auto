@@ -185,10 +185,15 @@ internal static class ParametricFamilyGeneratorService
         {
             material = (Material)famDoc.GetElement(Material.Create(famDoc, materialName));
             material.MaterialClass = "Concrete";
+            material.Color = new Color(185, 185, 185);
         }
         else if (!new[] { "Concrete", "\u6df7\u51dd\u571f" }.Contains(material.MaterialClass, StringComparer.OrdinalIgnoreCase))
         {
             throw Invalid("Requested family material already exists but its class is not verified as concrete.");
+        }
+        else if (material.Color is null || !material.Color.IsValid || (material.Color.Red + material.Color.Green + material.Color.Blue) < 120)
+        {
+            material.Color = new Color(185, 185, 185);
         }
         var familyMaterial = fm.AddParameter("FoundationConcrete", GroupTypeId.Materials, SpecTypeId.Reference.Material, false);
         fm.Set(familyMaterial, material.Id);

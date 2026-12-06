@@ -11,6 +11,22 @@ internal static class MepAdvancedRoutingRules
 
     private static BridgeException Invalid(string message) => new("invalid_operation", message);
 
+    internal static void RequireDuctShape(string shape, bool hasDiameter)
+    {
+        if (shape is not ("Round" or "Rectangular" or "Oval") || (shape == "Round") != hasDiameter)
+            throw new BridgeException("invalid_duct_dimensions", $"The native {shape} DuctType requires " +
+                (shape == "Round" ? "diameterMm." : "a matching widthMm and heightMm; unknown native shapes cannot be used."));
+    }
+    internal static void RequireInlineFit(double leftSpan, double rightSpan, double leftTrim, double rightTrim, double minSegment)
+    {
+        if (!double.IsFinite(leftSpan) || !double.IsFinite(rightSpan) ||
+            !double.IsFinite(leftTrim) || !double.IsFinite(rightTrim) ||
+            !double.IsFinite(minSegment) || minSegment <= 0 ||
+            leftTrim <= 0 || rightTrim <= 0 ||
+            leftSpan - leftTrim <= minSegment || rightSpan - rightTrim <= minSegment)
+            throw Invalid("Inline accessory does not leave two valid straight host segments.");
+    }
+
     public static void Validate(JsonElement op)
     {
         var type = JsonDefaults.String(op, "operationType");

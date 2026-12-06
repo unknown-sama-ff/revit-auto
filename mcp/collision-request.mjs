@@ -10,5 +10,8 @@ export const collisionInputSchema = z.object({
   candidateCategories: z.array(z.enum(collisionCategories)).max(collisionCategories.length).refine(values => new Set(values).size === values.length, 'Duplicate categories are not allowed.').optional(),
   clearanceMm: z.number().finite().min(0).max(10000).optional(),
   toleranceMm: z.number().finite().gt(0).max(10).optional(),
-  maxCandidates: z.number().int().min(1).max(1000).optional()
+  maxCandidates: z.number().int().min(1).max(1000).optional(),
+  linkedCandidates: z.array(z.object({linkInstanceId:id,linkedElementId:id}).strict()).min(1).max(100)
+    .refine(rows => new Set(rows.map(({linkInstanceId,linkedElementId}) => linkInstanceId + ':' + linkedElementId)).size === rows.length,
+      'Duplicate linked collision candidates are not allowed.').optional()
 }).strict().refine(input => !(input.excludeElementIds || []).some(id => input.targetElementIds.includes(id)), 'A target cannot also be excluded.');

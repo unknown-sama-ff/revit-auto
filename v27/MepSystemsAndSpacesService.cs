@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.DB.Mechanical;
+using Autodesk.Revit.DB.Analysis;
 using Autodesk.Revit.DB.Plumbing;
 
 namespace RevitAutoV27;
@@ -26,8 +27,12 @@ internal static class MepSystemsAndSpacesService
                 break;
             }
             case "create_mep_system":
-                if (op.TryGetProperty("baseEquipmentId", out var be)) _ = checkElement(be);
-                foreach (var item in op.GetProperty("elementIds").EnumerateArray()) _ = checkElement(item);
+                var mechanical = JsonDefaults.String(op, "kind") == "mechanical";
+                if (op.TryGetProperty("baseEquipmentId", out var be) && checkElement(be) is { } equipment)
+                    RequireSystemFamily(equipment, mechanical, isBase: true);
+                foreach (var item in op.GetProperty("elementIds").EnumerateArray())
+                    if (checkElement(item) is { } member)
+                        RequireSystemFamily(member, mechanical, isBase: false);
                 break;
         }
     }
@@ -66,39 +71,43 @@ internal static class MepSystemsAndSpacesService
     private static OperationReceipt ExecuteCreateZone(Document doc, JsonElement op, Func<JsonElement, ElementId> resolveId)
     {
         var level = doc.GetElement(resolveId(JsonDefaults.Get(op, "levelId"))) as Level ?? throw Invalid("levelId is not a Level.");
-        Phase phase = op.TryGetProperty("phaseId", out var pidEl)
-            ? doc.GetElement(resolveId(pidEl)) as Phase ?? throw Invalid("phaseId is not a Phase.")
-            : doc.Phases.Cast<Phase>().LastOrDefault() ?? throw Invalid("No Phase found in document.");
-
-        var newZoneMethod = doc.Create.GetType().GetMethod("NewZone", [typeof(Level), typeof(Phase)]);
-        if (newZoneMethod is null)
-            throw Invalid("Legacy Document.Create.NewZone is not available in this Revit version.");
-        var zone = (Zone)(newZoneMethod.Invoke(doc.Create, [level, phase]) ?? throw Invalid("Failed to create HVAC Zone."));
-        if (JsonDefaults.String(op, "name") is { } name) zone.Name = name;
-
-        var addedSpaces = 0;
-        if (op.TryGetProperty("spaceIds", out var sids))
+        doc.Regenerate();
+        var expectedPhase = op.TryGetProperty("phaseId", out var pidEl)
+            ? (doc.GetElement(resolveId(pidEl)) as Phase ?? throw Invalid("phaseId is not a Phase.")).Id
+            : null;
+        var spaceIds = new HashSet<ElementId>();
+        foreach (var item in op.GetProperty("spaceIds").EnumerateArray())
         {
-            var set = new SpaceSet();
-            foreach (var item in sids.EnumerateArray())
-            {
-                if (doc.GetElement(resolveId(item)) is Space sp)
-                {
-                    set.Insert(sp);
-                    addedSpaces++;
-                }
-            }
-            if (addedSpaces > 0)
-            {
-                var addMethod = zone.GetType().GetMethod("AddSpaces", [typeof(SpaceSet)]);
-                if (addMethod is not null) addMethod.Invoke(zone, [set]);
-                else addedSpaces = 0;
-            }
+            var id = resolveId(item);
+            if (doc.GetElement(id) is not Space space || space.LevelId != level.Id ||
+                !double.IsFinite(space.Area) || space.Area <= 0)
+                throw Invalid("Each zone member must be a bounded MEP Space on the requested level.");
+            var phaseId = space.get_Parameter(BuiltInParameter.ROOM_PHASE_ID)?.AsElementId() ?? space.CreatedPhaseId;
+            if (phaseId == ElementId.InvalidElementId || (expectedPhase is not null && phaseId != expectedPhase))
+                throw Invalid("Zone member phases must match the requested phase or one another.");
+            expectedPhase ??= phaseId;
+            if (!spaceIds.Add(id)) throw Invalid("Zone spaceIds must resolve to distinct spaces.");
         }
+
+        const string typeName = "RevitAuto Space-Based HVAC Zone";
+        var type = new FilteredElementCollector(doc).OfClass(typeof(SystemZoneElementType))
+            .Cast<SystemZoneElementType>().SingleOrDefault(t => t.Name == typeName);
+        var createdType = type is null;
+        type ??= SystemZoneElementType.CreateSpaceBased(doc, typeName);
+        if (type.GeometricDefinition != ZoneGeometricDefinition.Spaces)
+            throw Invalid("The dedicated HVAC zone type is not space-based.");
+        var name = JsonDefaults.String(op, "name") ?? $"HVAC Zone {spaceIds.Min(id => id.Value)}";
+        var zone = GenericZone.CreateSpaceBased(doc, type.Id, name, SystemZoneData.Create(), level.Id, spaceIds);
+        doc.Regenerate();
+        if (zone is null || zone.Name != name || zone.LevelId != level.Id || zone.GetTypeId() != type.Id ||
+            zone.GetDomainData() is not SystemZoneData || !spaceIds.SetEquals(zone.GetSpaceIds()))
+            throw Invalid("Native HVAC zone readback did not match the requested name, level, type and spaces.");
 
         return new([zone.Id.Value], [])
         {
-            Evidence = new { zoneId = zone.Id.Value, name = zone.Name, addedSpaces }
+            Evidence = new { zoneId = zone.Id.Value, name = zone.Name, typeId = type.Id.Value, createdType,
+                addedSpaces = spaceIds.Count, spaceIds = spaceIds.Select(id => id.Value).Order().ToArray(),
+                levelId = level.Id.Value, phaseId = expectedPhase!.Value, nativeReadbackVerified = true }
         };
     }
 
@@ -107,23 +116,21 @@ internal static class MepSystemsAndSpacesService
         var kind = JsonDefaults.String(op, "kind")!;
         var sysTypeStr = JsonDefaults.String(op, "systemType")!;
 
-        Connector? baseConnector = null;
-        if (op.TryGetProperty("baseEquipmentId", out var beEl))
-        {
-            var eq = doc.GetElement(resolveId(beEl));
-            baseConnector = GetFirstConnector(eq, kind == "mechanical" ? Domain.DomainHvac : Domain.DomainPiping);
-        }
-
+        doc.Regenerate();
+        var mechanical = kind == "mechanical";
+        var baseId = op.TryGetProperty("baseEquipmentId", out var beEl) ? resolveId(beEl) : null;
+        var baseConnector = baseId is null ? null :
+            GetSystemConnector(RequireSystemFamily(doc.GetElement(baseId), mechanical, isBase: true), mechanical, sysTypeStr);
         var connSet = new ConnectorSet();
-        var domain = kind == "mechanical" ? Domain.DomainHvac : Domain.DomainPiping;
+        var memberIds = new HashSet<ElementId>();
         foreach (var item in op.GetProperty("elementIds").EnumerateArray())
         {
-            var el = doc.GetElement(resolveId(item));
-            var c = GetFirstConnector(el, domain);
-            if (c is not null) connSet.Insert(c);
+            var id = resolveId(item);
+            if (id == baseId || !memberIds.Add(id))
+                throw Invalid("System members must be distinct and must not include base equipment.");
+            connSet.Insert(GetSystemConnector(RequireSystemFamily(doc.GetElement(id), mechanical, isBase: false),
+                mechanical, sysTypeStr));
         }
-        if (connSet.IsEmpty)
-            throw Invalid("No compatible MEP connectors found on elementIds.");
 
         MEPSystem created;
         if (kind == "mechanical")
@@ -181,20 +188,40 @@ internal static class MepSystemsAndSpacesService
         };
     }
 
+    internal static object MechanicalSystemSnapshot(MechanicalSystem system)
+    {
+        var members = system.Elements?.Cast<Element>().Select(e => e.Id.Value).Order().Take(501).ToArray() ?? [];
+        var flow = SafeGet(() => UnitUtils.ConvertFromInternalUnits(system.GetFlow(), UnitTypeId.LitersPerSecond));
+        return new { systemType = system.SystemType.ToString(), system.Name, baseEquipmentId = system.BaseEquipment?.Id.Value,
+            memberIds = members.Take(500).ToArray(), membersTruncated = members.Length > 500,
+            flowLitersPerSecond = flow is double value && double.IsFinite(value) ? flow : null,
+            readbackScope = "native-system-aggregate-not-branch-balance-certification" };
+    }
     private static double? SafeGet(Func<double> getter)
     {
         try { return getter(); } catch { return null; }
     }
 
-    private static Connector? GetFirstConnector(Element? el, Domain domain)
+    private static FamilyInstance RequireSystemFamily(Element? element, bool mechanical, bool isBase)
     {
-        if (el is null) return null;
-        ConnectorManager? cm = el switch
-        {
-            FamilyInstance fi => fi.MEPModel?.ConnectorManager,
-            MEPCurve mc => mc.ConnectorManager,
-            _ => null
-        };
-        return cm?.Connectors.Cast<Connector>().FirstOrDefault(c => c.Domain == domain);
+        if (element is not FamilyInstance family)
+            throw Invalid("System connectors must belong to native family instances, not MEP curves.");
+        if (mechanical && family.Category?.Id.Value != (long)BuiltInCategory.OST_MechanicalEquipment &&
+            (isBase || family.Category?.Id.Value != (long)BuiltInCategory.OST_DuctTerminal))
+            throw Invalid(isBase ? "The base of a mechanical system must be mechanical equipment."
+                : "A mechanical system member must be mechanical equipment or an air terminal.");
+        return family;
+    }
+
+    private static Connector GetSystemConnector(FamilyInstance family, bool mechanical, string systemType)
+    {
+        var domain = mechanical ? Domain.DomainHvac : Domain.DomainPiping;
+        var matches = family.MEPModel?.ConnectorManager?.Connectors.Cast<Connector>()
+            .Where(c => c.Domain == domain && c.ConnectorType == ConnectorType.End && c.MEPSystem is null &&
+                        (mechanical ? c.DuctSystemType.ToString() : c.PipeSystemType.ToString()) == systemType)
+            .Take(2).ToArray();
+        if (matches is not { Length: 1 })
+            throw Invalid($"Family instance {family.Id.Value} has no unique unassigned {systemType} end connector.");
+        return matches[0];
     }
 }

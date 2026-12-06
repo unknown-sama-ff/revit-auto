@@ -30,11 +30,20 @@ internal static class MepSystemsAndSpacesRules
                 ValidateAllowed(op, ["operationType", "id", "dependencies", "levelId", "phaseId", "name", "spaceIds"]);
                 RequireIdOrRef(op, "levelId");
                 if (op.TryGetProperty("phaseId", out _)) RequireIdOrRef(op, "phaseId");
-                if (op.TryGetProperty("spaceIds", out var sids))
+                if (!op.TryGetProperty("spaceIds", out var sids) || sids.ValueKind != JsonValueKind.Array || sids.GetArrayLength() == 0)
+                    throw Invalid("create_hvac_zone requires at least one MEP spaceId.");
+                var members = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var item in sids.EnumerateArray())
                 {
-                    if (sids.ValueKind != JsonValueKind.Array) throw Invalid("create_hvac_zone spaceIds must be an array.");
-                    foreach (var item in sids.EnumerateArray()) RequireElementIdValue(item, "spaceIds[]");
+                    RequireElementIdValue(item, "spaceIds[]");
+                    var key = item.ValueKind == JsonValueKind.Number
+                        ? item.GetInt64().ToString(System.Globalization.CultureInfo.InvariantCulture)
+                        : item.GetString()!;
+                    if (!members.Add(key)) throw Invalid("create_hvac_zone spaceIds must be unique.");
                 }
+                if (op.TryGetProperty("name", out var zoneName) &&
+                    (zoneName.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(zoneName.GetString())))
+                    throw Invalid("create_hvac_zone name must be nonblank when specified.");
                 break;
 
             case "create_mep_system":

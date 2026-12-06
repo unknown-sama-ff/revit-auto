@@ -128,23 +128,112 @@ internal static class MepAdvancedRoutingService
             _ => throw Invalid($"insert_inline_accessory only supports Pipe or Duct.")
         };
 
-        var instance = doc.Create.NewFamilyInstance(pt, symbol, level, StructuralType.NonStructural);
+        var instance = doc.Create.NewFamilyInstance(
+            new XYZ(pt.X, pt.Y, pt.Z - level.ProjectElevation), symbol, level, StructuralType.NonStructural);
         var connectEnds = !op.TryGetProperty("connectEnds", out var ce) || ce.GetBoolean();
         var connectedCount = 0;
-
-        if (connectEnds && instance.MEPModel?.ConnectorManager?.Connectors is { } accConnectors)
+        if (connectEnds)
         {
-            var seg1 = doc.GetElement(curveId) as MEPCurve;
-            var seg2 = doc.GetElement(secondCurveId) as MEPCurve;
-            var accList = accConnectors.Cast<Connector>().ToList();
-            if (seg1 is not null) connectedCount += TryConnectNearest(seg1, accList, pt) ? 1 : 0;
-            if (seg2 is not null) connectedCount += TryConnectNearest(seg2, accList, pt) ? 1 : 0;
+            var first = (MEPCurve)doc.GetElement(curveId);
+            var second = (MEPCurve)doc.GetElement(secondCurveId);
+            doc.Regenerate();
+            var domain = first is Pipe ? Domain.DomainPiping : Domain.DomainHvac;
+            var ports = AccessoryPorts(instance, domain);
+            var firstOuter = OuterEnd(first, pt);
+            var secondOuter = OuterEnd(second, pt);
+            var axis = (secondOuter.Origin - firstOuter.Origin).Normalize();
+            var from = (ports[1].Origin - ports[0].Origin).Normalize();
+            // Port pairs are unordered. Align the physical centerline with the least rotation.
+            if (from.DotProduct(axis) < 0) from = from.Negate();
+            var normal = from.CrossProduct(axis);
+            if (normal.GetLength() > 1e-9)
+            {
+                ElementTransformUtils.RotateElement(doc, instance.Id,
+                    Line.CreateUnbound(ports[0].Origin, normal.Normalize()), from.AngleTo(axis));
+                doc.Regenerate();
+            }
+            ports = AccessoryPorts(instance, domain);
+            var center = (ports[0].Origin + ports[1].Origin) * 0.5;
+            ElementTransformUtils.MoveElement(doc, instance.Id, pt - center);
+            doc.Regenerate();
+            ports = AccessoryPorts(instance, domain).OrderBy(c => (c.Origin - pt).DotProduct(axis)).ToArray();
+            var firstPort = ports[0].Origin;
+            var secondPort = ports[1].Origin;
+            var left = firstOuter.Origin;
+            var right = secondOuter.Origin;
+            MepAdvancedRoutingRules.RequireInlineFit(
+                (pt - left).DotProduct(axis), (right - pt).DotProduct(axis),
+                (pt - firstPort).DotProduct(axis), (secondPort - pt).DotProduct(axis),
+                doc.Application.ShortCurveTolerance);
+            if (firstPort.DistanceTo(pt + axis * (firstPort - pt).DotProduct(axis)) > Mm(0.1) ||
+                secondPort.DistanceTo(pt + axis * (secondPort - pt).DotProduct(axis)) > Mm(0.1))
+                throw Invalid("Accessory ports are off the host centerline; insertion rolled back.");
+
+            TrimAtBreak(first, pt, firstPort);
+            TrimAtBreak(second, pt, secondPort);
+            doc.Regenerate();
+            var p1 = OpenEndAt(first, firstPort);
+            var p2 = OpenEndAt(second, secondPort);
+            ports = AccessoryPorts(instance, domain).OrderBy(c => (c.Origin - pt).DotProduct(axis)).ToArray();
+            RequireInlinePair(p1, ports[0]);
+            RequireInlinePair(p2, ports[1]);
+            p1.ConnectTo(ports[0]);
+            p2.ConnectTo(ports[1]);
+            doc.Regenerate();
+            if (!p1.IsConnectedTo(ports[0]) || !ports[0].IsConnectedTo(p1) ||
+                !p2.IsConnectedTo(ports[1]) || !ports[1].IsConnectedTo(p2) ||
+                p1.Origin.DistanceTo(ports[0].Origin) > Mm(0.1) || p2.Origin.DistanceTo(ports[1].Origin) > Mm(0.1) ||
+                (OuterEnd(first, firstPort).Origin.DistanceTo(left) > Mm(0.1)) ||
+                (OuterEnd(second, secondPort).Origin.DistanceTo(right) > Mm(0.1)))
+                throw Invalid("Inline insertion failed reciprocal connector or original endpoint readback; insertion rolled back.");
+            connectedCount = 2;
         }
 
         return new([secondCurveId.Value, instance.Id.Value], [curveId.Value])
         {
-            Evidence = new { accessoryId = instance.Id.Value, firstSegmentId = curveId.Value, secondSegmentId = secondCurveId.Value, connectedEnds = connectedCount }
+            Evidence = new { accessoryId = instance.Id.Value, firstSegmentId = curveId.Value, secondSegmentId = secondCurveId.Value,
+                connectedEnds = connectedCount, originalEndpointsPreserved = connectedCount == 2 }
         };
+    }
+
+    private static Connector[] AccessoryPorts(FamilyInstance instance, Domain domain)
+    {
+        var ports = instance.MEPModel?.ConnectorManager?.Connectors.Cast<Connector>()
+            .Where(c => c.ConnectorType == ConnectorType.End && c.Domain == domain).ToArray();
+        if (ports?.Length != 2 || ports[0].Origin.DistanceTo(ports[1].Origin) <= Mm(0.1))
+            throw Invalid("Inline accessory requires exactly two distinct physical end ports in the host domain.");
+        return ports;
+    }
+
+    private static Connector OuterEnd(MEPCurve curve, XYZ split) => curve.ConnectorManager.Connectors.Cast<Connector>()
+        .Where(c => c.ConnectorType == ConnectorType.End).OrderByDescending(c => c.Origin.DistanceTo(split)).First();
+
+    private static void TrimAtBreak(MEPCurve curve, XYZ split, XYZ target)
+    {
+        if (curve.Location is not LocationCurve loc || loc.Curve is not Line line)
+            throw Invalid("Inline insertion requires a straight host.");
+        var a = line.GetEndPoint(0);
+        var b = line.GetEndPoint(1);
+        if (a.DistanceTo(split) <= Mm(0.1)) loc.Curve = Line.CreateBound(target,b);
+        else if (b.DistanceTo(split) <= Mm(0.1)) loc.Curve = Line.CreateBound(a,target);
+        else throw Invalid("Split endpoint changed before inline trim.");
+    }
+
+    private static Connector OpenEndAt(MEPCurve curve, XYZ point) => curve.ConnectorManager.Connectors.Cast<Connector>()
+        .Single(c => c.ConnectorType == ConnectorType.End && !c.IsConnected && c.Origin.DistanceTo(point) <= Mm(0.1));
+
+    private static void RequireInlinePair(Connector host, Connector accessory)
+    {
+        var fit = host.Shape == accessory.Shape && (host.Shape switch
+        {
+            ConnectorProfileType.Round => Math.Abs(host.Radius - accessory.Radius) * 2 <= Mm(0.1),
+            ConnectorProfileType.Rectangular or ConnectorProfileType.Oval => Math.Abs(host.Width - accessory.Width) <= Mm(0.1) &&
+                Math.Abs(host.Height - accessory.Height) <= Mm(0.1),
+            _ => false
+        });
+        if (!fit || accessory.IsConnected || host.Origin.DistanceTo(accessory.Origin) > Mm(0.1) ||
+            host.CoordinateSystem.BasisZ.DotProduct(accessory.CoordinateSystem.BasisZ) > -0.9999)
+            throw Invalid("Inline accessory ports do not match the size, position or opposing axes of the host.");
     }
 
     private static OperationReceipt ExecuteAddInsulation(Document doc, JsonElement op, Func<JsonElement, ElementId> resolveId)
@@ -239,29 +328,6 @@ internal static class MepAdvancedRoutingService
         }
         var frac = PlanRules.Number(op, fracField);
         return curve.Evaluate(frac, true);
-    }
-
-    private static bool TryConnectNearest(MEPCurve seg, List<Connector> accConnectors, XYZ targetPt)
-    {
-        var segConn = seg.ConnectorManager?.Connectors.Cast<Connector>()
-            .Where(c => !c.IsConnected)
-            .OrderBy(c => c.Origin.DistanceTo(targetPt))
-            .FirstOrDefault();
-        if (segConn is null) return false;
-        var accConn = accConnectors
-            .Where(c => !c.IsConnected && c.Domain == segConn.Domain)
-            .OrderBy(c => c.Origin.DistanceTo(segConn.Origin))
-            .FirstOrDefault();
-        if (accConn is null) return false;
-        try
-        {
-            segConn.ConnectTo(accConn);
-            return true;
-        }
-        catch
-        {
-            return false;
-        }
     }
 
     private static FamilySymbol? FindSymbol(Document doc, string family, string type) =>

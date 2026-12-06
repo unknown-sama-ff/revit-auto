@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "kind": "reusable-agent-source",
-  "generatedAtUtc": "2026-12-06T17:55:15.286Z",
+  "generatedAtUtc": "2026-12-06T19:37:02.181Z",
   "publicationPerformed": false,
   "counts": {
     "files": 453,
@@ -370,8 +370,8 @@
     {
       "path": "mcp/collision-request.mjs",
       "source": "mcp/collision-request.mjs",
-      "bytes": 1388,
-      "sha256": "c9b690ad1c3c3e64ebb853903a42a0f3644459055a89eafecb0d4bfd5463e66f"
+      "bytes": 1708,
+      "sha256": "9467b7dec48a8f23325328974b26e1849acdce19a3bd14aab6843b07f27f674a"
     },
     {
       "path": "mcp/delivery-export.mjs",
@@ -1097,8 +1097,8 @@
     {
       "path": "skills/revit-cad-auto-modeling/SKILL.md",
       "source": "skills/revit-cad-auto-modeling/SKILL.md",
-      "bytes": 42495,
-      "sha256": "922528a2e91410df341aebdf11c2c59a570969b590bbbfd2816eff8a9d13d5f8"
+      "bytes": 42907,
+      "sha256": "e671fdc77aa32795442c71fc9e375ed230d4b8cff5498132ca4a10a06fff4e6c"
     },
     {
       "path": "tests/CoreTests/AnnotationCreationRulesTests.cs",
@@ -1403,8 +1403,8 @@
     {
       "path": "tests/CoreTests/Program.cs",
       "source": "tests/CoreTests/Program.cs",
-      "bytes": 83178,
-      "sha256": "1e4b6801b63ba8a8979395c2cd5867384424fbb6b48997387eee2e5945dffd80"
+      "bytes": 86167,
+      "sha256": "e57025e7343f0ee1e1c5819268a344830b86d35a6bf88129f6820f49f6788d3e"
     },
     {
       "path": "tests/CoreTests/RebarCreationRulesTests.cs",
@@ -1703,14 +1703,14 @@
     {
       "path": "v27/CollisionCheckRules.cs",
       "source": "v27/CollisionCheckRules.cs",
-      "bytes": 7248,
-      "sha256": "df6ac29c5dd223ad02200fa3c2e46f1542fe99c7df82f6a523237ffd760d85fe"
+      "bytes": 8714,
+      "sha256": "c55f6ce83f0744fa333ff4902111a54267ad33b7364418ba98695c1b80f12071"
     },
     {
       "path": "v27/CollisionCheckService.cs",
       "source": "v27/CollisionCheckService.cs",
-      "bytes": 22516,
-      "sha256": "ccbac4bbcb72942944841e73441fb80b3180bb6b74901491207d37c84d4cb9a8"
+      "bytes": 24917,
+      "sha256": "d8c769186c8c75b45b83043d1c08c37ded8736ded79b02a6f0872901ddb3a6c7"
     },
     {
       "path": "v27/ConnectionPortReservationRules.cs",
@@ -2165,14 +2165,14 @@
     {
       "path": "v27/MepAdvancedRoutingRules.cs",
       "source": "v27/MepAdvancedRoutingRules.cs",
-      "bytes": 7107,
-      "sha256": "af4e75782bbe05340e828a06294cd2d3101af183203a2129e4fca0e08d1a9795"
+      "bytes": 8127,
+      "sha256": "179c785b82480fa5ca61fc3567a6c62c33a5dc7afbc801338defea2157d33af4"
     },
     {
       "path": "v27/MepAdvancedRoutingService.cs",
       "source": "v27/MepAdvancedRoutingService.cs",
-      "bytes": 12880,
-      "sha256": "ad1ada63ce6851e5fb2ea939ac38d5d1f6acc7c316105331a8e95cde07ca7499"
+      "bytes": 17474,
+      "sha256": "ad971f6178c1fd8324d723dd374e7870494c3bd45b5859c6a1cbf4264a028e61"
     },
     {
       "path": "v27/MepConnectionInputRules.cs",
@@ -2195,20 +2195,20 @@
     {
       "path": "v27/MepSystemsAndSpacesRules.cs",
       "source": "v27/MepSystemsAndSpacesRules.cs",
-      "bytes": 4587,
-      "sha256": "a569263af84dde6693456592cd4b8c9c654330465a704bfd5402e25ce7cf0ec4"
+      "bytes": 5320,
+      "sha256": "82c62457c1cc595693aead0cbc67f688952de72408b7a71cb8d9baa77ab4a54d"
     },
     {
       "path": "v27/MepSystemsAndSpacesService.cs",
       "source": "v27/MepSystemsAndSpacesService.cs",
-      "bytes": 8787,
-      "sha256": "a8dd41e3324417e7e1db805e7d180a97e95dfba3a08b6e1a29ef230804e9d9eb"
+      "bytes": 12023,
+      "sha256": "3a785f4ccb1eca896d64340446b80476e60d1d4ee9ff8cb94b9b74b2748831c7"
     },
     {
       "path": "v27/ModelExecutor.cs",
       "source": "v27/ModelExecutor.cs",
-      "bytes": 105887,
-      "sha256": "8e1cc6ab3bdd5d01912d8854440296a422d1b1b0652526444ab2f53521cba62a"
+      "bytes": 106159,
+      "sha256": "b895d52172a5b6faa98aee4bf68ab798eb22abe1ce622c1ab11f26e7a788386b"
     },
     {
       "path": "v27/ModelWarningSummary.cs",
@@ -2309,8 +2309,8 @@
     {
       "path": "v27/ParametricFamilyGeneratorService.cs",
       "source": "v27/ParametricFamilyGeneratorService.cs",
-      "bytes": 36409,
-      "sha256": "e2729ecd78493d14619922081afa415f97928e9c2d7d7d4f7a83a13fd1e3b1e8"
+      "bytes": 36687,
+      "sha256": "bff0717a727770575b3363fa4d1869ff33d6e53b1fd7297f583e7f0580b03aca"
     },
     {
       "path": "v27/PhaseAndDesignOptionRules.cs",
@@ -2417,8 +2417,8 @@
     {
       "path": "v27/RevitQueryService.cs",
       "source": "v27/RevitQueryService.cs",
-      "bytes": 26513,
-      "sha256": "6351cd268df2258a5d2b2c877b1b9fb19e64298786b6bc55feef69b5f6606f77"
+      "bytes": 26727,
+      "sha256": "3722f769da5c08410e4cf5883a2c117b1779687026798c0bd0bebaa0f33e0a09"
     },
     {
       "path": "v27/RibbonIconEnhancer.cs",

@@ -603,7 +603,7 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
             case "move_viewport_label": ViewportLabelService.Validate(Doc, op); break;
             case "change_titleblock_type": TitleBlockChangeService.Validate(Doc, op); break;
             case "create_pipe": Check<PipeType>(op, "pipeTypeId"); Check<PipingSystemType>(op, "systemTypeId"); Level(op); Line(op); break;
-            case "create_duct": Check<DuctType>(op, "ductTypeId"); Check<MechanicalSystemType>(op, "systemTypeId"); Level(op); Line(op);
+            case "create_duct": if (Check<DuctType>(op, "ductTypeId") is { } ductPreviewType) MepAdvancedRoutingRules.RequireDuctShape(ductPreviewType.Shape.ToString(), JsonDefaults.Has(op, "diameterMm")); Check<MechanicalSystemType>(op, "systemTypeId"); Level(op); Line(op);
                 if (!JsonDefaults.Has(op, "diameterMm") && (!JsonDefaults.Has(op, "widthMm") || !JsonDefaults.Has(op, "heightMm"))) throw Invalid("Duct requires diameterMm or widthMm + heightMm."); break;
             case "connect_elements": case "create_fitting":
                 var connectionSides=MepConnectionInputRules.Validate(op);
@@ -1079,7 +1079,7 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                 var line = Line(op); var pipe = Pipe.Create(Doc, Id(op, "systemTypeId"), Id(op, "pipeTypeId"), Level(op)!.Id, line.GetEndPoint(0), line.GetEndPoint(1));
                 SetBuiltIn(pipe, BuiltInParameter.RBS_PIPE_DIAMETER_PARAM, Mm(PlanRules.Number(op, "diameterMm"))); created = pipe; break;
             case "create_duct":
-                var ductLine = Line(op); var duct = Duct.Create(Doc, Id(op, "systemTypeId"), Id(op, "ductTypeId"), Level(op)!.Id, ductLine.GetEndPoint(0), ductLine.GetEndPoint(1));
+                MepAdvancedRoutingRules.RequireDuctShape(Required<DuctType>(op, "ductTypeId").Shape.ToString(), JsonDefaults.Has(op, "diameterMm")); var ductLine = Line(op); var duct = Duct.Create(Doc, Id(op, "systemTypeId"), Id(op, "ductTypeId"), Level(op)!.Id, ductLine.GetEndPoint(0), ductLine.GetEndPoint(1));
                 if (JsonDefaults.Double(op, "diameterMm") is double diameter) SetBuiltIn(duct, BuiltInParameter.RBS_CURVE_DIAMETER_PARAM, Mm(diameter));
                 else { SetBuiltIn(duct, BuiltInParameter.RBS_CURVE_WIDTH_PARAM, Mm(PlanRules.Number(op, "widthMm"))); SetBuiltIn(duct, BuiltInParameter.RBS_CURVE_HEIGHT_PARAM, Mm(PlanRules.Number(op, "heightMm"))); }
                 created = duct; break;

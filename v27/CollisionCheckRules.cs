@@ -4,7 +4,8 @@ namespace RevitAutoV27;
 
 internal sealed record CollisionCheckInput(string DocumentIdentity, long? ExpectedRevision,
     long[] TargetElementIds, long[] ExcludeElementIds, string[] CandidateCategories,
-    double ClearanceMm, double ToleranceMm, int MaxCandidates);
+    double ClearanceMm, double ToleranceMm, int MaxCandidates, LinkedCollisionCandidate[] LinkedCandidates);
+internal sealed record LinkedCollisionCandidate(long LinkInstanceId, long LinkedElementId);
 internal sealed record CollisionBounds(double MinX, double MinY, double MinZ, double MaxX, double MaxY, double MaxZ)
 {
     public bool Valid => new[] { MinX, MinY, MinZ, MaxX, MaxY, MaxZ }.All(double.IsFinite)
@@ -29,7 +30,7 @@ internal static class CollisionCheckRules
         "OST_DuctCurves", "OST_DuctFitting", "OST_Walls", "OST_Floors", "OST_StructuralColumns",
         "OST_StructuralFraming", "OST_StructuralFoundation", "OST_Columns", "OST_Ceilings", "OST_Roofs"];
     private static readonly HashSet<string> Fields = new(StringComparer.Ordinal)
-        { "documentIdentity", "expectedRevision", "targetElementIds", "excludeElementIds", "candidateCategories", "clearanceMm", "toleranceMm", "maxCandidates" };
+        { "documentIdentity", "expectedRevision", "targetElementIds", "excludeElementIds", "candidateCategories", "clearanceMm", "toleranceMm", "maxCandidates", "linkedCandidates" };
     private static BridgeException Invalid(string message) => new("invalid_collision_request", message);
     public static CollisionCheckInput Parse(JsonElement request)
     {
@@ -69,7 +70,27 @@ internal static class CollisionCheckRules
             if (m.ValueKind != JsonValueKind.Number || !m.TryGetInt32(out maxCandidates) || maxCandidates < 1 || maxCandidates > MaxCandidateLimit)
                 throw Invalid($"maxCandidates must be an integer in [1,{MaxCandidateLimit}].");
         }
-        return new(identity.GetString()!, revision, targets, exclusions, categories, clearance, tolerance, maxCandidates);
+        var linked = new List<LinkedCollisionCandidate>();
+        if (request.TryGetProperty("linkedCandidates", out var links))
+        {
+            if (links.ValueKind != JsonValueKind.Array || links.GetArrayLength() is < 1 or > 100)
+                throw Invalid("linkedCandidates must contain 1..100 explicit reviewed link/element pairs.");
+            foreach (var row in links.EnumerateArray())
+            {
+                if (row.ValueKind != JsonValueKind.Object || row.EnumerateObject().Count() != 2 ||
+                    !row.TryGetProperty("linkInstanceId", out var link) || !row.TryGetProperty("linkedElementId", out var element) ||
+                    !PositiveId(link, out var li) || !PositiveId(element, out var ei))
+                    throw Invalid("Each linked collision candidate needs exactly one linkInstanceId and linkedElementId.");
+                linked.Add(new(li, ei));
+            }
+            if (linked.Distinct().Count() != linked.Count) throw Invalid("Duplicate linked collision candidates are not allowed.");
+        }
+        return new(identity.GetString()!, revision, targets, exclusions, categories, clearance, tolerance, maxCandidates, [.. linked]);
+    }
+    private static bool PositiveId(JsonElement value, out long id)
+    {
+        id = 0;
+        return value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out id) && id is > 0 and <= 9007199254740991;
     }
     private static long[] Ids(JsonElement request, string name, int limit, bool required)
     {

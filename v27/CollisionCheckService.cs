@@ -37,7 +37,10 @@ internal static class CollisionCheckService
         public int ObjectCount { get; set; }
         public void Dispose() { foreach (var solid in Solids) solid.Solid.Dispose(); }
     }
-    private sealed record Pair(Element Target, Element Candidate);
+    private sealed record Pair(Element Target, Element Candidate, long? LinkInstanceId = null)
+    {
+        public (long Link, long Element) Key => (LinkInstanceId ?? 0, Candidate.Id.Value);
+    }
 
     public static object Check(UIApplication app, JsonElement parameters, CancellationToken cancellation)
     {
@@ -59,14 +62,13 @@ internal static class CollisionCheckService
         var collisions = new List<object>();
         var clearanceCandidates = new List<object>();
         var boxes = new Dictionary<long, CollisionBounds>();
-        var snapshots = new Dictionary<long, GeometrySnapshot>();
+        var snapshots = new Dictionary<(long Link, long Element), GeometrySnapshot>();
         var categories = input.CandidateCategories.Select(name => NativeCategories[name]).ToArray();
         using var categoryFilter = new ElementMulticategoryFilter(categories);
         var missingBoundsCount = 0;
         var inventoryCount = 0;
         var inventoryTruncated = false;
         var inventorySeen = new HashSet<long>();
-        var nearby = new Dictionary<long, Element>();
         var pairs = new List<Pair>();
         try
         {
@@ -77,7 +79,7 @@ internal static class CollisionCheckService
                 if (bounds is null) unknown.Add(Unknown(target.Id.Value, null, "target", "bounding-box-unavailable"));
                 else boxes[target.Id.Value] = bounds;
                 var snapshot = ReadGeometry(target, clock, cancellation);
-                snapshots[target.Id.Value] = snapshot;
+                snapshots[(0,target.Id.Value)] = snapshot;
                 if (!snapshot.Complete) unknown.Add(Unknown(target.Id.Value, null, "target", snapshot.Error ?? "no-solid-geometry"));
             }
             // Bounds-only inventory: locate unsupported envelopes instead of silently claiming completeness.
@@ -120,13 +122,36 @@ internal static class CollisionCheckService
                         continue;
                     }
                     if (!targetBox.Intersects(candidateBox, expand)) continue;
-                    nearby[candidate.Id.Value] = candidate;
                     pairs.Add(new(target, candidate));
                 }
             }
-            var selectedCandidates = nearby.Keys.Order().Take(input.MaxCandidates).ToHashSet();
-            var selectedPairs = pairs.Where(pair => selectedCandidates.Contains(pair.Candidate.Id.Value))
-                .OrderBy(pair => pair.Target.Id.Value).ThenBy(pair => pair.Candidate.Id.Value).ToArray();
+            foreach (var requested in input.LinkedCandidates)
+            {
+                CheckBudget(clock, cancellation);
+                var link = doc.GetElement(new ElementId(requested.LinkInstanceId)) as RevitLinkInstance;
+                using var transform = link?.GetTotalTransform();
+                var element = link?.GetLinkDocument()?.GetElement(new ElementId(requested.LinkedElementId));
+                if (element is null || element is ElementType || element.ViewSpecific || transform is null)
+                {
+                    unknown.Add(new { linkInstanceId = requested.LinkInstanceId, candidateElementId = requested.LinkedElementId,
+                        scope = "linked-candidate", reason = "link-not-loaded-or-linked-instance-unavailable" });
+                    continue;
+                }
+                var bounds = ReadBounds(element, transform);
+                if (bounds is null)
+                {
+                    unknown.Add(new { linkInstanceId = requested.LinkInstanceId, candidateElementId = requested.LinkedElementId,
+                        scope = "linked-candidate", reason = "linked-bounding-box-unavailable" });
+                    continue;
+                }
+                foreach (var target in targets)
+                    if (boxes.TryGetValue(target.Id.Value, out var targetBox) && targetBox.Intersects(bounds,input.ClearanceMm + input.ToleranceMm))
+                        pairs.Add(new(target,element, requested.LinkInstanceId));
+            }
+            var allCandidates = pairs.Select(pair => pair.Key).Distinct().OrderBy(key => key.Link).ThenBy(key => key.Element).ToArray();
+            var selectedCandidates = allCandidates.Take(input.MaxCandidates).ToHashSet();
+            var selectedPairs = pairs.Where(pair => selectedCandidates.Contains(pair.Key))
+                .OrderBy(pair => pair.Target.Id.Value).ThenBy(pair => pair.Key.Link).ThenBy(pair => pair.Key.Element).ToArray();
             var pairTruncated = selectedPairs.Length > MaxTargetCandidatePairs;
             var pairsToScan = selectedPairs.Take(MaxTargetCandidatePairs).ToArray();
             var workTruncated = false;
@@ -136,17 +161,19 @@ internal static class CollisionCheckService
             foreach (var pair in pairsToScan)
             {
                 CheckBudget(clock, cancellation);
-                if (!snapshots.TryGetValue(pair.Candidate.Id.Value, out var candidateGeometry))
+                if (!snapshots.TryGetValue(pair.Key, out var candidateGeometry))
                 {
-                    candidateGeometry = ReadGeometry(pair.Candidate, clock, cancellation);
-                    snapshots[pair.Candidate.Id.Value] = candidateGeometry;
+                    using var transform = pair.LinkInstanceId is long linkId
+                        ? ((RevitLinkInstance)doc.GetElement(new ElementId(linkId))).GetTotalTransform() : null;
+                    candidateGeometry = ReadGeometry(pair.Candidate, clock, cancellation, transform);
+                    snapshots[pair.Key] = candidateGeometry;
                 }
-                var targetGeometry = snapshots[pair.Target.Id.Value];
+                var targetGeometry = snapshots[(0,pair.Target.Id.Value)];
                 scannedPairCount++;
                 if (!targetGeometry.Complete || !candidateGeometry.Complete)
                 {
                     unknown.Add(Unknown(pair.Target.Id.Value, pair.Candidate.Id.Value, "pair",
-                        targetGeometry.Error ?? candidateGeometry.Error ?? "no-solid-geometry"));
+                        targetGeometry.Error ?? candidateGeometry.Error ?? "no-solid-geometry", linkInstanceId: pair.LinkInstanceId));
                     continue;
                 }
                 var maxVolume = 0d;
@@ -194,25 +221,25 @@ internal static class CollisionCheckService
                 switch (state)
                 {
                     case CollisionPairState.Collision:
-                        collisions.Add(new { targetElementId = pair.Target.Id.Value, candidateElementId = pair.Candidate.Id.Value,
+                        collisions.Add(new { targetElementId = pair.Target.Id.Value, candidateElementId = pair.Candidate.Id.Value, linkInstanceId = pair.LinkInstanceId,
                             evidence = "exact-solid-intersection", intersectionVolumeMm3 = maxVolume,
                             intersectionVolumeAggregation = "maximum-solid-pair-not-union", minimumVolumeMm3 = CollisionCheckRules.VolumeThreshold(input.ToleranceMm),
                             point = collisionPoint is null ? null : Point(collisionPoint), pointEvidence = "approximate-intersection-centroid",
                             targetGeometryStatus = "complete", candidateGeometryStatus = "complete", elements = pairInfo });
                         break;
                     case CollisionPairState.ClearanceCandidate:
-                        clearanceCandidates.Add(new { targetElementId = pair.Target.Id.Value, candidateElementId = pair.Candidate.Id.Value,
+                        clearanceCandidates.Add(new { targetElementId = pair.Target.Id.Value, candidateElementId = pair.Candidate.Id.Value, linkInstanceId = pair.LinkInstanceId,
                             evidence = "expanded-bounding-box-candidate", clearanceMm = input.ClearanceMm,
                             elements = pairInfo, note = "保守包围盒候选，不是精确净距或工程合规证明。" });
                         break;
                     case CollisionPairState.Unknown:
-                        unknown.Add(Unknown(pair.Target.Id.Value, pair.Candidate.Id.Value, "pair", booleanError ?? "intersection-unknown", booleanDetails));
+                        unknown.Add(Unknown(pair.Target.Id.Value, pair.Candidate.Id.Value, "pair", booleanError ?? "intersection-unknown", booleanDetails, pair.LinkInstanceId));
                         break;
                     default: clearedPairCount++; break;
                 }
                 if (workTruncated) break;
             }
-            var truncated = inventoryTruncated || missingBoundsCount > MaxUnknownBounds || nearby.Count > selectedCandidates.Count || pairTruncated || workTruncated;
+            var truncated = inventoryTruncated || missingBoundsCount > MaxUnknownBounds || allCandidates.Length > selectedCandidates.Count || pairTruncated || workTruncated;
             if (RevitCommandRouter.Identity(doc) != identity || RevitCommandRouter.Revision(doc) != revision
                 || app.ActiveUIDocument?.Document is not { } current || !current.Equals(doc))
                 throw new BridgeException("document_revision_changed", "Document changed during inspection; discard this report.");
@@ -222,10 +249,10 @@ internal static class CollisionCheckService
             return new { documentIdentity = identity, documentRevision = revision,
                 scope = new { targetElementIds = input.TargetElementIds, excludeElementIds = input.ExcludeElementIds,
                     candidateCategories = input.CandidateCategories, clearanceMm = input.ClearanceMm, toleranceMm = input.ToleranceMm,
-                    maxCandidates = input.MaxCandidates, targetGroupExcludedFromExternalCandidates = true,
-                    includesLinkedModels = false, includesInsulationOrFabricationParts = false, truncated },
+                    maxCandidates = input.MaxCandidates, targetGroupExcludedFromExternalCandidates = true, linkedScopeIsExplicitPairsOnly = true,
+                    includesLinkedModels = input.LinkedCandidates.Length > 0, linkedCandidates = input.LinkedCandidates, includesInsulationOrFabricationParts = false, truncated },
                 collisions, clearanceCandidates, unknown,
-                diagnostics = new { candidateCount = nearby.Count, scannedCandidateCount = snapshots.Keys.Count(id => !input.TargetElementIds.Contains(id)),
+                diagnostics = new { candidateCount = allCandidates.Length, scannedCandidateCount = snapshots.Keys.Count(key => key.Link != 0 || !input.TargetElementIds.Contains(key.Element)),
                     candidatePairCount = pairs.Count, scannedPairCount, geometryReadCount = snapshots.Count, solidPairCount,
                     exactIntersectionCount = collisions.Count, clearanceCandidateCount = clearanceCandidates.Count,
                     noIntersectionAboveTolerancePairCount = clearedPairCount, unknownCount = unknown.Count,
@@ -241,24 +268,24 @@ internal static class CollisionCheckService
         if (element is ElementType || element.ViewSpecific) throw new BridgeException("invalid_collision_request", "Collision scope requires model instances, not types or view-specific elements.");
         return element;
     }
-    private static CollisionBounds? ReadBounds(Element element)
+    private static CollisionBounds? ReadBounds(Element element, Transform? linkToHost = null)
     {
-        try { using var box = element.get_BoundingBox(null); return box is null ? null : Box(box); }
+        try { using var box = element.get_BoundingBox(null); return box is null ? null : Box(box, linkToHost); }
         catch { return null; }
     }
-    private static CollisionBounds? Box(BoundingBoxXYZ box)
+    private static CollisionBounds? Box(BoundingBoxXYZ box, Transform? linkToHost = null)
     {
         if (!box.Enabled || !Finite(box.Min) || !Finite(box.Max)) return null;
         var corners = new List<XYZ>();
         foreach (var x in new[] { box.Min.X, box.Max.X })
             foreach (var y in new[] { box.Min.Y, box.Max.Y })
-                foreach (var z in new[] { box.Min.Z, box.Max.Z }) corners.Add(box.Transform.OfPoint(new XYZ(x, y, z)));
+                foreach (var z in new[] { box.Min.Z, box.Max.Z }) corners.Add(linkToHost?.OfPoint(box.Transform.OfPoint(new XYZ(x, y, z))) ?? box.Transform.OfPoint(new XYZ(x, y, z)));
         if (corners.Any(p => !Finite(p))) return null;
         var bounds = new CollisionBounds(corners.Min(p => p.X) * 304.8, corners.Min(p => p.Y) * 304.8, corners.Min(p => p.Z) * 304.8,
             corners.Max(p => p.X) * 304.8, corners.Max(p => p.Y) * 304.8, corners.Max(p => p.Z) * 304.8);
         return bounds.Valid ? bounds : null;
     }
-    private static GeometrySnapshot ReadGeometry(Element element, Stopwatch clock, CancellationToken cancellation)
+    private static GeometrySnapshot ReadGeometry(Element element, Stopwatch clock, CancellationToken cancellation, Transform? linkToHost = null)
     {
         var result = new GeometrySnapshot();
         try
@@ -266,7 +293,7 @@ internal static class CollisionCheckService
             using var options = new Options { DetailLevel = ViewDetailLevel.Fine, ComputeReferences = false, IncludeNonVisibleObjects = false };
             using var geometry = element.get_Geometry(options);
             if (geometry is null) result.Error = "geometry-unavailable";
-            else Collect(geometry, Transform.Identity, result, 0, clock, cancellation);
+            else Collect(geometry, linkToHost ?? Transform.Identity, result, 0, clock, cancellation);
             if (result.Solids.Count == 0) result.Error ??= "no-solid-geometry";
             return result;
         }
@@ -323,8 +350,8 @@ internal static class CollisionCheckService
     private static object Point(XYZ point) => new { xMm = point.X * 304.8, yMm = point.Y * 304.8, zMm = point.Z * 304.8 };
     private static object Describe(Element element) => new { id = element.Id.Value, category = element.Category?.Name,
         categoryId = element.Category?.Id.Value, className = element.GetType().Name };
-    private static object Unknown(long? target, long? candidate, string role, string reason, CollisionBooleanFailureDetails? details = null)
-        => new { targetElementId = target, candidateElementId = candidate, role, reason, details };
+    private static object Unknown(long? target, long? candidate, string role, string reason, CollisionBooleanFailureDetails? details = null, long? linkInstanceId = null)
+        => new { targetElementId = target, candidateElementId = candidate, linkInstanceId, role, reason, details };
     private static void CheckBudget(Stopwatch clock, CancellationToken cancellation)
     {
         cancellation.ThrowIfCancellationRequested();
