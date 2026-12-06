@@ -1,15 +1,15 @@
 {
   "schemaVersion": 1,
   "kind": "reusable-agent-source",
-  "generatedAtUtc": "2026-12-06T11:26:40.978Z",
+  "generatedAtUtc": "2026-12-06T11:35:56.562Z",
   "publicationPerformed": false,
   "counts": {
-    "files": 436,
-    "productionModules": 84,
+    "files": 440,
+    "productionModules": 86,
     "auxiliaryModules": 5,
-    "includedModules": 141,
-    "nativeSources": 249,
-    "portableTestFiles": 52
+    "includedModules": 144,
+    "nativeSources": 250,
+    "portableTestFiles": 53
   },
   "externalPackages": [
     "@modelcontextprotocol/sdk",
@@ -208,8 +208,8 @@
     {
       "path": "mcp/bridge.mjs",
       "source": "mcp/bridge.mjs",
-      "bytes": 28772,
-      "sha256": "ada3c3526971b9f640783eb36665255dfe7fce4ead0b8afab748cc767be20a45"
+      "bytes": 28923,
+      "sha256": "8dd989b7dbf1839378aaa9e79c1f27a4e897fc6502179aa0f3852795292c581e"
     },
     {
       "path": "mcp/cad-build-cli.mjs",
@@ -228,6 +228,12 @@
       "source": "mcp/cad-delivery-stage.mjs",
       "bytes": 11859,
       "sha256": "ba7742be47d50ad3d3412d2b83e99fb70d85f9c9f69f780793ef860bb61acc08"
+    },
+    {
+      "path": "mcp/cad-diff-sync.mjs",
+      "source": "mcp/cad-diff-sync.mjs",
+      "bytes": 7227,
+      "sha256": "e77a09b3053c8ccac4e23dd6a85cfb3566c5b2cc62a311c8304a723225f210ea"
     },
     {
       "path": "mcp/cad-execute-cli.mjs",
@@ -635,8 +641,8 @@
     {
       "path": "mcp/revit-custom.mjs",
       "source": "mcp/revit-custom.mjs",
-      "bytes": 77367,
-      "sha256": "7c783c4183081d69fe799142364ba2a2b0700c797067188b15f24e2775e29ab5"
+      "bytes": 80085,
+      "sha256": "7a33f997b7dddb591abd85253b91f15de131382ca6756a8a1e2755e67e02796d"
     },
     {
       "path": "mcp/roof-creation.mjs",
@@ -957,6 +963,12 @@
       "sha256": "5e76f8a7b8965fd299fe37e7003aba11abe2d36339af722b7c0190d2cde44704"
     },
     {
+      "path": "mcp/tests/r20-diff-and-visual-qa.test.mjs",
+      "source": "mcp/tests/r20-diff-and-visual-qa.test.mjs",
+      "bytes": 6059,
+      "sha256": "fe7f2acfafa388bbfac99cd54144dae070d0681ddd308e4448a5cc5a0d2f0f76"
+    },
+    {
       "path": "mcp/tests/rebar-creation.test.mjs",
       "source": "mcp/tests/rebar-creation.test.mjs",
       "bytes": 5757,
@@ -1015,6 +1027,12 @@
       "source": "mcp/view-export.mjs",
       "bytes": 804,
       "sha256": "eb3d800b9c74d91f9a221484bdc48b1f20b9f0a69718a413fb4bafd13d24dae0"
+    },
+    {
+      "path": "mcp/visual-qa-repair.mjs",
+      "source": "mcp/visual-qa-repair.mjs",
+      "bytes": 6532,
+      "sha256": "f028c5d43e4441f0b724041255c1c3ae3fe44b454fbc29989b5604621eb963a6"
     },
     {
       "path": "mcp/wall-foundation.mjs",
@@ -1603,6 +1621,12 @@
       "source": "v27/CadSafeBatchService.cs",
       "bytes": 10118,
       "sha256": "c1274f580552785dc227d7cadb804cb7d744bf703630602f3d0b02f63dacb06f"
+    },
+    {
+      "path": "v27/CadTraceIndexService.cs",
+      "source": "v27/CadTraceIndexService.cs",
+      "bytes": 4241,
+      "sha256": "8ab793e107766a57498794577bcfcf706a30cb4cb9c799eacd07db1e277af688"
     },
     {
       "path": "v27/CadWallEndOverlapRules.cs",
@@ -2321,8 +2345,8 @@
     {
       "path": "v27/RevitCommandRouter.cs",
       "source": "v27/RevitCommandRouter.cs",
-      "bytes": 48191,
-      "sha256": "a13eadf2b206b1d69b5ef6c6efbe62e7dc8ddd60d52fc32f7317b3279e90fb52"
+      "bytes": 48382,
+      "sha256": "68276424df2e76448336cac7de891d84341d43070638468017f745207ae63d48"
     },
     {
       "path": "v27/RevitQueryService.cs",

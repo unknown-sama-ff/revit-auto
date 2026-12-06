@@ -30,6 +30,8 @@ import {stairConnectionsRequestSchema,stairConnectionsResponseSchema,readStairCo
 import {elementStorageAuditRequestSchema,elementStorageAuditResponseSchema,readElementStorageSchemas} from './element-storage-audit.mjs';
 import {documentVersionDiffRequestSchema,documentVersionDiffResponseSchema,readDocumentVersionDiff} from './document-version-diff.mjs';
 import {lifecyclePrepareSchema,lifecycleRequestSchema,lifecycleVerifyScopeSchema,lifecycleResponseSchema,callDocumentLifecycle} from './document-lifecycle.mjs';
+import { diffCadAgainstRevitTrace } from './cad-diff-sync.mjs';
+import { collectVisualQaBundle, buildVisualRepairPlan } from './visual-qa-repair.mjs';
 import {sheetLayoutSchema,diagnoseSheetLayout} from './sheet-layout.mjs';
 import {linksListRequestSchema,linksElementsRequestSchema,cadGeometryRequestSchema,listLinks,readLinkElements,readCadGeometry} from './links-read.mjs';
 import {scheduleDataRequestSchema,readScheduleData} from './schedule-data.mjs';
@@ -153,6 +155,21 @@ register('revit.schedule.data','Read-only paginated rendered table data (columns
 register('revit.mep.disconnects','Read-only bounded scan of MEPCurve and MEP FamilyInstance elements for open physical End connectors, with optional domain filter and explicit graphical viewId scope. Unknown connector reads stay separate.',mepDisconnectsRequestSchema,(args,signal)=>readMepDisconnects(args,callRevit,signal));
 register('revit.structural.analytical_audit','Read-only audit of structural AnalyticalMember and AnalyticalPanel elements, reporting connected vs. dangling endpoints for PKPM/ETABS/Robot export readiness.',{},(args,signal)=>callRevit('revit.structural.analytical_audit',args,signal));
 register('revit.mep.system_balance','Read-only balance summary of MechanicalSystem and PipingSystem elements including flow, static pressure, element counts, and unassigned base equipment warnings.',{},(args,signal)=>callRevit('revit.mep.system_balance',args,signal));
+register('revit.cad.trace_index','Read-only index of Revit elements carrying RevitAutoCadTraceMetadata (cad_source_uid, cad_hash, cad_layer) for CAD v1->v2 incremental Diff synchronization.',{category:z.string().trim().min(1).max(80).optional(),limit:z.number().int().min(1).max(10000).optional(),schemaGuid:z.string().trim().min(1).max(64).optional()},(args,signal)=>callRevit('revit.cad.trace_index',args,signal));
+register('revit.cad.diff_plan','Compute a controlled incremental sync plan by diffing incoming CAD modeling items against existing Revit elements tracked via cad_source_uid/cad_hash. Never mutates or saves the model.',{incomingItems:z.array(obj).max(1000),existingTraceItems:z.array(obj).max(10000).optional(),includeDeletes:z.boolean().optional(),attachTraceMetadata:z.boolean().optional(),toleranceMm:z.number().finite().positive().max(50).optional()},async(args,signal)=>{
+  let existing = args.existingTraceItems;
+  if (!Array.isArray(existing)) {
+    const idx = await callRevit('revit.cad.trace_index', {}, signal);
+    existing = idx.items ?? [];
+  }
+  return diffCadAgainstRevitTrace({
+    incomingItems: args.incomingItems,
+    existingTraceItems: existing,
+    options: { includeDeletes: args.includeDeletes === true, attachTraceMetadata: args.attachTraceMetadata !== false, toleranceMm: args.toleranceMm ?? 1 }
+  });
+},{readOnly:true,idempotent:true,destructive:false});
+register('revit.visual.qa_bundle','Export read-only PNG snapshots of selected Revit views alongside geometry, analytical, and MEP system audits into a confined exports/ folder with visual-qa-manifest.json for multimodal VLM review.',{documentIdentity:z.string().min(1),expectedRevision:z.number().int().min(0),viewIds:z.array(z.number().int().positive()).min(1).max(16),outputDirectory:z.string().trim().min(1).max(1024),includeAnalyticalAudit:z.boolean().optional(),includeMepBalance:z.boolean().optional(),pixelSize:z.number().int().min(400).max(4096).optional()},(args,signal)=>collectVisualQaBundle({callRevit,...args},signal),{readOnly:false,idempotent:false,destructive:false});
+register('revit.visual.repair_plan','Compile multimodal visual QA or geometry audit findings into a validated controlled repair plan (preview-ready operations + manualReviewItems). Never writes or saves.',{documentIdentity:z.string().min(1).optional(),expectedRevision:z.number().int().min(0).optional(),summary:z.string().min(1).optional(),findings:z.array(obj).min(1).max(200)},args=>buildVisualRepairPlan(args),{readOnly:true,idempotent:true,destructive:false});
 register('revit.cad.preflight','CAD drawing inspection and completeness judgment before Revit modeling. DWG extraction writes a separate evidence folder. Inspects layers, text/MTEXT, dimensions, grids, levels/elevations, blocks, geometry and proxy entities on an isolated copy without modifying the DWG or Revit. Returns an explicit complete/incomplete verdict, missing-items list, skills-confirmation check, and a mandatory two-branch user confirmation gate (complete: user confirms Yes to start modeling; incomplete: user chooses proceed anyway or supplement drawings).',cadPreflightRequestSchema,(args,signal)=>runCadPreflight(args,signal),{readOnly:false,idempotent:false,destructive:false});
 register('revit.operations.list','List operation types supported by this MCP client and the example guide. Consult the loaded native features before using an operation.',{},async()=>({executionAuthorization:executionAuthorization.summary(),operations:[...OPERATIONS],units:'mm, absolute Z from internal project origin',required:'Read resources revit-custom://operation-guide, revit-custom://safety and revit-custom://cad-preflight-guide. Specify known ids; @id references can point to earlier operations.'}));
 register('revit.workflow.list','List the controlled legacy-to-Revit-2027 workflow registry, migration state, planning modes, required read queries, affected categories and safety boundary. No model access or mutation.',{},async()=>({workflows:listWorkflows(),scriptExecution:'not-exposed',runtime:'Revit 2027.3/.NET 10 only',legacy2025:'independent fallback'}));
