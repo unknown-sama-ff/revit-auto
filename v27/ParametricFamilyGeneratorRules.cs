@@ -5,7 +5,7 @@ namespace RevitAutoV27;
 // Pure validation rules for Slice #41 (+ R21 double_door upgrade): generate_parametric_family.
 internal static class ParametricFamilyGeneratorRules
 {
-    public static readonly string[] GeometryKinds = ["box_extrusion", "canopy_extrusion", "louver_array", "double_door"];
+    public static readonly string[] GeometryKinds = ["box_extrusion", "canopy_extrusion", "louver_array", "double_door", "round_pile", "rectangular_cap", "polygon_cap"];
 
     private static BridgeException Invalid(string message) => new("invalid_operation", message);
 
@@ -18,7 +18,7 @@ internal static class ParametricFamilyGeneratorRules
         ValidateAllowed(op, [
             "operationType", "id", "dependencies", "familyName", "templatePath",
             "geometryKind", "widthMm", "depthMm", "heightMm", "count", "spacingMm",
-            "loadIntoProject", "saveRfaPath", "frameWidthMm", "leafThicknessMm", "types"
+            "loadIntoProject", "saveRfaPath", "frameWidthMm", "leafThicknessMm", "types", "profileMm", "materialName"
         ]);
 
         var name = JsonDefaults.String(op, "familyName");
@@ -31,7 +31,26 @@ internal static class ParametricFamilyGeneratorRules
 
         ValidateDimension(op, "widthMm", 20.0, 50000.0);
         ValidateDimension(op, "depthMm", 20.0, 50000.0);
-        ValidateDimension(op, "heightMm", 20.0, 50000.0);
+        ValidateDimension(op, "heightMm", 20.0, geomKind == "round_pile" ? 200000.0 : 50000.0);
+        var isFoundation = IsFoundation(geomKind);
+        if (isFoundation)
+        {
+            if (!op.TryGetProperty("loadIntoProject", out var foundationLoad) || foundationLoad.ValueKind != JsonValueKind.False ||
+                !op.TryGetProperty("saveRfaPath", out _) || !op.TryGetProperty("templatePath", out _))
+                throw Invalid("Foundation generation requires an explicit structural .rft, new .rfa output, and loadIntoProject:false.");
+            foreach (var field in new[] { "types", "count", "spacingMm", "frameWidthMm", "leafThicknessMm" })
+                if (op.TryGetProperty(field, out _)) throw Invalid($"'{field}' cannot be used for structural foundation generation.");
+            if (op.TryGetProperty("materialName", out var material) && (material.ValueKind != JsonValueKind.String ||
+                string.IsNullOrWhiteSpace(material.GetString()) || material.GetString()!.Length > 100))
+                throw Invalid("Foundation materialName must be a non-empty material name of up to 100 characters.");
+            if (geomKind == "round_pile" && Math.Abs(PlanRules.Number(op, "widthMm") - PlanRules.Number(op, "depthMm")) > 1e-8)
+                throw Invalid("round_pile requires matching widthMm and depthMm as diameter.");
+            if (geomKind == "polygon_cap") _ = FoundationProfile(op);
+            else if (op.TryGetProperty("profileMm", out _)) throw Invalid("profileMm is exclusive to polygon_cap.");
+        }
+        else if (op.TryGetProperty("profileMm", out _) || op.TryGetProperty("materialName", out _))
+            throw Invalid("Foundation-only fields are not accepted by existing geometry kinds.");
+
 
         if (op.TryGetProperty("templatePath", out var tp))
         {
@@ -85,6 +104,54 @@ internal static class ParametricFamilyGeneratorRules
             if (count == 0)
                 throw Invalid("generate_parametric_family types must not be empty when provided.");
         }
+    }
+
+
+    internal static bool IsFoundation(string kind) => kind is "round_pile" or "rectangular_cap" or "polygon_cap";
+
+    internal static (double X, double Y)[] FoundationProfile(JsonElement op)
+    {
+        if (!op.TryGetProperty("profileMm", out var profile) || profile.ValueKind != JsonValueKind.Array ||
+            profile.GetArrayLength() is < 3 or > 128)
+            throw Invalid("polygon_cap requires 3..128 ordered local XY vertices, without a repeated closing vertex.");
+        var vertices = profile.EnumerateArray().Select(item =>
+        {
+            if (item.ValueKind != JsonValueKind.Object) throw Invalid("Every profile vertex must be an object.");
+            ValidateAllowed(item, ["xMm", "yMm"]);
+            return (X: PlanRules.Number(item, "xMm"), Y: PlanRules.Number(item, "yMm"));
+        }).ToArray();
+        var n = vertices.Length;
+        static double Cross((double X, double Y) a, (double X, double Y) b, (double X, double Y) c) =>
+            (b.X - a.X) * (c.Y - a.Y) - (b.Y - a.Y) * (c.X - a.X);
+        static bool Overlap(double a, double b, double c, double d) =>
+            Math.Max(Math.Min(a, b), Math.Min(c, d)) <= Math.Min(Math.Max(a, b), Math.Max(c, d));
+        double twiceArea = 0;
+        for (var i = 0; i < n; i++)
+        {
+            var a = vertices[i]; var b = vertices[(i + 1) % n];
+            if (!double.IsFinite(a.X) || !double.IsFinite(a.Y) || Math.Abs(a.X) > 50000 || Math.Abs(a.Y) > 50000 ||
+                Math.Pow(b.X - a.X, 2) + Math.Pow(b.Y - a.Y, 2) < 1)
+                throw Invalid("polygon_cap profile vertices must be finite/bounded; edges must be at least 1 mm.");
+            twiceArea += a.X * b.Y - a.Y * b.X;
+            var previous = vertices[(i + n - 1) % n];
+            if (Math.Abs(Cross(previous, a, b)) < 1e-8 &&
+                (previous.X - a.X) * (b.X - a.X) + (previous.Y - a.Y) * (b.Y - a.Y) > 0)
+                throw Invalid("polygon_cap has adjacent overlapping edges.");
+            for (var j = i + 2; j < n; j++)
+            {
+                if (i == 0 && j == n - 1) continue;
+                var c = vertices[j]; var d = vertices[(j + 1) % n];
+                if (Overlap(a.X,b.X,c.X,d.X) && Overlap(a.Y,b.Y,c.Y,d.Y) &&
+                    Cross(a,b,c)*Cross(a,b,d) <= 0 && Cross(c,d,a)*Cross(c,d,b) <= 0)
+                    throw Invalid("polygon_cap profile self-intersects.");
+            }
+        }
+        if (Math.Abs(twiceArea) < 2) throw Invalid("polygon_cap profile has zero/insufficient area.");
+        if (Math.Abs(vertices.Max(v => v.X) - vertices.Min(v => v.X) - PlanRules.Number(op, "widthMm")) > 0.01 ||
+            Math.Abs(vertices.Max(v => v.Y) - vertices.Min(v => v.Y) - PlanRules.Number(op, "depthMm")) > 0.01)
+            throw Invalid("polygon_cap widthMm/depthMm must match its exact local profile bounds.");
+        if (twiceArea < 0) Array.Reverse(vertices);
+        return vertices;
     }
 
     private static void ValidateDimension(JsonElement op, string field, double min, double max)

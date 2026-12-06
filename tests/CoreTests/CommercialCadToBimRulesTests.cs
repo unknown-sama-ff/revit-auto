@@ -30,6 +30,27 @@ internal static class CommercialCadToBimRulesTests
             var expected = new HostedOpeningTypeReadback("stable-opening", new(21, 31, 41, -2000023, new(100, 200, 0, 0)),
                 1500, 2300, false, false, false, "D-01");
             ArchitecturePrimaryReadbackRules.RequireHostedOpeningType(expected, expected);
+            var rejected = false;
+            try { ArchitecturePrimaryReadbackRules.ExpectedHostedOpeningType(expected, 22, 1600, 2400); }
+            catch (BridgeException) { rejected = true; }
+            if (!rejected) throw new Exception("Default path accepted a dimension change.");
+            var resized = ArchitecturePrimaryReadbackRules.ExpectedHostedOpeningType(expected, 22, 1600, 2400, true);
+            if (resized != (expected with { Hosted = expected.Hosted with { TypeId = 22 }, WidthMm = 1600, HeightMm = 2400 }))
+                throw new Exception("Opt-in did not preserve the reviewed identity and target size.");
+            ArchitecturePrimaryReadbackRules.RequireHostedOpeningType(resized, resized);
+            foreach (var invalidResize in new[]
+            {
+                resized with { UniqueId = "replaced" },
+                resized with { Hosted = resized.Hosted with { HostId = 32 } },
+                resized with { WidthMm = 1500 },
+                resized with { HeightMm = 2398 }
+            })
+            {
+                var rejectedResize = false;
+                try { ArchitecturePrimaryReadbackRules.RequireHostedOpeningType(resized, invalidResize); }
+                catch (BridgeException) { rejectedResize = true; }
+                if (!rejectedResize) throw new Exception("Opt-in accepted changed identity, host or mismatched target size.");
+            }
             foreach (var actual in new[]
             {
                 expected with { UniqueId = "replacement" },

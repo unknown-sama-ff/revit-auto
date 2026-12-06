@@ -353,6 +353,16 @@ internal static class ArchitecturePrimaryReadbackRules
         widthMm > 0 && heightMm > 0 && otherWidthMm > 0 && otherHeightMm > 0 &&
         Math.Abs(widthMm - otherWidthMm) <= 1.0 && Math.Abs(heightMm - otherHeightMm) <= 1.0;
 
+    internal static HostedOpeningTypeReadback ExpectedHostedOpeningType(HostedOpeningTypeReadback before,
+        long typeId, double widthMm, double heightMm, bool allowSizeChange = false)
+    {
+        if (!SameOpeningSize(widthMm, heightMm, widthMm, heightMm) ||
+            (!allowSizeChange && !SameOpeningSize(before.WidthMm, before.HeightMm, widthMm, heightMm)))
+            throw new BridgeException("invalid_hosted_opening_type_change",
+                "The target must have finite positive nominal dimensions and match the original within 1 mm unless allowSizeChange is true.");
+        return before with { Hosted = before.Hosted with { TypeId = typeId }, WidthMm = widthMm, HeightMm = heightMm };
+    }
+
     internal static void RequireHostedOpeningType(HostedOpeningTypeReadback expected, HostedOpeningTypeReadback actual)
     {
         RequireHosted(expected.Hosted, actual.Hosted);

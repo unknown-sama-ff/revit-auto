@@ -89,6 +89,17 @@ internal static class BoqExtractRules
         _ => "Other"
     };
 
+    // Only IDs of document levels are provided by the native adapter; do not infer by elevation.
+    public static (long? LevelId, string Source) ResolveRailingLevel(long? ownLevel, long? hostLevel, IEnumerable<long> associatedStairLevels)
+    {
+        if (ownLevel is > 0) return (ownLevel, "native-railing-level");
+        if (hostLevel is > 0) return (hostLevel, "native-host-level");
+        var levels = associatedStairLevels.Distinct().Take(2).ToArray();
+        return levels.Length == 1 && levels[0] > 0
+            ? (levels[0], "native-stair-association")
+            : (null, "unknown");
+    }
+
     public static double RoundMetric(double value) => Math.Round(value, 4, MidpointRounding.AwayFromZero);
 
     private static HashSet<string>? ParseStringSet(JsonElement obj, string name, int maxItems)

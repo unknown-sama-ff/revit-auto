@@ -14,6 +14,17 @@ internal static class BoqExtractRulesTests
 
     public static void Run(Action<string, Action> test)
     {
+        test("BOQ railing attribution uses native hosts and refuses ambiguous or absent evidence", () =>
+        {
+            if (BoqExtractRules.ResolveRailingLevel(100, 200, [300]) != (100L, "native-railing-level") ||
+                BoqExtractRules.ResolveRailingLevel(null, 200, [300]) != (200L, "native-host-level") ||
+                BoqExtractRules.ResolveRailingLevel(null, null, [300, 300]) != (300L, "native-stair-association") ||
+                BoqExtractRules.ResolveRailingLevel(null, null, [300, 400]).LevelId != null ||
+                BoqExtractRules.ResolveRailingLevel(null, null, [300, -1]).LevelId != null ||
+                BoqExtractRules.ResolveRailingLevel(null, null, []).LevelId != null)
+                throw new Exception("Unexpected railing level or evidence.");
+        });
+
         test("BoqExtractRules parses default and filtered requests", () =>
         {
             var def = BoqExtractRules.Parse(Json("{}"));

@@ -37,6 +37,23 @@ internal static class StructuralElementRulesTests
             Reject(() => StructuralElementRules.Validate(Set(Beam, "expectedPlanSize", """{"widthMm":1400,"depthMm":3500}""")));
         });
 
+        test("strict foundation vertical readback rejects missing, shifted, undersized and malformed solid extents", () =>
+        {
+            const string extent = """{"topMm":-750,"bottomMm":-1400,"depthMm":650}""";
+            var op = Set(Footing, "expectedVerticalExtent", extent);
+            StructuralElementRules.Require(op, FoundationNative with { VerticalExtent = new(-749.5, -1399.5, 650) },
+                FoundationNative.UniqueId, -11);
+            foreach (var actual in new FoundationVerticalExtent?[] { null, new(-748, -1398, 650), new(-750, -1398, 648),
+                new(-749.4, -1400.6, 651.2), new(-750, -1400, 649), new(-750, double.NaN, 650) })
+                Reject(() => StructuralElementRules.Require(op, FoundationNative with { VerticalExtent = actual },
+                    FoundationNative.UniqueId, -11));
+            foreach (var invalid in new[] { "null", """{"topMm":-750,"bottomMm":-1400}""",
+                """{"topMm":-750,"bottomMm":-1400,"depthMm":651}""",
+                """{"topMm":-750,"topMm":-750,"bottomMm":-1400,"depthMm":650}""" })
+                Reject(() => StructuralElementRules.Validate(Set(Footing, "expectedVerticalExtent", invalid)));
+            Reject(() => StructuralElementRules.Validate(Set(Beam, "expectedVerticalExtent", extent)));
+        });
+
         test("structural native inputs retain full absolute XYZ and explicit existing IDs", () =>
         {
             foreach (var input in new[] { Beam, Footing })

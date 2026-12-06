@@ -124,6 +124,13 @@ test('a matching wide window bridges its CAD wall gap while explicit no-bridge z
 test('hosted opening replacement accepts only explicit existing element and type IDs', () => {
   const operation = {operationType:'change_hosted_opening_type', elementId:20, typeId:21};
   assert.deepEqual(validateOperations([operation]), [operation]);
+  for(const allowSizeChange of [true,false]) {
+    const opt={...operation,allowSizeChange};
+    assert.deepEqual(validateOperations([opt]), [opt]);
+  }
+  for(const allowSizeChange of ['true',1,null]) {
+    assert.throws(() => validateOperations([{...operation,allowSizeChange}]), /optional boolean/);
+  }
   assert.throws(() => validateOperations([{...operation, elementId:undefined}]), /explicit existing/);
   assert.throws(() => validateOperations([{...operation, fireRating:'A'}]), /explicit existing/);
 });

@@ -104,6 +104,9 @@ export function buildParametricFamilyFallbackOperation(spec) {
     ...(spec.count !== undefined ? { count: spec.count } : {}),
     ...(spec.spacingMm !== undefined ? { spacingMm: spec.spacingMm } : {}),
     ...(spec.templatePath !== undefined ? { templatePath: spec.templatePath } : {}),
+    ...(spec.saveRfaPath !== undefined ? { saveRfaPath: spec.saveRfaPath } : {}),
+    ...(spec.profileMm !== undefined ? { profileMm: spec.profileMm } : {}),
+    ...(spec.materialName !== undefined ? { materialName: spec.materialName } : {}),
     loadIntoProject: spec.loadIntoProject !== false
   };
   validateOperations([op]);

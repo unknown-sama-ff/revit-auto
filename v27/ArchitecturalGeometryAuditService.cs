@@ -227,7 +227,7 @@ internal static class ArchitecturalGeometryAuditService
             var widthMm = ReadOpeningWidthMm(door, 900.0);
             doors.Add(new AuditDoorGeometry(door.Id.Value, hostId, baseZMm, Mm(pt.Point.X), Mm(pt.Point.Y),
                 door.Symbol?.FamilyName ?? string.Empty, door.Symbol?.Name ?? string.Empty, widthMm));
-            openings.Add(new AuditOpeningGeometry(door.Id.Value, "OST_Doors", hostId, baseZMm, Mm(pt.Point.X), Mm(pt.Point.Y), widthMm));
+            openings.Add(ReadOpeningGeometry(doc, door, "OST_Doors", hostId, baseZMm, pt.Point, widthMm));
         }
 
         var windowCount = 0;
@@ -237,7 +237,7 @@ internal static class ArchitecturalGeometryAuditService
             if (win.Location is not LocationPoint pt) continue;
             var hostId = win.Host?.Id.Value ?? -1;
             var baseZMm = doc.GetElement(win.LevelId) is Level lvl ? Mm(lvl.ProjectElevation) : Mm(pt.Point.Z);
-            openings.Add(new AuditOpeningGeometry(win.Id.Value, "OST_Windows", hostId, baseZMm, Mm(pt.Point.X), Mm(pt.Point.Y), ReadOpeningWidthMm(win, 1000.0)));
+            openings.Add(ReadOpeningGeometry(doc, win, "OST_Windows", hostId, baseZMm, pt.Point, ReadOpeningWidthMm(win, 1000.0)));
         }
         var hasNativeTopography =
             new FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_Toposolid).WhereElementIsNotElementType().GetElementCount() > 0 ||
@@ -494,6 +494,22 @@ internal static class ArchitecturalGeometryAuditService
         {
             return null;
         }
+    }
+
+    private static AuditOpeningGeometry ReadOpeningGeometry(Document doc, FamilyInstance instance,
+        string category, long hostId, double baseZMm, XYZ point, double widthMm)
+    {
+        var nominalWidth = ReadOpeningWidthMm(instance, double.NaN);
+        var level = doc.GetElement(instance.LevelId) as Level;
+        var sill = ReadOpeningWidthParameter(instance.get_Parameter(BuiltInParameter.INSTANCE_SILL_HEIGHT_PARAM));
+        var head = ReadOpeningWidthParameter(instance.get_Parameter(BuiltInParameter.INSTANCE_HEAD_HEIGHT_PARAM));
+        // Level-relative offsets are insufficient when the level or a real straight host is unresolved.
+        var canCompare = level is not null && instance.Host is Wall { Location: LocationCurve lc }
+            && lc.Curve is Line { IsBound: true } && double.IsFinite(nominalWidth);
+        return new AuditOpeningGeometry(instance.Id.Value, category, hostId, baseZMm, Mm(point.X), Mm(point.Y), widthMm,
+            NominalWidthMm: canCompare ? nominalWidth : null,
+            NominalSillZMm: canCompare && sill.HasValue ? Mm(level!.ProjectElevation) + sill.Value : null,
+            NominalHeadZMm: canCompare && head.HasValue ? Mm(level!.ProjectElevation) + head.Value : null);
     }
 
     private static double ReadOpeningWidthMm(FamilyInstance instance, double fallbackMm)

@@ -121,3 +121,22 @@ test('Site, shaft, CAD trace metadata, and parametric family fallback helpers em
   assert.equal(traceOps.length, 2);
   assert.equal(famOp.operationType, 'generate_parametric_family');
 });
+
+test('Structural foundation authoring emits only reviewed stand-alone output', () => {
+  const common = { familyName:'Synthetic_Foundation', templatePath:'C:/fixtures/structure.rft',
+    saveRfaPath:'C:/fixtures/output.rfa', materialName:'Concrete', loadIntoProject:false };
+  const round = buildParametricFamilyFallbackOperation({ ...common, geometryKind:'round_pile',
+    widthMm:650, depthMm:650, heightMm:53000 });
+  assert.equal(round.heightMm,53000);
+  assert.equal(round.loadIntoProject,false);
+  assert.throws(() => validateOperations([ round, {...round,id:'other'} ]),/only operation/);
+  assert.throws(() => validateOperations([{ ...round, saveRfaPath:'relative.rfa' }]),/absolute/);
+  assert.throws(() => validateOperations([{ ...round, loadIntoProject:true }]),/false/);
+  assert.throws(() => validateOperations([{ ...round, depthMm:700 }]),/diameter/);
+  const profileMm=[{xMm:100,yMm:100},{xMm:1400,yMm:100},{xMm:1400,yMm:950},{xMm:800,yMm:500},{xMm:100,yMm:950}];
+  const cap=buildParametricFamilyFallbackOperation({ ...common, geometryKind:'polygon_cap',
+    widthMm:1300, depthMm:850, heightMm:600, profileMm });
+  assert.deepEqual(cap.profileMm,profileMm);
+  assert.throws(()=>validateOperations([{...cap,widthMm:1250}]),/bounds/);
+  assert.throws(()=>validateOperations([{...cap,profileMm:[profileMm[0],profileMm[2],profileMm[1],profileMm[4]]}]),/self-intersects/);
+});

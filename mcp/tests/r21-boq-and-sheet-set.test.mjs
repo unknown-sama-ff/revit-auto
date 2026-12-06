@@ -171,6 +171,7 @@ test('exportSheetSetBundle exports PDF, DWG, sheet-index.csv, and manifest using
 
     assert.deepEqual(calls.map(c => c.method), ['revit.export.pdf', 'revit.export.dwg']);
     assert.deepEqual(calls[0].params.viewIds, [501, 502]);
+    assert.equal(calls[0].params.fileName, 'arch-set.pdf');
     assert.equal(res.sheetCount, 2);
 
     const csv = await fs.readFile(res.indexCsvPath, 'utf8');

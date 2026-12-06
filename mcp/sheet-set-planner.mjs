@@ -203,7 +203,7 @@ export async function exportSheetSetBundle({
       expectedRevision,
       viewIds,
       outputDirectory: safeDir,
-      fileName: safeName,
+      fileName: safeName + '.pdf',
       combine: combinePdf
     }, signal);
   }

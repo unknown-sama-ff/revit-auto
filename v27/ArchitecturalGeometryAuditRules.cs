@@ -107,13 +107,13 @@ internal readonly record struct StructuralFamilyMismatchFinding(
 
 internal readonly record struct AuditOpeningGeometry(
     long ElementId, string Category, long HostWallId, double BaseZMm, double XMm, double YMm, double WidthMm,
-    double HeightMm = 0);
+    double HeightMm = 0, double? NominalWidthMm = null, double? NominalSillZMm = null, double? NominalHeadZMm = null);
 
 internal readonly record struct FloatingHostedWallFinding(
     long WallId, int HostedOpeningCount, double LengthMm);
 
 internal readonly record struct OpeningCollisionFinding(
-    long OpeningId, string Category, long HostWallId, long ConflictElementId, string Reason, double OverlapMm);
+    long OpeningId, string Category, long HostWallId, long ConflictElementId, string Reason, double OverlapMm, double? VerticalOverlapMm = null);
 
 internal readonly record struct AuditStairRunMetric(
     long StairId, long RunId, double RunWidthMm, double TreadDepthMm);
@@ -777,6 +777,35 @@ internal static class ArchitecturalGeometryAuditRules
             }
             if (!IsConnected(host.StartXMm, host.StartYMm) && !IsConnected(host.EndXMm, host.EndYMm))
                 floatingWalls.Add(new FloatingHostedWallFinding(host.ElementId, group.Count(), Math.Round(len, 1)));
+
+            // Nominal aperture conflict, not a solid/void boolean. Never use substitute dimensions.
+            var intervals = group.Where(o => o.NominalWidthMm is > 0 && double.IsFinite(o.NominalWidthMm.Value)
+                    && o.NominalSillZMm is double bottom && double.IsFinite(bottom)
+                    && o.NominalHeadZMm is double top && double.IsFinite(top) && top > bottom)
+                .Select(o =>
+                {
+                    var center = (o.XMm - host.StartXMm) * ux + (o.YMm - host.StartYMm) * uy;
+                    var half = o.NominalWidthMm!.Value * 0.5;
+                    return (Opening: o, Start: center - half, End: center + half,
+                        Bottom: o.NominalSillZMm!.Value, Top: o.NominalHeadZMm!.Value);
+                }).OrderBy(x => x.Start).ThenBy(x => x.Opening.ElementId).ToArray();
+            const double numericalEpsilonMm = 1e-6; // Only absorbs floating-point roundoff at exact contact.
+            for (var i = 0; i < intervals.Length; i++)
+            {
+                var a = intervals[i];
+                for (var j = i + 1; j < intervals.Length && intervals[j].Start < a.End - numericalEpsilonMm; j++)
+                {
+                    var b = intervals[j];
+                    if (a.Opening.ElementId == b.Opening.ElementId) continue;
+                    var horizontal = Math.Min(a.End, b.End) - Math.Max(a.Start, b.Start);
+                    var vertical = Math.Min(a.Top, b.Top) - Math.Max(a.Bottom, b.Bottom);
+                    if (horizontal <= numericalEpsilonMm || vertical <= numericalEpsilonMm) continue;
+                    var first = a.Opening.ElementId < b.Opening.ElementId ? a.Opening : b.Opening;
+                    var second = first.ElementId == a.Opening.ElementId ? b.Opening : a.Opening;
+                    collisions.Add(new OpeningCollisionFinding(first.ElementId, first.Category, host.ElementId,
+                        second.ElementId, "same_host_nominal_opening_overlap", horizontal, vertical));
+                }
+            }
 
             // 2. Check each opening on this host wall for overhang, column overlap, or perpendicular wall collision.
             foreach (var op in group)

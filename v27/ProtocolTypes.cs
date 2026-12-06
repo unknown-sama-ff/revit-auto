@@ -251,7 +251,11 @@ internal static class PlanRules
                 case "create_spot_annotation": case "configure_color_fill_scheme": case "create_revision_cloud": case "configure_schedule_formatting": DocumentationAdvancedRules.Validate(op); break;
                 case "configure_project_coordinates": case "create_model_group": case "place_model_group": case "purge_unused_elements": ProjectCoordinationAndPurgeRules.Validate(op); break;
                 case "create_area_reinforcement": case "create_path_reinforcement": case "create_beam_system": case "create_structural_brace": StructuralAdvancedRules.Validate(op); break;
-                case "generate_parametric_family": ParametricFamilyGeneratorRules.Validate(op); break;
+                case "generate_parametric_family":
+                    ParametricFamilyGeneratorRules.Validate(op);
+                    if (ParametricFamilyGeneratorRules.IsFoundation(JsonDefaults.String(op, "geometryKind") ?? "") && operations.Count != 1)
+                        throw new BridgeException("invalid_plan", "Foundation RFA generation must be a standalone plan because file creation is not a project transaction.");
+                    break;
                 case "configure_wall_cross_section": case "set_coreless_compound_layers": WallCrossSectionUpgradeRules.Validate(op); break;
                 case "create_analytical_member": case "create_analytical_panel": StructuralAnalyticalRules.Validate(op); break;
                 case "create_mep_space": case "create_hvac_zone": case "create_mep_system": MepSystemsAndSpacesRules.Validate(op); break;
@@ -286,8 +290,9 @@ internal static class PlanRules
                 case "change_titleblock_type": TitleBlockChangeRules.Validate(op); break;
                 case "change_hosted_opening_type":
                     if (JsonDefaults.Int64(op, "elementId") is not > 0 || JsonDefaults.Int64(op, "typeId") is not > 0 ||
-                        op.EnumerateObject().Any(p => p.Name is not ("operationType" or "id" or "dependencies" or "elementId" or "typeId")))
-                        throw new BridgeException("invalid_hosted_opening_type_change", "Use explicit existing elementId and typeId only for a hosted opening type change.");
+                        op.EnumerateObject().Any(p => p.Name is not ("operationType" or "id" or "dependencies" or "elementId" or "typeId" or "allowSizeChange")) ||
+                        (op.TryGetProperty("allowSizeChange", out var allowResize) && allowResize.ValueKind is not (JsonValueKind.True or JsonValueKind.False)))
+                        throw new BridgeException("invalid_hosted_opening_type_change", "Use explicit existing elementId and typeId and optional boolean allowSizeChange.");
                     break;
                 case "connect_elements": case "create_fitting": MepConnectionInputRules.Validate(op); break;
             }

@@ -4,6 +4,25 @@ internal static class ArchitecturalGeometryAuditRulesTests
 {
     public static void Run(Action<string, Action> test)
     {
+        test("same-host nominal openings detect overlap without mistaking touching, vertical separation or unknown geometry", () =>
+        {
+            var host = new AuditWallGeometry(10, 1, 0, 6000, 200, 10000, 5000, 10000, 15000);
+            var other = host with { ElementId = 11 };
+            AuditOpeningGeometry Opening(long id, double y, double? width, double? bottom = 0, double? top = 2400, long wall = 10) =>
+                new(id, id == 3 ? "OST_Doors" : "OST_Windows", wall, 0, 10000, y, width ?? 1000,
+                    NominalWidthMm: width, NominalSillZMm: bottom, NominalHeadZMm: top);
+            var items = new[] { Opening(3, 9000, 1500, top: 2300), Opening(2, 8250, 450),
+                Opening(4, 9750, 450), Opening(5, 9975, 0.0), Opening(6, 9000, null),
+                Opening(7, 9000, 450, bottom: 2400, top: 3000), Opening(8, 9000, 450, bottom: null),
+                Opening(9, 9000, 450, wall: 11), Opening(12, 10200, 450) };
+            var hits = ArchitecturalGeometryAuditRules.Analyze([host, other], [], [], [], 1, 8, openings: items)
+                .OpeningCollisions.Where(x => x.Reason == "same_host_nominal_opening_overlap").ToArray();
+            if (hits.Length != 2 || !hits.Any(h => h.OpeningId == 2 && h.ConflictElementId == 3) ||
+                !hits.Any(h => h.OpeningId == 3 && h.ConflictElementId == 4) ||
+                hits.Any(h => h.OverlapMm != 225 || h.VerticalOverlapMm != 2300 || h.HostWallId != 10))
+                throw new Exception("Expected two distinct same-host aperture conflicts on the rotated host.");
+        });
+
         test("geometry audit detects wall-to-floor and wall-to-roof vertical gaps and passes full-height walls", () =>
         {
             var gappedWall = new AuditWallGeometry(101, 1, 0, 3750, 200, 0, 0, 10000, 0);

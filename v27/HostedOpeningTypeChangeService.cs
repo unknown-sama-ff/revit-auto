@@ -53,9 +53,8 @@ internal sealed class HostedOpeningTypeChangeService
             !element.IsValidType(symbol.Id))
             throw Invalid("The target must be a compatible, wall-hosted symbol in the same opening category.");
         var (widthMm, heightMm) = Size(symbol, symbol);
-        if (!ArchitecturePrimaryReadbackRules.SameOpeningSize(before.WidthMm, before.HeightMm, widthMm, heightMm))
-            throw Invalid("The target type must match the opening's measured nominal width and height within 1 mm.");
-        var expected = before with { Hosted = before.Hosted with { TypeId = typeId }, WidthMm = widthMm, HeightMm = heightMm };
+        var allowSizeChange = op.TryGetProperty("allowSizeChange", out var resize) && resize.ValueKind == JsonValueKind.True;
+        var expected = ArchitecturePrimaryReadbackRules.ExpectedHostedOpeningType(before, typeId, widthMm, heightMm, allowSizeChange);
         return new(element.Id.Value, before, expected, Dependents(element));
     }
 

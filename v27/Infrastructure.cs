@@ -16,7 +16,12 @@ internal static class RuntimeFiles
     public static string SettingsFile => Path.Combine(DirectoryPath, "bridge.json");
     private static string FindRoot()
     {
-        var d = new DirectoryInfo(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location)!);
+        var envRoot = Environment.GetEnvironmentVariable("REVIT_AUTO_PACKAGE_ROOT");
+        if (!string.IsNullOrWhiteSpace(envRoot) && File.Exists(Path.Combine(envRoot, "mcp", "package.json")))
+            return envRoot;
+        var loc = Assembly.GetExecutingAssembly().Location;
+        var dir = string.IsNullOrWhiteSpace(loc) ? null : Path.GetDirectoryName(loc);
+        var d = string.IsNullOrWhiteSpace(dir) ? null : new DirectoryInfo(dir);
         while (d is not null)
         {
             if (File.Exists(Path.Combine(d.FullName, "mcp", "package.json"))) return d.FullName;

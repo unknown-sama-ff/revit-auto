@@ -25,7 +25,7 @@ internal sealed class StructuralElementService
         var symbol = Existing<FamilySymbol>(doc, op, "symbolId");
         var beam = StructuralElementRules.IsBeam(op);
         RequireSymbol(symbol, beam);
-        if (!beam && StructuralElementRules.ExpectedPlanSize(op) is { } expectedSize)
+        if (!beam && StructuralElementRules.ExpectedVerticalExtent(op) is null && StructuralElementRules.ExpectedPlanSize(op) is { } expectedSize)
             StructuralElementRules.RequirePlanSize(expectedSize, ReadPlanSize(symbol, symbol));
         var level = Existing<Level>(doc, op, "levelId");
         if (!double.IsFinite(level.ProjectElevation)) throw Invalid("Native project level elevation is unknown or non-finite.");
@@ -56,6 +56,7 @@ internal sealed class StructuralElementService
             start = beam ? StructuralElementRules.Point(op, "start") : null, end = beam ? StructuralElementRules.Point(op, "end") : null,
             point = beam ? null : StructuralElementRules.Point(op, "point"), rotationDegrees = StructuralElementRules.Rotation(op) * 180 / Math.PI,
             expectedPlanSize = beam ? null : StructuralElementRules.ExpectedPlanSize(op),
+            expectedVerticalExtent = beam ? null : StructuralElementRules.ExpectedVerticalExtent(op),
             rotationPolicy = beam ? "native-cross-section-rotation" : "absolute-location-point-rotation-about-project-Z",
             coordinateFrame = "Revit internal/project origin, absolute XYZ millimeters", elevationPolicy = "explicit-absolute-XYZ; native-normalization-causes-rollback",
             symbolIsActive = symbol.IsActive, activationRequired = !symbol.IsActive, activationScope = new { symbolId = symbol.Id.Value, familyId = symbol.Family.Id.Value },
@@ -122,10 +123,14 @@ internal sealed class StructuralElementService
     private static object Verify(Document doc, Binding binding)
     {
         var instance = doc.GetElement(new ElementId(binding.ElementId)) as FamilyInstance ?? throw Invalid("Reviewed structural element disappeared or changed native class.");
-        var actual = Read(instance);
+        var strictVertical = StructuralElementRules.ExpectedVerticalExtent(binding.Reviewed) is not null;
+        var strictPlan = strictVertical && StructuralElementRules.ExpectedPlanSize(binding.Reviewed) is not null;
+        var actual = Read(instance, strictVertical, strictPlan);
         StructuralElementRules.Require(binding.Reviewed, actual, binding.UniqueId,
             (long)(StructuralElementRules.IsBeam(binding.Reviewed) ? BuiltInCategory.OST_StructuralFraming : BuiltInCategory.OST_StructuralFoundation));
         return new { elementId = binding.ElementId, reviewedOperation = binding.Reviewed, native = actual, nativeReadbackVerified = true,
+            verticalExtentSource = strictVertical ? "fine-detail-positive-volume-solid-world-Z" : null,
+            planSizeSource = strictPlan ? "fine-detail-positive-volume-solid-family-local-XY" : actual.PlanSize is not null ? "native-nominal-parameters" : null,
             coordinateFrame = "Revit internal/project origin, absolute XYZ millimeters", endpointOrderPolicy = "beam endpoint order may reverse; complete XYZ and cross-section angle remain checked",
             symbolActivation = new { symbolId = actual.SymbolId, familyId = instance.Symbol.Family.Id.Value, beforeActive = binding.SymbolWasActive,
                 afterActive = actual.SymbolIsActive, activationPerformed = !binding.SymbolWasActive },
@@ -144,7 +149,7 @@ internal sealed class StructuralElementService
         catch (Exception error) { return new { supported = false, errorType = error.GetType().Name, error = error.Message, sideEffectsVerified = false }; }
     }
 
-    private static StructuralElementReadback Read(FamilyInstance instance)
+    private static StructuralElementReadback Read(FamilyInstance instance, bool readVerticalExtent = false, bool readPlanGeometry = false)
     {
         var beam = instance.Category?.Id.Value == (long)BuiltInCategory.OST_StructuralFraming;
         RequireSymbol(instance.Symbol, beam);
@@ -169,9 +174,155 @@ internal sealed class StructuralElementService
         }
         if (!double.IsFinite(angle) || new[] { start, end, point }.Where(p => p is not null).Any(p => !double.IsFinite(p!.XMm) || !double.IsFinite(p.YMm) || !double.IsFinite(p.ZMm)))
             throw Invalid("Native structural geometry or rotation is non-finite.");
+        var solidBounds = readVerticalExtent ? ReadSolidBounds(instance, readPlanGeometry) : default;
         return new(instance.Id.Value, instance.UniqueId, instance.Symbol.Id.Value, level.Value, category,
             beam ? "OST_StructuralFraming" : "OST_StructuralFoundation", instance.StructuralType.ToString(), instance.Symbol.Family.FamilyPlacementType.ToString(),
-            instance.Symbol.IsActive, start, end, point, angle, beam ? null : ReadPlanSize(instance, instance.Symbol));
+            instance.Symbol.IsActive, start, end, point, angle, beam ? null : readPlanGeometry ? solidBounds.Plan : ReadPlanSize(instance, instance.Symbol), solidBounds.Vertical);
+    }
+    private static (FoundationPlanSize? Plan, FoundationVerticalExtent? Vertical) ReadSolidBounds(FamilyInstance instance, bool readPlanGeometry)
+    {
+        var bottom = double.PositiveInfinity;
+        var top = double.NegativeInfinity;
+        var minX = double.PositiveInfinity; var minY = double.PositiveInfinity;
+        var maxX = double.NegativeInfinity; var maxY = double.NegativeInfinity;
+        var worldToFamily = readPlanGeometry ? instance.GetTransform().Inverse : null;
+        void Visit(GeometryElement geometry, Transform toWorld)
+        {
+            foreach (var item in geometry)
+            {
+                if (item is GeometryInstance nested)
+                    Visit(nested.GetSymbolGeometry(), toWorld.Multiply(nested.Transform));
+                else if (item is Solid solid && solid.Faces.Size > 0)
+                {
+                    var volume = solid.Volume;
+                    if (!double.IsFinite(volume)) throw Invalid("Native foundation solid volume is non-finite.");
+                    if (volume <= 0) continue;
+                    var box = solid.GetBoundingBox() ?? throw Invalid("Native foundation solid has no bounding box.");
+                    var frame = toWorld.Multiply(box.Transform);
+                    // Only a project-Z aligned native box can prove exact vertical support without mesh sampling.
+                    if (Math.Abs(frame.BasisX.Z) > 1e-12 || Math.Abs(frame.BasisY.Z) > 1e-12 ||
+                        !double.IsFinite(frame.BasisZ.Z) || Math.Abs(frame.BasisZ.Z) < 1e-12)
+                        throw Invalid("Native foundation solid bounds cannot prove exact project-Z extent.");
+                    var first = frame.OfPoint(box.Min).Z;
+                    var last = frame.OfPoint(box.Max).Z;
+                    if (!double.IsFinite(first) || !double.IsFinite(last) || first == last)
+                        throw Invalid("Native foundation solid vertical bounds are invalid.");
+                    bottom = Math.Min(bottom, Math.Min(first, last));
+                    top = Math.Max(top, Math.Max(first, last));
+                    if (worldToFamily is not null)
+                    {
+                        var solidToLocal = worldToFamily.Multiply(toWorld);
+                        if (!TryReadExactAnalyticPlanBounds(solid, solidToLocal, ref minX, ref maxX, ref minY, ref maxY))
+                        {
+                            var local = worldToFamily.Multiply(frame);
+                            static bool AxisAligned(XYZ v) => new[] { v.X, v.Y, v.Z }.Count(c => Math.Abs(c) > 1e-9) == 1;
+                            if (!AxisAligned(local.BasisX) || !AxisAligned(local.BasisY) || !AxisAligned(local.BasisZ))
+                            {
+                                var faceSummary = string.Join(",", solid.Faces.Cast<Face>()
+                                    .GroupBy(f => f.GetType().Name)
+                                    .Select(g => $"{g.Key}x{g.Count()}"));
+                                throw Invalid($"Native foundation solid bounds cannot prove exact family-local XY extent (elementId={instance.Id.Value}, symbol='{instance.Symbol.Family.Name}:{instance.Symbol.Name}', faces=[{faceSummary}], localBasisX=({local.BasisX.X:F4},{local.BasisX.Y:F4},{local.BasisX.Z:F4})).");
+                            }
+                            var min = box.Min; var max = box.Max;
+                            foreach (var x in new[] { min.X, max.X })
+                            foreach (var y in new[] { min.Y, max.Y })
+                            foreach (var z in new[] { min.Z, max.Z })
+                            {
+                                var corner = local.OfPoint(new XYZ(x, y, z));
+                                if (!double.IsFinite(corner.X) || !double.IsFinite(corner.Y))
+                                    throw Invalid("Native foundation solid plan bounds are non-finite.");
+                                minX = Math.Min(minX, corner.X); minY = Math.Min(minY, corner.Y);
+                                maxX = Math.Max(maxX, corner.X); maxY = Math.Max(maxY, corner.Y);
+                            }
+                        }
+                    }
+                }
+                else if (item is Mesh)
+                    throw Invalid("Native foundation mesh cannot prove exact project-Z solid extent.");
+            }
+        }
+        var geometry = instance.get_Geometry(new Options { DetailLevel = ViewDetailLevel.Fine })
+            ?? throw Invalid("Native foundation solid geometry is unavailable.");
+        Visit(geometry, Transform.Identity);
+        if (!double.IsFinite(bottom) || !double.IsFinite(top) || top <= bottom)
+            throw Invalid("Native foundation has no measurable positive-volume fine-detail solid.");
+        FoundationPlanSize? plan = readPlanGeometry
+            ? new(JsonDefaults.InternalToMm(maxX - minX), JsonDefaults.InternalToMm(maxY - minY)) : null;
+        return (plan, new(JsonDefaults.InternalToMm(top), JsonDefaults.InternalToMm(bottom), JsonDefaults.InternalToMm(top - bottom)));
+    }
+    private static bool TryReadExactAnalyticPlanBounds(Solid solid, Transform solidToLocal, ref double minX, ref double maxX, ref double minY, ref double maxY)
+    {
+        foreach (Face face in solid.Faces)
+        {
+            if (face is PlanarFace) continue;
+            if (face is CylindricalFace cf)
+            {
+                var axisLocal = solidToLocal.OfVector(cf.Axis);
+                if (Math.Abs(axisLocal.Z) <= 0.999999) return false;
+                continue;
+            }
+            return false;
+        }
+        var sMinX = double.PositiveInfinity; var sMaxX = double.NegativeInfinity;
+        var sMinY = double.PositiveInfinity; var sMaxY = double.NegativeInfinity;
+        var edgeCount = 0;
+        Transform? localToSolid = null;
+        void Include(XYZ p)
+        {
+            if (!double.IsFinite(p.X) || !double.IsFinite(p.Y))
+                throw Invalid("Native foundation solid analytic plan bounds are non-finite.");
+            sMinX = Math.Min(sMinX, p.X); sMaxX = Math.Max(sMaxX, p.X);
+            sMinY = Math.Min(sMinY, p.Y); sMaxY = Math.Max(sMaxY, p.Y);
+        }
+        foreach (Edge edge in solid.Edges)
+        {
+            var curve = edge.AsCurve();
+            if (curve is Line line)
+            {
+                if (!line.IsBound) return false;
+                Include(solidToLocal.OfPoint(line.GetEndPoint(0)));
+                Include(solidToLocal.OfPoint(line.GetEndPoint(1)));
+                edgeCount++;
+            }
+            else if (curve is Arc arc)
+            {
+                var nLocal = solidToLocal.OfVector(arc.Normal);
+                if (Math.Abs(nLocal.Z) <= 0.999999) return false;
+                var cLocal = solidToLocal.OfPoint(arc.Center);
+                var r = solidToLocal.OfVector(arc.XDirection).GetLength() * arc.Radius;
+                if (!double.IsFinite(cLocal.X) || !double.IsFinite(cLocal.Y) || !double.IsFinite(r) || r <= 0)
+                    return false;
+                if (!arc.IsBound)
+                {
+                    Include(new XYZ(cLocal.X - r, cLocal.Y - r, cLocal.Z));
+                    Include(new XYZ(cLocal.X + r, cLocal.Y + r, cLocal.Z));
+                }
+                else
+                {
+                    Include(solidToLocal.OfPoint(arc.GetEndPoint(0)));
+                    Include(solidToLocal.OfPoint(arc.GetEndPoint(1)));
+                    localToSolid ??= solidToLocal.Inverse;
+                    foreach (var (dx, dy) in new[] { (1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0) })
+                    {
+                        var pLocal = new XYZ(cLocal.X + dx * r, cLocal.Y + dy * r, cLocal.Z);
+                        var pSolid = localToSolid.OfPoint(pLocal);
+                        var proj = arc.Project(pSolid);
+                        if (proj is not null && proj.XYZPoint.DistanceTo(pSolid) <= 1e-6)
+                            Include(pLocal);
+                    }
+                }
+                edgeCount++;
+            }
+            else
+            {
+                return false;
+            }
+        }
+        if (edgeCount == 0 || !double.IsFinite(sMinX) || !double.IsFinite(sMaxX) || !double.IsFinite(sMinY) || !double.IsFinite(sMaxY))
+            return false;
+        minX = Math.Min(minX, sMinX); maxX = Math.Max(maxX, sMaxX);
+        minY = Math.Min(minY, sMinY); maxY = Math.Max(maxY, sMaxY);
+        return true;
     }
     private static FoundationPlanSize? ReadPlanSize(Element element, FamilySymbol symbol)
     {

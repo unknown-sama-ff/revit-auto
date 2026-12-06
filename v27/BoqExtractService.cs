@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Autodesk.Revit.DB;
+using Autodesk.Revit.DB.Architecture;
 
 namespace RevitAutoV27;
 
@@ -76,6 +77,18 @@ internal static class BoqExtractService
             .WhereElementIsNotElementType()
             .WherePasses(catFilter);
 
+        var associatedStairs = new Dictionary<long, List<Stairs>>();
+        if (targetCategories.Contains(BuiltInCategory.OST_StairsRailing))
+        {
+            foreach (var stair in new FilteredElementCollector(doc).OfClass(typeof(Stairs)).Cast<Stairs>())
+                foreach (var railingId in stair.GetAssociatedRailings())
+                {
+                    if (!associatedStairs.TryGetValue(railingId.Value, out var hosts))
+                        associatedStairs[railingId.Value] = hosts = new List<Stairs>();
+                    hosts.Add(stair);
+                }
+        }
+
         var byDiscipline = new Dictionary<string, Bucket>(StringComparer.OrdinalIgnoreCase);
         var byLevel = new Dictionary<string, Bucket>(StringComparer.OrdinalIgnoreCase);
         var byGroup = new Dictionary<string, (string Discipline, string Level, string Category, string CategoryName, string FamilyName, string TypeName, string MaterialName, Bucket Totals)>(StringComparer.Ordinal);
@@ -93,7 +106,9 @@ internal static class BoqExtractService
             var discipline = BoqExtractRules.ClassifyDiscipline(bic);
             if (req.Disciplines is not null && !req.Disciplines.Contains(discipline)) continue;
 
-            var levelName = ResolveLevelName(doc, el, levelNames);
+            var (levelName, levelEvidence) = el is Railing railing
+                ? ResolveRailingLevel(doc, railing, levelNames, associatedStairs)
+                : (ResolveLevelName(doc, el, levelNames), null);
             if (req.Levels is not null && !req.Levels.Contains(levelName)) continue;
 
             var lengthM = ReadLengthMeters(el);
@@ -134,6 +149,7 @@ internal static class BoqExtractService
                         elementId = el.Id.Value,
                         discipline,
                         level = levelName,
+                        levelEvidence,
                         category = bic,
                         categoryName,
                         familyName,
@@ -218,6 +234,32 @@ internal static class BoqExtractService
         b.LengthM += lengthM;
         b.AreaM2 += areaM2;
         b.VolumeM3 += volumeM3;
+    }
+
+    private static (string Level, object? Evidence) ResolveRailingLevel(Document doc, Railing railing,
+        Dictionary<long, string> levels, Dictionary<long, List<Stairs>> associatedStairs)
+    {
+        long? Valid(ElementId? id) => id is not null && levels.ContainsKey(id.Value) ? id.Value : null;
+        long? Read(Element el, BuiltInParameter bip)
+        {
+            var p = el.get_Parameter(bip);
+            return p is { StorageType: StorageType.ElementId } ? Valid(p.AsElementId()) : null;
+        }
+        long? StairLevel(Stairs stair) => Read(stair, BuiltInParameter.STAIRS_BASE_LEVEL_PARAM) ?? Valid(stair.LevelId);
+        var direct = Valid(railing.LevelId) ?? Read(railing, BuiltInParameter.STAIRS_RAILING_BASE_LEVEL_PARAM);
+        var host = railing.HasHost ? doc.GetElement(railing.HostId) : null;
+        long? hostLevel = host switch
+        {
+            Stairs stair => StairLevel(stair),
+            StairsRun run => run.GetStairs() is { } parent ? StairLevel(parent) : null,
+            StairsLanding landing => landing.GetStairs() is { } parent ? StairLevel(parent) : null,
+            Floor floor => Valid(floor.LevelId),
+            _ => null
+        };
+        var associated = associatedStairs.TryGetValue(railing.Id.Value, out var values) ? values : new List<Stairs>();
+        var (levelId, source) = BoqExtractRules.ResolveRailingLevel(direct, hostLevel, associated.Select(x => StairLevel(x) ?? -1));
+        return (levelId.HasValue ? levels[levelId.Value] : "Unknown",
+            new { levelId, source, hostId = host?.Id.Value, associatedStairIds = associated.Select(x => x.Id.Value).ToArray() });
     }
 
     private static string ResolveLevelName(Document doc, Element el, Dictionary<long, string> levelNames)

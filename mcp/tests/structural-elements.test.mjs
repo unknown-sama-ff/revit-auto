@@ -65,3 +65,11 @@ test('registered structure workflow refuses unavailable native feature and never
  }),e=>e.code==='structural_native_feature_unavailable');
  assert.deepEqual(calls,['revit.context.get','revit.bridge.info']);
 });
+test('strict foundation vertical extent is complete, coherent, and forwarded unchanged by structure.build',()=>{
+ const extent={topMm:-750,bottomMm:-1400,depthMm:650};
+ const {operationType,...row}=footing();
+ assert.deepEqual(workflowOperations('structure.build',{isolatedFoundations:[{...row,expectedVerticalExtent:extent}]})[0].expectedVerticalExtent,extent);
+ for(const invalid of [null,{topMm:-750,bottomMm:-1400},{...extent,depthMm:649},{...extent,bottomMm:-700},{...extent,topMm:NaN},{...extent,extra:0}])
+  assert.throws(()=>validateStructuralElement({...footing(),expectedVerticalExtent:invalid}),/expectedVerticalExtent/);
+ assert.throws(()=>validateStructuralElement({...beam(),expectedVerticalExtent:extent}),/unknown fields/);
+});

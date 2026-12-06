@@ -121,6 +121,7 @@ export async function previewRegisteredWriteWorkflow(args, workflow, call, signa
     const extra=[];
     if(input.wallFoundations?.length)extra.push('controlled-wall-foundation');
     if(input.isolatedFoundations?.some(footing=>Object.hasOwn(footing,'expectedPlanSize')))extra.push('foundation-plan-size-readback');
+    if(input.isolatedFoundations?.some(footing=>Object.hasOwn(footing,'expectedVerticalExtent')))extra.push('foundation-vertical-extent-readback');
     if(input.columns?.length)extra.push('controlled-structural-columns');
     if(input.joins?.length)extra.push('controlled-geometry-join');
     await requireStructuralHostFeature(call,signal,extra);

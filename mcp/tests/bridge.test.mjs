@@ -446,6 +446,22 @@ for(const [operationType,feature] of [
  });
 }
 
+test('resize opt-in refuses the old opening-change feature and forwards only on resize-capable hosts', async () => {
+ const legacy = 'controlled-hosted-opening-type-change', resize = 'controlled-hosted-opening-resize';
+ const base = {operationType:'change_hosted_opening_type',elementId:20,typeId:21};
+ for(const capable of [false,true]){
+  const calls=[];const f=await fixture((request,socket)=>{calls.push(request.params.operations);send(socket,{status:'pending'});},{features:capable?[legacy,resize]:[legacy]});
+  const old=process.env.REVIT_AI_CONFIG;process.env.REVIT_AI_CONFIG=f.config;
+  try{
+   await callRevit('revit.plan.create',{operations:[base]});
+   const opted={...base,allowSizeChange:true};
+   if(capable)await callRevit('revit.plan.create',{operations:[opted]});
+   else await assert.rejects(callRevit('revit.plan.create',{operations:[opted]}),e=>e.code==='feature_not_loaded'&&e.details.requiredFeatures.includes(resize));
+   assert.deepEqual(calls,capable?[[base],[opted]]:[[base]]);
+  }finally{if(old===undefined)delete process.env.REVIT_AI_CONFIG;else process.env.REVIT_AI_CONFIG=old;await f.close();}
+ }
+});
+
 test('tee cross and known-unassigned branches require their exact loaded native feature before forwarding',async t=>{
  for(const [operation,feature]of [[{operationType:'create_fitting',fittingType:'tee'},'multiport-fitting-readback'],[{operationType:'create_fitting',fittingType:'cross'},'multiport-fitting-readback'],[{operationType:'connect_elements',allowUnassignedEquipmentPort:true},'known-unassigned-equipment-connection'],[{operationType:'create_wall',profile:[]},'wall-profile-creation']]){
   const methods=[];const f=await fixture((request,socket)=>{methods.push(request.method);send(socket,{status:'pending'});},{features:[]});
@@ -453,4 +469,58 @@ test('tee cross and known-unassigned branches require their exact loaded native 
   try{await assert.rejects(callRevit('revit.plan.create',{operations:[operation]}),error=>error.code==='feature_not_loaded'&&error.details.requiredFeatures.includes(feature));assert.deepEqual(methods,[]);}
   finally{if(old===undefined)delete process.env.REVIT_AI_CONFIG;else process.env.REVIT_AI_CONFIG=old;await f.close();}
  }
+});
+for(const hasVertical of [false,true]){
+ test('strict isolated foundation native extent feature '+(hasVertical?'forwards preview':'blocks old add-in'),async t=>{
+  const calls=[];const features=['controlled-structural-elements',...(hasVertical?['foundation-vertical-extent-readback']:[])];
+  const f=await fixture((request,socket)=>{calls.push(request);send(socket,{status:'pending'});},{features});t.after(f.close);
+  const old=process.env.REVIT_AI_CONFIG;process.env.REVIT_AI_CONFIG=f.config;t.after(()=>{if(old===undefined)delete process.env.REVIT_AI_CONFIG;else process.env.REVIT_AI_CONFIG=old;});
+  const operations=[{operationType:'create_isolated_foundation',expectedVerticalExtent:{topMm:-750,bottomMm:-1400,depthMm:650}}];
+  if(hasVertical){
+   assert.equal((await callRevit('revit.plan.create',{operations})).status,'pending');
+   assert.deepEqual(calls.map(request=>request.method),['revit.plan.create']);
+   assert.deepEqual(calls[0].params.operations,operations);
+  }else{
+   await assert.rejects(callRevit('revit.plan.create',{operations}),e=>e.code==='feature_not_loaded'&&e.details.requiredFeatures.includes('foundation-vertical-extent-readback'));
+   assert.deepEqual(calls,[]);
+  }
+ });
+}
+
+test('new native foundation family kinds only preview on a matching host',async()=>{
+ const feature='controlled-structural-foundation-family-generation';
+ for(const capable of [false,true]){
+  const calls=[];const f=await fixture((request,socket)=>{calls.push(request.params.operations);send(socket,{status:'pending'});},{features:capable?[feature]:[]});
+  const old=process.env.REVIT_AI_CONFIG;process.env.REVIT_AI_CONFIG=f.config;
+  try{
+   const legacy={operationType:'generate_parametric_family',geometryKind:'box_extrusion'};
+   await callRevit('revit.plan.create',{operations:[legacy]});
+   const cases=['round_pile','rectangular_cap','polygon_cap'].map(geometryKind=>[{operationType:'generate_parametric_family',geometryKind}]);
+   for(const operations of cases){
+    if(capable)await callRevit('revit.plan.create',{operations});
+    else await assert.rejects(callRevit('revit.plan.create',{operations}),e=>e.code==='feature_not_loaded'&&e.details.requiredFeatures.includes(feature));
+   }
+   assert.deepEqual(calls,capable?[[legacy],...cases]:[[legacy]]);
+  }finally{if(old===undefined)delete process.env.REVIT_AI_CONFIG;else process.env.REVIT_AI_CONFIG=old;await f.close();}
+ }
+});
+
+test('foundation RFA and strict placement requests traverse real MCP as separate previews',async()=>{
+ const calls=[];
+ const f=await fixture((request,socket)=>{calls.push(request);send(socket,{status:'pending'});},{
+  features:['controlled-structural-foundation-family-generation','controlled-structural-elements','foundation-plan-size-readback','foundation-vertical-extent-readback']});
+ const client=new Client({name:'foundation-preview-test',version:'1'});
+ try{
+  await client.connect(new StdioClientTransport({command:process.execPath,args:[path.resolve(import.meta.dirname,'../revit-custom.mjs')],env:{REVIT_AI_CONFIG:f.config},stderr:'pipe'}));
+  const generation={operationType:'generate_parametric_family',geometryKind:'round_pile',familyName:'FixturePile',widthMm:700,depthMm:700,heightMm:51000,
+   templatePath:'C:/synthetic/foundation.rft',saveRfaPath:'C:/synthetic/generated/pile.rfa',loadIntoProject:false};
+  const placement={operationType:'create_isolated_foundation',symbolId:31,levelId:51,point:{xMm:0,yMm:0,zMm:-2000},
+   expectedPlanSize:{widthMm:700,depthMm:700},expectedVerticalExtent:{topMm:-2000,bottomMm:-53000,depthMm:51000}};
+  const preview=operations=>client.callTool({name:'revit_plan_create',arguments:{documentIdentity:'fixture',expectedRevision:2,summary:'P3 foundation preview only',operations}});
+  assert.equal((await preview([generation,placement])).isError,true);
+  assert.equal((await preview([{...placement,expectedVerticalExtent:{...placement.expectedVerticalExtent,depthMm:51001}}])).isError,true);
+  assert.equal((await preview([generation])).isError,undefined);
+  assert.equal((await preview([placement])).isError,undefined);
+  assert.deepEqual(calls.map(c=>[c.method,c.params.operations]),[['revit.plan.create',[generation]],['revit.plan.create',[placement]]]);
+ }finally{await client.close();await f.close();}
 });

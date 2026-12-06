@@ -108,6 +108,8 @@ export async function callRevit(method,params = {},signal,{requiredFeatures=[],i
     if(params.operations?.some(op=>op.operationType==='create_structural_column'))required.push('controlled-structural-columns');
     if(params.operations?.some(op=>['create_structural_beam','create_isolated_foundation'].includes(op.operationType)))required.push('controlled-structural-elements');
     if(params.operations?.some(op=>op.operationType==='create_isolated_foundation'&&Object.hasOwn(op,'expectedPlanSize')))required.push('foundation-plan-size-readback');
+    if(params.operations?.some(op=>op.operationType==='create_isolated_foundation'&&Object.hasOwn(op,'expectedVerticalExtent')))required.push('foundation-vertical-extent-readback');
+    if(params.operations?.some(op=>op.operationType==='generate_parametric_family'&&['round_pile','rectangular_cap','polygon_cap'].includes(op.geometryKind)))required.push('controlled-structural-foundation-family-generation');
     if(params.operations?.some(op=>op.operationType==='create_wall_foundation'))required.push('controlled-wall-foundation');
     if(params.operations?.some(op=>['create_rebar_set','create_rebar_stirrup'].includes(op.operationType)))required.push('controlled-rebar-creation');
     if(params.operations?.some(op=>op.operationType==='create_ceiling'))required.push('controlled-ceiling-creation');
@@ -144,6 +146,7 @@ export async function callRevit(method,params = {},signal,{requiredFeatures=[],i
     if(params.operations?.some(op=>op.operationType==='create_room'))required.push('room-creation-readback');
     if(params.operations?.some(op=>op.operationType==='change_titleblock_type'))required.push('controlled-titleblock-change');
     if(params.operations?.some(op=>op.operationType==='change_hosted_opening_type'))required.push('controlled-hosted-opening-type-change');
+    if(params.operations?.some(op=>op.operationType==='change_hosted_opening_type'&&op.allowSizeChange===true))required.push('controlled-hosted-opening-resize');
     if(params.operations?.some(op=>op.operationType==='load_family'))required.push('controlled-family-loading','family-catalog-snapshot');
     if(params.operations?.some(op=>op.operationType==='create_stair'))required.push('controlled-stairs-edit-scope','explicit-stair-geometry');
     if(params.operations?.some(op=>['connect_elements','create_fitting'].includes(op.operationType)&&['first','second','third','fourth'].some(side=>Object.hasOwn(op,side+'Connector'))))required.push('connector-criteria-connections');

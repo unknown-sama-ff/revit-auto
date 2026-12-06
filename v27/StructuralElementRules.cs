@@ -4,10 +4,11 @@ namespace RevitAutoV27;
 
 internal sealed record StructuralPointReadback(double XMm, double YMm, double ZMm);
 internal sealed record FoundationPlanSize(double WidthMm, double DepthMm);
+internal sealed record FoundationVerticalExtent(double TopMm, double BottomMm, double DepthMm);
 internal sealed record StructuralElementReadback(long ElementId, string UniqueId, long SymbolId, long LevelId,
     long CategoryId, string CategoryKind, string StructuralType, string PlacementType, bool SymbolIsActive,
     StructuralPointReadback? Start, StructuralPointReadback? End, StructuralPointReadback? Point, double RotationRadians,
-    FoundationPlanSize? PlanSize = null);
+    FoundationPlanSize? PlanSize = null, FoundationVerticalExtent? VerticalExtent = null);
 
 // Pure validation and comparison; no Revit API references, inference, or deferred IDs.
 internal static class StructuralElementRules
@@ -24,7 +25,7 @@ internal static class StructuralElementRules
         if (kind is not ("create_structural_beam" or "create_isolated_foundation")) throw Invalid("Unsupported structural operationType.");
         var beam = IsBeam(op);
         Shape(op, beam ? ["operationType", "id", "dependencies", "symbolId", "levelId", "start", "end", "rotationDegrees", "disallowJoin", "disallowJoinStart", "disallowJoinEnd", "topologyPriority"] :
-            ["operationType", "id", "dependencies", "symbolId", "levelId", "point", "rotationDegrees", "expectedPlanSize"]);
+            ["operationType", "id", "dependencies", "symbolId", "levelId", "point", "rotationDegrees", "expectedPlanSize", "expectedVerticalExtent"]);
         Id(op, "symbolId"); Id(op, "levelId");
         if (beam)
         {
@@ -42,6 +43,7 @@ internal static class StructuralElementRules
         {
             Point(op, "point");
             _ = ExpectedPlanSize(op);
+            _ = ExpectedVerticalExtent(op);
         }
         if (op.TryGetProperty("rotationDegrees", out _) && Math.Abs(Number(op, "rotationDegrees")) > 360)
             throw Invalid("rotationDegrees must be a finite number in [-360,360].");
@@ -92,7 +94,29 @@ internal static class StructuralElementRules
         if (actual is null || !double.IsFinite(actual.WidthMm) || !double.IsFinite(actual.DepthMm) ||
             actual.WidthMm <= 0 || actual.DepthMm <= 0 ||
             Math.Abs(expected.WidthMm - actual.WidthMm) > 1 || Math.Abs(expected.DepthMm - actual.DepthMm) > 1)
-            throw Invalid($"Native foundation width and length must match the reviewed {expected.WidthMm} × {expected.DepthMm} mm in order, within 1 mm.");
+        {
+            var actualDesc = actual is null ? "null" : $"{actual.WidthMm:F2} × {actual.DepthMm:F2} mm";
+            throw Invalid($"Native foundation width and length must match the reviewed {expected.WidthMm} × {expected.DepthMm} mm in order, within 1 mm (actual: {actualDesc}).");
+        }
+    }
+    internal static FoundationVerticalExtent? ExpectedVerticalExtent(JsonElement op)
+    {
+        if (!op.TryGetProperty("expectedVerticalExtent", out var value)) return null;
+        Shape(value, ["topMm", "bottomMm", "depthMm"]);
+        var extent = new FoundationVerticalExtent(Number(value, "topMm"), Number(value, "bottomMm"), Number(value, "depthMm"));
+        if (!ValidVerticalExtent(extent)) throw Invalid("Foundation vertical extent requires topMm > bottomMm, positive depthMm and consistency within 0.01 mm.");
+        return extent;
+    }
+    private static bool ValidVerticalExtent(FoundationVerticalExtent value) =>
+        double.IsFinite(value.TopMm) && double.IsFinite(value.BottomMm) && double.IsFinite(value.DepthMm) &&
+        value.TopMm > value.BottomMm && value.DepthMm > 0 && Math.Abs(value.TopMm - value.BottomMm - value.DepthMm) <= PositionToleranceMm;
+
+    internal static void RequireVerticalExtent(FoundationVerticalExtent? expected, FoundationVerticalExtent? actual)
+    {
+        if (expected is null) return;
+        if (actual is null || !ValidVerticalExtent(actual) || Math.Abs(expected.TopMm - actual.TopMm) > 1 ||
+            Math.Abs(expected.BottomMm - actual.BottomMm) > 1 || Math.Abs(expected.DepthMm - actual.DepthMm) > 1)
+            throw Invalid($"Native foundation solid top, bottom and depth must match reviewed values individually within 1 mm. Expected {expected}; actual {actual}.");
     }
     private static void Shape(JsonElement value, string[] allowed)
     {
@@ -133,7 +157,11 @@ internal static class StructuralElementRules
             var actualPoint = actual.Point is null ? "null" : $"({actual.Point.XMm:F3}, {actual.Point.YMm:F3}, {actual.Point.ZMm:F3})";
             throw Invalid($"Native isolated foundation complete XYZ point differs from the reviewed input: expected ({expected.XMm:F3}, {expected.YMm:F3}, {expected.ZMm:F3}) mm, actual {actualPoint} mm.");
         }
-        if (!beam) RequirePlanSize(ExpectedPlanSize(op), actual.PlanSize);
+        if (!beam)
+        {
+            RequirePlanSize(ExpectedPlanSize(op), actual.PlanSize);
+            RequireVerticalExtent(ExpectedVerticalExtent(op), actual.VerticalExtent);
+        }
     }
     private static bool Matches(StructuralPointReadback expected, StructuralPointReadback? actual) => actual is not null &&
         double.IsFinite(actual.XMm) && double.IsFinite(actual.YMm) && double.IsFinite(actual.ZMm) &&

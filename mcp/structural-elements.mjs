@@ -11,7 +11,7 @@ export function validateStructuralElement(op){
  const beam=op?.operationType==='create_structural_beam';
  if(!beam&&op?.operationType!=='create_isolated_foundation')throw new Error('Unsupported structural element operation.');
  const required=['symbolId','levelId',...(beam?['start','end']:['point'])];
- const allowed=[...metadata,...required,'rotationDegrees',...(beam?['disallowJoin','disallowJoinStart','disallowJoinEnd','topologyPriority']:['expectedPlanSize'])];
+ const allowed=[...metadata,...required,'rotationDegrees',...(beam?['disallowJoin','disallowJoinStart','disallowJoinEnd','topologyPriority']:['expectedPlanSize','expectedVerticalExtent'])];
  if(!object(op)||Object.keys(op).some(key=>!allowed.includes(key))||required.some(key=>!Object.hasOwn(op,key)))throw new Error('Structural creation requires existing symbolId/levelId and complete geometry; unknown fields are refused.');
  for(const field of ['symbolId','levelId'])if(!Number.isSafeInteger(op[field])||op[field]<=0)throw new Error(`${field} must identify an existing native element; deferred types and levels require a separate preview.`);
  if(beam){
@@ -21,6 +21,15 @@ export function validateStructuralElement(op){
   if(Object.hasOwn(op,'topologyPriority'))finite(op.topologyPriority,'topologyPriority');
  }else{
   point(op.point,'point');
+  if(Object.hasOwn(op,'expectedVerticalExtent')){
+   const extent=op.expectedVerticalExtent;
+   const fields=['topMm','bottomMm','depthMm'];
+   if(!object(extent)||Object.keys(extent).length!==fields.length||!fields.every(key=>Object.hasOwn(extent,key)))
+    throw new Error('expectedVerticalExtent requires topMm, bottomMm and depthMm.');
+   for(const key of fields)finite(extent[key],'expectedVerticalExtent.'+key);
+   if(extent.topMm<=extent.bottomMm||extent.depthMm<=0||Math.abs(extent.topMm-extent.bottomMm-extent.depthMm)>0.01)
+    throw new Error('expectedVerticalExtent requires positive depth consistent with top minus bottom within 0.01 mm.');
+  }
   if(Object.hasOwn(op,'expectedPlanSize')){
    const size=op.expectedPlanSize;
    if(!object(size)||Object.keys(size).length!==2||!['widthMm','depthMm'].every(key=>Object.hasOwn(size,key)))

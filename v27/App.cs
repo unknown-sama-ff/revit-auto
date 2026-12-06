@@ -94,6 +94,33 @@ public sealed class App : IExternalApplication
         DocumentLifecycleService.ConsumeSupervisorStopOnIdle();
         handler?.Wake();
     }
+    public void HotStart() => Initialize(null, null!);
+    public void HotStop()
+    {
+        DocumentLifecycleService.Shutdown();
+        server?.Dispose(); server = null;
+        handler?.Dispose(); handler = null;
+        try { DocumentLifecycleEvents.ShutdownClose(); }
+        catch (Exception error) { Log.Write("Lifecycle shutdown evidence failed: " + error); }
+        DocumentLifecycleService.HasQueuedDocumentCommands = null;
+        DocumentLifecycleService.HasPendingPlans = null;
+        externalEvent?.Dispose(); externalEvent = null;
+        CurrentEngineState = EngineState.Initializing;
+    }
+    public void HotDocumentChanged(object? sender, DocumentChangedEventArgs e) => DocumentChanged(sender, e);
+    public void HotDocumentClosed(object? sender, DocumentClosedEventArgs e) => DocumentClosed(sender, e);
+    public void HotDocumentSaving(object? sender, DocumentSavingEventArgs e) => DocumentLifecycleEvents.OnSaving(sender, e);
+    public void HotDocumentSaved(object? sender, DocumentSavedEventArgs e) => DocumentLifecycleEvents.OnSaved(sender, e);
+    public void HotDocumentOpened(object? sender, DocumentOpenedEventArgs e) => DocumentLifecycleEvents.OnOpened(sender, e);
+    public void HotDocumentClosing(object? sender, DocumentClosingEventArgs e) => DocumentLifecycleEvents.OnClosing(sender, e);
+    public void HotDialogBoxShowing(object? sender, DialogBoxShowingEventArgs e) => DocumentLifecycleEvents.OnDialog(sender, e);
+    public void HotApplicationClosing(object? sender, ApplicationClosingEventArgs e) => DocumentLifecycleEvents.OnApplicationClosing(sender, e);
+    public void HotIdling(object? sender, IdlingEventArgs e) => Idling(sender, e);
+    public Result HotExecuteStatus(ExternalCommandData commandData, ref string message, ElementSet elements) =>
+        new ConnectionStatus().Execute(commandData, ref message, elements);
+    public static object? HotLoadRibbonIcon(string name) => PluginIconLoader.LoadEmbeddedIcon(name);
+    public static void HotEnhanceRibbonIcon(string buttonName) => RibbonIconEnhancer.Apply(buttonName);
+
     public Result OnShutdown(UIControlledApplication application)
     {
         // Prevent new work and close connections first. Keep lifecycle event

@@ -110,10 +110,59 @@ function validatePortReservations(operations){
   if(op.id!==undefined)created.set(op.id,op);
  }
 }
+
+const foundationGeometryKinds = new Set(['round_pile','rectangular_cap','polygon_cap']);
+const isFoundationGeneration = op => op?.operationType === 'generate_parametric_family' && foundationGeometryKinds.has(op.geometryKind);
+function validateFoundationGeneration(op) {
+  const allowed = new Set(['operationType','id','dependencies','geometryKind','familyName','widthMm','depthMm','heightMm','templatePath','saveRfaPath','loadIntoProject','profileMm','materialName']);
+  if (Object.keys(op).some(key => !allowed.has(key))) throw new Error('Unsupported structural foundation family generation field.');
+  const qualifies = (s, ext) => typeof s === 'string' && (/^[a-z]:[\\/]/i.test(s) || /^\\\\[^\\]+\\[^\\]+\\/.test(s)) && s.toLowerCase().endsWith(ext);
+  if (op.loadIntoProject !== false || !qualifies(op.templatePath,'.rft') || !qualifies(op.saveRfaPath,'.rfa'))
+    throw new Error('Foundation generation requires an absolute structural .rft, new absolute .rfa output, and loadIntoProject:false.');
+  if (typeof op.familyName !== 'string' || !/^[\p{L}\p{N}_-]{1,64}$/u.test(op.familyName))
+    throw new Error('Invalid structural foundation family name.');
+  for (const field of ['widthMm','depthMm','heightMm']) {
+    const limit = field === 'heightMm' && op.geometryKind === 'round_pile' ? 200000 : 50000;
+    if (!Number.isFinite(op[field]) || op[field] < 20 || op[field] > limit) throw new Error('Invalid structural foundation dimension.');
+  }
+  if (op.materialName !== undefined && (typeof op.materialName !== 'string' || !op.materialName.trim() || op.materialName.length > 100))
+    throw new Error('Invalid concrete material name.');
+  if(op.geometryKind === 'round_pile' && Math.abs(op.widthMm - op.depthMm) > 1e-8) throw new Error('Round pile requires one matching diameter.');
+  if(op.geometryKind !== 'polygon_cap') {
+    if(op.profileMm !== undefined) throw new Error('Only polygon caps accept profileMm.');
+    return;
+  }
+  const vertices = op.profileMm;
+  if(!Array.isArray(vertices) || vertices.length < 3 || vertices.length > 128 ||
+     vertices.some(v=>!v || Object.keys(v).length !== 2 ||
+     ![v.xMm,v.yMm].every(x=>Number.isFinite(x) && Math.abs(x)<=50000))) throw new Error('Polygon cap requires explicit bounded local XY profile vertices.');
+  const n=vertices.length;
+  const cross=(a,b,c)=>(b.xMm-a.xMm)*(c.yMm-a.yMm)-(b.yMm-a.yMm)*(c.xMm-a.xMm);
+  const overlap=(a,b,c,d)=>Math.max(Math.min(a,b),Math.min(c,d))<=Math.min(Math.max(a,b),Math.max(c,d));
+  let area=0;
+  for(let i=0;i<n;i++){
+    const a=vertices[i], b=vertices[(i+1)%n], prev=vertices[(i+n-1)%n];
+    if(Math.hypot(b.xMm-a.xMm,b.yMm-a.yMm)<1)throw new Error('Profile edges must be at least 1 mm.');
+    if(Math.abs(cross(prev,a,b))<1e-8 && (prev.xMm-a.xMm)*(b.xMm-a.xMm)+(prev.yMm-a.yMm)*(b.yMm-a.yMm)>0)
+      throw new Error('Profile contains adjacent overlapping edges.');
+    area+=a.xMm*b.yMm-a.yMm*b.xMm;
+    for(let j=i+2;j<n;j++){
+      if(i===0 && j===n-1)continue;
+      const c=vertices[j],d=vertices[(j+1)%n];
+      if(overlap(a.xMm,b.xMm,c.xMm,d.xMm) && overlap(a.yMm,b.yMm,c.yMm,d.yMm) &&
+         cross(a,b,c)*cross(a,b,d)<=0 && cross(c,d,a)*cross(c,d,b)<=0) throw new Error('Profile self-intersects.');
+    }
+  }
+  const xs=vertices.map(v=>v.xMm),ys=vertices.map(v=>v.yMm);
+  if(Math.abs(area)<2 || Math.abs(Math.max(...xs)-Math.min(...xs)-op.widthMm)>0.01 ||
+     Math.abs(Math.max(...ys)-Math.min(...ys)-op.depthMm)>0.01) throw new Error('Profile area and bounds must match the foundation dimensions.');
+}
+
 export function validateOperations(operations) {
   if (!Array.isArray(operations) || operations.length < 1 || operations.length > 1000) throw new Error('A plan needs 1..1000 operations.');
   if(operations.some(op=>op?.operationType==='move_viewport_label')&&operations.length!==1)throw new Error('Viewport label changes must be the only operation in a reviewed plan.');
   if(operations.some(op=>op?.operationType==='move_lighting_fixtures')&&operations.length!==1)throw new Error('A lighting move must be the only operation in the reviewed plan.');
+  if(operations.some(isFoundationGeneration) && operations.length!==1) throw new Error("Foundation RFA generation must be the only operation in a reviewed plan.");
   const known = new Set(),movedPlacements=new Set(),gridNames=new Set(),newSheetNumbers=new Set();
   for (const op of operations) {
     if(Object.hasOwn(op,'allowUnassignedEquipmentPort')&&op.operationType!=='connect_elements')throw new Error('allowUnassignedEquipmentPort belongs only to connect_elements.');
@@ -135,6 +184,7 @@ export function validateOperations(operations) {
     }
     switch (op.operationType) {
       case 'move_lighting_fixtures': validateLightingMove(op); break;
+      case 'generate_parametric_family': if (isFoundationGeneration(op)) validateFoundationGeneration(op); break;
       case 'load_family': loadFamilyOperationSchema.parse(op); break;
       case 'duplicate_architecture_type': validateArchitectureTypeCopy(op); break;
       case 'create_family_instance':
@@ -176,8 +226,9 @@ export function validateOperations(operations) {
       case 'change_titleblock_type': validateTitleBlockChange(op); break;
       case 'change_hosted_opening_type':
         if (!Number.isSafeInteger(op.elementId) || op.elementId <= 0 || !Number.isSafeInteger(op.typeId) || op.typeId <= 0 ||
-            Object.keys(op).some(key => !['operationType', 'id', 'dependencies', 'elementId', 'typeId'].includes(key)))
-          throw new Error('change_hosted_opening_type requires explicit existing elementId and typeId only.');
+            Object.keys(op).some(key => !['operationType', 'id', 'dependencies', 'elementId', 'typeId', 'allowSizeChange'].includes(key)) ||
+            (Object.hasOwn(op,'allowSizeChange') && typeof op.allowSizeChange !== 'boolean'))
+          throw new Error('change_hosted_opening_type requires explicit existing elementId and typeId and optional boolean allowSizeChange.');
         break;
       case 'create_wall':
         requireField(op,'wallTypeId');

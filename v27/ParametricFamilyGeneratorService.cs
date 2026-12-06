@@ -14,6 +14,7 @@ internal static class ParametricFamilyGeneratorService
     {
         ParametricFamilyGeneratorRules.Validate(op);
         var geomKind = JsonDefaults.String(op, "geometryKind") ?? "box_extrusion";
+        if (ParametricFamilyGeneratorRules.IsFoundation(geomKind)) ValidateFoundationPaths(op);
         if (op.TryGetProperty("templatePath", out var tpEl))
         {
             var path = tpEl.GetString()!;
@@ -43,6 +44,8 @@ internal static class ParametricFamilyGeneratorService
         var spacingFt = op.TryGetProperty("spacingMm", out _) ? Mm(PlanRules.Number(op, "spacingMm")) : depthFt * 1.5;
         var frameWidthFt = op.TryGetProperty("frameWidthMm", out _) ? Mm(PlanRules.Number(op, "frameWidthMm")) : Mm(50.0);
         var leafThicknessFt = op.TryGetProperty("leafThicknessMm", out _) ? Mm(PlanRules.Number(op, "leafThicknessMm")) : Mm(45.0);
+        var foundation = ParametricFamilyGeneratorRules.IsFoundation(geomKind);
+        if (foundation) ValidateFoundationPaths(op);
         var loadIntoProject = !op.TryGetProperty("loadIntoProject", out var lip) || lip.GetBoolean();
         var saveRfaPath = JsonDefaults.String(op, "saveRfaPath");
 
@@ -73,6 +76,10 @@ internal static class ParametricFamilyGeneratorService
                 {
                     alignedConstraintCount = BuildDoubleDoorFamily(famDoc, op, widthFt, depthFt, heightFt, frameWidthFt, leafThicknessFt);
                 }
+                else if (foundation)
+                {
+                    BuildStructuralFoundation(famDoc, op, geomKind, widthFt, depthFt, heightFt);
+                }
                 else
                 {
                     var fm = famDoc.FamilyManager;
@@ -94,10 +101,10 @@ internal static class ParametricFamilyGeneratorService
                         _ = factory.NewExtrusion(true, loop, sp, extrudeHeight);
                     }
                 }
-                tx.Commit();
+                if (tx.Commit() != TransactionStatus.Committed) throw Invalid("Family geometry transaction did not commit.");
             }
 
-            famDoc.SaveAs(rfaPath, new SaveAsOptions { OverwriteExistingFile = true });
+            famDoc.SaveAs(rfaPath, new SaveAsOptions { OverwriteExistingFile = !foundation });
             famDoc.Close(false);
             famDoc = null;
 
@@ -128,7 +135,8 @@ internal static class ParametricFamilyGeneratorService
                     templateUsed = Path.GetFileName(templatePath),
                     savedRfaPath = !string.IsNullOrWhiteSpace(saveRfaPath) ? rfaPath : null,
                     alignedConstraintCount,
-                    materialParams = geomKind == "double_door" ? new[] { "门框材质", "门扇材质" } : Array.Empty<string>(),
+                    foundationNativeFlexVerified = foundation ? (bool?)true : null,
+                    materialParams = geomKind == "double_door" ? new[] { "门框材质", "门扇材质" } : foundation ? new[] { "FoundationConcrete" } : Array.Empty<string>(),
                     loadedIntoProject = loadedFamilyId.HasValue,
                     familyId = loadedFamilyId,
                     loadedTypes
@@ -140,6 +148,209 @@ internal static class ParametricFamilyGeneratorService
             if (famDoc is not null) { try { famDoc.Close(false); } catch { } }
             try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true); } catch { }
         }
+    }
+
+
+    private static void ValidateFoundationPaths(JsonElement op)
+    {
+        var template = JsonDefaults.String(op, "templatePath")!;
+        var output = JsonDefaults.String(op, "saveRfaPath")!;
+        if (!Path.IsPathFullyQualified(template) || !Path.IsPathFullyQualified(output))
+            throw Invalid("Structural foundation inputs and outputs must use absolute file paths.");
+        if (File.Exists(output) || Directory.Exists(output))
+            throw Invalid("Foundation output already exists; overwrite is forbidden.");
+    }
+
+    private static void BuildStructuralFoundation(Document famDoc, JsonElement op, string kind,
+        double widthFt, double depthFt, double heightFt)
+    {
+        if (famDoc.OwnerFamily?.FamilyCategory?.Id.Value != (long)BuiltInCategory.OST_StructuralFoundation ||
+            famDoc.OwnerFamily.FamilyPlacementType != FamilyPlacementType.OneLevelBased)
+            throw Invalid("Foundation generation requires a OneLevelBased OST_StructuralFoundation template.");
+        var fm = famDoc.FamilyManager;
+        if (fm.CurrentType is null || string.IsNullOrWhiteSpace(fm.CurrentType.Name))
+            fm.NewType("Default");
+        if (fm.CurrentType is null || string.IsNullOrWhiteSpace(fm.CurrentType.Name))
+            throw Invalid("Failed to establish a named family type for the structural foundation family.");
+        var round = kind == "round_pile";
+        var size = fm.AddParameter(round ? "PileLength" : "CapThickness", GroupTypeId.Geometry, SpecTypeId.Length, false);
+        var bottom = fm.AddParameter("FoundationBottomOffset", GroupTypeId.Geometry, SpecTypeId.Length, false);
+        fm.Set(size, heightFt);
+        fm.SetFormula(bottom, round ? "-PileLength" : "-CapThickness");
+
+        var materialName = JsonDefaults.String(op, "materialName") ?? "Concrete";
+        var material = new FilteredElementCollector(famDoc).OfClass(typeof(Material)).Cast<Material>()
+            .FirstOrDefault(m => string.Equals(m.Name, materialName, StringComparison.OrdinalIgnoreCase));
+        if (material is null)
+        {
+            material = (Material)famDoc.GetElement(Material.Create(famDoc, materialName));
+            material.MaterialClass = "Concrete";
+        }
+        else if (!new[] { "Concrete", "\u6df7\u51dd\u571f" }.Contains(material.MaterialClass, StringComparer.OrdinalIgnoreCase))
+        {
+            throw Invalid("Requested family material already exists but its class is not verified as concrete.");
+        }
+        var familyMaterial = fm.AddParameter("FoundationConcrete", GroupTypeId.Materials, SpecTypeId.Reference.Material, false);
+        fm.Set(familyMaterial, material.Id);
+
+        var sp = SketchPlane.Create(famDoc, Plane.CreateByNormalAndOrigin(XYZ.BasisZ, XYZ.Zero));
+        var minX = -widthFt / 2; var maxX = widthFt / 2;
+        var minY = -depthFt / 2; var maxY = depthFt / 2;
+        CurveArrArray profile;
+        if (round)
+        {
+            var r = widthFt / 2;
+            var curves = new CurveArray();
+            curves.Append(Arc.Create(XYZ.Zero, r, 0, Math.PI, XYZ.BasisX, XYZ.BasisY));
+            curves.Append(Arc.Create(XYZ.Zero, r, Math.PI, 2 * Math.PI, XYZ.BasisX, XYZ.BasisY));
+            profile = new CurveArrArray();
+            profile.Append(curves);
+        }
+        else if (kind == "polygon_cap")
+        {
+            var vertices = ParametricFamilyGeneratorRules.FoundationProfile(op)
+                .Select(v => new XYZ(Mm(v.X), Mm(v.Y), 0)).ToArray();
+            minX = vertices.Min(p => p.X); maxX = vertices.Max(p => p.X);
+            minY = vertices.Min(p => p.Y); maxY = vertices.Max(p => p.Y);
+            var curves = new CurveArray();
+            for (var i = 0; i < vertices.Length; i++)
+                curves.Append(Line.CreateBound(vertices[i], vertices[(i + 1) % vertices.Length]));
+            profile = new CurveArrArray();
+            profile.Append(curves);
+        }
+        else profile = BuildRectCurveArrArray(-widthFt / 2, widthFt / 2, -depthFt / 2, depthFt / 2);
+
+        var extrusion = famDoc.FamilyCreate.NewExtrusion(true, profile, sp, -heightFt);
+        var start = extrusion.get_Parameter(BuiltInParameter.EXTRUSION_START_PARAM);
+        var end = extrusion.get_Parameter(BuiltInParameter.EXTRUSION_END_PARAM);
+        var materialParameter = extrusion.get_Parameter(BuiltInParameter.MATERIAL_ID_PARAM);
+        if (start is null || end is null || materialParameter is null || Math.Abs(start.AsDouble()) > Mm(0.1))
+            throw Invalid("Could not establish a downward structural extrusion with its top at the family origin.");
+        fm.AssociateElementParameterToFamilyParameter(end, bottom);
+        fm.AssociateElementParameterToFamilyParameter(materialParameter, familyMaterial);
+        famDoc.Regenerate();
+
+        FamilyParameter? diameter = null;
+        if (round)
+        {
+            var plan = new FilteredElementCollector(famDoc).OfClass(typeof(ViewPlan)).Cast<ViewPlan>()
+                .Where(v => !v.IsTemplate && v.ViewType == ViewType.FloorPlan)
+                .OrderBy(v => v.Id.Value).FirstOrDefault()
+                ?? throw Invalid("No family floor plan exists for the native diameter constraint.");
+            var arcs = extrusion.Sketch.GetAllElements().Select(famDoc.GetElement).OfType<ModelCurve>()
+                .Where(c => c.GeometryCurve is Arc).ToArray();
+            if (arcs.Length == 0)
+                throw Invalid("No model arc was found in the native pile extrusion sketch.");
+
+            // Lock arc centers onto the template's orthogonal origin reference planes so flexing diameter never drifts center.
+            var refPlanes = new FilteredElementCollector(famDoc).OfClass(typeof(ReferencePlane)).Cast<ReferencePlane>().ToArray();
+            var centerLR = refPlanes.FirstOrDefault(rp => Math.Abs(rp.Normal.X) > 0.99 && Math.Abs(rp.BubbleEnd.X) < Mm(0.1));
+            var centerFB = refPlanes.FirstOrDefault(rp => Math.Abs(rp.Normal.Y) > 0.99 && Math.Abs(rp.BubbleEnd.Y) < Mm(0.1));
+
+            diameter = fm.AddParameter("PileDiameter", GroupTypeId.Geometry, SpecTypeId.Length, false);
+            fm.Set(diameter, widthFt);
+            foreach (var arc in arcs)
+            {
+                if (arc is ModelArc modelArc)
+                {
+                    var centerParam = modelArc.Parameters.Cast<Parameter>()
+                        .FirstOrDefault(p => !p.IsReadOnly && p.StorageType == StorageType.Integer &&
+                            (p.Definition?.Name?.Contains("Center Mark", StringComparison.OrdinalIgnoreCase) == true ||
+                             p.Definition?.Name?.Contains("\u4e2d\u5fc3\u6807\u8bb0", StringComparison.OrdinalIgnoreCase) == true));
+                    centerParam?.Set(1);
+                }
+                var reference = arc.GeometryCurve.Reference ?? arc.get_Geometry(new Options { ComputeReferences = true })?
+                    .OfType<Arc>().Select(g => g.Reference).FirstOrDefault(r => r is not null)
+                    ?? throw Invalid("Pile sketch arc is missing a native geometric reference.");
+                var label = famDoc.FamilyCreate.NewDiameterDimension(plan, reference, new XYZ(widthFt, 0, 0));
+                label.FamilyLabel = diameter;
+                if (label.FamilyLabel?.Id != diameter.Id)
+                    throw Invalid("Native diameter dimension was not bound to PileDiameter.");
+            }
+            if (centerLR is not null && centerFB is not null)
+            {
+                famDoc.Regenerate();
+                foreach (var arc in arcs)
+                {
+                    var centerRef = arc.get_Geometry(new Options { ComputeReferences = true, IncludeNonVisibleObjects = true })?
+                        .OfType<Point>().Select(pt => pt.Reference).FirstOrDefault(r => r is not null);
+                    if (centerRef is not null)
+                    {
+                        try { famDoc.FamilyCreate.NewAlignment(plan, centerLR.GetReference(), centerRef); } catch { }
+                        try { famDoc.FamilyCreate.NewAlignment(plan, centerFB.GetReference(), centerRef); } catch { }
+                    }
+                }
+            }
+        }
+
+        // Flex and restore actual native geometry; never publish static-looking placeholder parameters.
+        const double toleranceMm = 0.1;
+        void Verify(string stage, double expectedHeight, double expectedDiameter)
+        {
+            famDoc.Regenerate();
+            var extent = extrusion.get_BoundingBox(null) ?? throw Invalid("Native foundation solid has no bounds.");
+            var assocParam = fm.GetAssociatedFamilyParameter(materialParameter);
+            var currentMatId = fm.CurrentType?.AsElementId(familyMaterial) ?? ElementId.InvalidElementId;
+            var matOk = assocParam?.Id == familyMaterial.Id && currentMatId == material.Id;
+            var zOk = Math.Abs(extent.Max.Z) <= Mm(toleranceMm) && Math.Abs(extent.Min.Z + expectedHeight) <= Mm(toleranceMm);
+            bool xyOk;
+            string xyDiag;
+            if (round)
+            {
+                // Verify analytic cylindrical faces directly (avoiding Revit's coarse mesh tessellation bias on get_BoundingBox).
+                var cylFaces = new List<CylindricalFace>();
+                var geom = extrusion.get_Geometry(new Options { DetailLevel = ViewDetailLevel.Fine });
+                if (geom is not null)
+                {
+                    foreach (var obj in geom)
+                    {
+                        if (obj is Solid s && s.Volume > 0)
+                        {
+                            foreach (Face f in s.Faces)
+                            {
+                                if (f is CylindricalFace cf) cylFaces.Add(cf);
+                            }
+                        }
+                    }
+                }
+                var expectedR = expectedDiameter * 0.5;
+                xyOk = cylFaces.Count > 0 && cylFaces.All(cf =>
+                {
+                    var rx = cf.get_Radius(0).GetLength();
+                    var ry = cf.get_Radius(1).GetLength();
+                    return Math.Abs(cf.Axis.Z) > 0.999999
+                        && Math.Abs(cf.Origin.X) <= Mm(toleranceMm)
+                        && Math.Abs(cf.Origin.Y) <= Mm(toleranceMm)
+                        && Math.Abs(rx - expectedR) <= Mm(toleranceMm)
+                        && Math.Abs(ry - expectedR) <= Mm(toleranceMm);
+                });
+                xyDiag = cylFaces.Count == 0
+                    ? "cylFaces=0"
+                    : $"cylFaces={cylFaces.Count}, rMm={cylFaces[0].get_Radius(0).GetLength() * 304.8:F2}/{cylFaces[0].get_Radius(1).GetLength() * 304.8:F2}, centerMm=({cylFaces[0].Origin.X * 304.8:F2},{cylFaces[0].Origin.Y * 304.8:F2})";
+            }
+            else
+            {
+                xyOk = Math.Abs(extent.Min.X - minX) <= Mm(toleranceMm)
+                    && Math.Abs(extent.Max.X - maxX) <= Mm(toleranceMm)
+                    && Math.Abs(extent.Min.Y - minY) <= Mm(toleranceMm)
+                    && Math.Abs(extent.Max.Y - maxY) <= Mm(toleranceMm);
+                xyDiag = $"boundsMm=[X:{extent.Min.X * 304.8:F2}..{extent.Max.X * 304.8:F2}, Y:{extent.Min.Y * 304.8:F2}..{extent.Max.Y * 304.8:F2}]";
+            }
+            if (!zOk || !xyOk || !matOk)
+                throw Invalid(
+                    $"Foundation native geometry or concrete binding failed at '{stage}' " +
+                    $"(zOk={zOk}, xyOk={xyOk}, matOk={matOk}; {xyDiag}, " +
+                    $"Z:[{extent.Min.Z * 304.8:F2}..{extent.Max.Z * 304.8:F2}]mm, " +
+                    $"expectedH={expectedHeight * 304.8:F2}mm, expectedD={expectedDiameter * 304.8:F2}mm, " +
+                    $"matAssoc={assocParam?.Definition?.Name ?? "null"}, curMat={currentMatId.Value}, targetMat={material.Id.Value}).");
+        }
+        Verify("initial", heightFt, widthFt);
+        fm.Set(size, heightFt + Mm(10));
+        if (diameter is not null) fm.Set(diameter, widthFt + Mm(10));
+        Verify("flexed", heightFt + Mm(10), widthFt + Mm(10));
+        fm.Set(size, heightFt);
+        if (diameter is not null) fm.Set(diameter, widthFt);
+        Verify("restored", heightFt, widthFt);
     }
 
     private static int BuildDoubleDoorFamily(

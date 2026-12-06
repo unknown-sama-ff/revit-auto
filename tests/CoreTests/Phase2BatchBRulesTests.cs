@@ -65,5 +65,18 @@ internal static class Phase2BatchBRulesTests
             Throws("invalid_operation", () => PlanRules.Validate(Json("""[{"operationType":"generate_parametric_family","familyName":"OK_Door","geometryKind":"double_door","widthMm":1500,"depthMm":200,"heightMm":2300,"saveRfaPath":"C:\\temp\\bad.txt"}]""")));
             Throws("invalid_operation", () => PlanRules.Validate(Json("""[{"operationType":"generate_parametric_family","familyName":"OK_Door","geometryKind":"double_door","widthMm":1500,"depthMm":200,"heightMm":2300,"types":[{"name":"dup","widthMm":1500,"heightMm":2300},{"name":"dup","widthMm":1800,"heightMm":2400}]}]""")));
         });
+
+        test("Foundation family request validates long round pile, rectangular cap and exact concave cap offline", () =>
+        {
+            const string shape = "\"operationType\":\"generate_parametric_family\",\"familyName\":\"Synthetic_Foundation\",\"templatePath\":\"foundation.rft\",\"saveRfaPath\":\"fixture.rfa\",\"loadIntoProject\":false";
+            JsonElement Foundation(string fields) => Json("{" + shape + "," + fields + "}");
+            ParametricFamilyGeneratorRules.Validate(Foundation(""" "geometryKind":"round_pile","widthMm":600,"depthMm":600,"heightMm":53000 """));
+            ParametricFamilyGeneratorRules.Validate(Foundation(""" "geometryKind":"rectangular_cap","widthMm":1200,"depthMm":900,"heightMm":650 """));
+            ParametricFamilyGeneratorRules.Validate(Foundation(""" "geometryKind":"polygon_cap","widthMm":1200,"depthMm":900,"heightMm":650,"profileMm":[{"xMm":0,"yMm":0},{"xMm":1200,"yMm":0},{"xMm":1200,"yMm":900},{"xMm":600,"yMm":400},{"xMm":0,"yMm":900}] """));
+            Throws("invalid_operation", () => ParametricFamilyGeneratorRules.Validate(Foundation(""" "geometryKind":"round_pile","widthMm":600,"depthMm":650,"heightMm":53000 """)));
+            Throws("invalid_operation", () => ParametricFamilyGeneratorRules.Validate(Foundation(""" "geometryKind":"polygon_cap","widthMm":1200,"depthMm":900,"heightMm":650,"profileMm":[{"xMm":0,"yMm":0},{"xMm":1200,"yMm":900},{"xMm":1200,"yMm":0},{"xMm":0,"yMm":900}] """)));
+            Throws("invalid_operation", () => ParametricFamilyGeneratorRules.Validate(Foundation(""" "geometryKind":"rectangular_cap","widthMm":1200,"depthMm":900,"heightMm":650,"count":2 """)));
+            Throws("invalid_operation", () => ParametricFamilyGeneratorRules.Validate(Json("""{"operationType":"generate_parametric_family","familyName":"Unsafe","geometryKind":"round_pile","widthMm":600,"depthMm":600,"heightMm":53000}""")));
+        });
     }
 }
