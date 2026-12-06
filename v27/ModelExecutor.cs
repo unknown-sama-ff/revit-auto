@@ -452,6 +452,34 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                 CurtainAndRailingService.Validate(Doc, op, CheckElementValue); break;
             case "create_view_3d": case "create_view_section": case "set_view_display":
                 ViewCreationAndDisplayService.Validate(Doc, op, CheckElementValue); break;
+            case "create_elevation_views": case "create_callout_view": case "apply_view_template": case "set_view_filter_override":
+                ViewDocumentationUpgradeService.Validate(Doc, op, CheckElementValue); break;
+            case "edit_curtain_grid": CurtainGridEditService.Validate(Doc, op, CheckElementValue); break;
+            case "create_wall_sweep": WallSweepService.Validate(Doc, op, CheckElementValue); break;
+            case "switch_join_order": case "unjoin_geometry": case "cut_geometry_void":
+                GeometryCutAndJoinService.Validate(Doc, op, CheckElementValue); break;
+            case "create_toposolid_subdivision": case "set_toposolid_stability": case "bind_shared_parameter": case "write_element_storage_metadata":
+                SiteAndMetadataUpgradeService.Validate(Doc, op, CheckElementValue); break;
+            case "break_mep_curve": case "insert_inline_accessory": case "add_mep_insulation": case "create_flex_mep":
+                MepAdvancedRoutingService.Validate(Doc, op, CheckElementValue); break;
+            case "create_extrusion_roof": case "create_roof_edge_element": case "create_shaft_opening": case "create_ramp":
+                RoofShaftRampService.Validate(Doc, op, CheckElementValue); break;
+            case "create_spot_annotation": case "configure_color_fill_scheme": case "create_revision_cloud": case "configure_schedule_formatting":
+                DocumentationAdvancedService.Validate(Doc, op, CheckElementValue); break;
+            case "configure_project_coordinates": case "create_model_group": case "place_model_group": case "purge_unused_elements":
+                ProjectCoordinationAndPurgeService.Validate(Doc, op, CheckElementValue); break;
+            case "create_area_reinforcement": case "create_path_reinforcement": case "create_beam_system": case "create_structural_brace":
+                StructuralAdvancedService.Validate(Doc, op, CheckElementValue); break;
+            case "generate_parametric_family":
+                ParametricFamilyGeneratorService.Validate(Doc, op, CheckElementValue); break;
+            case "configure_wall_cross_section": case "set_coreless_compound_layers":
+                WallCrossSectionUpgradeService.Validate(Doc, op, CheckElementValue); break;
+            case "create_analytical_member": case "create_analytical_panel":
+                StructuralAnalyticalService.Validate(Doc, op, CheckElementValue); break;
+            case "create_mep_space": case "create_hvac_zone": case "create_mep_system":
+                MepSystemsAndSpacesService.Validate(Doc, op, CheckElementValue); break;
+            case "set_element_phase": case "manage_design_option":
+                PhaseAndDesignOptionService.Validate(Doc, op, CheckElementValue); break;
             case "create_footprint_roof": RoofCreationService.Validate(Doc, op); break;
             case "create_text_note": case "create_detail_line": AnnotationCreationService.Validate(Doc, op); break;
             case "create_cable_tray": case "create_conduit": ElectricalRunService.Validate(Doc, op); break;
@@ -635,7 +663,7 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                 "create_direct_shape" => typeof(DirectShape), "create_toposolid" => typeof(Toposolid),
                 "create_room_separation" or "create_model_line" => typeof(ModelCurve),
                 "create_filled_region" => typeof(FilledRegion),
-                "create_view_3d" => typeof(View3D), "create_view_section" => typeof(ViewSection),
+                "create_view_3d" => typeof(View3D), "create_view_section" or "create_elevation_views" or "create_callout_view" => typeof(ViewSection),
                 "create_opening" => typeof(Opening), "create_room" => typeof(Autodesk.Revit.DB.Architecture.Room), "create_circuit" => typeof(ElectricalSystem), "create_wire" => typeof(Wire),
                 "create_view_plan" => typeof(ViewPlan), "create_sheet" => typeof(ViewSheet), "create_schedule" => typeof(ViewSchedule), "create_panel_schedule" => typeof(PanelScheduleView),
                 "place_viewport" => typeof(Element), "create_pipe" => typeof(Pipe), "create_duct" => typeof(Duct), _ => typeof(Element)
@@ -773,6 +801,34 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                 return CurtainAndRailingService.Execute(Doc, op, Id);
             case "create_view_3d": case "create_view_section": case "set_view_display":
                 return ViewCreationAndDisplayService.Execute(Doc, op, Id);
+            case "create_elevation_views": case "create_callout_view": case "apply_view_template": case "set_view_filter_override":
+                return ViewDocumentationUpgradeService.Execute(Doc, op, Id);
+            case "edit_curtain_grid": return CurtainGridEditService.Execute(Doc, op, Id);
+            case "create_wall_sweep": return WallSweepService.Execute(Doc, op, Id);
+            case "switch_join_order": case "unjoin_geometry": case "cut_geometry_void":
+                return GeometryCutAndJoinService.Execute(Doc, op, Id);
+            case "create_toposolid_subdivision": case "set_toposolid_stability": case "bind_shared_parameter": case "write_element_storage_metadata":
+                return SiteAndMetadataUpgradeService.Execute(Doc, op, Id);
+            case "break_mep_curve": case "insert_inline_accessory": case "add_mep_insulation": case "create_flex_mep":
+                return MepAdvancedRoutingService.Execute(Doc, op, Id);
+            case "create_extrusion_roof": case "create_roof_edge_element": case "create_shaft_opening": case "create_ramp":
+                return RoofShaftRampService.Execute(Doc, op, Id);
+            case "create_spot_annotation": case "configure_color_fill_scheme": case "create_revision_cloud": case "configure_schedule_formatting":
+                return DocumentationAdvancedService.Execute(Doc, op, Id);
+            case "configure_project_coordinates": case "create_model_group": case "place_model_group": case "purge_unused_elements":
+                return ProjectCoordinationAndPurgeService.Execute(Doc, op, Id);
+            case "create_area_reinforcement": case "create_path_reinforcement": case "create_beam_system": case "create_structural_brace":
+                return StructuralAdvancedService.Execute(Doc, op, Id);
+            case "generate_parametric_family":
+                return ParametricFamilyGeneratorService.Execute(Doc, op, Id);
+            case "configure_wall_cross_section": case "set_coreless_compound_layers":
+                return WallCrossSectionUpgradeService.Execute(Doc, op, Id);
+            case "create_analytical_member": case "create_analytical_panel":
+                return StructuralAnalyticalService.Execute(Doc, op, Id);
+            case "create_mep_space": case "create_hvac_zone": case "create_mep_system":
+                return MepSystemsAndSpacesService.Execute(Doc, op, Id);
+            case "set_element_phase": case "manage_design_option":
+                return PhaseAndDesignOptionService.Execute(Doc, op, Id);
             case "create_footprint_roof": return roofCreations.Create(Doc, op);
             case "create_text_note": case "create_detail_line": return annotationCreations.Create(Doc, op);
             case "create_cable_tray": case "create_conduit": return electricalRuns.Create(Doc, op);

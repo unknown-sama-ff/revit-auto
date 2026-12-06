@@ -46,6 +46,12 @@ export async function callRevit(method,params = {},signal,{requiredFeatures=[],i
     requiredFeatures=[...new Set([...requiredFeatures,'confined-cad-jsonl-export'])];
   if(method==='revit.export.ifc')
     requiredFeatures=[...new Set([...requiredFeatures,'controlled-ifc-export','confined-ifc-export'])];
+  if(method==='revit.export.pdf')
+    requiredFeatures=[...new Set([...requiredFeatures,'controlled-pdf-export'])];
+  if(method==='revit.export.dwg')
+    requiredFeatures=[...new Set([...requiredFeatures,'controlled-dwg-export'])];
+  if(method==='revit.export.nwc')
+    requiredFeatures=[...new Set([...requiredFeatures,'controlled-nwc-export'])];
   if(method==='revit.schedule.data')
     requiredFeatures=[...new Set([...requiredFeatures,'readonly-schedule-data'])];
   if(method==='revit.mep.disconnects')

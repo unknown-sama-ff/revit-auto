@@ -19,7 +19,25 @@ export const deliveryExportRequestSchema = {
   ifcVersion: z.enum(['IFC2x3CV2', 'IFC4', 'IFC4RV', 'IFC4DTV']).optional(),
   exportBaseQuantities: z.boolean().optional(),
   spaceBoundaryLevel: z.number().int().min(0).max(2).optional(),
-  filterViewId: safeId.optional()
+  filterViewId: safeId.optional(),
+  includePdf: z.boolean().optional(),
+  pdfViewIds: z.array(safeId).min(1).max(100).optional(),
+  pdfFileName: z.string().trim().min(5).max(200).optional(),
+  pdfCombine: z.boolean().optional(),
+  pdfColorDepth: z.enum(['Color', 'GrayScale', 'BlackLine']).optional(),
+  pdfRasterQuality: z.enum(['Low', 'Medium', 'High', 'Presentation']).optional(),
+  pdfPaperFormat: z.enum(['Default', 'ISO_A0', 'ISO_A1', 'ISO_A2', 'ISO_A3', 'ISO_A4']).optional(),
+  pdfPaperOrientation: z.enum(['Auto', 'Landscape', 'Portrait']).optional(),
+  includeDwg: z.boolean().optional(),
+  dwgViewIds: z.array(safeId).min(1).max(100).optional(),
+  dwgFileNamePrefix: z.string().trim().min(1).max(120).optional(),
+  dwgAcadVersion: z.enum(['Default', 'R2013', 'R2018']).optional(),
+  dwgMergedViews: z.boolean().optional(),
+  dwgTargetUnit: z.enum(['Default', 'Millimeter', 'Meter']).optional(),
+  includeNwc: z.boolean().optional(),
+  nwcFileName: z.string().trim().min(5).max(200).optional(),
+  nwcViewId: safeId.optional(),
+  nwcCoordinates: z.enum(['Internal', 'Shared']).optional()
 };
 
 function sanitizeFileName(name, fallback) {
@@ -102,6 +120,48 @@ export async function exportDeliveryPackage(args, callRevit, signal) {
     }, signal);
   }
 
+  let pdfResult = null;
+  if (args.includePdf === true && Array.isArray(args.pdfViewIds) && args.pdfViewIds.length > 0) {
+    pdfResult = await callRevit('revit.export.pdf', {
+      ...pins,
+      outputDirectory: outDir,
+      viewIds: args.pdfViewIds,
+      ...(args.pdfFileName ? { fileName: args.pdfFileName } : {}),
+      ...(args.pdfCombine !== undefined ? { combine: args.pdfCombine } : {}),
+      ...(args.pdfColorDepth ? { colorDepth: args.pdfColorDepth } : {}),
+      ...(args.pdfRasterQuality ? { rasterQuality: args.pdfRasterQuality } : {}),
+      ...(args.pdfPaperFormat ? { paperFormat: args.pdfPaperFormat } : {}),
+      ...(args.pdfPaperOrientation ? { paperOrientation: args.pdfPaperOrientation } : {})
+    }, signal);
+  }
+
+  let dwgResult = null;
+  if (args.includeDwg === true && Array.isArray(args.dwgViewIds) && args.dwgViewIds.length > 0) {
+    dwgResult = await callRevit('revit.export.dwg', {
+      ...pins,
+      outputDirectory: outDir,
+      viewIds: args.dwgViewIds,
+      ...(args.dwgFileNamePrefix ? { fileNamePrefix: args.dwgFileNamePrefix } : {}),
+      ...(args.dwgAcadVersion ? { acadVersion: args.dwgAcadVersion } : {}),
+      ...(args.dwgMergedViews !== undefined ? { mergedViews: args.dwgMergedViews } : {}),
+      ...(args.dwgTargetUnit ? { targetUnit: args.dwgTargetUnit } : {})
+    }, signal);
+  }
+
+  let nwcResult = null;
+  if (args.includeNwc === true) {
+    nwcResult = await callRevit('revit.export.nwc', {
+      ...pins,
+      outputDirectory: outDir,
+      ...(args.nwcFileName ? { fileName: args.nwcFileName } : {}),
+      ...(args.nwcViewId !== undefined ? { viewId: args.nwcViewId } : {}),
+      ...(args.nwcCoordinates ? { coordinates: args.nwcCoordinates } : {})
+    }, signal);
+    if (nwcResult && nwcResult.exported === false) {
+      warnings.push(`NWC export skipped: ${nwcResult.reason || 'exporter_unavailable'}`);
+    }
+  }
+
   const arch = audit?.architectureGeometryAudit || null;
   const mdLines = [
     '# RevitAuto BIM Delivery Report',
@@ -160,6 +220,34 @@ export async function exportDeliveryPackage(args, callRevit, signal) {
     mdLines.push('');
   }
 
+  if (pdfResult) {
+    mdLines.push('## PDF Export', '');
+    mdLines.push(`- **Directory**: \`${pdfResult.outputDirectory}\` | **Files**: ${pdfResult.fileCount ?? 0}`);
+    for (const f of pdfResult.files || []) {
+      mdLines.push(`  - \`${f.fileName}\` (${f.bytes} bytes, SHA-256 \`${f.sha256}\`)`);
+    }
+    mdLines.push('');
+  }
+
+  if (dwgResult) {
+    mdLines.push('## DWG Export', '');
+    mdLines.push(`- **Directory**: \`${dwgResult.outputDirectory}\` | **Files**: ${dwgResult.fileCount ?? 0}`);
+    for (const f of dwgResult.files || []) {
+      mdLines.push(`  - \`${f.fileName}\` (${f.bytes} bytes, SHA-256 \`${f.sha256}\`)`);
+    }
+    mdLines.push('');
+  }
+
+  if (nwcResult) {
+    mdLines.push('## NWC Export', '');
+    if (nwcResult.exported) {
+      mdLines.push(`- **Directory**: \`${nwcResult.outputDirectory}\` | **Files**: ${nwcResult.fileCount ?? 0}`);
+    } else {
+      mdLines.push(`- **Skipped**: \`${nwcResult.reason || 'exporter_unavailable'}\``);
+    }
+    mdLines.push('');
+  }
+
   const reportMarkdownPath = path.join(outDir, 'delivery-report.md');
   const manifestJsonPath = path.join(outDir, 'delivery-manifest.json');
   const manifest = {
@@ -200,6 +288,9 @@ export async function exportDeliveryPackage(args, callRevit, signal) {
     } : null,
     exportedSchedules,
     ifc: ifcResult,
+    pdf: pdfResult,
+    dwg: dwgResult,
+    nwc: nwcResult,
     warnings,
     saved: false
   };
@@ -217,6 +308,9 @@ export async function exportDeliveryPackage(args, callRevit, signal) {
     manifestJsonPath,
     exportedSchedules,
     ifc: ifcResult,
+    pdf: pdfResult,
+    dwg: dwgResult,
+    nwc: nwcResult,
     auditSummary: manifest.auditSummary,
     mepSummary: manifest.mepSummary,
     warnings
