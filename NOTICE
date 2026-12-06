@@ -4,6 +4,6 @@ Copyright 2026 unknown-sama-ff
 Original project source code and documentation are licensed under the
 Apache License, Version 2.0, unless otherwise stated. See LICENSE.
 
-This project includes code adapted from bimwright/rvt-mcp and
-oakplank/RevitMCP. See THIRD_PARTY_NOTICES.md and third_party/licenses/
+This project includes code adapted from bimwright/rvt-mcp,
+oakplank/RevitMCP, and BhaveshY/revit-mcp-next. See THIRD_PARTY_NOTICES.md and third_party/licenses/
 for third-party attribution, modifications, and applicable license texts.

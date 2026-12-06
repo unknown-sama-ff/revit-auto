@@ -243,5 +243,39 @@ internal static class ArchitecturalGeometryAuditRulesTests
                 throw new Exception($"Expected 0 blind-spot issues after fixes, got beams={clean.UncoveredStructuralBeamTotalCount}, uncapped={clean.UncappedRooftopEnclosureTotalCount}, extInt={clean.ExteriorInteriorPartitionWallTotalCount}.");
             }
         });
+
+        test("ArchitecturalGeometryAuditRules emits Slice #28 soft warnings for zero-sill windows, low slab coverage, and stair/railing imbalance", () =>
+        {
+            var hostWall = new AuditWallGeometry(9001, 1, 0, 3600, 200, 0, 0, 20000, 0);
+            var envWalls = new List<AuditWallGeometry> { hostWall };
+            for (int i = 0; i < 11; i++)
+                envWalls.Add(new(9010 + i, 1, 0, 3600, 200, i * 1800, 0, i * 1800, 10000));
+            var zeroSillWin = new AuditOpeningGeometry(9101, "OST_Windows", 9001, 0, 3000, 0, 1500, HeightMm: 1500);
+            var properWin = new AuditOpeningGeometry(9102, "OST_Windows", 9001, 900, 7000, 0, 1500, HeightMm: 1500);
+            var tinyFloor = new AuditHorizontalSurface(9201, "Floor", 1, 0, 150, 0, 0, 4000, 4000, IsStructural: true);
+            var manyRailings = Enumerable.Range(0, 22)
+                .Select(i => new AuditStairOrRailingGeometry(9300 + i, "OST_StairsRailing", i * 500, 0, 0, i * 500 + 400, 100, 1100))
+                .ToArray();
+
+            var bad = ArchitecturalGeometryAuditRules.Analyze(envWalls, [tinyFloor], [], manyRailings, 0, 2,
+                openings: [zeroSillWin]);
+            if (!bad.OpeningWarnings.Any(w => w.Contains("zero_sill_non_full_height_windows", StringComparison.Ordinal)))
+                throw new Exception("Expected zero_sill_non_full_height_windows warning.");
+            if (!bad.EnvelopeAndSiteWarnings.Any(w => w.Contains("low_floor_slab_coverage_below_40pct", StringComparison.Ordinal)))
+                throw new Exception("Expected low_floor_slab_coverage_below_40pct warning.");
+            if (!bad.EnvelopeAndSiteWarnings.Any(w => w.Contains("stair_railing_count_imbalance", StringComparison.Ordinal)))
+                throw new Exception("Expected stair_railing_count_imbalance warning.");
+
+            var fullFloor = new AuditHorizontalSurface(9202, "Floor", 1, 0, 150, 0, 0, 19800, 10000, IsStructural: true);
+            var stair = new AuditStairOrRailingGeometry(9400, "OST_Stairs", 0, 0, 0, 3000, 4000, 3600);
+            var ok = ArchitecturalGeometryAuditRules.Analyze(envWalls, [fullFloor], [], [stair, .. manyRailings], 0, 2,
+                openings: [properWin]);
+            if (ok.OpeningWarnings.Any(w => w.Contains("zero_sill_non_full_height_windows", StringComparison.Ordinal)))
+                throw new Exception("Did not expect zero-sill warning for 900mm sill window.");
+            if (ok.EnvelopeAndSiteWarnings.Any(w => w.Contains("low_floor_slab_coverage_below_40pct", StringComparison.Ordinal)))
+                throw new Exception("Did not expect low slab coverage warning for full floor.");
+            if (ok.EnvelopeAndSiteWarnings.Any(w => w.Contains("stair_railing_count_imbalance", StringComparison.Ordinal)))
+                throw new Exception("Did not expect stair/railing imbalance with 1 stair and 22 railings.");
+        });
     }
 }

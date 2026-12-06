@@ -158,3 +158,24 @@ test('runner applies committed Stage 1 level IDs to Stage 7 plan views', async t
   assert.deepEqual(result.batches.map(({ stageKey, status }) => [stageKey, status]), [['01_datums', 'committed'], ['07_delivery', 'committed']]);
   assert.equal(result.batches[1].remappedCount, plans.length);
 });
+
+test('Stage 7 supports structural schedules, sheet viewport placement, and live missing-titleblock degradation', () => {
+  const levels = [{ floorKey: '1F', name: '1F', levelId: 1, elevationMm: 0 }, { floorKey: '2F', name: '2F', levelId: 2, elevationMm: 4000 }];
+  const grid = { verticalMm: { '1': 0, '2': 6000 }, horizontalMm: { A: 0, B: 6000 } };
+  const full = buildDeliveryStageOperations({
+    boundLevels: levels, globalGridTable: grid,
+    options: { includeDelivery: true, includeStructuralSchedules: true, includeSheets: true, autoPlaceViewports: true }
+  });
+  assert.equal(full.summary.scheduleCount, 5);
+  assert.equal(full.summary.sheetCount, 2);
+  assert.equal(full.summary.viewportCount, 2);
+  assert.doesNotThrow(() => validateOperations(full.operations));
+
+  const liveMissingTb = buildDeliveryStageOperations({
+    boundLevels: levels, globalGridTable: grid, isLiveCatalog: true,
+    revitCatalog: { floorPlanViewFamilyTypeId: 10, view3dFamilyTypeId: 11, sectionViewFamilyTypeId: 12 },
+    options: { includeDelivery: true, includeSheets: true, requireTitleBlock: true }
+  });
+  assert.equal(liveMissingTb.summary.sheetCount, 0);
+  assert.ok(liveMissingTb.warnings.some(w => /titleBlockId/i.test(w)));
+});

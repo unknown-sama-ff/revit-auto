@@ -8,6 +8,7 @@ const help = `Usage: revit-cad-execute [--input] <artifactDir> [options]
   --allow-document <path>       Required absolute RVT path for --execute
   --stages <stage,stage,...>     Run selected stages in manifest order
   --resume                      Skip completed batches from the checkpoint
+  --recover-structural-copy     Reconcile an exact two-type receipt before preview or resume
   --audit-after | --no-audit-after
   --continue-on-error           Continue after recoverable batch errors
   --json                        Print the structured result
@@ -44,6 +45,7 @@ export function parseExecuteCliArgs(argv) {
         if (options.stagesFilter.some(stage => !stage)) throw new Error('--stages requires a comma-separated list of stage keys.');
         break;
       case '--resume': options.resume = true; break;
+      case '--recover-structural-copy': options.recoverStructuralCopy = true; break;
       case '--audit-after': options.auditAfter = true; break;
       case '--no-audit-after': options.auditAfter = false; break;
       case '--continue-on-error': options.stopOnError = false; break;
@@ -56,6 +58,9 @@ export function parseExecuteCliArgs(argv) {
     }
   }
   if (!options.help && !options.artifactDir) throw new Error('An artifact directory is required.');
+  if (!options.help && options.recoverStructuralCopy && (!options.resume || options.stagesFilter?.length !== 1 || !options.allowDocumentPath?.trim())) {
+    throw new Error('--recover-structural-copy requires --resume, exactly one placement stage and --allow-document.');
+  }
   if (!options.help && options.mode === 'execute' && !options.allowDocumentPath?.trim()) {
     throw new Error('--execute requires --allow-document.');
   }

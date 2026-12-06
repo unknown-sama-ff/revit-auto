@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Autodesk.Revit.DB;
+using Autodesk.Revit.DB.Visual;
 
 namespace RevitAutoV27;
 
@@ -288,6 +289,44 @@ internal sealed class MaterialCreationService
         try { return new { supported = true, material = Read(material) }; }
         catch (OperationCanceledException) { throw; }
         catch (Exception error) { return new { supported = false, reason = error.Message }; }
+    }
+
+    internal static object ReadFacadeMaterial(Material material)
+    {
+        var id = material.Id.Value;
+        var name = material.Name;
+        try
+        {
+            var snapshot = Read(material);
+            return new
+            {
+                id, name, snapshot.Graphics.MaterialClass, snapshot.Graphics.Color, snapshot.Graphics.Transparency,
+                surfaceForegroundPatternId = snapshot.SurfaceForegroundPatternId > 0 ? (long?)snapshot.SurfaceForegroundPatternId : null,
+                surfacePatternColor = snapshot.SurfaceForegroundPatternColor,
+                appearance = ReadFacadeAppearance(material)
+            };
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception) { return new { id, name }; }
+    }
+
+    private static object? ReadFacadeAppearance(Material material)
+    {
+        try
+        {
+            if (material.Document.GetElement(material.AppearanceAssetId) is not AppearanceAssetElement nativeAsset) return null;
+            var asset = nativeAsset.GetRenderingAsset();
+            if (asset?.FindByName("generic_diffuse") is not AssetPropertyDoubleArray4d diffuse ||
+                asset.FindByName("generic_transparency") is not AssetPropertyDouble opacityInput ||
+                diffuse.NumberOfConnectedProperties != 0 || opacityInput.NumberOfConnectedProperties != 0 ||
+                diffuse.GetValueAsColor() is not { IsValid: true } color) return null;
+            double percent = opacityInput.Value * 100;
+            double rounded = Math.Round(percent);
+            if (!double.IsFinite(percent) || percent is < 0 or > 100 || Math.Abs(percent - rounded) > 1e-8) return null;
+            return new { color = new MaterialRgb(color.Red, color.Green, color.Blue), transparency = (int)rounded };
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception) { return null; }
     }
 
     private static object Verify(Document doc, Binding binding)

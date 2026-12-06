@@ -124,6 +124,9 @@ internal static class RevitQueryService
             warnings = warnings.Take(200).Select(w => new { failureDefinitionId = w.GetFailureDefinitionId().Guid,
                 description = w.GetDescriptionText(), failingElementIds = w.GetFailingElements().Select(id => id.Value).ToArray() }).ToArray(),
             warningCount = warnings.Count,
+            warningSummary = ModelWarningSummary.Build(warnings.Select(w => new ModelWarningSummary.Row(
+                w.GetFailureDefinitionId().Guid, w.GetSeverity().ToString(), w.GetDescriptionText(),
+                () => w.GetFailingElements().Select(id => id.Value))).ToArray()),
             unmarkedElectricalElementIds = instances.Where(f => string.IsNullOrEmpty(f.get_Parameter(BuiltInParameter.ALL_MODEL_MARK)?.AsString())).Select(f => f.Id.Value).ToArray(),
             duplicateMarks = instances.GroupBy(f => f.get_Parameter(BuiltInParameter.ALL_MODEL_MARK)?.AsString()).Where(g => !string.IsNullOrWhiteSpace(g.Key) && g.Count() > 1).Select(g => new { mark = g.Key, elementIds = g.Select(f => f.Id.Value).ToArray() }).ToArray(),
             unconnectedMechanicalPorts = unconnected,

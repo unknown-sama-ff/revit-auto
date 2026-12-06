@@ -10,7 +10,7 @@ internal sealed record GeometryJoinInput(
     string Action,
     bool IgnoreAlreadyJoined,
     bool SkipIfUnjoinable = false,
-    bool EnsureFirstCutting = false);
+    bool EnsureFirstCutting = false, bool VerifiedWallEndOverlap = false);
 
 internal sealed record GeometryJoinReadback(
     long FirstElementId,
@@ -34,7 +34,7 @@ internal static class GeometryJoinRules
     private static readonly string[] AllowedFields =
     [
         "operationType", "id", "dependencies",
-        "firstElementId", "secondElementId", "action", "ignoreAlreadyJoined", "skipIfUnjoinable", "ensureFirstCutting"
+        "firstElementId", "secondElementId", "action", "ignoreAlreadyJoined", "skipIfUnjoinable", "ensureFirstCutting", "verifiedWallEndOverlap"
     ];
     private static readonly string[] AllowedActions = ["join", "unjoin", "switch_order", "ensure_first_cuts"];
 
@@ -106,7 +106,15 @@ internal static class GeometryJoinRules
             ensureFirstCutting = explicitEnsure;
         }
 
-        return new(firstRef, secondRef, firstId, secondId, action, ignoreAlreadyJoined, skipIfUnjoinable, ensureFirstCutting);
+        var verifiedWallEndOverlap = false;
+        if (op.TryGetProperty("verifiedWallEndOverlap", out var overlap))
+        {
+            if (overlap.ValueKind != JsonValueKind.True || firstId is null || secondId is null ||
+                action != "ensure_first_cuts" || ignoreAlreadyJoined || skipIfUnjoinable)
+                throw Invalid("Verified wall overlap requires a strict, explicit first-cuts join of two existing wall IDs.");
+            verifiedWallEndOverlap = true;
+        }
+        return new(firstRef, secondRef, firstId, secondId, action, ignoreAlreadyJoined, skipIfUnjoinable, ensureFirstCutting, verifiedWallEndOverlap);
     }
 
     public static void ValidateWallJoinFields(JsonElement op)

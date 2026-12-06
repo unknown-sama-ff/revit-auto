@@ -586,6 +586,7 @@ function splitAtPinch(loop) {
 
 function simpleBoundaries(points, z, clockwise, minAreaSqM) {
   const loop = sanitizePolygonLoop(points, z);
+  if (loop.length < 3 && Math.abs(area(points)) < 1) throw new Error('insufficient_area');
   try {
     return [orderSimpleBoundary(loop, clockwise)];
   } catch (error) {
@@ -902,6 +903,7 @@ export function nestInnerOpeningsInContour(outerBoundary, candidateOpenings, opt
     existingInnerLoops = []
   } = options;
   const innerLoops = [...existingInnerLoops];
+  const acceptedIds = [];
   const rejected = [];
   for (const { id, polygon } of candidateOpenings) {
     let loop;
@@ -918,9 +920,12 @@ export function nestInnerOpeningsInContour(outerBoundary, candidateOpenings, opt
         inside(loop[0], other) || inside(other[0], loop))) reason = 'overlapping_inner_opening';
     if (!reason && innerLoops.length >= 32) reason = 'floor_inner_loop_limit';
     if (reason) rejected.push({ id, reason });
-    else innerLoops.push(loop);
+    else {
+      innerLoops.push(loop);
+      if (id) acceptedIds.push(id);
+    }
   }
-  return { innerLoops, acceptedCount: innerLoops.length, rejected };
+  return { innerLoops, acceptedIds, acceptedCount: innerLoops.length, rejected };
 }
 
 const nativeId = id => Number.isSafeInteger(id) && id > 0;
@@ -973,12 +978,14 @@ function roofProfiles(contours, elevationMm, diagnostics, minAreaSqM) {
   return profiles;
 }
 
-function shaftOpeningsAtLevel(operations, elevationMm, elevationById) {
+function shaftOpeningsAtLevel(operations, elevationMm, elevationById, prevElevationMm = null) {
   return operations.filter(op => {
     if (op.operationType !== 'create_opening' || (op.openingKind && op.openingKind !== 'shaft')) return false;
     const bottom = op.bottomElevationMm ?? op.baseElevationMm ?? elevationById.get(op.bottomLevelId ?? op.baseLevelId);
     const top = op.topElevationMm ?? elevationById.get(op.topLevelId);
-    return Number.isFinite(bottom) && Number.isFinite(top) && bottom <= elevationMm && elevationMm <= top;
+    if (!Number.isFinite(bottom)) return false;
+    if (Number.isFinite(top) && top > bottom) return bottom <= elevationMm && elevationMm <= top;
+    return bottom === elevationMm || (Number.isFinite(prevElevationMm) && Math.abs(bottom - prevElevationMm) <= 50);
   }).map(op => ({ id: op.id, kind: 'shaft', polygon: op.boundary }));
 }
 
@@ -997,43 +1004,164 @@ function validateSketchOperation(operation, diagnostics) {
   }
 }
 
+const DEFAULT_TERRACE_MIN_AREA_SQ_M = 15;
+const DEFAULT_PENTHOUSE_MIN_HEIGHT_MM = 2800;
+const DEFAULT_PENTHOUSE_MIN_AREA_SQ_M = 2;
+
+function wallEffectiveHeightMm(op, elevationMm, elevationById) {
+  if (Number.isFinite(op.heightMm)) return op.heightMm;
+  const topElevation = elevationById.get(op.topLevelId);
+  if (!Number.isFinite(topElevation)) return NaN;
+  return topElevation - elevationMm + (op.topOffsetMm ?? 0) - (op.offsetMm ?? 0);
+}
+
+function computeTerraceSetbackProfiles(lowerContours, upperContours, elevationMm, minTerraceAreaSqM, diagnostics) {
+  if (!lowerContours.length || !upperContours.length) return [];
+  try {
+    const lowerMulti = lowerContours.map(clippingPolygon);
+    const upperMulti = upperContours.map(clippingPolygon);
+    const diff = polygonClipping.difference(lowerMulti, upperMulti);
+    const profiles = [];
+    for (const piece of diff) {
+      try {
+        for (const [boundary] of splitSketchPolygon(piece, elevationMm, 0, minTerraceAreaSqM)) {
+          const areaSqM = Math.abs(area(boundary)) / 1e6;
+          if (areaSqM < minTerraceAreaSqM) continue;
+          profiles.push({ boundary, areaSqM, perimeterMm: perimeter(boundary) });
+        }
+      } catch (error) {
+        diagnostics.rejectedReasons.push(`invalid_terrace_roof_profile: ${error.message}`);
+      }
+    }
+    return profiles;
+  } catch (error) {
+    diagnostics.rejectedReasons.push(`invalid_terrace_roof_diff: ${error.message}`);
+    return [];
+  }
+}
+
+function medianNumber(values) {
+  const sorted = [...values].filter(Number.isFinite).sort((a, b) => a - b);
+  if (!sorted.length) return NaN;
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+function extractPenthouseCapProfiles(walls, mainRoofOps, suppressedContours, elevationMm, elevationById, options, diagnostics) {
+  const minHeightMm = options.penthouseMinHeightMm ?? DEFAULT_PENTHOUSE_MIN_HEIGHT_MM;
+  const minAreaSqM = options.penthouseMinAreaSqM ?? DEFAULT_PENTHOUSE_MIN_AREA_SQ_M;
+  const highWalls = walls.filter(op => {
+    if (op.operationType !== 'create_wall' || op.id?.startsWith('curb_')) return false;
+    if (/女儿墙|PARAPET/i.test(op.layer ?? '')) return false;
+    const h = wallEffectiveHeightMm(op, elevationMm, elevationById);
+    return Number.isFinite(h) && h >= minHeightMm && validPoint(op.start) && validPoint(op.end);
+  });
+  if (highWalls.length < 3) return [];
+  const highSegments = highWalls.map(op => ({
+    x1: op.start.xMm, y1: op.start.yMm, x2: op.end.xMm, y2: op.end.yMm
+  }));
+  const { contours: extracted } = extractPlanarOuterContours(highSegments, {
+    snapToleranceMm: 120, maxBridgeGapMm: 300, minAreaSqM, mergeAdjacentContours: false,
+    includeInteriorContours: true, elevationMm
+  });
+  const candidates = [...extracted];
+  for (const contour of suppressedContours ?? []) {
+    if (!contour?.boundary?.length) continue;
+    const duplicate = candidates.some(existing =>
+      Math.abs(existing.areaSqM - contour.areaSqM) <= 0.5 &&
+      contour.boundary.every(p => inside(p, existing.boundary) || edgesOf(existing.boundary).some(([a, b]) => pointDistance(p, a, b) <= 200))
+    );
+    if (!duplicate) candidates.push(contour);
+  }
+  const mainDeckTotalArea = mainRoofOps.reduce((sum, op) => sum + Math.abs(area(op.boundary)) / 1e6, 0);
+  const caps = [];
+  for (const contour of candidates) {
+    if (contour.areaSqM < minAreaSqM) continue;
+    if (mainDeckTotalArea > 0 && contour.areaSqM > mainDeckTotalArea * 0.65) continue;
+    const edges = edgesOf(contour.boundary);
+    const matchedWalls = highWalls.filter(wall =>
+      [wall.start, interpolate(wall.start, wall.end, 0.5), wall.end]
+        .every(p => edges.some(([a, b]) => pointDistance(p, a, b) <= 250))
+    );
+    if (matchedWalls.length < 3) continue;
+    const matchedLen = matchedWalls.reduce((sum, w) => sum + distance(w.start, w.end), 0);
+    if (matchedLen < contour.perimeterMm * 0.5) continue;
+    const topHeights = matchedWalls.map(w => wallEffectiveHeightMm(w, elevationMm, elevationById));
+    const capHeightMm = round2(medianNumber(topHeights));
+    if (!Number.isFinite(capHeightMm) || capHeightMm < minHeightMm) continue;
+    const capElevationMm = round2(elevationMm + capHeightMm);
+    const alreadyCapped = mainRoofOps.some(op => {
+      const z = op.boundary[0]?.zMm;
+      return Number.isFinite(z) && Math.abs(z - capElevationMm) <= 300 &&
+        contour.boundary.every(p => inside(p, op.boundary) || edgesOf(op.boundary).some(([a, b]) => pointDistance(p, a, b) <= 200));
+    });
+    if (alreadyCapped) continue;
+    const elevated = { ...contour, boundary: contour.boundary.map(p => ({ xMm: p.xMm, yMm: p.yMm, zMm: capElevationMm })) };
+    for (const boundary of roofProfiles([elevated], capElevationMm, diagnostics, minAreaSqM)) {
+      caps.push({
+        boundary, capElevationMm, areaSqM: Math.abs(area(boundary)) / 1e6,
+        perimeterMm: perimeter(boundary), enclosureWalls: matchedWalls
+      });
+    }
+  }
+  return caps;
+}
+
 export function synthesizeBuildingSlabsAndRoofs({
-  boundLevels = [], archFloorOperations, structFloorOperations, stairOpeningOperations = [],
+  boundLevels = [], archFloorOperations, boundaryWallsByFloor, structFloorOperations, stairOpeningOperations = [],
   floorOpeningCandidatesByFloor, floorTypeId, roofTypeId, floorStructural = true,
   emitJoinGeometry = true, options = {}
 } = {}) {
   const floorOpsByFloor = new Map();
   const roofOpsByFloor = new Map();
   const joinOpsByFloor = new Map();
+  const inferredRoofDecksByFloor = new Map();
   const minAreaSqM = options.minAreaSqM ?? DEFAULT_MIN_AREA_SQ_M;
+  const minTerraceAreaSqM = options.minTerraceAreaSqM ?? DEFAULT_TERRACE_MIN_AREA_SQ_M;
+  const emitTerraceRoofs = options.emitTerraceRoofs !== false;
+  const emitPenthouseCapRoofs = options.emitPenthouseCapRoofs === true;
+  const includeSiteGround = options.includeSiteGround === true;
+  const siteGroundMarginMm = Number.isFinite(options.siteGroundMarginMm) && options.siteGroundMarginMm >= 2500
+    ? options.siteGroundMarginMm : 6000;
+  const siteGroundOffsetMm = Number.isFinite(options.siteGroundOffsetMm) && options.siteGroundOffsetMm <= 0 && options.siteGroundOffsetMm >= -1000
+    ? options.siteGroundOffsetMm : -150;
   const levels = [...boundLevels].sort((a, b) => a.elevationMm - b.elevationMm);
   const elevationById = new Map(levels.map(level => [level.levelId, level.elevationMm]));
   const summary = {
     floorsClosedCount: 0, totalFloorSlabsEmitted: 0, totalRoofsEmitted: 0,
+    totalTerraceRoofsEmitted: 0, totalTerraceRoofAreaSqM: 0, terraceParapetRequirements: [],
+    totalPenthouseCapRoofsEmitted: 0, totalPenthouseCapAreaSqM: 0,
+    siteGroundEmitted: false, siteGroundAreaSqM: 0,
     totalInnerOpeningsNested: 0, totalRoofJoinsEmitted: 0, totalFloorAreaSqM: 0,
     totalRoofAreaSqM: 0, preMergeFloorContourCount: 0, mergedFloorGroupCount: 0, perFloor: [], unclosedFloors: []
   };
   let occupiedContours = [];
+  let prevOccupiedLevel = null;
+  let siteGroundCandidate = null;
+  const nestedShaftIds = new Set();
+  const rejectedShaftIds = new Set();
   const usedTokens = new Set();
   for (const [index, level] of levels.entries()) {
     const { floorKey, levelId, elevationMm } = level;
     if (options.floorsFilter && !options.floorsFilter.has(floorKey.toUpperCase())) continue;
     const isRoof = level.isRoof ?? (/^(?:RF|ROOF|屋面|屋顶|机房|MRF)/i.test(floorKey) || index === levels.length - 1);
     const arch = floorEntries(archFloorOperations, floorKey);
-    const walls = arch.filter(op => {
+    const canCloseBoundary = op => {
       const height = op.heightMm ?? (elevationById.get(op.topLevelId) - elevationMm +
         (op.topOffsetMm ?? 0) - (op.offsetMm ?? 0));
       const roofParapet = isRoof && height > 0 && !op.id?.startsWith('curb_');
       return op.operationType === 'create_wall' && (height >= 1000 || roofParapet) &&
         validPoint(op.start) && validPoint(op.end);
-    });
+    };
+    const walls = arch.filter(canCloseBoundary);
+    const boundaryWalls = boundaryWallsByFloor?.get(floorKey)?.filter(canCloseBoundary) ?? walls;
     const structural = floorEntries(structFloorOperations, floorKey);
     const beams = structural.filter(op =>
       op.operationType === 'create_structural_beam' && validPoint(op.start) && validPoint(op.end));
     const anchorPoints = [...(options.anchorPoints ?? []), ...structural
       .filter(op => op.operationType === 'create_structural_column' && validPoint(op.point))
       .map(op => op.point)];
-    const segments = [...walls, ...beams].map(op => ({
+    const segments = [...boundaryWalls, ...beams].map(op => ({
       x1: op.start.xMm, y1: op.start.yMm, x2: op.end.xMm, y2: op.end.yMm
     }));
     const { contours: outer, diagnostics } = extractPlanarOuterContours(segments,
@@ -1046,7 +1174,8 @@ export function synthesizeBuildingSlabsAndRoofs({
     const row = {
       floorKey, isRoof, explicitOperationCount: explicit.length, contourCount: outer.length,
       ignoredInteriorContourCount: diagnostics.ignoredInteriorContourCount, diagnostics,
-      floorSlabsEmitted: 0, roofsEmitted: 0, innerOpeningsNested: 0, roofJoinsEmitted: 0,
+      floorSlabsEmitted: 0, roofsEmitted: 0, terraceRoofsEmitted: 0, penthouseCapRoofsEmitted: 0,
+      terraceParapetRequirements: [], innerOpeningsNested: 0, roofJoinsEmitted: 0,
       rejectedOpenings: []
     };
     summary.perFloor.push(row);
@@ -1068,13 +1197,17 @@ export function synthesizeBuildingSlabsAndRoofs({
       summary.preMergeFloorContourCount += diagnostics.preMergeContourCount;
       summary.mergedFloorGroupCount += diagnostics.mergedGroupCount;
       if (!explicit.length && nativeId(typeId) && nativeId(levelId)) {
+        const shaftCandidates = shaftOpeningsAtLevel(stairOpeningOperations, elevationMm, elevationById, prevOccupiedLevel?.elevationMm ?? null);
+        const shaftCandidateIds = new Set(shaftCandidates.map(c => c.id).filter(Boolean));
         const openingCandidates = [
           ...floorEntries(floorOpeningCandidatesByFloor, floorKey),
-          ...shaftOpeningsAtLevel(stairOpeningOperations, elevationMm, elevationById)
+          ...shaftCandidates
         ];
+        const floorNestedShaftIds = new Set();
         const floorOps = outer.flatMap(({ boundary, innerHoles = [] }, i) => {
-          const { innerLoops, acceptedCount, rejected } = nestInnerOpeningsInContour(boundary, openingCandidates,
+          const { innerLoops, acceptedIds, acceptedCount, rejected } = nestInnerOpeningsInContour(boundary, openingCandidates,
             { ...options, elevationMm, existingInnerLoops: innerHoles });
+          for (const id of acceptedIds) if (shaftCandidateIds.has(id)) floorNestedShaftIds.add(id);
           row.rejectedOpenings.push(...rejected);
           let profiles;
           try {
@@ -1094,16 +1227,79 @@ export function synthesizeBuildingSlabsAndRoofs({
             return [operation];
           });
         });
+        for (const id of shaftCandidateIds) {
+          if (floorNestedShaftIds.has(id)) nestedShaftIds.add(id);
+          else rejectedShaftIds.add(id);
+        }
         if (floorOps.length) floorOpsByFloor.set(floorKey, floorOps);
         row.floorSlabsEmitted = floorOps.length;
       }
       // A setback comparison uses the nearest occupied level beneath the roof,
       // including an explicitly modeled slab when plans lack a wall/beam loop.
-      occupiedContours = explicit.length ? explicit.map(({ boundary, innerLoops }) => ({
+      const currentContours = explicit.length ? explicit.map(({ boundary, innerLoops }) => ({
         boundary, innerHoles: innerLoops,
         areaSqM: Math.abs(area(boundary)) / 1e6 -
           (innerLoops ?? []).reduce((sum, loop) => sum + Math.abs(area(loop)) / 1e6, 0)
       })) : outer;
+      if (emitTerraceRoofs && prevOccupiedLevel && prevOccupiedLevel.elevationMm >= -500 &&
+          elevationMm > prevOccupiedLevel.elevationMm && currentContours.length > 0 &&
+          prevOccupiedLevel.contours.length > 0 && nativeId(roofTypeId) && nativeId(levelId)) {
+        const terraceProfiles = computeTerraceSetbackProfiles(
+          prevOccupiedLevel.contours, currentContours, elevationMm, minTerraceAreaSqM, diagnostics
+        );
+        const terraceOps = terraceProfiles.map(({ boundary, areaSqM, perimeterMm }, k) => ({
+          operation: {
+            id: `auto_terrace_roof_${prefix}_${k + 1}`, operationType: 'create_footprint_roof',
+            roofTypeId, levelId, boundary, edgeSlopes: boundary.map(() => 0)
+          },
+          areaSqM, perimeterMm
+        })).filter(({ operation }) => validateSketchOperation(operation, diagnostics));
+        if (terraceOps.length) {
+          const existingRoofs = roofOpsByFloor.get(floorKey) ?? [];
+          roofOpsByFloor.set(floorKey, [...existingRoofs, ...terraceOps.map(item => item.operation)]);
+          row.terraceRoofsEmitted = terraceOps.length;
+          row.roofsEmitted += terraceOps.length;
+          for (const { operation, areaSqM, perimeterMm } of terraceOps) {
+            summary.totalRoofAreaSqM += areaSqM;
+            summary.totalTerraceRoofAreaSqM += areaSqM;
+            const req = {
+              floorKey, fromLowerFloorKey: prevOccupiedLevel.floorKey, roofId: operation.id,
+              areaSqM: round2(areaSqM), perimeterMm: round2(perimeterMm), elevationMm,
+              requiresParapetOrGuardrail: true
+            };
+            row.terraceParapetRequirements.push(req);
+            summary.terraceParapetRequirements.push(req);
+          }
+          if (emitJoinGeometry) {
+            const joins = joinOpsByFloor.get(floorKey) ?? [];
+            const ids = new Set(joins.map(j => JSON.stringify([j.firstElementId, j.secondElementId])));
+            for (const { operation: roof } of terraceOps) {
+              const edges = edgesOf(roof.boundary);
+              for (const wall of walls) {
+                if (joins.length >= 24) break;
+                if (typeof wall.id !== 'string' || !wall.id.trim() || wall.id.length > 80 || wall.id === roof.id) continue;
+                const key = JSON.stringify([`@${wall.id}`, `@${roof.id}`]);
+                if (ids.has(key) || [wall.start, interpolate(wall.start, wall.end, 0.5), wall.end]
+                  .some(p => !edges.some(([a, b]) => pointDistance(p, a, b) <= 300))) continue;
+                ids.add(key);
+                joins.push({
+                  id: `auto_terrace_join_${prefix}_${joins.length + 1}`, operationType: 'join_geometry',
+                  firstElementId: `@${wall.id}`, secondElementId: `@${roof.id}`,
+                  action: 'ensure_first_cuts', skipIfUnjoinable: true
+                });
+              }
+            }
+            if (joins.length) joinOpsByFloor.set(floorKey, joins);
+            row.roofJoinsEmitted = joins.length;
+          }
+        }
+      }
+      occupiedContours = currentContours;
+      if (currentContours.length > 0) prevOccupiedLevel = { floorKey, levelId, elevationMm, contours: currentContours };
+      if (includeSiteGround && !siteGroundCandidate && Math.abs(elevationMm) <= 500 &&
+          currentContours.length > 0 && nativeId(floorTypeId) && nativeId(levelId)) {
+        siteGroundCandidate = { floorKey, levelId, elevationMm, contours: currentContours, row, diagnostics };
+      }
     } else if (!explicit.length && (outer.length || useBelowRoofEnvelope) && nativeId(typeId) && nativeId(levelId)) {
       const mainDecks = [];
       if (useBelowRoofEnvelope) {
@@ -1128,32 +1324,54 @@ export function synthesizeBuildingSlabsAndRoofs({
       const roofContours = mainDecks.length && options.mergeAdjacentContours !== false
         ? mergeAdjacentCoplanarContours(combinedRoofContours, { preserveMergedHoles: true, ...options, elevationMm }).contours
         : combinedRoofContours;
+      inferredRoofDecksByFloor.set(floorKey, roofContours);
       const roofOps = roofProfiles(roofContours, elevationMm, diagnostics, minAreaSqM).map((boundary, i) => ({
         id: `auto_roof_${prefix}_${i + 1}`, operationType: 'create_footprint_roof', roofTypeId, levelId,
         boundary, edgeSlopes: boundary.map(() => 0)
       })).filter(operation => validateSketchOperation(operation, diagnostics));
-      if (roofOps.length) roofOpsByFloor.set(floorKey, roofOps);
-      row.roofsEmitted = roofOps.length;
-      summary.totalRoofAreaSqM += roofOps.reduce((sum, op) => sum + area(op.boundary) / 1e6, 0);
+      const penthouseCaps = emitPenthouseCapRoofs
+        ? extractPenthouseCapProfiles(walls, roofOps, row.suppressedPenthouseContours, elevationMm, elevationById, options, diagnostics)
+            .map((cap, k) => ({
+              ...cap,
+              operation: {
+                id: `auto_penthouse_roof_${prefix}_${k + 1}`, operationType: 'create_footprint_roof',
+                roofTypeId, levelId, boundary: cap.boundary, edgeSlopes: cap.boundary.map(() => 0)
+              }
+            }))
+            .filter(({ operation }) => validateSketchOperation(operation, diagnostics))
+        : [];
+      const allRoofOps = [...roofOps, ...penthouseCaps.map(cap => cap.operation)];
+      if (allRoofOps.length) roofOpsByFloor.set(floorKey, allRoofOps);
+      row.roofsEmitted = allRoofOps.length;
+      row.penthouseCapRoofsEmitted = penthouseCaps.length;
+      summary.totalRoofAreaSqM += allRoofOps.reduce((sum, op) => sum + Math.abs(area(op.boundary)) / 1e6, 0);
+      summary.totalPenthouseCapAreaSqM += penthouseCaps.reduce((sum, cap) => sum + cap.areaSqM, 0);
 
       if (emitJoinGeometry) {
         const joins = [];
         const ids = new Set();
+        const addJoin = (wall, roof, tag = 'auto_roof_join') => {
+          if (joins.length >= 24) return;
+          if (typeof wall.id !== 'string' || !wall.id.trim() || wall.id.length > 80 || wall.id === roof.id) return;
+          const key = JSON.stringify([wall.id, roof.id]);
+          if (ids.has(key)) return;
+          ids.add(key);
+          joins.push({
+            id: `${tag}_${prefix}_${joins.length + 1}`, operationType: 'join_geometry',
+            firstElementId: `@${wall.id}`, secondElementId: `@${roof.id}`,
+            action: 'ensure_first_cuts', skipIfUnjoinable: true
+          });
+        };
         for (const roof of roofOps) {
           const edges = edgesOf(roof.boundary);
           for (const wall of walls) {
-            if (joins.length >= 24) break;
-            if (typeof wall.id !== 'string' || !wall.id.trim() || wall.id.length > 80 || wall.id === roof.id) continue;
-            const key = JSON.stringify([wall.id, roof.id]);
-            if (ids.has(key) || [wall.start, interpolate(wall.start, wall.end, 0.5), wall.end]
+            if ([wall.start, interpolate(wall.start, wall.end, 0.5), wall.end]
               .some(p => !edges.some(([a, b]) => pointDistance(p, a, b) <= 300))) continue;
-            ids.add(key);
-            joins.push({
-              id: `auto_roof_join_${prefix}_${joins.length + 1}`, operationType: 'join_geometry',
-              firstElementId: `@${wall.id}`, secondElementId: `@${roof.id}`,
-              action: 'ensure_first_cuts', skipIfUnjoinable: true
-            });
+            addJoin(wall, roof);
           }
+        }
+        for (const cap of penthouseCaps) {
+          for (const wall of cap.enclosureWalls) addJoin(wall, cap.operation, 'auto_penthouse_join');
         }
         if (joins.length) joinOpsByFloor.set(floorKey, joins);
         row.roofJoinsEmitted = joins.length;
@@ -1161,8 +1379,40 @@ export function synthesizeBuildingSlabsAndRoofs({
     }
     summary.totalFloorSlabsEmitted += row.floorSlabsEmitted;
     summary.totalRoofsEmitted += row.roofsEmitted;
+    summary.totalTerraceRoofsEmitted += row.terraceRoofsEmitted;
+    summary.totalPenthouseCapRoofsEmitted += row.penthouseCapRoofsEmitted;
     summary.totalInnerOpeningsNested += row.innerOpeningsNested;
     summary.totalRoofJoinsEmitted += row.roofJoinsEmitted;
   }
-  return { floorOpsByFloor, roofOpsByFloor, joinOpsByFloor, summary };
+  if (includeSiteGround && siteGroundCandidate) {
+    const { floorKey, levelId, elevationMm, contours, row, diagnostics } = siteGroundCandidate;
+    const pts = contours.flatMap(c => c.boundary);
+    const minX = Math.min(...pts.map(p => p.xMm)) - siteGroundMarginMm;
+    const maxX = Math.max(...pts.map(p => p.xMm)) + siteGroundMarginMm;
+    const minY = Math.min(...pts.map(p => p.yMm)) - siteGroundMarginMm;
+    const maxY = Math.max(...pts.map(p => p.yMm)) + siteGroundMarginMm;
+    const siteBoundary = [
+      { xMm: round2(minX), yMm: round2(minY), zMm: round2(elevationMm) },
+      { xMm: round2(maxX), yMm: round2(minY), zMm: round2(elevationMm) },
+      { xMm: round2(maxX), yMm: round2(maxY), zMm: round2(elevationMm) },
+      { xMm: round2(minX), yMm: round2(maxY), zMm: round2(elevationMm) }
+    ];
+    const siteOp = {
+      id: 'auto_site_ground_1', operationType: 'create_floor', floorTypeId, levelId,
+      structural: false, offsetMm: siteGroundOffsetMm, boundary: siteBoundary
+    };
+    if (validateSketchOperation(siteOp, diagnostics)) {
+      floorOpsByFloor.set(floorKey, [...(floorOpsByFloor.get(floorKey) ?? []), siteOp]);
+      const siteAreaSqM = Math.abs(area(siteBoundary)) / 1e6;
+      row.floorSlabsEmitted += 1;
+      row.siteGroundEmitted = true;
+      summary.totalFloorSlabsEmitted += 1;
+      summary.totalFloorAreaSqM += siteAreaSqM;
+      summary.siteGroundEmitted = true;
+      summary.siteGroundAreaSqM = round2(siteAreaSqM);
+    }
+  }
+  const nestedShaftOpeningIds = new Set([...nestedShaftIds].filter(id => !rejectedShaftIds.has(id)));
+  summary.nestedShaftOpeningIds = [...nestedShaftOpeningIds];
+  return { floorOpsByFloor, roofOpsByFloor, joinOpsByFloor, inferredRoofDecksByFloor, nestedShaftOpeningIds, summary };
 }

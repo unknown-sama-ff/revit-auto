@@ -109,11 +109,38 @@ function validRun({ start, end }) {
     Number.isFinite(value) && Math.abs(value) <= 1e8));
 }
 
+export function adjustMepElevationForBeamClearance({
+  levelElevationMm, requestedOffsetMm, beamBottomEnvelopeMm, runHeightMm = 200,
+  minClearanceMm = 100, minHeadroomMm = 2100
+} = {}) {
+  const requestedElevationMm = levelElevationMm + requestedOffsetMm;
+  if (!Number.isFinite(beamBottomEnvelopeMm)) {
+    return { adjustedElevationMm: requestedElevationMm, loweredMm: 0, headroomConflict: false, beamBottomEnvelopeMm: null };
+  }
+  const maxAllowedCenterZ = beamBottomEnvelopeMm - minClearanceMm - runHeightMm / 2;
+  if (requestedElevationMm <= maxAllowedCenterZ) {
+    return { adjustedElevationMm: requestedElevationMm, loweredMm: 0, headroomConflict: false, beamBottomEnvelopeMm };
+  }
+  const adjustedElevationMm = Math.round(maxAllowedCenterZ * 100) / 100;
+  const loweredMm = Math.round((requestedElevationMm - adjustedElevationMm) * 100) / 100;
+  const clearHeadroomMm = adjustedElevationMm - runHeightMm / 2 - levelElevationMm;
+  return {
+    adjustedElevationMm,
+    loweredMm,
+    headroomConflict: clearHeadroomMm < minHeadroomMm,
+    clearHeadroomMm: Math.round(clearHeadroomMm * 100) / 100,
+    beamBottomEnvelopeMm
+  };
+}
+
 export async function buildMepStageOperations({ sources, catalogBinding, globalGridTable, options = {} }) {
   const enabled = options.autoConnectMep !== false;
   const batches = [];
   const catalogGaps = new Map();
-  const summary = { enabled, sourceCount: sources.length, runsEmitted: 0, fittingsEmitted: 0, byDomain: {}, sources: [] };
+  const summary = {
+    enabled, sourceCount: sources.length, runsEmitted: 0, fittingsEmitted: 0,
+    beamClearanceAdjustmentCount: 0, beamHeadroomConflictCount: 0, byDomain: {}, sources: []
+  };
   if (!enabled) return { batches, summary, catalogGaps: [] };
 
   const { boundLevels, mep = {} } = catalogBinding;
@@ -165,7 +192,22 @@ export async function buildMepStageOperations({ sources, catalogBinding, globalG
         continue;
       }
 
-      const elevationMm = level.elevationMm + offsetMm;
+      const beamEnvMap = options.beamBottomEnvelopeByFloor;
+      const beamBottomEnvelopeMm = beamEnvMap instanceof Map
+        ? beamEnvMap.get(level.floorKey)
+        : beamEnvMap?.[level.floorKey];
+      const runHeightMm = dimensions.heightMm ?? dimensions.diameterMm ?? 200;
+      const clearance = adjustMepElevationForBeamClearance({
+        levelElevationMm: level.elevationMm,
+        requestedOffsetMm: offsetMm,
+        beamBottomEnvelopeMm,
+        runHeightMm,
+        minClearanceMm: options.mepBeamMinClearanceMm ?? 100,
+        minHeadroomMm: options.mepMinHeadroomMm ?? 2100
+      });
+      if (clearance.loweredMm > 0) summary.beamClearanceAdjustmentCount++;
+      if (clearance.headroomConflict) summary.beamHeadroomConflictCount++;
+      const elevationMm = clearance.adjustedElevationMm;
       const [type, systemType] = types;
       const extracted = (await extractMepRunsFromCad({
         primitives, calibration, elevationMm, levelId: level.levelId, ...dimensions,

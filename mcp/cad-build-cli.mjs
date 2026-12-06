@@ -27,9 +27,11 @@ Options:
   --no-opening-types        Disable Stage 3 opening schedule type copies
   --no-rooms                Disable Stage 5 create_room placement
   --no-mep                  Disable Stage 6 MEP run and fitting planning
+  --auto-load-families      Plan registered family loads; requires --from-revit-live
   --include-delivery        Enable Stage 7 plan views, 3D overview, sections and schedules
   --plan-scale <n>          Stage 7 floor plan scale denominator (default: 100)
   --no-auto-slabs           Disable automated slab and roof perimeter closure
+  --include-site-ground     Emit an exterior site ground slab around ground floor (-150 mm)
   --no-merge-slabs          Keep extracted slab and roof contours separate
   --no-louver-pattern       Disable automatic louver fill pattern binding
   --no-join                 Disable join_geometry generation
@@ -53,6 +55,7 @@ export function parseCliArgs(argv) {
     autoPlaceRooms: true,
     autoConnectMep: true,
     includeDelivery: false,
+    includeSiteGround: false,
     autoCloseSlabsAndRoofs: true,
     mergeAdjacentContours: true,
     autoConfigureLouverPattern: true,
@@ -108,6 +111,8 @@ export function parseCliArgs(argv) {
       opts.autoCreateOpeningTypes = false;
     } else if (arg === '--no-auto-slabs') {
       opts.autoCloseSlabsAndRoofs = false;
+    } else if (arg === '--include-site-ground') {
+      opts.includeSiteGround = true;
     } else if (arg === '--no-merge-slabs') {
       opts.mergeAdjacentContours = false;
     } else if (arg === '--no-louver-pattern') {
@@ -116,6 +121,8 @@ export function parseCliArgs(argv) {
       opts.autoPlaceRooms = false;
     } else if (arg === '--no-mep') {
       opts.autoConnectMep = false;
+    } else if (arg === '--auto-load-families') {
+      opts.autoLoadFamilies = true;
     } else if (arg === '--include-delivery') {
       opts.includeDelivery = true;
     } else if (arg === '--plan-scale') {
@@ -132,6 +139,7 @@ export function parseCliArgs(argv) {
       opts.inputs.push(arg);
     }
   }
+  if (opts.autoLoadFamilies && !opts.fromRevitLive) throw new Error('--auto-load-families requires --from-revit-live.');
   if (opts.fromRevitLive && opts.catalogPath) throw new Error('--from-revit-live cannot be combined with --catalog.');
   return opts;
 }
@@ -235,7 +243,7 @@ export async function runCli(argv, io = { stdout: process.stdout, stderr: proces
 
   try {
     const revitCatalog = opts.fromRevitLive
-      ? await fetchLiveRevitCatalogImpl({ includeOpeningTypeParams: opts.autoCreateOpeningTypes }) : null;
+      ? await fetchLiveRevitCatalogImpl({ includeOpeningTypeParams: opts.autoCreateOpeningTypes, includeFamilyLibrary: opts.autoLoadFamilies === true }) : null;
     const result = await runCadBuildPipeline({
       ...(inputDir ? { inputDir } : {}),
       ...(files.length > 0 ? { files } : {}),
@@ -250,9 +258,11 @@ export async function runCli(argv, io = { stdout: process.stdout, stderr: proces
       includeFoundations: opts.includeFoundations,
       foundationElevationMm: opts.foundationElevationMm,
       autoCreateOpeningTypes: opts.autoCreateOpeningTypes,
+      autoLoadFamilies: opts.autoLoadFamilies === true,
       autoPlaceRooms: opts.autoPlaceRooms,
       autoConnectMep: opts.autoConnectMep,
       includeDelivery: opts.includeDelivery,
+      includeSiteGround: opts.includeSiteGround,
       planScale: opts.planScale,
       autoCloseSlabsAndRoofs: opts.autoCloseSlabsAndRoofs,
       mergeAdjacentContours: opts.mergeAdjacentContours,

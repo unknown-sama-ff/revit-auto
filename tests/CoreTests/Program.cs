@@ -9,6 +9,7 @@ string RoomJson(string? name = "\"办公室\"", string? number = "\"101\"") =>
     "{\"operationType\":\"create_room\",\"levelId\":311,\"xMm\":10,\"yMm\":10" +
     (name is null ? "" : ",\"name\":" + name) +
     (number is null ? "" : ",\"number\":" + number) + "}";
+ModelWarningSummaryTests.Run(Test);
 ViewportReadPolicyTests.Run(Test);
 DocumentVersionDiffRulesTests.Run(Test);
 DocumentReadPinRulesTests.Run(Test);
@@ -27,6 +28,7 @@ ElectricalRunRulesTests.Run(Test);
 MepDisconnectsRulesTests.Run(Test);
 CreationSourceProtectionTests.Run(Test);
 ArchitectureTypeCopyRulesTests.Run(Test);
+CadSafeBatchTests.Run(Test);
 ArchitecturePlacementReadbackRulesTests.Run(Test);
 ArchitecturePrimaryReadbackRulesTests.Run(Test);
 GridCreationReadbackRulesTests.Run(Test);

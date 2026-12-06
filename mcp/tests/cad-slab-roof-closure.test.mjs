@@ -24,6 +24,16 @@ const signedArea = loop => loop.reduce((sum, p, i) => {
   return sum + p.xMm * q.yMm - p.yMm * q.xMm;
 }, 0) / 2e6;
 
+test('sub-square-millimetre contour debris does not register as a vertex-limit rejection', () => {
+  const sliver = [[10000, 0], [10002, 0], [10002, 0.5]];
+  const result = extractPlanarOuterContours([...edges(rect), ...edges(sliver)], {
+    snapToleranceMm: 0.01, maxBridgeGapMm: 0, minEdgeLengthMm: 0.1
+  });
+  assert.equal(result.contours.length, 1);
+  assert.equal(result.contours[0].areaSqM, 48);
+  assert.deepEqual(result.diagnostics.rejectedReasons, ['insufficient_area']);
+});
+
 function rectangle(x1, y1, x2, y2, zMm = 0) {
   return {
     boundary: profile([[x1, y1], [x2, y1], [x2, y2], [x1, y2]], zMm),
@@ -593,4 +603,139 @@ test('the pipeline synthesizes Stage 3 operations and the CLI flag disables them
   } finally {
     await fs.rm(temp, { recursive: true, force: true });
   }
+});
+
+test('multistory setbacks synthesize non-overlapping terrace roofs >= 15 m² and skip small or underground setbacks', () => {
+  const setbackLevels = [
+    { floorKey: 'B1', levelId: 1, elevationMm: -4000 },
+    { floorKey: '1F', levelId: 2, elevationMm: 0 },
+    { floorKey: '2F', levelId: 3, elevationMm: 4200 },
+    { floorKey: '3F', levelId: 4, elevationMm: 8000 },
+    { floorKey: 'RF', levelId: 5, elevationMm: 11800, isRoof: true }
+  ];
+  const b1 = [[0, 0], [16000, 0], [16000, 12000], [0, 12000]];
+  const f1 = [[0, 0], [12000, 0], [12000, 10000], [0, 10000]];
+  const f2 = [[0, 0], [12000, 0], [12000, 6000], [0, 6000]];
+  const f3 = [[0, 0], [11000, 0], [11000, 6000], [0, 6000]];
+  const mkWalls = (pts, lvl, tag) => edges(pts).map((s, i) => ({
+    ...wall(s, i, lvl), id: `${tag}_w${i + 1}`, heightMm: 3800
+  }));
+  const f2Walls = mkWalls(f2, 3, 'f2');
+  const result = synthesizeBuildingSlabsAndRoofs({
+    boundLevels: setbackLevels, floorTypeId: 5, roofTypeId: 6,
+    archFloorOperations: {
+      B1: mkWalls(b1, 1, 'b1'),
+      '1F': mkWalls(f1, 2, 'f1'),
+      '2F': f2Walls,
+      '3F': mkWalls(f3, 4, 'f3'),
+      RF: mkWalls(f3, 5, 'rf').map(op => ({ ...op, heightMm: 1200 }))
+    }
+  });
+  assert.equal(result.roofOpsByFloor.get('1F'), undefined);
+  const f2Terraces = result.roofOpsByFloor.get('2F');
+  assert.equal(f2Terraces.length, 1);
+  assert.equal(signedArea(f2Terraces[0].boundary), 48);
+  assert.ok(f2Terraces[0].boundary.every(p => p.zMm === 4200 && p.yMm >= 6000 - 1));
+  assert.equal(result.roofOpsByFloor.get('3F'), undefined);
+  assert.equal(result.summary.totalTerraceRoofsEmitted, 1);
+  assert.equal(Math.round(result.summary.totalTerraceRoofAreaSqM), 48);
+  assert.equal(result.summary.terraceParapetRequirements.length, 1);
+  assert.equal(result.summary.terraceParapetRequirements[0].requiresParapetOrGuardrail, true);
+  assert.doesNotThrow(() => validateOperations([
+    ...f2Walls,
+    ...result.floorOpsByFloor.get('2F'),
+    ...f2Terraces,
+    ...(result.joinOpsByFloor.get('2F') ?? [])
+  ]));
+});
+
+test('rooftop high-wall penthouse enclosures get capped at top elevation with wall-cutting joins', () => {
+  const rfLevels = [
+    { floorKey: '1F', levelId: 1, elevationMm: 0 },
+    { floorKey: 'RF', levelId: 2, elevationMm: 4000, isRoof: true }
+  ];
+  const deck = [[0, 0], [16000, 0], [16000, 12000], [0, 12000]];
+  const core = [[5000, 4000], [9000, 4000], [9000, 8000], [5000, 8000]];
+  const parapets = edges(deck).map((s, i) => ({
+    ...wall(s, i, 2), id: `parapet_${i + 1}`, heightMm: 1200
+  }));
+  const coreWalls = edges(core).map((s, i) => ({
+    ...wall(s, i, 2), id: `core_${i + 1}`, heightMm: 3600
+  }));
+  const result = synthesizeBuildingSlabsAndRoofs({
+    boundLevels: rfLevels, floorTypeId: 5, roofTypeId: 6,
+    archFloorOperations: {
+      '1F': edges(deck).map((s, i) => ({ ...wall(s, i, 1), id: `f1_${i + 1}`, heightMm: 4000 })),
+      RF: [...parapets, ...coreWalls]
+    },
+    options: { emitPenthouseCapRoofs: true }
+  });
+  const rfRoofs = result.roofOpsByFloor.get('RF');
+  const mainDeck = rfRoofs.find(op => op.id.startsWith('auto_roof_'));
+  const capRoof = rfRoofs.find(op => op.id.startsWith('auto_penthouse_roof_'));
+  assert.ok(mainDeck);
+  assert.ok(capRoof);
+  assert.equal(signedArea(mainDeck.boundary), 192);
+  assert.equal(signedArea(capRoof.boundary), 16);
+  assert.ok(mainDeck.boundary.every(p => p.zMm === 4000));
+  assert.ok(capRoof.boundary.every(p => p.zMm === 7600));
+  assert.equal(result.summary.totalPenthouseCapRoofsEmitted, 1);
+  assert.equal(Math.round(result.summary.totalPenthouseCapAreaSqM), 16);
+  const joins = result.joinOpsByFloor.get('RF') ?? [];
+  assert.ok(joins.some(j => j.firstElementId === '@parapet_1' && j.secondElementId === `@${mainDeck.id}` && j.action === 'ensure_first_cuts'));
+  assert.ok(joins.some(j => j.firstElementId === '@core_1' && j.secondElementId === `@${capRoof.id}` && j.action === 'ensure_first_cuts'));
+  assert.doesNotThrow(() => validateOperations([...parapets, ...coreWalls, ...rfRoofs, ...joins]));
+});
+
+test('stairwell shaft openings nest into upper slabs, deduplicate Stage 4 create_opening, and emit exterior site ground slab', () => {
+  const multiLevels = [
+    { floorKey: '1F', levelId: 1, elevationMm: 0 },
+    { floorKey: '2F', levelId: 2, elevationMm: 4000 },
+    { floorKey: 'RF', levelId: 3, elevationMm: 8000, isRoof: true }
+  ];
+  const footprint = [[0, 0], [16000, 0], [16000, 12000], [0, 12000]];
+  const mkWalls = (lvl, tag) => edges(footprint).map((s, i) => ({
+    ...wall(s, i, lvl), id: `${tag}_w${i + 1}`, heightMm: 4000
+  }));
+  const shaftOp = {
+    id: 'stair_opening_1_S1', operationType: 'create_opening', openingKind: 'shaft',
+    baseLevelId: 1, topLevelId: 2,
+    boundary: profile([[4000, 3000], [7000, 3000], [7000, 7000], [4000, 7000]], 0)
+  };
+  const autoSlabs = synthesizeBuildingSlabsAndRoofs({
+    boundLevels: multiLevels, floorTypeId: 5, roofTypeId: 6,
+    archFloorOperations: {
+      '1F': mkWalls(1, 'f1'),
+      '2F': mkWalls(2, 'f2'),
+      RF: mkWalls(3, 'rf').map(op => ({ ...op, heightMm: 1200 }))
+    },
+    stairOpeningOperations: [shaftOp],
+    options: { includeSiteGround: true, siteGroundMarginMm: 6000, siteGroundOffsetMm: -150 }
+  });
+  assert.ok(autoSlabs.nestedShaftOpeningIds.has('stair_opening_1_S1'));
+  const f2Slabs = autoSlabs.floorOpsByFloor.get('2F');
+  assert.equal(f2Slabs[0].innerLoops.length, 1);
+  const f1Slabs = autoSlabs.floorOpsByFloor.get('1F');
+  const siteGround = f1Slabs.find(op => op.id === 'auto_site_ground_1');
+  assert.ok(siteGround);
+  assert.equal(siteGround.structural, false);
+  assert.equal(siteGround.offsetMm, -150);
+  assert.equal(Math.min(...siteGround.boundary.map(p => p.xMm)), -6000);
+  assert.equal(Math.max(...siteGround.boundary.map(p => p.xMm)), 22000);
+  assert.equal(autoSlabs.summary.siteGroundEmitted, true);
+  assert.doesNotThrow(() => validateOperations([...f1Slabs, ...f2Slabs]));
+
+  const plan = buildStagedExecutionPlan({
+    autoSlabs, deduplicateNestedShaftOpenings: true, maxOpsPerBatch: 100,
+    orchestrationResult: {
+      floors: [
+        { floorKey: '1F', stagedBatches: [{ operations: mkWalls(1, 'f1') }] },
+        { floorKey: '2F', stagedBatches: [{ operations: mkWalls(2, 'f2') }] }
+      ],
+      stairReport: { stagedBatches: [{ operations: [shaftOp] }] }
+    }
+  });
+  const stage4Ops = plan.stages.find(s => s.stageKey === '04_stairs_and_shafts').batches.flatMap(b => b.operations);
+  assert.equal(stage4Ops.some(op => op.id === 'stair_opening_1_S1'), false);
+  assert.equal(plan.summary.allValid, true);
 });

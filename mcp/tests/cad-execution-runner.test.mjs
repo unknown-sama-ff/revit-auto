@@ -79,7 +79,7 @@ function mockRevit({ levels = [], identity = 'session-a' } = {}) {
         assert.ok(pending.delete(params.planId));
         return { status: 'cancelled' };
       case 'revit.plan.confirm': {
-        assert.equal(path.win32.normalize(params.allowDocumentPath).toLowerCase(), state.path.toLowerCase());
+        assert.equal(path.win32.normalize(params.allowDocumentPath).toLowerCase(), path.win32.normalize(state.path).toLowerCase());
         const ops = pending.get(params.planId);
         assert.ok(pending.delete(params.planId));
         if (ops.some(op => op.operationType === 'create_level')) state.levels = nativeLevels;

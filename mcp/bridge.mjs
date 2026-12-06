@@ -12,7 +12,7 @@ const READONLY_RETRY_DELAY_MS = 150;
 const READONLY_NATIVE_METHODS = new Set([
   'revit.audit.run', 'revit.changes.get', 'revit.collision.check', 'revit.connector.resolve',
   'revit.context.get', 'revit.electrical.audit', 'revit.element.dependencies', 'revit.element.storage_schemas', 'revit.document.version_diff',
-  'revit.family.library.get', 'revit.family.text_notes', 'revit.flow.diagnose', 'revit.inspect', 'revit.room.get', 'revit.material.quantities',
+  'revit.family.library.get', 'revit.family.text_notes', 'revit.flow.diagnose', 'revit.inspect', 'revit.room.get', 'revit.material.quantities', 'revit.cad.facade_catalog',
   'revit.links.list', 'revit.links.elements', 'revit.links.cad_geometry', 'revit.schedule.data', 'revit.mep.disconnects',
   'revit.saved.verify', 'revit.search', 'revit.sheet.layout', 'revit.stairs.connections', 'revit.type.resolve', 'revit.view.get'
 ]);
@@ -34,6 +34,8 @@ export async function callRevit(method,params = {},signal,{requiredFeatures=[],i
     throw Object.assign(new Error('Invalid internal requiredFeatures.'),{code:'invalid_required_features'});
   if(method==='revit.inspect'&&params.includeBounds===true)
     requiredFeatures=[...new Set([...requiredFeatures,'element-bounds-snapshot'])];
+  if(method==='revit.cad.facade_catalog')
+    requiredFeatures=[...new Set([...requiredFeatures,'readonly-facade-catalog'])];
   if(method==='revit.material.quantities')
     requiredFeatures=[...new Set([...requiredFeatures,'readonly-material-quantities'])];
   if(['revit.links.list','revit.links.elements'].includes(method))

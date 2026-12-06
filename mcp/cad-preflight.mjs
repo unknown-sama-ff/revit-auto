@@ -20,6 +20,51 @@ const INSUNITS_LABELS = {
   7: 'Kilometers (千米)'
 };
 
+const METRIC_INSUNITS = new Set([4, 5, 6, 7]);
+const IMPERIAL_INSUNITS = new Set([1, 2, 3]);
+const MEASUREMENT_LABELS = {
+  0: 'Imperial (英制)',
+  1: 'Metric (公制)'
+};
+
+function inspectDimensionConsistency(dimensions) {
+  let checkedCount = 0;
+  let overrideCount = 0;
+  const mismatches = [];
+  for (const dim of dimensions) {
+    const measured = Number(dim?.measurement);
+    if (!Number.isFinite(measured) || measured <= 0) continue;
+    checkedCount++;
+    const rawOverride = stripMtextFormatting(dim?.textOverride ?? '');
+    if (!rawOverride || rawOverride.includes('<>')) continue;
+    overrideCount++;
+    const match = rawOverride.match(/^(?:[ØΦφRr]|%%[Cc]|SR|S[ØΦφ])?\s*(\d+(?:\.\d+)?)\s*(mm|cm|m)?$/i);
+    if (!match) continue;
+    const displayNum = Number(match[1]);
+    if (!Number.isFinite(displayNum)) continue;
+    const unitSuffix = match[2]?.toLowerCase() ?? '';
+    const tol = Math.max(0.5, Math.abs(measured) * 0.005);
+    const scaleFactor = unitSuffix === 'm' ? 1000 : (unitSuffix === 'cm' ? 10 : 1);
+    const comparableDisplay = displayNum * scaleFactor;
+    if (Math.abs(comparableDisplay - measured) > tol) {
+      mismatches.push({
+        handle: dim?.handle ?? null,
+        layer: dim?.layer ?? null,
+        textOverride: rawOverride,
+        parsedDisplayValue: displayNum,
+        measuredValue: Number(measured.toFixed(3)),
+        delta: Number((comparableDisplay - measured).toFixed(3))
+      });
+    }
+  }
+  return {
+    checkedCount,
+    overrideCount,
+    mismatchCount: mismatches.length,
+    mismatches: mismatches.slice(0, 20)
+  };
+}
+
 export const CAD_PREFLIGHT_GUIDE = {
   version: '2026-11-27',
   priorityMainline: 'agent-driven-mcp-auto-modeling',
@@ -357,20 +402,39 @@ export function evaluateCadCompleteness(rawData, options = {}) {
     warnings.push(`PaperSpace（布局空间）包含 ${data.paperSpaceEntityCount} 个实体及 ${data.paperSpaceTexts.length} 条文字，部分图框/说明/表格可能位于布局空间。`);
   }
 
-  // 2. Units & Scale
+  // 2. Units & Scale (dual-variable INSUNITS + MEASUREMENT audit)
   const hasKnownInsunits = data.insunits !== 0 && Object.prototype.hasOwnProperty.call(INSUNITS_LABELS, data.insunits);
   const hasScaleOrUnitNote = scaleMatches.length > 0 || unitNoteMatches.length > 0;
+  const measurementLabel = data.measurement !== null && Object.prototype.hasOwnProperty.call(MEASUREMENT_LABELS, data.measurement)
+    ? MEASUREMENT_LABELS[data.measurement]
+    : null;
+  let measurementConflict = false;
+  let measurementConflictMessage = null;
+  if (METRIC_INSUNITS.has(data.insunits) && data.measurement === 0) {
+    measurementConflict = true;
+    measurementConflictMessage = `DWG 文件头单位变量冲突：INSUNITS=${data.insunits}（${INSUNITS_LABELS[data.insunits]}），但 MEASUREMENT=0（英制），落模前必须人工核对实际绘图单位与比例。`;
+  } else if (IMPERIAL_INSUNITS.has(data.insunits) && data.measurement === 1) {
+    measurementConflict = true;
+    measurementConflictMessage = `DWG 文件头单位变量冲突：INSUNITS=${data.insunits}（${INSUNITS_LABELS[data.insunits]}），但 MEASUREMENT=1（公制），落模前必须人工核对实际绘图单位与比例。`;
+  }
+
   if (hasKnownInsunits || hasScaleOrUnitNote) {
     const unitDesc = INSUNITS_LABELS[data.insunits] ?? `INSUNITS=${data.insunits}`;
     checks.unitsAndScale = {
-      status: hasKnownInsunits && hasScaleOrUnitNote ? 'pass' : 'warning',
+      status: hasKnownInsunits && hasScaleOrUnitNote && !measurementConflict ? 'pass' : 'warning',
       insunits: data.insunits,
       insunitsLabel: unitDesc,
+      measurement: data.measurement,
+      measurementLabel,
+      measurementConflict,
       scaleMatches,
       unitNoteMatches,
       extentsSpan
     };
-    verifiedItems.push(`图纸插入单位 ${unitDesc}${scaleMatches.length ? `，识别到比例标注：${scaleMatches.slice(0, 5).join('、')}` : ''}${extentsSpan ? `，图面范围约 ${extentsSpan.width} × ${extentsSpan.height}` : ''}`);
+    verifiedItems.push(`图纸插入单位 ${unitDesc}${measurementLabel ? `（MEASUREMENT=${data.measurement} ${measurementLabel}）` : ''}${scaleMatches.length ? `，识别到比例标注：${scaleMatches.slice(0, 5).join('、')}` : ''}${extentsSpan ? `，图面范围约 ${extentsSpan.width} × ${extentsSpan.height}` : ''}`);
+    if (measurementConflictMessage) {
+      warnings.push(measurementConflictMessage);
+    }
     if (!hasScaleOrUnitNote) {
       warnings.push('图纸中未识别到显式比例/单位文字说明，INSUNITS 仅为插入单位设置，正式落模前仍须人工确认设计比例。');
     }
@@ -379,7 +443,17 @@ export function evaluateCadCompleteness(rawData, options = {}) {
     }
   } else {
     const msg = '缺少明确的单位与比例依据：DWG 文件头 INSUNITS=0（无单位），且图纸文字中未识别到比例或单位说明。';
-    checks.unitsAndScale = { status: 'incomplete', insunits: data.insunits, scaleMatches, unitNoteMatches, extentsSpan, issues: [msg] };
+    checks.unitsAndScale = {
+      status: 'incomplete',
+      insunits: data.insunits,
+      measurement: data.measurement,
+      measurementLabel,
+      measurementConflict,
+      scaleMatches,
+      unitNoteMatches,
+      extentsSpan,
+      issues: [msg]
+    };
     missingOrAmbiguousItems.push(msg);
   }
 
@@ -416,6 +490,20 @@ export function evaluateCadCompleteness(rawData, options = {}) {
     if (!hasDimensions) geomIssues.push('缺少显式尺寸标注（DIMENSION 实体为 0），关键定位与构件尺寸难以复核。');
     checks.geometryAndDimensions = { status: 'incomplete', vectorCount, dimensionCount: dimCount, geometrySummary: data.geometrySummary, issues: geomIssues };
     missingOrAmbiguousItems.push(...geomIssues);
+  }
+
+  // 4b. Dimension Display Override vs Measured Geometry Audit
+  const dimConsistency = inspectDimensionConsistency(data.dimensions);
+  checks.dimensionConsistency = {
+    status: dimConsistency.mismatchCount > 0 ? 'warning' : 'pass',
+    ...dimConsistency
+  };
+  if (dimConsistency.mismatchCount > 0) {
+    const sampleDesc = dimConsistency.mismatches
+      .slice(0, 3)
+      .map(m => `handle=${m.handle ?? '?'} 显示"${m.textOverride}" vs 实测 ${m.measuredValue}`)
+      .join('；');
+    warnings.push(`检测到 ${dimConsistency.mismatchCount} 处尺寸标注存在手动改字且与几何实测值不一致（${sampleDesc}），落模前必须人工确认以标注文字为准还是以 CAD 几何实测为准。`);
   }
 
   // 5. Specs, Notes & Components
@@ -473,6 +561,8 @@ export function evaluateCadCompleteness(rawData, options = {}) {
     paperSpaceEntityCount: data.paperSpaceEntityCount,
     proxyEntityCount: data.proxyEntityCount,
     insunits: data.insunits,
+    measurement: data.measurement,
+    dimensionMismatchCount: dimConsistency.mismatchCount,
     verifiedItems,
     missingOrAmbiguousItems
   })).digest('hex');
@@ -517,6 +607,8 @@ export function evaluateCadCompleteness(rawData, options = {}) {
       layouts: data.layouts,
       insunits: data.insunits,
       insunitsLabel: INSUNITS_LABELS[data.insunits] ?? `INSUNITS=${data.insunits}`,
+      measurement: data.measurement,
+      measurementLabel,
       extentsSpan,
       proxyEntityCount: data.proxyEntityCount,
       geometryJsonlCount: data.geometryJsonlCount,

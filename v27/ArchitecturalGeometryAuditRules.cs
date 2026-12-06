@@ -106,7 +106,8 @@ internal readonly record struct StructuralFamilyMismatchFinding(
     long ElementId, string Category, string FamilyName, string TypeName, string Reason);
 
 internal readonly record struct AuditOpeningGeometry(
-    long ElementId, string Category, long HostWallId, double BaseZMm, double XMm, double YMm, double WidthMm);
+    long ElementId, string Category, long HostWallId, double BaseZMm, double XMm, double YMm, double WidthMm,
+    double HeightMm = 0);
 
 internal readonly record struct FloatingHostedWallFinding(
     long WallId, int HostedOpeningCount, double LengthMm);
@@ -490,6 +491,52 @@ internal static class ArchitecturalGeometryAuditRules
         }
         if (roomCount == 0 && doorCount >= 6 && walls.Count >= 10)
             envelopeAndSiteWarnings.Add("missing_rooms_in_architectural_model");
+
+        // Slice #28 commercial gate soft warnings:
+        // 1) Non-full-height windows sitting at sill == 0 above their host wall base.
+        if (openings is { Count: > 0 } && walls.Count > 0)
+        {
+            var wallById = walls.Where(FiniteWall).GroupBy(w => w.ElementId).ToDictionary(g => g.Key, g => g.First());
+            var zeroSillCount = 0;
+            foreach (var op in openings)
+            {
+                if (!string.Equals(op.Category, "OST_Windows", StringComparison.OrdinalIgnoreCase)) continue;
+                if (!double.IsFinite(op.HeightMm) || op.HeightMm <= 0.0 || op.HeightMm >= 2200.0) continue;
+                if (!wallById.TryGetValue(op.HostWallId, out var hostWall)) continue;
+                if (Math.Abs(op.BaseZMm - hostWall.BaseZMm) <= 50.0) zeroSillCount++;
+            }
+            if (zeroSillCount > 0)
+                openingWarnings.Add($"zero_sill_non_full_height_windows (count={zeroSillCount})");
+        }
+
+        // 2) Floor slab area coverage severely below 40% of building wall XY envelope.
+        if (walls.Count >= 12 && floors.Length > 0)
+        {
+            var finiteWalls = walls.Where(FiniteWall).ToArray();
+            var buildingFloors = floors.Where(f => double.IsFinite(f.MinXMm) && double.IsFinite(f.MaxXMm) && double.IsFinite(f.MinYMm) && double.IsFinite(f.MaxYMm) && !(f.TopZMm <= 200.0 && f.BaseZMm < 0.0)).ToArray();
+            if (finiteWalls.Length >= 12 && buildingFloors.Length > 0)
+            {
+                var envW = (finiteWalls.Max(w => Math.Max(w.StartXMm, w.EndXMm)) - finiteWalls.Min(w => Math.Min(w.StartXMm, w.EndXMm))) / 1000.0;
+                var envH = (finiteWalls.Max(w => Math.Max(w.StartYMm, w.EndYMm)) - finiteWalls.Min(w => Math.Min(w.StartYMm, w.EndYMm))) / 1000.0;
+                var envAreaM2 = envW * envH;
+                if (envAreaM2 >= 20.0)
+                {
+                    var maxFloorLevelAreaM2 = buildingFloors
+                        .GroupBy(f => f.LevelId)
+                        .Select(g => g.Sum(f => f.NativeAreaM2 is > 0 ? f.NativeAreaM2.Value : Math.Max(0.0, (f.MaxXMm - f.MinXMm) / 1000.0 * (f.MaxYMm - f.MinYMm) / 1000.0)))
+                        .Max();
+                    var ratio = maxFloorLevelAreaM2 / envAreaM2;
+                    if (ratio < 0.40)
+                        envelopeAndSiteWarnings.Add($"low_floor_slab_coverage_below_40pct (coveragePct={Math.Round(ratio * 100.0, 1)})");
+                }
+            }
+        }
+
+        // 3) Stair vs railing count imbalance (excessive railings with zero or disproportionate stairs).
+        var auditStairCount = stairsAndRailings.Count(s => string.Equals(s.Category, "OST_Stairs", StringComparison.OrdinalIgnoreCase));
+        var auditRailingCount = stairsAndRailings.Count(s => string.Equals(s.Category, "OST_StairsRailing", StringComparison.OrdinalIgnoreCase));
+        if (auditRailingCount >= 20 && (auditStairCount == 0 || auditRailingCount > auditStairCount * 40))
+            envelopeAndSiteWarnings.Add($"stair_railing_count_imbalance (stairs={auditStairCount}, railings={auditRailingCount})");
 
         var curtainWallCount = curtainInventory.Count;
         var curtainMullionCount = curtainInventory.Sum(w => w.MullionCount);

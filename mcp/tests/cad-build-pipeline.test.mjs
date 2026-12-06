@@ -367,6 +367,10 @@ test('pipeline exports validated foundation and opening pre-batches before depen
   const manifest = JSON.parse(await fs.readFile(path.join(outputDir, 'manifest.json'), 'utf8'));
   const structure = manifest.executionPlan.stages.find(stage => stage.stageKey === '02_structure');
   const architecture = manifest.executionPlan.stages.find(stage => stage.stageKey === '03_architecture');
+  assert.deepEqual(manifest.openingCoverage, result.openingCoverage);
+  assert.ok(manifest.openingCoverage.inventoryMatchedCount > 0);
+  assert.ok(manifest.openingCoverage.inventoryMatchedCount <= manifest.openingCoverage.placedCount);
+  assert.equal(manifest.openingCoverage.perpendicularWallCollisionCount, 0);
   assert.equal(structure.batches[0].batchId, '02_structure_batch_00_foundations');
   assert.equal(architecture.batches[0].batchId, '03_architecture_batch_00_opening_types');
   assert.deepEqual(manifest.openingTypeBindings, result.openingTypeBindings);
@@ -796,6 +800,54 @@ test('manifest surfaces live catalog material and wall gaps for the operations b
   assert.ok(steel.blockers.some(item => /外墙已回退到内墙/.test(item.message)));
   assert.ok(steel.blockers.every(item => item.category !== 'revit_catalog_material_mismatch' &&
     !/没有网格和竖梃/.test(item.message)));
+});
+
+test('a bare curtain type gets one controlled grid and border-mullion batch before placement', async () => {
+  const [defaultWallTypeId, curtainWallTypeId, defaultCurtainMullionTypeId] =
+    Array.from({ length: 3 }, (_, i) => i + 1);
+  const curtainLayer = 'A-CURTAIN';
+  const architecture = makeSyntheticArchPlanRecords();
+  const { p1: [x, y], p2: [end] } = architecture.find(record =>
+    record.t === 'LINE' && record.l === 'A-WALL' && record.p1[1] === record.p2[1]);
+  const length = Math.abs(end - x);
+  architecture.push({ t: 'LINE', l: curtainLayer, p1: [x, y + length / 4], p2: [x + length / 6, y + length / 4] });
+  const input = {
+    sourceRecords: [
+      { role: 'arch_plan', records: architecture },
+      { role: 'arch_elev_sec', records: makeSyntheticElevationRecords() }
+    ],
+    solverDefaults: { curtainWallLayers: [curtainLayer] },
+    revitCatalog: {
+      defaultWallTypeId, curtainWallTypeId, defaultCurtainMullionTypeId,
+      catalogDiagnostics: { curtainWallBareDefault: true }
+    }
+  };
+  const result = await runCadBuildPipeline(input);
+  const stage = result.executionPlan.stages.find(item => item.stageKey === '03_architecture');
+  const setups = stage.batches.flatMap(batch => batch.operations).filter(op => op.operationType === 'configure_curtain_wall_type');
+  assert.equal(setups.length, 1);
+  const [setup] = setups;
+  assert.equal(setup.wallTypeId, curtainWallTypeId);
+  assert.equal(setup.verticalGridLayout, 'maximum_spacing');
+  assert.equal(setup.horizontalGridLayout, 'maximum_spacing');
+  for (const axis of ['vertical', 'horizontal']) {
+    for (const slot of ['Interior', 'Border1', 'Border2']) {
+      assert.equal(setup[`${axis}${slot}MullionTypeId`], defaultCurtainMullionTypeId);
+    }
+  }
+  const setupBatch = stage.batches.findIndex(batch => batch.operations.includes(setup));
+  const firstCurtainBatch = stage.batches.findIndex(batch => batch.operations.some(op =>
+    op.operationType === 'create_wall' && op.wallTypeId === curtainWallTypeId));
+  assert.ok(setupBatch >= 0 && firstCurtainBatch > setupBatch);
+  assert.deepEqual(stage.batches[setupBatch].operations, [setup]);
+  assert.ok(stage.batches.every(batch => batch.valid && batch.selfContained));
+  assert.ok(result.blockers.every(blocker => !/没有网格和竖梃/.test(blocker.message)));
+
+  const preconfigured = await runCadBuildPipeline({ ...input, revitCatalog: {
+    ...input.revitCatalog, catalogDiagnostics: { curtainWallBareDefault: false }
+  } });
+  assert.ok(preconfigured.executionPlan.stages.flatMap(item => item.batches)
+    .every(batch => batch.operations.every(op => op.operationType !== 'configure_curtain_wall_type')));
 });
 
 test('revit.cad.build_pipeline is registered in live MCP stdio server tool list', async () => {

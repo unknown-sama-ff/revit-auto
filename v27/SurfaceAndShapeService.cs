@@ -495,11 +495,13 @@ internal static class SurfaceAndShapeService
         };
     }
 
+    internal static bool IsSimpleCompoundStructure(CompoundStructure structure)
+        => !structure.IsVerticallyCompound && !structure.GetLayers().Any(layer => layer.Function == MaterialFunctionAssignment.StructuralDeck);
+
     private static void RequireSimpleCompoundStructure(HostObjAttributes host)
     {
         var existing = host.GetCompoundStructure();
-        if (existing is null || existing.IsVerticallyCompound ||
-            existing.GetLayers().Any(layer => layer.Function == MaterialFunctionAssignment.StructuralDeck))
+        if (existing is null || !IsSimpleCompoundStructure(existing))
             throw Invalid($"Type '{host.Name}' must have a simple compound structure without structural decking.");
     }
 

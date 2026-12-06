@@ -7,10 +7,15 @@ const nativeId = value => Number.isSafeInteger(value) && value > 0;
 // Autodesk BuiltInParameter IDs let ModelExecutor resolve fields in any Revit UI language.
 const openingFields = [-1001203, -1001301, -1001300]; // Mark, Width, Height
 const roomFields = [-1006901, -1006900, -1006902]; // Number, Name, Area
+const structuralFields = [-1001203, -1002050]; // Mark, Family and Type
 const schedules = [
   ['doors', 'OST_Doors', 'AI-门明细表', openingFields],
   ['windows', 'OST_Windows', 'AI-窗明细表', openingFields],
   ['rooms', 'OST_Rooms', 'AI-房间明细表', roomFields]
+];
+const structuralSchedules = [
+  ['beams', 'OST_StructuralFraming', 'AI-结构梁明细表', structuralFields],
+  ['columns', 'OST_StructuralColumns', 'AI-结构柱明细表', structuralFields]
 ];
 
 function viewScale(value, field) {
@@ -110,14 +115,43 @@ export function buildDeliveryStageOperations({
       operations.push({ operationType: 'create_schedule', id: `schedule_${key}`, category, name, fields: [...fields] });
       summary.scheduleCount++;
     }
+    if (options.includeStructuralSchedules === true) {
+      for (const [key, category, name, fields] of structuralSchedules) {
+        operations.push({ operationType: 'create_schedule', id: `schedule_${key}`, category, name, fields: [...fields] });
+        summary.scheduleCount++;
+      }
+    }
   }
 
   if (options.includeSheets === true) {
     const titleBlockId = catalogId('titleBlockId');
-    for (const [index, name] of ['AI-建筑平面', 'AI-建筑剖面'].entries()) {
-      operations.push({ operationType: 'create_sheet', id: `sheet_${index + 1}`, number: `A-0${index + 1}`,
-        name, ...(titleBlockId && { titleBlockId }) });
-      summary.sheetCount++;
+    if (options.requireTitleBlock === true && !titleBlockId) {
+      warnings.push('Stage 7 skipped sheets: Revit catalog is missing titleBlockId.');
+    } else {
+      for (const [index, name] of ['AI-建筑平面', 'AI-建筑剖面'].entries()) {
+        operations.push({ operationType: 'create_sheet', id: `sheet_${index + 1}`, number: `A-0${index + 1}`,
+          name, ...(titleBlockId && { titleBlockId }) });
+        summary.sheetCount++;
+      }
+      if (options.autoPlaceViewports === true) {
+        summary.viewportCount = 0;
+        const firstPlan = operations.find(op => op.operationType === 'create_view_plan');
+        const firstSection = operations.find(op => op.operationType === 'create_view_section');
+        if (firstPlan) {
+          operations.push({
+            operationType: 'place_viewport', id: 'viewport_plan_1',
+            sheetId: '@sheet_1', viewId: `@${firstPlan.id}`, xMm: 420, yMm: 297
+          });
+          summary.viewportCount++;
+        }
+        if (firstSection) {
+          operations.push({
+            operationType: 'place_viewport', id: 'viewport_section_1',
+            sheetId: '@sheet_2', viewId: `@${firstSection.id}`, xMm: 420, yMm: 297
+          });
+          summary.viewportCount++;
+        }
+      }
     }
   }
 

@@ -1,10 +1,15 @@
 import {readCadText, spreadsheetCsvCell, writeNewArtifact} from './local-files.mjs';
-import {classifyOpeningCode} from './cad-semantic-extractor.mjs';
+import {classifyOpeningCode, openingSillCallout} from './cad-semantic-extractor.mjs';
+import {specialtyOpeningSourceKey} from './cad-opening-types.mjs';
 import {extractPlanarOuterContours} from './cad-slab-roof-closure.mjs';
 
 const DEG = Math.PI / 180;
 const OPENING_HOST_ANGLE = Math.acos(0.96);
-const explicitOpeningTypes = new Set(['fire_shutter', 'fire_door', 'fire_window', 'curtain_wall', 'louver', 'door_window_combo']);
+const explicitOpeningTypes = new Set(['fire_shutter', 'fire_door', 'fire_window', 'curtain_wall', 'louver',
+  'door_window_combo', 'steel_door', 'casement_window', 'fixed_window']);
+const doorCategories = new Set(['door', 'double_leaf_door', 'fire_door', 'steel_door', 'aluminum_glass_door',
+  'fire_shutter', 'door_window_combo']);
+const windowCategories = new Set(['window', 'fixed_window', 'casement_window', 'fire_window', 'louver', 'curtain_wall']);
 
 function round2(v) {
   return Math.round(v * 100) / 100;
@@ -310,19 +315,17 @@ function extractOpenings(primitives, openingLayers, kind, xform, crop, fixOffAxi
   if (!openingLayers || openingLayers.length === 0) return [];
   const openings = [];
   const rawSegs = [];
-  const specialtyLabels = [];
+  const addLine = (from, to, layer, handle) => {
+    const a = xform(from);
+    const b = xform(to);
+    if (!segmentInCrop(a.x, a.y, b.x, b.y, crop)) return;
+    const fixed = canonicalizeSegment(fixOffAxisSegment({ x1: a.x, y1: a.y, x2: b.x, y2: b.y, layer, handle }, fixOffAxisDegrees));
+    if (fixed && fixed.len >= 350 && fixed.len <= 20000) rawSegs.push(fixed);
+  };
 
   for (const prim of primitives) {
     const t = prim.t || prim.type;
     const layer = prim.l || prim.layer || '0';
-    if ((t === 'TEXT' || t === 'MTEXT') && Array.isArray(prim.p) &&
-        matchLayer(layer.replace(/[-_]编号$/u, ''), openingLayers)) {
-      const tag = classifyOpeningCode(prim.v ?? prim.text);
-      if (tag.widthMm !== null && explicitOpeningTypes.has(tag.category)) {
-        const position = xform(prim.p);
-        if (!crop || pointInBox(position.x, position.y, crop)) specialtyLabels.push({ ...tag, ...position });
-      }
-    }
     if (!matchLayer(layer, openingLayers)) continue;
     if (t === 'INSERT' && Array.isArray(prim.p)) {
       const pt = xform(prim.p);
@@ -330,14 +333,13 @@ function extractOpenings(primitives, openingLayers, kind, xform, crop, fixOffAxi
       const sx = Math.abs(prim.s?.[0] ?? 1);
       const sy = Math.abs(prim.s?.[1] ?? 1);
       const rotRad = Number(prim.r ?? 0);
-      const angle = normAngleRad(rotRad);
+      const axis = xform([prim.p[0] + Math.cos(rotRad), prim.p[1] + Math.sin(rotRad)]);
+      const angle = normAngleRad(Math.atan2(axis.y - pt.y, axis.x - pt.x));
       const name = String(prim.b || '');
-      const attrCode = Array.isArray(prim.a) && prim.a.length > 0
-        ? String(prim.a.find(at => at?.val || at?.value)?.val ?? prim.a.find(at => at?.val || at?.value)?.value ?? '').trim().toUpperCase()
-        : '';
+      const attributes = Array.isArray(prim.a) ? prim.a : [];
+      const attrTag = attributes.map(at => classifyOpeningCode(at?.val ?? at?.value)).find(tag => tag.widthMm !== null);
       const nameCode = name.toUpperCase().match(/(?:^|[^A-Z0-9])([A-Z]{1,4}\d{4,5}(?:-[A-Z0-9]+)?)(?=$|[^A-Z0-9])/)?.[1];
-      const tagCode = /^[A-Za-z]{1,4}\d{2,5}/i.test(attrCode) ? attrCode :
-        classifyOpeningCode(nameCode).heightMm ? nameCode : null;
+      const tagCode = attrTag?.code ?? (classifyOpeningCode(nameCode).heightMm ? nameCode : null);
       const widthHint = classifyOpeningCode(tagCode).widthMm ?? inferWidthFromTag(tagCode || name) ??
         (sx >= 400 && sx <= 5000 ? Math.round(sx) : (sy >= 400 && sy <= 5000 ? Math.round(sy) : null));
       openings.push({
@@ -350,16 +352,31 @@ function extractOpenings(primitives, openingLayers, kind, xform, crop, fixOffAxi
         cx: round2(pt.x),
         cy: round2(pt.y),
         widthMm: widthHint || (kind === 'door' ? 900 : 1500),
+        ...(sx >= 300 && sx <= 20000 && { drawnWidthMm: sx * hypot(axis.x - pt.x, axis.y - pt.y) }),
+        ...(sy >= 60 && sy <= 650 && { drawnDepthMm: sy * hypot(axis.x - pt.x, axis.y - pt.y) }),
         ...(Number.isFinite(prim.heightMm) && { heightMm: prim.heightMm }),
         ...(Number.isFinite(prim.sillHeightMm) && { sillHeightMm: prim.sillHeightMm }),
         angleRad: angle
       });
     } else if (t === 'LINE' && Array.isArray(prim.p1) && Array.isArray(prim.p2)) {
-      const a = xform(prim.p1);
-      const b = xform(prim.p2);
-      if (!segmentInCrop(a.x, a.y, b.x, b.y, crop)) continue;
-      const fixed = canonicalizeSegment(fixOffAxisSegment({ x1: a.x, y1: a.y, x2: b.x, y2: b.y, layer, handle: prim.h || null }, fixOffAxisDegrees));
-      if (fixed && fixed.len >= 350 && fixed.len <= 8000) rawSegs.push(fixed);
+      addLine(prim.p1, prim.p2, layer, prim.h);
+    } else if ((t === 'LWPOLYLINE' || t === 'POLYLINE') && Array.isArray(prim.pts)) {
+      const count = prim.c === true || prim.closed === true ? prim.pts.length : prim.pts.length - 1;
+      for (let i = 0; i < count; i++) {
+        if (Math.abs(prim.b?.[i] ?? 0) < 1e-4) addLine(prim.pts[i], prim.pts[(i + 1) % prim.pts.length], layer, null);
+      }
+    } else if (t === 'ARC' && kind === 'door' && Array.isArray(prim.p) &&
+        [prim.r, prim.a1, prim.a2].every(Number.isFinite)) {
+      const sweep = ((prim.a2 - prim.a1) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI);
+      if (sweep < 55 * DEG || sweep > 120 * DEG) continue;
+      const hinge = xform(prim.p);
+      for (const a of [prim.a1, prim.a2]) {
+        const end = xform([prim.p[0] + prim.r * Math.cos(a), prim.p[1] + prim.r * Math.sin(a)]);
+        const widthMm = hypot(end.x - hinge.x, end.y - hinge.y);
+        if (widthMm < 500 || widthMm > 1800) continue;
+        openings.push({ kind, layer, source: 'SWING_ARC', arcHandle: prim.h, cx: (hinge.x + end.x) / 2,
+          cy: (hinge.y + end.y) / 2, widthMm, angleRad: normAngleRad(Math.atan2(end.y - hinge.y, end.x - hinge.x)) });
+      }
     }
   }
 
@@ -401,10 +418,8 @@ function extractOpenings(primitives, openingLayers, kind, xform, crop, fixOffAxi
       const cx = seed.x1 + midU * seed.ux - midV * seed.uy;
       const cy = seed.y1 + midU * seed.uy + midV * seed.ux;
       const widthMm = Math.round(maxU - minU);
-      if (!openings.some(o => hypot(o.cx - cx, o.cy - cy) <= 250)) {
-        const tags = [...new Set(specialtyLabels.filter(tag =>
-          hypot(tag.x - cx, tag.y - cy) <= 1000 &&
-          Math.abs(tag.widthMm - widthMm) <= Math.max(50, widthMm * 0.05)).map(tag => tag.code))];
+      if (!openings.some(o => o.source === 'INSERT' && hypot(o.cx - cx, o.cy - cy) <= 250 &&
+          angleDiffRad(o.angleRad, seed.angle) <= OPENING_HOST_ANGLE)) {
         openings.push({
           kind,
           source: 'LINE_SYMBOL',
@@ -414,14 +429,263 @@ function extractOpenings(primitives, openingLayers, kind, xform, crop, fixOffAxi
           cx: round2(cx),
           cy: round2(cy),
           widthMm,
-          angleRad: seed.angle,
-          ...(tags.length === 1 ? { tagCode: tags[0] } : {}),
-          ...(tags.length > 1 ? { ambiguousSpecialtyTags: tags } : {})
+          angleRad: seed.angle
         });
       }
     }
   }
   return openings;
+}
+
+function wallOpeningSpans(pairedWalls, wallLines, thicknessRules) {
+  const spans = [];
+  const append = (a, b, rule, source) => {
+    const span = canonicalizeSegment({ ...rule, x1: a.x, y1: a.y, x2: b.x, y2: b.y });
+    if (!span || span.len < 300 || span.len > 20000) return;
+    spans.push({ ...span, source, cx: (span.x1 + span.x2) / 2, cy: (span.y1 + span.y2) / 2 });
+  };
+  for (const left of pairedWalls) {
+    for (const right of pairedWalls) {
+      if (left.wallTypeId !== right.wallTypeId || angleDiffRad(left.angle, right.angle) > 2 * DEG) continue;
+      const gap = wallAlong(left, right.x1, right.y1) - left.len;
+      if (gap < 300 || gap > 20000 || Math.abs(wallAcross(left, right.x1, right.y1)) > 40) continue;
+      append({ x: left.x2, y: left.y2 }, { x: right.x1, y: right.y1 }, left, 'WALL_BREAK');
+    }
+  }
+  const jambs = wallLines.flatMap(line => {
+    const rule = thicknessRules.find(r => Math.abs(r.cadWidthMm - line.len) <= (r.toleranceMm ?? 15));
+    return rule ? [{ line, rule, x: (line.x1 + line.x2) / 2, y: (line.y1 + line.y2) / 2 }] : [];
+  });
+  for (const [i, a] of jambs.entries()) {
+    for (let j = i + 1; j < jambs.length; j++) {
+      const b = jambs[j];
+      if (a.line.layer !== b.line.layer || a.rule !== b.rule ||
+          angleDiffRad(a.line.angle, b.line.angle) > 2 * DEG ||
+          Math.abs(wallAlong(a.line, b.x, b.y) - a.line.len / 2) > 35) continue;
+      append(a, b, { layer: a.line.layer, wallTypeId: a.rule.wallTypeId, thicknessMm: a.rule.cadWidthMm,
+        structural: a.rule.structural, priority: a.rule.priority }, 'WALL_JAMBS');
+    }
+  }
+  return spans;
+}
+
+function matchOpeningSpan(opening, spans) {
+  const choices = [];
+  for (const span of spans) {
+    const widthTolerance = Math.max(100, Math.min(250, opening.widthMm * 0.08));
+    if (Math.abs(span.len - opening.widthMm) > widthTolerance ||
+        (Number.isFinite(opening.angleRad) && angleDiffRad(opening.angleRad, span.angle) > OPENING_HOST_ANGLE)) continue;
+    const along = Math.abs(wallAlong(span, opening.cx, opening.cy) - span.len / 2);
+    const across = Math.abs(wallAcross(span, opening.cx, opening.cy));
+    const text = opening.source === 'LABEL';
+    const partOfCombo = opening.category === 'door_window_combo' && opening.source === 'INSERT' &&
+      opening.drawnWidthMm <= opening.widthMm - 300;
+    const offsetBlock = opening.source === 'INSERT' && opening.drawnWidthMm <= opening.widthMm - 300;
+    if (across > (text ? 850 : 220) || along > (text || partOfCombo ? span.len / 2 : offsetBlock ? 450 : 240)) continue;
+    const score = across + along + 2 * Math.abs(span.len - opening.widthMm) + (span.source === 'WALL_JAMBS' ? 0 : 50);
+    choices.push({ span, score });
+  }
+  choices.sort((a, b) => a.score - b.score);
+  const best = choices[0];
+  if (!best) return null;
+  if (opening.source === 'LABEL' && choices.some(({ span, score }) => score - best.score < 60 &&
+      (hypot(span.cx - best.span.cx, span.cy - best.span.cy) > 100 || angleDiffRad(span.angle, best.span.angle) > 0.1))) return null;
+  return best.span;
+}
+
+function openingAssembly(opening, openings) {
+  if (!opening.tagCode || !['door_window_combo', 'steel_door', 'door'].includes(opening.category) ||
+      !(opening.drawnWidthMm <= opening.widthMm - 300)) return null;
+  const ux = Math.cos(opening.angleRad), uy = Math.sin(opening.angleRad);
+  const pieces = [{ start: -opening.drawnWidthMm / 2, end: opening.drawnWidthMm / 2, opening }];
+  for (const piece of openings) {
+    if (piece === opening || (piece.tagCode && piece.tagCode !== opening.tagCode) ||
+        angleDiffRad(opening.angleRad, piece.angleRad) > 3 * DEG) continue;
+    const dx = piece.cx - opening.cx, dy = piece.cy - opening.cy;
+    const station = dx * ux + dy * uy;
+    const width = piece.drawnWidthMm ?? piece.widthMm;
+    if (Math.abs(-dx * uy + dy * ux) <= 180 && width < opening.widthMm &&
+        Math.abs(station) >= opening.drawnWidthMm / 2 - 150 && Math.abs(station) < opening.widthMm) {
+      pieces.push({ start: station - width / 2, end: station + width / 2, opening: piece });
+    }
+  }
+  pieces.sort((a, b) => a.start - b.start);
+  for (const [i, first] of pieces.entries()) {
+    let end = first.end;
+    const members = [first.opening];
+    for (const next of pieces.slice(i + 1)) {
+      if (next.start > end + 100) break;
+      if (next.end <= end) continue;
+      end = next.end;
+      members.push(next.opening);
+      if (members.includes(opening) && Math.abs(end - first.start - opening.widthMm) <= 150) {
+        const offset = (first.start + end) / 2;
+        return { cx: opening.cx + offset * ux, cy: opening.cy + offset * uy, members };
+      }
+    }
+  }
+  return null;
+}
+
+function supportedOpeningSpan(opening, walls, columns, thicknessRules, assembly, glazingRow) {
+  if (!opening.tagCode || opening.source !== 'INSERT' || !Number.isFinite(opening.angleRad)) return null;
+  const ux = Math.cos(opening.angleRad), uy = Math.sin(opening.angleRad);
+  const axis = { x1: opening.cx, y1: opening.cy, ux, uy };
+  const half = opening.widthMm / 2;
+  const ends = [-half, half].map(end => {
+    const peers = walls.filter(wall => angleDiffRad(opening.angleRad, wall.angle) <= 5 * DEG)
+      .filter(wall => {
+        const points = [[wall.x1, wall.y1], [wall.x2, wall.y2]];
+        return points.every(([x, y]) => Math.abs(wallAcross(axis, x, y)) <= 250) &&
+          points.some(([x, y]) => Math.abs(wallAlong(axis, x, y) - end) <= 360) &&
+          points.some(([x, y]) => (wallAlong(axis, x, y) - end) * Math.sign(end) >= 80);
+      });
+    const pier = columns.some(column => {
+      const lateral = Math.abs(uy) * column.halfX + Math.abs(ux) * column.halfY;
+      const axial = Math.abs(ux) * column.halfX + Math.abs(uy) * column.halfY;
+      const edge = wallAlong(axis, column.cx, column.cy) - Math.sign(end) * axial;
+      return Math.abs(wallAcross(axis, column.cx, column.cy)) <= lateral + 250 && Math.abs(end - edge) <= 320;
+    });
+    return { peers, pier };
+  });
+  const supports = ends.filter(end => end.peers.length || end.pier).length;
+  if (!glazingRow && supports < (assembly ? 1 : 2)) return null;
+  if (!assembly && Math.abs((opening.drawnWidthMm ?? 0) - opening.widthMm) > 200 &&
+      !ends.every(end => end.peers.length)) return null;
+  const measuredDepth = opening.drawnDepthMm ?? 200;
+  const rule = thicknessRules.slice().sort((a, b) =>
+    Math.abs(a.cadWidthMm - measuredDepth) - Math.abs(b.cadWidthMm - measuredDepth))[0];
+  const peer = ends.flatMap(end => end.peers).find(wall => wall.wallTypeId && !wall.curtain);
+  return canonicalizeSegment({
+    x1: opening.cx - half * ux, y1: opening.cy - half * uy,
+    x2: opening.cx + half * ux, y2: opening.cy + half * uy,
+    cx: opening.cx, cy: opening.cy, source: assembly ? 'ASSEMBLED_OPENING' : glazingRow ? 'GLAZING_ROW' : 'JAMB_SUPPORTS',
+    wallTypeId: peer?.wallTypeId ?? rule?.wallTypeId, thicknessMm: peer?.thicknessMm ?? rule?.cadWidthMm ?? 200,
+    layer: peer?.layer ?? opening.layer
+  });
+}
+
+function repeatedWindowSupports(opening, openings, columns, walls) {
+  if (opening.source !== 'INSERT' || !opening.tagCode || opening.category !== 'window' ||
+      Math.abs(opening.widthMm - (opening.drawnWidthMm ?? 0)) > 80) return false;
+  const axis = { x1: opening.cx, y1: opening.cy, ux: Math.cos(opening.angleRad), uy: Math.sin(opening.angleRad) };
+  const stations = openings.filter(peer => peer !== opening && peer.source === 'INSERT' &&
+    peer.tagCode === opening.tagCode && Math.abs(peer.widthMm - peer.drawnWidthMm) <= 80 &&
+    angleDiffRad(peer.angleRad, opening.angleRad) <= 2 * DEG &&
+    Math.abs(wallAcross(axis, peer.cx, peer.cy)) <= 60
+  ).map(peer => wallAlong(axis, peer.cx, peer.cy));
+  // Bridge a repeated glazing row only where its two directions are backed
+  // by façade piers or returns. Every recovered instance still has a CAD block.
+  const extent = [-1, 1].map(sign => {
+    let edge = 0;
+    for (const station of stations.map(value => value * sign).filter(value => value > 0).sort((a, b) => a - b)) {
+      const spacing = station - edge;
+      if (spacing < opening.widthMm - 80) continue;
+      if (spacing > opening.widthMm * 1.6) break;
+      edge = station;
+    }
+    return edge;
+  });
+  if (extent[0] + extent[1] < opening.widthMm * 2) return false;
+  const anchorStations = columns.filter(column =>
+    Math.abs(wallAcross(axis, column.cx, column.cy)) <= Math.abs(axis.uy) * column.halfX + Math.abs(axis.ux) * column.halfY + 150
+  ).map(column => wallAlong(axis, column.cx, column.cy));
+  for (const wall of walls) {
+    if (angleDiffRad(opening.angleRad, wall.angle) < 60 * DEG) continue;
+    for (const [x, y] of [[wall.x1, wall.y1], [wall.x2, wall.y2]]) {
+      if (Math.abs(wallAcross(axis, x, y)) <= 250) anchorStations.push(wallAlong(axis, x, y));
+    }
+  }
+  return extent.every((edge, i) => anchorStations.some(station => {
+    const directed = station * (i === 0 ? -1 : 1);
+    return directed >= opening.widthMm / 2 - 100 && directed <= edge + opening.widthMm;
+  }));
+}
+
+function openingEvidence(primitives, layerOpenings, spans, walls, columns, input, xform, crop) {
+  const spec = opening => {
+    const originalCode = opening.sourceTagCode ?? opening.tagCode;
+    const tag = classifyOpeningCode(input.openingCodeAliases?.[originalCode] ?? originalCode);
+    const row = input.openingDimensionsByCode?.[tag.code];
+    const category = row?.category ?? tag.category;
+    const kind = doorCategories.has(category) ? 'door' : windowCategories.has(category) ? 'window' :
+      /WIN|窗/i.test(opening.blockName) ? 'window' : /DOR|DOOR|门/i.test(opening.blockName) ? 'door' : opening.kind;
+    return { ...opening, ...(originalCode && { tagCode: tag.code, sourceTagCode: originalCode }),
+      kind, category, symbolWidthMm: opening.symbolWidthMm ?? opening.widthMm,
+      widthMm: row?.widthMm ?? tag.widthMm ?? opening.widthMm,
+      heightMm: row?.heightMm ?? opening.heightMm ?? tag.heightMm, expectedLeafMode: row?.expectedLeafMode ?? tag.expectedLeafMode };
+  };
+  const labels = primitives.flatMap(prim => {
+    if (!['TEXT', 'MTEXT'].includes(prim.t ?? prim.type) || !Array.isArray(prim.p)) return [];
+    const value = String(prim.v ?? prim.text ?? '');
+    const inlineSill = openingSillCallout(value);
+    const tag = classifyOpeningCode(inlineSill === null ? value : value.split(/\s|[：:，,]/u)[0]);
+    if (tag.widthMm === null) return [];
+    const { x, y } = xform(prim.p);
+    if (crop && !pointInBox(x, y, crop)) return [];
+    return [spec({ source: 'LABEL', handle: prim.h, layer: prim.l ?? prim.layer, tagCode: tag.code,
+      cx: x, cy: y, ...(inlineSill !== null && { sillHeightMm: inlineSill }) })];
+  });
+  const seen = new Set();
+  const openings = [];
+  const sameSymbol = (a, b) => hypot(a.cx - b.cx, a.cy - b.cy) <= 120 &&
+    angleDiffRad(a.angleRad, b.angleRad) <= OPENING_HOST_ANGLE && Math.abs(a.widthMm - b.widthMm) <= 100;
+  for (const raw of layerOpenings) {
+    const opening = spec(raw);
+    if ((opening.handle && seen.has(opening.handle)) || openings.some(o => sameSymbol(o, opening))) continue;
+    if (opening.handle) seen.add(opening.handle);
+    openings.push(opening);
+  }
+  // Match physical marks before reconstructing a standalone wall break. Each label is used once.
+  const claims = new Set();
+  for (const opening of openings) {
+    const eligible = labels.filter(label => !claims.has(label) && (!opening.tagCode || opening.tagCode === label.tagCode) &&
+      hypot(label.cx - opening.cx, label.cy - opening.cy) <= 1000 &&
+      Math.abs(label.widthMm - opening.widthMm) <= Math.max(100, opening.widthMm * 0.08))
+      .sort((a, b) => hypot(a.cx - opening.cx, a.cy - opening.cy) - hypot(b.cx - opening.cx, b.cy - opening.cy));
+    if (!eligible.length) continue;
+    const [closest, second] = eligible;
+    if (second && second.tagCode !== closest.tagCode && !opening.tagCode &&
+        hypot(second.cx - opening.cx, second.cy - opening.cy) - hypot(closest.cx - opening.cx, closest.cy - opening.cy) < 70) {
+      opening.ambiguousSpecialtyTags = [...new Set(eligible.map(tag => tag.tagCode))];
+      eligible.forEach(label => claims.add(label));
+      continue;
+    }
+    claims.add(closest);
+    Object.assign(opening, spec({ ...opening, tagCode: closest.tagCode, sourceTagCode: opening.sourceTagCode ?? closest.sourceTagCode,
+      sillHeightMm: opening.sillHeightMm ?? closest.sillHeightMm }));
+  }
+  const snapped = [];
+  const takenParts = new Set();
+  const candidates = [...openings.filter(o => o.tagCode), ...openings.filter(o => !o.tagCode), ...labels.filter(label => !claims.has(label))];
+  for (const opening of candidates) {
+    if (takenParts.has(opening)) continue;
+    const assembly = openingAssembly(opening, openings.filter(o => !takenParts.has(o)));
+    const locatedOpening = assembly ? { ...opening, cx: assembly.cx, cy: assembly.cy } : opening;
+    const span = matchOpeningSpan(locatedOpening, spans) ??
+      supportedOpeningSpan(locatedOpening, walls, columns, input.wallThicknessRules ?? [], assembly,
+        repeatedWindowSupports(opening, openings, columns, walls));
+    if (!span && (opening.source === 'LABEL' || opening.source === 'SWING_ARC')) continue;
+    const located = span ? { ...opening, cx: span.cx, cy: span.cy, angleRad: span.angle, wallSpan: span } : opening;
+    const coincident = snapped.find(o => sameSymbol(o, located));
+    if (coincident) {
+      if (coincident.tagCode && located.tagCode && coincident.tagCode !== located.tagCode &&
+          (coincident.source === located.source || coincident.source !== 'INSERT' && located.source !== 'LABEL')) {
+        coincident.ambiguousSpecialtyTags = [...new Set([
+          ...(coincident.ambiguousSpecialtyTags ?? [coincident.tagCode]), located.tagCode
+        ])];
+      }
+      continue;
+    }
+    if (span && assembly) {
+      assembly.members.forEach(part => takenParts.add(part));
+      if (opening.category === 'door_window_combo' && /DOR|DOOR|门/i.test(opening.blockName)) {
+        located.comboDoor = { x: opening.cx, y: opening.cy, widthMm: opening.drawnWidthMm };
+      }
+    }
+    snapped.push(located);
+  }
+  return snapped;
 }
 
 function inferWidthFromTag(text) {
@@ -621,7 +885,7 @@ function pairDoubleLines(wallSegments, thicknessRules, minPairOverlapMm = 80) {
 }
 
 function mergeCollinearWalls(walls, { bridgeGapRangeMm = [0, 1500], noBridgeZones = [], bridgeMode = 'bimify_range',
-  columns = [], openings = [], bridgeWideOpeningGaps = false } = {}) {
+  columns = [], openings = [], bridgeWideOpeningGaps = false, collinearToleranceMm } = {}) {
   if (walls.length <= 1) return walls.map(w => ({ ...w }));
   const [minGap, maxGap] = bridgeGapRangeMm;
   const groups = [];
@@ -632,7 +896,9 @@ function mergeCollinearWalls(walls, { bridgeGapRangeMm = [0, 1500], noBridgeZone
       if (g.wallTypeId !== w.wallTypeId || g.thicknessMm !== w.thicknessMm || g.structural !== w.structural) continue;
       if (angleDiffRad(g.angle, w.angle) > 1.5 * DEG) continue;
       const perp = Math.abs((w.x1 - g.ox) * (-g.uy) + (w.y1 - g.oy) * g.ux);
-      if (perp <= Math.max(15, w.thicknessMm * 0.15)) {
+      const limit = collinearToleranceMm ?? Math.max(15, w.thicknessMm * 0.15);
+      if (perp <= limit && (collinearToleranceMm === undefined ||
+          Math.abs((w.x2 - g.ox) * -g.uy + (w.y2 - g.oy) * g.ux) <= limit)) {
         targetGroup = g;
         break;
       }
@@ -941,8 +1207,12 @@ function openingHostProjection(opening, wall) {
   if (dist > tolerance) return null;
   const along = wallAlong(wall, opening.cx, opening.cy);
   const half = opening.widthMm / 2;
-  const min = half + 100;
-  const max = wall.len - min;
+  const margin = opening.wallSpan ? 0 : 100;
+  const min = half + margin;
+  const max = wall.len - half - margin;
+  if (wall.openingInfill && opening.wallSpan === wall.openingInfill && wall.len + 50 >= opening.widthMm) {
+    return { along, dist, min: wall.len / 2, max: wall.len / 2, covers: true };
+  }
   if (min > max || along < 0 || along > wall.len || along < min - tolerance || along > max + tolerance) return null;
   return { along, dist, min, max, covers: along >= half && along <= wall.len - half };
 }
@@ -993,7 +1263,252 @@ function clearOpeningCenter(projection, width, crossings) {
     .sort((a, b) => Math.abs(a - center) - Math.abs(b - center) || a - b)[0] ?? null;
 }
 
-function bindOpeningsToWalls(openings, orderedWalls, curtainWalls) {
+function openingCrossesWall(host, along, width, other) {
+  if (other === host || angleDiffRad(host.angle, other.angle) <= 2 * DEG) return false;
+  const start = along - width / 2;
+  const end = along + width / 2;
+  const intersection = intersectLines2D(host, other);
+  const nearJamb = station => station > start + 35 && station < end - 35;
+  if (intersection && intersection.u >= 0 && intersection.u <= 1 && nearJamb(intersection.t * host.len)) return true;
+  // A CAD reveal can terminate at the jamb. Its centreline must stay out of
+  // the clear span, including endpoints close enough to meet the hosted cut.
+  return [[other.x1, other.y1], [other.x2, other.y2]].some(([x, y]) =>
+    Math.abs(wallAcross(host, x, y)) <= host.thicknessMm / 2 + 150 && nearJamb(wallAlong(host, x, y)));
+}
+
+export function isExteriorOpening(opening, host, walls) {
+  if (!opening.tagCode || opening.kind !== 'door' || (opening.heightMm ?? classifyOpeningCode(opening.tagCode).heightMm) < 1800 ||
+      (opening.category ?? classifyOpeningCode(opening.tagCode).category) === 'fire_shutter') return false;
+  const station = wallAlong(host, opening.xMm, opening.yMm);
+  const clearSides = [0, 0];
+  for (const delta of [-opening.widthMm / 4, 0, opening.widthMm / 4]) {
+    const at = station + delta;
+    const hits = [false, false];
+    for (const wall of walls) {
+      if (wall === host) continue;
+      const a = wallAlong(host, wall.x1, wall.y1), b = wallAlong(host, wall.x2, wall.y2);
+      if (Math.abs(a - b) < 1 || (a - at) * (b - at) > 0) continue;
+      const v = wallAcross(host, wall.x1, wall.y1) +
+        (wallAcross(host, wall.x2, wall.y2) - wallAcross(host, wall.x1, wall.y1)) * (at - a) / (b - a);
+      if (Math.abs(v) <= (wall.curtain ? 950 : Math.max(350, host.thicknessMm / 2 + 100))) continue;
+      hits[Number(v > 0)] = true;
+    }
+    if (hits[0] !== hits[1]) clearSides[Number(hits[0])]++;
+  }
+  return clearSides.some(votes => votes >= 2);
+}
+
+function openingOnHost(opening, host, projection, walls, crossings) {
+  if (opening.wallSpan) {
+    const at = Math.max(projection.min, Math.min(projection.max, projection.along));
+    if (Math.abs(at - projection.along) <= 75 &&
+        !walls.some(other => openingCrossesWall(host, at, opening.widthMm, other))) return at;
+    return null;
+  }
+  const at = clearOpeningCenter(projection, opening.widthMm, crossings);
+  return at !== null && !walls.some(other => openingCrossesWall(host, at, opening.widthMm, other)) ? at : null;
+}
+
+function openingAxisSpan(opening, extra) {
+  const dx = Math.cos(opening.angleRad) * opening.widthMm / 2;
+  const dy = Math.sin(opening.angleRad) * opening.widthMm / 2;
+  return canonicalizeSegment({
+    x1: opening.cx - dx, y1: opening.cy - dy, x2: opening.cx + dx, y2: opening.cy + dy, ...extra
+  });
+}
+
+function collinearOpeningOverlap(span, wall, tolerance) {
+  if (angleDiffRad(span.angle, wall.angle) > 3 * DEG ||
+      Math.abs(wallAcross(span, wall.x1, wall.y1)) > tolerance ||
+      Math.abs(wallAcross(span, wall.x2, wall.y2)) > tolerance) return null;
+  const [from, to] = [wallAlong(span, wall.x1, wall.y1), wallAlong(span, wall.x2, wall.y2)].sort((a, b) => a - b);
+  const overlap = Math.min(span.len, to) - Math.max(0, from);
+  return overlap > 1 ? { from, to, overlap } : null;
+}
+
+function wallInterval(wall, other) {
+  const first = wallAlong(wall, other.x1, other.y1);
+  const second = wallAlong(wall, other.x2, other.y2);
+  return [Math.min(first, second), Math.max(first, second)];
+}
+
+function coLocatedWallInterval(wall, other) {
+  if (angleDiffRad(wall.angle, other.angle) > 2 * DEG) return null;
+  const [from, to] = wallInterval(wall, other);
+  const start = Math.max(0, from), end = Math.min(wall.len, to);
+  if (end - start <= 1) return null;
+  // Use the common wall footprint, excluding face contact and oblique crossings.
+  const limit = (wall.thicknessMm + other.thicknessMm) / 2 - 1;
+  const a = wallAcross(wall, other.x1, other.y1);
+  const b = wallAcross(wall, other.x2, other.y2);
+  const slope = (b - a) / (wallAlong(wall, other.x2, other.y2) - wallAlong(wall, other.x1, other.y1));
+  if (Math.abs(slope) < 1e-9) return Math.abs(a) < limit ? [start, end] : null;
+  const intercept = a - slope * wallAlong(wall, other.x1, other.y1);
+  const first = (-limit - intercept) / slope, second = (limit - intercept) / slope;
+  const lo = Math.max(start, Math.min(first, second)), hi = Math.min(end, Math.max(first, second));
+  return hi - lo > 1 ? [lo, hi] : null;
+}
+
+function sliceWall(wall, from, to) {
+  return canonicalizeSegment({ ...wall,
+    x1: round2(wall.x1 + from * wall.ux), y1: round2(wall.y1 + from * wall.uy),
+    x2: round2(wall.x1 + to * wall.ux), y2: round2(wall.y1 + to * wall.uy),
+    ...(from > 0 && { disallowJoinStart: true }),
+    ...(to < wall.len && { disallowJoinEnd: true })
+  });
+}
+
+function reconcileCurtainWalls(regularWalls, curtainWalls, bound, input, curtainThicknessMm) {
+  const wallById = new Map(regularWalls.map(wall => [wall.opId, wall]));
+  const reservations = new Map();
+  const curtainOpenings = [];
+  for (const opening of bound) {
+    const host = wallById.get(opening.hostWallId);
+    const at = host ? wallAlong(host, opening.xMm, opening.yMm) : 0;
+    const curtainFallback = opening.category === 'curtain_wall' && input.curtainWallTypeId > 0 &&
+      !opening.ambiguousSpecialtyTags && (opening.standalone || !resolveOpeningSymbolId(opening, input));
+    if (curtainFallback) {
+      const axis = openingAxisSpan({ ...opening, cx: opening.xMm, cy: opening.yMm, angleRad: host?.angle ?? opening.angleRad },
+        { curtain: true, thicknessMm: curtainThicknessMm });
+      curtainOpenings.push({ opening, axis });
+      continue;
+    }
+    if (!host) continue;
+    const half = opening.widthMm / 2;
+    const margin = opening.wallSpan ? 0 : 100;
+    if (!reservations.has(host)) reservations.set(host, []);
+    reservations.get(host).push({ opening, lo: Math.max(0, at - half - margin), hi: Math.min(host.len, at + half + margin) });
+  }
+
+  const explicitCurtains = [];
+  for (const { opening, axis } of curtainOpenings) {
+    const obstructsOpening = [...reservations].some(([host, slots]) => {
+      const cut = coLocatedWallInterval(host, axis);
+      return cut && slots.some(({ lo, hi }) => hi > cut[0] + 0.5 && lo < cut[1] - 0.5);
+    });
+    if (obstructsOpening || explicitCurtains.some(curtain => coLocatedWallInterval(curtain, axis))) {
+      opening.curtainConflict = true;
+      continue;
+    }
+    explicitCurtains.push(axis);
+    opening.curtainAxis = axis;
+  }
+
+  const curtains = curtainWalls.flatMap(wall => {
+    let intervals = [[0, wall.len]];
+    for (const explicit of explicitCurtains) {
+      const cut = coLocatedWallInterval(wall, explicit);
+      if (cut) intervals = subtractIntervals(intervals, ...cut);
+    }
+    for (const [host, slots] of reservations) {
+      if (!coLocatedWallInterval(host, wall)) continue;
+      for (const { lo, hi } of slots) {
+        const [from, to] = wallInterval(wall, sliceWall(host, lo, hi));
+        const skew = Math.abs(wall.ux * host.uy - wall.uy * host.ux) * (wall.thicknessMm + host.thicknessMm) / 2;
+        intervals = subtractIntervals(intervals, from - skew, to + skew);
+      }
+    }
+    return intervals.flatMap(([from, to]) => from === 0 && to === wall.len ? [wall] :
+      to - from >= 20 ? [sliceWall(wall, from, to)] : []);
+  });
+
+  const originByFragment = new Map();
+  let trimmedWallCount = 0;
+  const blockers = [...curtains, ...explicitCurtains];
+  const walls = regularWalls.flatMap(wall => {
+    let intervals = [[0, wall.len]];
+    for (const curtain of blockers) {
+      const cut = coLocatedWallInterval(wall, curtain);
+      if (cut) intervals = subtractIntervals(intervals, ...cut);
+    }
+    if (intervals.length === 1 && intervals[0][0] === 0 && intervals[0][1] === wall.len) return [wall];
+    trimmedWallCount++;
+    return intervals.flatMap(([from, to]) => {
+      const claims = (reservations.get(wall) ?? []).filter(({ lo, hi }) => from <= lo + 0.5 && to >= hi - 0.5);
+      if (to - from < 20 && !claims.length) return [];
+      const fragment = sliceWall(wall, from, to);
+      originByFragment.set(fragment, wall);
+      for (const { opening } of claims) opening.trimmedHost = fragment;
+      return [fragment];
+    });
+  });
+  const overlapCount = walls.reduce((sum, wall) => sum +
+    blockers.filter(curtain => coLocatedWallInterval(wall, curtain)).length, 0);
+  return { walls, curtains, originByFragment, trimmedWallCount, overlapCount };
+}
+
+function openingHitsColumn(span, columns) {
+  return columns.some(column => {
+    const across = Math.abs(span.uy) * column.halfX + Math.abs(span.ux) * column.halfY;
+    const along = Math.abs(span.ux) * column.halfX + Math.abs(span.uy) * column.halfY;
+    const at = wallAlong(span, column.cx, column.cy);
+    return Math.abs(wallAcross(span, column.cx, column.cy)) < across + span.thicknessMm / 2 &&
+      Math.min(at + along, span.len) - Math.max(at - along, 0) > 50;
+  });
+}
+
+function routeCurtainEntrances(openings, regularWalls, curtainWalls, columns, input) {
+  if (!Number.isSafeInteger(input.curtainEntranceHostWallTypeId) || input.curtainEntranceHostWallTypeId <= 0 || !curtainWalls.length) {
+    return { hosts: [], curtainWalls };
+  }
+  const hosts = [];
+  for (const opening of openings) {
+    if (opening.kind !== 'door' || !opening.tagCode || opening.ambiguousSpecialtyTags ||
+        opening.category === 'fire_shutter' || !Number.isFinite(opening.heightMm) ||
+        (!resolveOpeningSymbolId(opening, input) && !canSplitOpeningCombo(opening, input))) continue;
+    if ([...regularWalls, ...hosts].some(wall => openingHostProjection(opening, wall))) continue;
+    const span = openingAxisSpan(opening, { thicknessMm: 200, wallTypeId: input.curtainEntranceHostWallTypeId,
+      layer: opening.layer, entranceHeightMm: opening.heightMm, disallowJoinStart: true, disallowJoinEnd: true });
+    if (!span || input.noBridgeZones?.some(zone => pointInBox(opening.cx, opening.cy, zone)) ||
+        openingHitsColumn(span, columns) || regularWalls.some(wall => collinearOpeningOverlap(span, wall, 200)) ||
+        [...regularWalls, ...curtainWalls, ...hosts].some(wall => openingCrossesWall(span, span.len / 2, span.len, wall))) continue;
+    const overlaps = new Map(curtainWalls.flatMap(wall => {
+      const hit = collinearOpeningOverlap(span, wall, 100);
+      return hit ? [[wall, hit]] : [];
+    }));
+    // Require a curtain run that covers the documented entrance. Parallel
+    // cladding, nearby glazing and independent returns are left untouched.
+    if (![...overlaps.values()].some(hit => hit.overlap >= span.len - 50)) continue;
+    const host = { ...span, openingInfill: span };
+    opening.wallSpan = span;
+    hosts.push(host);
+    curtainWalls = curtainWalls.flatMap(wall => {
+      if (!overlaps.has(wall)) return [wall];
+      const stations = wallInterval(wall, span);
+      return [[0, Math.min(wall.len, stations[0])], [Math.max(0, stations[1]), wall.len]]
+        .filter(([from, to]) => to - from >= 20)
+        .map(([from, to]) => sliceWall(wall, from, to));
+    });
+  }
+  return { hosts, curtainWalls };
+}
+
+function addOpeningInfillWalls(regularWalls, curtainWalls, openings, columns, noBridgeZones) {
+  const allWalls = [...regularWalls, ...curtainWalls];
+  const created = [];
+  for (const opening of openings) {
+    const span = opening.wallSpan;
+    if (!span || !span.wallTypeId || opening.ambiguousSpecialtyTags ||
+        ['curtain_wall', 'fire_shutter'].includes(opening.category) ||
+        span.len + 50 < opening.widthMm || openingHitsColumn(span, columns) ||
+        noBridgeZones.some(zone => pointInBox(span.cx, span.cy, zone))) continue;
+    const wall = { ...span, openingInfill: span, disallowJoinStart: true, disallowJoinEnd: true };
+    const center = wall.len / 2;
+    if (allWalls.some(other => {
+      if (openingCrossesWall(wall, center, opening.widthMm, other)) return true;
+      if (angleDiffRad(wall.angle, other.angle) > OPENING_HOST_ANGLE ||
+          Math.abs(wallAcross(wall, other.x1, other.y1)) > (wall.thicknessMm + other.thicknessMm) / 2 - 20 ||
+          Math.abs(wallAcross(wall, other.x2, other.y2)) > (wall.thicknessMm + other.thicknessMm) / 2 - 20) return false;
+      const stations = [wallAlong(wall, other.x1, other.y1), wallAlong(wall, other.x2, other.y2)].sort((a, b) => a - b);
+      return Math.min(wall.len, stations[1]) - Math.max(0, stations[0]) > 80;
+    })) continue;
+    allWalls.push(wall);
+    created.push(wall);
+  }
+  return created;
+}
+
+function bindOpeningsToWalls(openings, orderedWalls, curtainWalls, input) {
   const bound = [];
   const unbound = [];
   const walls = [...orderedWalls, ...curtainWalls];
@@ -1009,7 +1524,7 @@ function bindOpeningsToWalls(openings, orderedWalls, curtainWalls) {
       if (best && ((best.covers && !projection.covers) ||
           (best.covers === projection.covers && best.dist <= projection.dist))) continue;
       if (!crossingsByWall.has(w)) crossingsByWall.set(w, clearanceIntervals(w, walls));
-      const along = clearOpeningCenter(projection, op.widthMm, crossingsByWall.get(w));
+      const along = openingOnHost(op, w, projection, walls, crossingsByWall.get(w));
       if (along === null) continue;
       best = { ...projection, along, wallIdx: i, wall: w };
     }
@@ -1019,6 +1534,17 @@ function bindOpeningsToWalls(openings, orderedWalls, curtainWalls) {
         xMm: round2(w.x1 + along * w.ux), yMm: round2(w.y1 + along * w.uy),
         cornerClearanceOk: true, hostShiftMm: round2(along - wallAlong(w, op.cx, op.cy)) });
     } else {
+      const standalone = (op.category === 'fire_shutter' && input.fireShutterWallTypeId > 0) ||
+        (op.category === 'curtain_wall' && input.curtainWallTypeId > 0);
+      const physicalSymbol = op.source === 'LINE_SYMBOL' && Math.abs(op.symbolWidthMm - op.widthMm) <= 200;
+      if (standalone && op.tagCode && !op.ambiguousSpecialtyTags && (op.wallSpan || physicalSymbol)) {
+        const span = openingAxisSpan(op, { thicknessMm: 200 });
+        if (!walls.some(wall => collinearOpeningOverlap(span, wall, 180) ||
+            openingCrossesWall(span, span.len / 2, op.widthMm, wall))) {
+          bound.push({ ...op, xMm: round2(op.cx), yMm: round2(op.cy), standalone: true, cornerClearanceOk: true });
+          continue;
+        }
+      }
       unbound.push({ ...op, reason: hasCandidate ? 'no_collision_free_host_span' : 'no_same_orientation_host_wall_within_tolerance' });
     }
   }
@@ -1040,7 +1566,7 @@ function overlappingWallLength(a, b) {
   return Math.max(offsetAt(start), offsetAt(end)) <= lateralLimit ? end - start : 0;
 }
 
-function cleanWallSegments(regularWalls, curtainWalls, columns, openings) {
+function cleanWallSegments(regularWalls, curtainWalls, columns, openings, { mixedDuplicates = false } = {}) {
   const walls = [...regularWalls, ...curtainWalls];
   const remaining = new Set(walls);
   const claims = new Map(regularWalls.map(w => [w, openings.filter(o => openingHostProjection(o, w))]));
@@ -1053,7 +1579,7 @@ function cleanWallSegments(regularWalls, curtainWalls, columns, openings) {
     const crossings = clearanceIntervals(keep, others);
     return hosted.every(opening => {
       const projection = openingHostProjection(opening, keep);
-      return projection && clearOpeningCenter(projection, opening.widthMm, crossings) !== null;
+      return projection && openingOnHost(opening, keep, projection, others, crossings) !== null;
     });
   };
   let duplicateCount = 0;
@@ -1062,6 +1588,7 @@ function cleanWallSegments(regularWalls, curtainWalls, columns, openings) {
     for (let j = i + 1; j < preferred.length; j++) {
       const other = preferred[j];
       if (!remaining.has(other)) continue;
+      if (!mixedDuplicates && Boolean(keep.curtain) !== Boolean(other.curtain)) continue;
       const overlap = overlappingWallLength(keep, other);
       const drop = overlap >= other.len * 0.75 && canReplace(other, keep) ? other :
         overlap >= keep.len * 0.75 && canReplace(keep, other) ? keep : null;
@@ -1646,6 +2173,20 @@ function filterRailingDrafting(segments, options, diagnostics) {
   }
   const { treads, arrays } = treadArrays(segments, continuous);
   diagnostics.filteredTreadSegments = treads.size;
+  diagnostics.treadArrays = arrays.map(array => {
+    const xs = array.members.flatMap(m => [m.x1, m.x2]);
+    const ys = array.members.flatMap(m => [m.y1, m.y2]);
+    const minX = round2(Math.min(...xs)), maxX = round2(Math.max(...xs));
+    const minY = round2(Math.min(...ys)), maxY = round2(Math.max(...ys));
+    const meanLen = round2(array.members.reduce((sum, m) => sum + m.len, 0) / Math.max(1, array.members.length));
+    return {
+      stepCount: array.members.length,
+      treadWidthMm: meanLen,
+      bbox: { minX, minY, maxX, maxY },
+      centroid: { xMm: round2((minX + maxX) / 2), yMm: round2((minY + maxY) / 2) },
+      orientationRad: round2(array.members[0]?.angle ?? 0)
+    };
+  });
   const remaining = segments.filter(s => !treads.has(s));
   const paired = s => remaining.some(other => other !== s && railingPairOffset(s, other, 20, 180) < Infinity);
   const afterArrows = remaining.filter(s => {
@@ -1741,14 +2282,306 @@ function extractRailingPaths(primitives, railingLayers, xform, crop, options = {
   return { paths, diagnostics };
 }
 
+export function unsupportedRailingPaths(paths, profiles, boundaryWalls) {
+  const rejected = new Set();
+  if (!paths.length) return rejected;
+  const decks = profiles.length ? profiles : extractPlanarOuterContours(boundaryWalls).contours;
+  const covers = (deck, x, y) => pointInPolygon2D(x, y, deck.boundary) &&
+    !(deck.innerLoops ?? deck.innerHoles ?? []).some(loop => pointInPolygon2D(x, y, loop));
+  const elevation = (deck, point = deck.boundary[0]) => (point.zMm ?? 0) + (deck.offsetMm ?? 0);
+  const edges = decks.flatMap(deck => [deck.boundary, ...(deck.innerLoops ?? deck.innerHoles ?? [])]
+    .flatMap(loop => loop.map((a, i) => {
+      const b = loop[(i + 1) % loop.length];
+      const dx = b.xMm - a.xMm, dy = b.yMm - a.yMm;
+      return { a, b, dx, dy, len: hypot(dx, dy), elevationMm: elevation(deck, a) };
+    }))).filter(edge => edge.len > 0);
+  if (!edges.length) return rejected;
+
+  const edgeBandMm = 600;
+  const minDirectionCos = Math.cos(10 * DEG);
+  const onExposedEdge = ({ a, b, dx, dy, len, elevationMm }, x, y) => {
+    if (pointToSegDist(x, y, a.xMm, a.yMm, b.xMm, b.yMm) > edgeBandMm) return false;
+    if (decks.length === 1) return true;
+    // A seam with deck coverage on both sides at the same elevation has no drop.
+    const probeMm = 25;
+    const inset = Math.min(0.5, probeMm / len);
+    const t = Math.max(inset, Math.min(1 - inset, ((x - a.xMm) * dx + (y - a.yMm) * dy) / (len * len)));
+    const edgeX = a.xMm + t * dx, edgeY = a.yMm + t * dy;
+    const normalX = -dy / len * probeMm, normalY = dx / len * probeMm;
+    const atDeckElevation = deck => Math.abs(elevation(deck) - elevationMm) <= 5;
+    const coversSide = sign => decks.some(deck => atDeckElevation(deck) &&
+      covers(deck, edgeX + sign * normalX, edgeY + sign * normalY));
+    return !coversSide(1) || !coversSide(-1);
+  };
+  for (const path of paths) {
+    let length = 0;
+    let supported = 0;
+    for (let i = 1; i < path.length; i++) {
+      const [a, b] = [path[i - 1], path[i]];
+      const dx = b.xMm - a.xMm, dy = b.yMm - a.yMm;
+      const len = hypot(dx, dy);
+      length += len;
+      const parallel = edges.filter(edge =>
+        Math.abs(dx * edge.dx + dy * edge.dy) >= minDirectionCos * len * edge.len);
+      // Check along the run so a tread that merely crosses the edge band cannot qualify.
+      const stations = Math.ceil(len / (edgeBandMm / 3));
+      for (let station = 0; station < stations; station++) {
+        const at = (station + 0.5) / stations;
+        const x = a.xMm + dx * at, y = a.yMm + dy * at;
+        if (parallel.some(edge => onExposedEdge(edge, x, y))) {
+          supported += len / stations;
+        }
+      }
+    }
+    if (supported >= length * 0.75) continue;
+    // Long chained runs can follow stair flights or extend past a partial sketch.
+    // Keep an isolated long line as well if the closed profiles do not enclose it.
+    if (length > 5000) {
+      const [a, b] = path;
+      if (path.length > 2 || !decks.some(deck => covers(deck, (a.xMm + b.xMm) / 2, (a.yMm + b.yMm) / 2))) continue;
+    }
+    rejected.add(path);
+  }
+  return rejected;
+}
+
+function isSimpleRailingPath(pts) {
+  if (!Array.isArray(pts) || pts.length < 2 || pts.length > 128) return false;
+  const eps = 5.0;
+  const samePt = (a, b) => Math.hypot(a.xMm - b.xMm, a.yMm - b.yMm) <= eps;
+  const isClosed = pts.length >= 4 && samePt(pts[0], pts[pts.length - 1]);
+  for (let i = 0; i < pts.length - 1; i++) {
+    if (Math.hypot(pts[i + 1].xMm - pts[i].xMm, pts[i + 1].yMm - pts[i].yMm) < 20) return false;
+  }
+  // Reject vertex degree > 2 (any duplicate vertex other than exact closing start==end)
+  for (let i = 0; i < pts.length; i++) {
+    for (let j = i + 1; j < pts.length; j++) {
+      if (isClosed && i === 0 && j === pts.length - 1) continue;
+      if (samePt(pts[i], pts[j])) return false;
+    }
+  }
+  // Reject sharp foldbacks (near-180 deg reversal)
+  const segCount = pts.length - 1;
+  for (let i = 0; i < segCount - 1; i++) {
+    const ax = pts[i + 1].xMm - pts[i].xMm, ay = pts[i + 1].yMm - pts[i].yMm;
+    const bx = pts[i + 2].xMm - pts[i + 1].xMm, by = pts[i + 2].yMm - pts[i + 1].yMm;
+    const cos = (ax * bx + ay * by) / (Math.hypot(ax, ay) * Math.hypot(bx, by));
+    if (cos < -0.95) return false;
+  }
+  if (isClosed) {
+    const ax = pts[segCount].xMm - pts[segCount - 1].xMm, ay = pts[segCount].yMm - pts[segCount - 1].yMm;
+    const bx = pts[1].xMm - pts[0].xMm, by = pts[1].yMm - pts[0].yMm;
+    if ((ax * bx + ay * by) / (Math.hypot(ax, ay) * Math.hypot(bx, by)) < -0.95) return false;
+  }
+  // Reject non-adjacent segment intersections (including T-junctions)
+  const orient = (p, q, r) => (q.xMm - p.xMm) * (r.yMm - p.yMm) - (q.yMm - p.yMm) * (r.xMm - p.xMm);
+  const onSeg = (p, q, r) => q.xMm <= Math.max(p.xMm, r.xMm) + eps && q.xMm >= Math.min(p.xMm, r.xMm) - eps &&
+    q.yMm <= Math.max(p.yMm, r.yMm) + eps && q.yMm >= Math.min(p.yMm, r.yMm) - eps;
+  const segsTouch = (a, b, c, d) => {
+    const o1 = orient(a, b, c), o2 = orient(a, b, d), o3 = orient(c, d, a), o4 = orient(c, d, b);
+    const tol = 1e-3;
+    if (((o1 > tol && o2 < -tol) || (o1 < -tol && o2 > tol)) && ((o3 > tol && o4 < -tol) || (o3 < -tol && o4 > tol))) return true;
+    if (Math.abs(o1) <= tol && onSeg(a, c, b)) return true;
+    if (Math.abs(o2) <= tol && onSeg(a, d, b)) return true;
+    if (Math.abs(o3) <= tol && onSeg(c, a, d)) return true;
+    if (Math.abs(o4) <= tol && onSeg(c, b, d)) return true;
+    return false;
+  };
+  for (let i = 0; i < segCount; i++) {
+    for (let j = i + 2; j < segCount; j++) {
+      if (isClosed && i === 0 && j === segCount - 1) continue;
+      if (segsTouch(pts[i], pts[i + 1], pts[j], pts[j + 1])) return false;
+    }
+  }
+  return true;
+}
+
+export function healWallGeometryGapsAndColumnBoxes(walls, columns = [], boundOpenings = [], options = {}) {
+  const maxSnapMm = Number.isFinite(options.maxSnapMm) ? options.maxSnapMm : 300;
+  const floatingHostSnapMm = Number.isFinite(options.floatingHostSnapMm) ? options.floatingHostSnapMm : 600;
+  const maxColumnBoxEdgeMm = Number.isFinite(options.maxColumnBoxEdgeMm) ? options.maxColumnBoxEdgeMm : 1500;
+  const hostedIds = new Set(boundOpenings.map(o => o.hostWallId).filter(Boolean));
+  const stats = {
+    prunedColumnBoxWallCount: 0,
+    snappedWallEndpointCount: 0,
+    snappedWallColumnEndpointCount: 0,
+    healedFloatingHostedWallCount: 0
+  };
+
+  // 1. Prune 4-wall closed short boxes wrapping an already-placed structural column
+  const pruned = new Set();
+  if (columns.length > 0) {
+    const shortUnHosted = walls.filter(w =>
+      !hostedIds.has(w.opId) && !w.openingInfill && !w.curtain &&
+      hypot(w.x2 - w.x1, w.y2 - w.y1) <= maxColumnBoxEdgeMm
+    );
+    for (const col of columns) {
+      const rx = (col.halfX ?? 300) + 350;
+      const ry = (col.halfY ?? 300) + 350;
+      const around = shortUnHosted.filter(w => {
+        if (pruned.has(w)) return false;
+        const mx = (w.x1 + w.x2) / 2, my = (w.y1 + w.y2) / 2;
+        return Math.abs(mx - col.cx) <= rx && Math.abs(my - col.cy) <= ry &&
+          Math.abs(w.x1 - col.cx) <= rx + 150 && Math.abs(w.x2 - col.cx) <= rx + 150 &&
+          Math.abs(w.y1 - col.cy) <= ry + 150 && Math.abs(w.y2 - col.cy) <= ry + 150;
+      });
+      if (around.length < 4) continue;
+      // Verify at least 4 mutually connected short walls forming a closed loop around the column
+      const deg = new Map(around.map(w => [w, 0]));
+      for (let i = 0; i < around.length; i++) {
+        for (let j = i + 1; j < around.length; j++) {
+          const a = around[i], b = around[j];
+          const touches = [[a.x1, a.y1], [a.x2, a.y2]].some(([ax, ay]) =>
+            [[b.x1, b.y1], [b.x2, b.y2]].some(([bx, by]) => hypot(ax - bx, ay - by) <= 150)
+          );
+          if (touches) {
+            deg.set(a, deg.get(a) + 1);
+            deg.set(b, deg.get(b) + 1);
+          }
+        }
+      }
+      const loopWalls = around.filter(w => deg.get(w) >= 2);
+      if (loopWalls.length >= 4) {
+        for (const w of loopWalls) {
+          pruned.add(w);
+          stats.prunedColumnBoxWallCount++;
+        }
+      }
+    }
+  }
+
+  const kept = walls.filter(w => !pruned.has(w)).map(w => ({ ...w }));
+
+  const isEndpointConnected = (wall, x, y) => {
+    for (const other of kept) {
+      if (other === wall) continue;
+      if (pointToSegDist(x, y, other.x1, other.y1, other.x2, other.y2) <= 25) return true;
+    }
+    for (const col of columns) {
+      const dx = Math.max(0, Math.abs(x - col.cx) - (col.halfX ?? 300));
+      const dy = Math.max(0, Math.abs(y - col.cy) - (col.halfY ?? 300));
+      if (hypot(dx, dy) <= 25) return true;
+    }
+    return false;
+  };
+
+  const trySnapEndpoint = (wall, endKey, limitMm) => {
+    const isStart = endKey === 'start';
+    const x0 = isStart ? wall.x1 : wall.x2;
+    const y0 = isStart ? wall.y1 : wall.y2;
+    const ox = isStart ? wall.x2 : wall.x1;
+    const oy = isStart ? wall.y2 : wall.y1;
+    const len = hypot(x0 - ox, y0 - oy);
+    if (len < 100) return false;
+    const ux = (x0 - ox) / len;
+    const uy = (y0 - oy) / len;
+
+    let best = null;
+    // Candidate A: snap to structural column face along ray
+    for (const col of columns) {
+      const rx = col.cx - x0, ry = col.cy - y0;
+      const along = rx * ux + ry * uy;
+      const perp = Math.abs(rx * (-uy) + ry * ux);
+      const halfAlong = Math.abs(ux) * (col.halfX ?? 300) + Math.abs(uy) * (col.halfY ?? 300);
+      const halfPerp = Math.abs(uy) * (col.halfX ?? 300) + Math.abs(ux) * (col.halfY ?? 300);
+      const distToFace = along - halfAlong;
+      if (distToFace > 15 && distToFace <= limitMm && perp <= halfPerp + 150) {
+        if (!best || distToFace < best.dist) {
+          best = {
+            dist: distToFace,
+            kind: 'column',
+            x: round2(x0 + ux * distToFace),
+            y: round2(y0 + uy * distToFace)
+          };
+        }
+      }
+    }
+    // Candidate B: snap to intersecting non-parallel wall centerline along ray
+    for (const other of kept) {
+      if (other === wall) continue;
+      const dx2 = other.x2 - other.x1, dy2 = other.y2 - other.y1;
+      const len2 = hypot(dx2, dy2);
+      if (len2 < 100) continue;
+      const denom = ux * dy2 - uy * dx2;
+      if (Math.abs(denom) < 0.25 * len2) continue; // skip near-parallel
+      const t = ((other.x1 - x0) * dy2 - (other.y1 - y0) * dx2) / denom;
+      const u = ((other.x1 - x0) * uy - (other.y1 - y0) * ux) / denom;
+      if (t > 15 && t <= limitMm && u >= -150 / len2 && u <= 1 + 150 / len2) {
+        if (!best || t < best.dist) {
+          best = {
+            dist: t,
+            kind: 'wall',
+            x: round2(x0 + ux * t),
+            y: round2(y0 + uy * t)
+          };
+        }
+      }
+    }
+    if (!best) return false;
+    if (isStart) {
+      wall.x1 = best.x;
+      wall.y1 = best.y;
+      wall.disallowJoinStart = true;
+    } else {
+      wall.x2 = best.x;
+      wall.y2 = best.y;
+      wall.disallowJoinEnd = true;
+    }
+    wall.len = round2(hypot(wall.x2 - wall.x1, wall.y2 - wall.y1));
+    if (best.kind === 'column') stats.snappedWallColumnEndpointCount++;
+    else stats.snappedWallEndpointCount++;
+    return true;
+  };
+
+  for (const wall of kept) {
+    if (wall.openingInfill || wall.curtain) continue;
+    const startConn = isEndpointConnected(wall, wall.x1, wall.y1);
+    const endConn = isEndpointConnected(wall, wall.x2, wall.y2);
+    let sSnapped = false, eSnapped = false;
+    if (!startConn) sSnapped = trySnapEndpoint(wall, 'start', maxSnapMm);
+    if (!endConn) eSnapped = trySnapEndpoint(wall, 'end', maxSnapMm);
+    // 3. Floating hosted wall repair: if still disconnected on both ends and hosts an opening, allow wider snap
+    if (!startConn && !endConn && !sSnapped && !eSnapped && hostedIds.has(wall.opId)) {
+      const hs = trySnapEndpoint(wall, 'start', floatingHostSnapMm);
+      const he = trySnapEndpoint(wall, 'end', floatingHostSnapMm);
+      if (hs || he) stats.healedFloatingHostedWallCount++;
+    }
+  }
+
+  return { walls: kept, stats };
+}
+
+export function summarizeRailingCurbs(operations) {
+  const curbs = new Map(operations.filter(op => op.operationType === 'create_wall' && op.id?.startsWith('curb_'))
+    .map(op => [op.id, op]));
+  let railingCurbMismatch = 0;
+  let railingCurbPairCount = 0;
+  for (const rail of operations.filter(op => op.operationType === 'create_railing' && op.dependencies?.length)) {
+    railingCurbPairCount += rail.dependencies.length;
+    if (rail.dependencies.length !== rail.path.length - 1 || rail.dependencies.some((id, i) => {
+      const curb = curbs.get(id);
+      return !curb || curb.levelId !== rail.levelId ||
+        Math.abs((curb.offsetMm ?? 0) + curb.heightMm - (rail.offsetMm ?? 0)) > 1e-6 ||
+        curb.start.xMm !== rail.path[i].xMm || curb.start.yMm !== rail.path[i].yMm ||
+        curb.end.xMm !== rail.path[i + 1].xMm || curb.end.yMm !== rail.path[i + 1].yMm;
+    })) railingCurbMismatch++;
+  }
+  return { railingCurbCount: curbs.size, railingCurbPairCount, railingCurbMismatch };
+}
+
 function extractCurtainWallSegments(primitives, curtainWallLayers, xform, crop, fixOffAxisDegrees, minLengthMm = 300) {
-  if (!curtainWallLayers || curtainWallLayers.length === 0) return [];
+  if (!curtainWallLayers?.length) return { detected: [], facade: [] };
   const rawSegs = [];
+  const facadeSegs = [];
   const pushSeg = (a, b, layer, handle) => {
     if (!segmentInCrop(a.x, a.y, b.x, b.y, crop)) return;
     const fixed = fixOffAxisSegment({ x1: a.x, y1: a.y, x2: b.x, y2: b.y, layer, handle }, fixOffAxisDegrees);
     const c = canonicalizeSegment(fixed);
-    if (c && c.len >= 100) rawSegs.push(c);
+    if (c && c.len >= 100) {
+      rawSegs.push(c);
+      return c;
+    }
+    return null;
   };
   for (const prim of primitives) {
     const t = prim.t || prim.type;
@@ -1756,23 +2589,45 @@ function extractCurtainWallSegments(primitives, curtainWallLayers, xform, crop, 
     const handle = prim.h || null;
     if (!matchLayer(layer, curtainWallLayers)) continue;
     if (t === 'LINE' && Array.isArray(prim.p1) && Array.isArray(prim.p2)) {
-      pushSeg(xform(prim.p1), xform(prim.p2), layer, handle);
+      const seg = pushSeg(xform(prim.p1), xform(prim.p2), layer, handle);
+      if (seg) facadeSegs.push(seg);
     } else if ((t === 'LWPOLYLINE' || t === 'POLYLINE') && Array.isArray(prim.pts) && prim.pts.length >= 2) {
       const pts = prim.pts.map(xform);
       const closed = prim.c === true || prim.closed === true;
       const count = closed ? pts.length : pts.length - 1;
-      for (let i = 0; i < count; i++) pushSeg(pts[i], pts[(i + 1) % pts.length], layer, handle);
+      const edges = Array.from({ length: count }, (_, i) => pushSeg(pts[i], pts[(i + 1) % pts.length], layer, handle));
+      // Thin three-sided profiles depict two faces and a cap. Wide profiles
+      // with shallow end returns depict a run with its end detail.
+      if (!closed && edges.length === 3 && edges.every(Boolean)) {
+        const [first, middle, last] = edges;
+        const parallel = angleDiffRad(first.angle, last.angle) <= 2 * DEG;
+        const across = Math.abs(angleDiffRad(first.angle, middle.angle) - Math.PI / 2) <= 2 * DEG;
+        const sameSide = wallAcross(middle, pts[0].x, pts[0].y) * wallAcross(middle, pts[3].x, pts[3].y) > 0;
+        if (parallel && across && sameSide) {
+          if (middle.len <= 350 && Math.min(first.len, last.len) >= middle.len) {
+            facadeSegs.push(...collapseDoubleLineRailingSegments([first, last], 10, 350));
+            continue;
+          }
+          if (Math.abs(first.len - last.len) <= 25 && Math.max(first.len, last.len) <= Math.min(600, middle.len / 2)) {
+            facadeSegs.push(middle);
+            continue;
+          }
+        }
+      }
+      facadeSegs.push(...edges.filter(Boolean));
     }
   }
-  const deduped = [];
-  const seen = new Set();
-  for (const s of rawSegs) {
-    const key = `${Math.round(s.x1)}:${Math.round(s.y1)}:${Math.round(s.x2)}:${Math.round(s.y2)}`;
-    if (!seen.has(key)) { seen.add(key); deduped.push(s); }
-  }
+  const deduplicate = segments => {
+    const seen = new Set();
+    return segments.filter(s => {
+      const key = [s.x1, s.y1, s.x2, s.y2].map(Math.round).join(':');
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  };
   // Collapse double-line CAD curtain wall mullions/frames (10..220mm) into single centerlines.
-  const collapsed = collapseDoubleLineRailingSegments(deduped, 10, 220);
-  // Merge collinear adjacent curtain wall segments (gap <= 30mm).
+  const collapsed = collapseDoubleLineRailingSegments(deduplicate(rawSegs), 10, 220);
   const chains = chainRailingSegments(collapsed, 30);
   const segs = [];
   for (const ch of chains) {
@@ -1791,7 +2646,7 @@ function extractCurtainWallSegments(primitives, curtainWallLayers, xform, crop, 
       });
     }
   }
-  return segs;
+  return { detected: segs, facade: collapseDoubleLineRailingSegments(deduplicate(facadeSegs), 10, 220) };
 }
 
 function interpolateStationsZ(stations, t) {
@@ -1941,15 +2796,43 @@ function resolveOpeningSillMm(o, input, decomposedWindow = false) {
   // A separately placed side window is an independent family, not a full-height combo.
   if (decomposedWindow) return input.defaultWindowSillMm ?? 900;
   const windowHeight = o.heightMm ?? tag.heightMm ?? 1500;
-  if (windowHeight >= 2400 || ['curtain_wall', 'door_window_combo'].includes(tag.category) ||
+  if (windowHeight >= 2400 || ['curtain_wall', 'door_window_combo'].includes(o.category ?? tag.category) ||
       /落地窗|(?:^|[^A-Z0-9])(?:LC|MQ)(?=$|[^A-Z]|\d)/i.test(`${o.tagCode ?? ''} ${o.blockName ?? ''}`)) return 0;
-  for (const key of [tag.prefix, tag.category, o.kind]) {
+  for (const key of [tag.prefix, o.category ?? tag.category, o.kind]) {
     if (Number.isFinite(sillMap?.[key])) return sillMap[key];
   }
   if (Number.isFinite(input.defaultWindowSillMm)) return input.defaultWindowSillMm;
   const storyHeight = input.storyHeightMm ?? input.heightMm ?? input.defaultStoryHeightMm ?? 3000;
   const centered = Math.round((storyHeight - windowHeight) / 100) * 50;
   return Math.max(0, Math.min(900, centered));
+}
+
+function comboOpeningParts(opening, input, ux, uy, x = opening.cx, y = opening.cy) {
+  if (opening.category !== 'door_window_combo' || input.decomposeDoorWindowCombos !== true || opening.widthMm < 1400) return null;
+  const half = opening.widthMm / 2;
+  const measured = !Number.isFinite(input.comboDoorWidthMm) ? opening.comboDoor : null;
+  const doorWidth = Math.min(opening.widthMm - 400, Math.max(800, input.comboDoorWidthMm ?? measured?.widthMm ?? 900));
+  const doorSymbol = input.doorSymbolMap?.M ?? input.doorSymbolId;
+  const symbolId = doorWidth >= 1400 ? input.doubleDoorSymbolId : doorSymbol;
+  const windowSymbol = input.windowSymbolMap?.C ?? input.windowSymbolId;
+  if (![symbolId, windowSymbol].every(id => Number.isSafeInteger(id) && id > 0) ||
+      (doorWidth >= 1400 && (symbolId === doorSymbol || input.singleLeafDoorSymbolIds?.includes(symbolId)))) return null;
+  const measuredOffset = measured ? (measured.x - x) * ux + (measured.y - y) * uy : -half + doorWidth / 2;
+  let doorStart = Math.max(-half, Math.min(half - doorWidth, measuredOffset - doorWidth / 2));
+  if (doorStart + half < 300) doorStart = -half;
+  if (half - doorStart - doorWidth < 300) doorStart = half - doorWidth;
+  const doorEnd = doorStart + doorWidth;
+  const windows = [[-half, doorStart], [doorEnd, half]].filter(([from, to]) => to - from >= 300)
+    .map(([from, to]) => ({
+      offset: (from + to) / 2,
+      widthMm: to - from,
+      symbolId: input.windowSymbolMap?.[String(Math.round((to - from) / 100) * 100)] ?? windowSymbol
+    }));
+  return { door: { offset: (doorStart + doorEnd) / 2, widthMm: doorWidth, symbolId }, windows };
+}
+
+function canSplitOpeningCombo(opening, input) {
+  return Boolean(comboOpeningParts(opening, input, Math.cos(opening.angleRad), Math.sin(opening.angleRad)));
 }
 
 function resolveColumnSymbol(col, input, requireExactMap) {
@@ -2044,19 +2927,23 @@ function resolveOpeningSymbolId(o, input) {
   if (o.ambiguousSpecialtyTags) return null;
   const map = o.kind === 'door' ? input.doorSymbolMap : input.windowSymbolMap;
   const tag = classifyOpeningCode(o.tagCode);
-  const requireExplicitMapping = explicitOpeningTypes.has(tag.category);
-  const wideDoor = o.kind === 'door' && Math.max(o.widthMm || 0, tag.widthMm || 0) >= 1400 &&
-    !['fire_shutter', 'curtain_wall', 'door_window_combo'].includes(tag.category);
+  const classification = o.category ?? tag.category;
+  const requireExplicitMapping = explicitOpeningTypes.has(classification);
+  const wideDoor = o.kind === 'door' && (o.expectedLeafMode === 'double' || o.widthMm >= 1400) &&
+    !['fire_shutter', 'curtain_wall', 'door_window_combo'].includes(classification);
+  const specialtyKey = specialtyOpeningSourceKey(classification, wideDoor);
   const doubleSymbol = input.doubleDoorSymbolId;
   const usable = id => Number.isSafeInteger(id) && id > 0 &&
     (!wideDoor || (id !== input.doorSymbolId && !input.singleLeafDoorSymbolIds?.includes(id)));
-  if (wideDoor && !usable(doubleSymbol)) return null;
+  if (wideDoor && !specialtyKey && !usable(doubleSymbol)) return null;
   if (o.tagCode && usable(map?.[o.tagCode])) return map[o.tagCode];
+  if (o.sourceTagCode && usable(map?.[o.sourceTagCode])) return map[o.sourceTagCode];
   const category = o.kind === 'door' ? 'OST_Doors' : 'OST_Windows';
   const plannedSource = input.plannedOpeningTypes?.[`${category}:${o.tagCode}`];
-  if (usable(plannedSource) && (!wideDoor || plannedSource === doubleSymbol)) return plannedSource;
+  if (usable(plannedSource) && (!wideDoor || specialtyKey || plannedSource === doubleSymbol)) return plannedSource;
+  if (specialtyKey && usable(input[specialtyKey])) return input[specialtyKey];
   if (map && typeof map === 'object') {
-    const pfx = o.tagCode?.match(/^[A-Za-z]+/)?.[0]?.toUpperCase();
+    const pfx = tag.prefix;
     if (pfx && usable(map[pfx]) && (!wideDoor || requireExplicitMapping)) return map[pfx];
     if (requireExplicitMapping) return null;
     if (wideDoor) return doubleSymbol;
@@ -2333,11 +3220,11 @@ export function planFacadeStructuralFinish(options = {}) {
   return { columnPaintCount, beamPaintCount, soffitPaintCount, operations };
 }
 
-function wallOverlapsPolygonEdge(wall, polygon, padMm = 80) {
+function* wallEdgeIntervals(wall, polygon, padMm) {
   const dx = wall.x2 - wall.x1;
   const dy = wall.y2 - wall.y1;
   const wLen = hypot(dx, dy);
-  if (wLen < 200) return false;
+  if (wLen < 200) return;
   const ux = dx / wLen;
   const uy = dy / wLen;
   const perpLimit = (wall.thicknessMm ?? 200) * 0.5 + padMm;
@@ -2356,10 +3243,56 @@ function wallOverlapsPolygonEdge(wall, polygon, padMm = 80) {
     if (perp > perpLimit) continue;
     const p0 = (a.xMm - wall.x1) * ux + (a.yMm - wall.y1) * uy;
     const p1 = (b.xMm - wall.x1) * ux + (b.yMm - wall.y1) * uy;
-    const ov = Math.min(wLen, Math.max(p0, p1)) - Math.max(0, Math.min(p0, p1));
-    if (ov >= 250) return true;
+    const first = Math.max(0, Math.min(p0, p1));
+    const last = Math.min(wLen, Math.max(p0, p1));
+    if (last > first) yield [first, last];
+  }
+}
+
+function wallOverlapsPolygonEdge(wall, polygon, padMm = 80) {
+  for (const [first, last] of wallEdgeIntervals(wall, polygon, padMm)) {
+    if (last - first >= 250) return true;
   }
   return false;
+}
+
+export function applyInferredRoofParapetHeights(operations, decks, options = {}) {
+  const hosts = new Set(operations.map(op => op.hostElementId));
+  const walls = operations.filter(op => op.operationType === 'create_wall' && !op.id?.startsWith('curb_'))
+    .map(op => ({ op, x1: op.start.xMm, y1: op.start.yMm, x2: op.end.xMm, y2: op.end.yMm }));
+  const { contours: enclosures } = extractPlanarOuterContours(walls, {
+    snapToleranceMm: 60, maxBridgeGapMm: 0, minAreaSqM: 0, mergeAdjacentContours: false, includeInteriorContours: true
+  });
+  const height = roofParapetHeight(options.semanticParapetHeightMm);
+  const updated = new Set();
+  for (const wall of walls) {
+    const { op } = wall;
+    if (op.heightMm <= 1500 || op.structural || op.wallTypeId === options.curtainWallTypeId ||
+        hosts.has(`@${op.id}`) || enclosures.some(contour => wallOverlapsPolygonEdge(wall, contour, 60))) continue;
+    const length = hypot(wall.x2 - wall.x1, wall.y2 - wall.y1);
+    for (const deck of decks) {
+      const intervals = [...wallEdgeIntervals(wall, deck, 150)].sort(([a], [b]) => a - b);
+      let covered = 0;
+      let through = 0;
+      for (const [first, last] of intervals) {
+        covered += Math.max(0, last - Math.max(first, through));
+        through = Math.max(through, last);
+      }
+      if (covered >= Math.max(250, length * 0.6)) {
+        updated.add(op);
+        break;
+      }
+    }
+  }
+  return operations.map(op => {
+    if (!updated.has(op)) return op;
+    const { topLevelId, topOffsetMm, ...wall } = op;
+    return { ...wall, heightMm: height };
+  });
+}
+
+function roofParapetHeight(height) {
+  return height >= 900 && height <= 1500 ? height : 1200;
 }
 
 function roofParapetWalls(walls, roofs, floors, openings, input) {
@@ -2828,7 +3761,6 @@ export async function solveCadTopology(input) {
     chainRailingSegments: input.chainRailingSegments,
     chainToleranceMm: input.railingChainToleranceMm
   });
-  const railingPaths = railingResult.paths.map((r, idx) => ({ ...r, opId: `rail_${idx + 1}` }));
 
   const rawFloors = extractClosedFloorPolygons(primitives, floorLayers, xform, crop, levelElevationMm);
   const explicitFloorOpenings = extractClosedFloorPolygons(primitives, floorOpeningLayers, xform, crop, levelElevationMm, { minAreaM2: 0.1, prefix: 'void' });
@@ -2837,7 +3769,8 @@ export async function solveCadTopology(input) {
   const roofElevationMm = input.roofElevationMm ?? levelElevationMm;
   const roofs = extractClosedFloorPolygons(primitives, roofLayers, xform, crop, roofElevationMm, { prefix: 'roof' });
   const canRouteCurtainWall = Number.isSafeInteger(input.curtainWallTypeId) && input.curtainWallTypeId > 0;
-  const detectedCurtainWalls = extractCurtainWallSegments(primitives, curtainWallLayers, xform, crop, fixOffAxisDegrees, minWallLengthMm);
+  const { detected: detectedCurtainWalls, facade: facadeCurtainWalls } =
+    extractCurtainWallSegments(primitives, curtainWallLayers, xform, crop, fixOffAxisDegrees, minWallLengthMm);
   const curtainThicknessMm = Number.isFinite(input.curtainWallThicknessMm) && input.curtainWallThicknessMm > 0
     ? input.curtainWallThicknessMm : 200;
   const rawCurtainWalls = canRouteCurtainWall
@@ -2846,34 +3779,11 @@ export async function solveCadTopology(input) {
 
   const rawDoors = extractOpenings(primitives, doorLayers, 'door', xform, crop, fixOffAxisDegrees);
   const rawWindows = extractOpenings(primitives, windowLayers, 'window', xform, crop, fixOffAxisDegrees);
-  const doorCategories = new Set(['door', 'fire_door', 'steel_door', 'aluminum_glass_door', 'fire_shutter', 'door_window_combo']);
-  const windowCategories = new Set(['window', 'fire_window', 'louver', 'curtain_wall']);
-  const inferOpeningKind = o => {
-    if (o.tagCode) {
-      const cat = classifyOpeningCode(o.tagCode).category;
-      if (doorCategories.has(cat)) return 'door';
-      if (windowCategories.has(cat)) return 'window';
-    }
-    if (o.blockName) {
-      if (/WIN|WINDOW|窗/i.test(o.blockName)) return 'window';
-      if (/DOR|DOOR|门/i.test(o.blockName)) return 'door';
-    }
-    return o.kind;
-  };
-  // Deduplicate openings when doorLayers and windowLayers share a combined CAD layer (e.g., _A05-门窗).
-  const allOpenings = [];
-  const seenOpeningHandles = new Set();
-  for (const o of [...rawDoors, ...rawWindows]) {
-    if (o.handle && seenOpeningHandles.has(o.handle)) continue;
-    if (allOpenings.some(e => hypot(e.cx - o.cx, e.cy - o.cy) <= 120 && Math.abs((e.widthMm || 0) - (o.widthMm || 0)) <= 100)) continue;
-    if (o.handle) seenOpeningHandles.add(o.handle);
-    const scheduled = input.openingDimensionsByCode?.[o.tagCode];
-    allOpenings.push({ ...o, kind: inferOpeningKind(o),
-      widthMm: scheduled?.widthMm > 0 ? scheduled.widthMm : o.widthMm,
-      ...(scheduled?.heightMm > 0 && { heightMm: scheduled.heightMm }) });
-  }
-
   const pairedWalls = wallThicknessRules.length > 0 ? pairDoubleLines(dedupedWallSegs, wallThicknessRules, minPairOverlapMm) : [];
+  const canFindWallOpenings = doorLayers.length > 0 || windowLayers.length > 0;
+  const spans = canFindWallOpenings ? wallOpeningSpans(pairedWalls, dedupedWallSegs, wallThicknessRules) : [];
+  const allOpenings = canFindWallOpenings ? openingEvidence(primitives, [...rawDoors, ...rawWindows], spans,
+    [...pairedWalls, ...rawCurtainWalls], columns, input, xform, crop) : [];
   const mergedWalls = pairedWalls.length > 0 ? mergeCollinearWalls(pairedWalls, {
     bridgeGapRangeMm,
     noBridgeZones,
@@ -2889,13 +3799,50 @@ export async function solveCadTopology(input) {
   }) : { walls: [], columnJoins: [], wallJoins: [] };
 
   const wallCleanup = cleanWallSegments(cornerResult.walls, rawCurtainWalls, columns, allOpenings);
+  // A footprint uses the source enclosure even where a wall is shortened
+  // for glazing or a hosted cut. These axes never become placement aliases.
+  const floorBoundary = input.includeFloorBoundaryEvidence && rawCurtainWalls.length
+    ? cleanWallSegments(cornerResult.walls, rawCurtainWalls, columns, allOpenings, { mixedDuplicates: true })
+    : null;
+  const mergedCurtains = canRouteCurtainWall ? mergeCollinearWalls(facadeCurtainWalls.map(wall => ({ ...wall, thicknessMm: curtainThicknessMm })), {
+    bridgeGapRangeMm: [0, 200], collinearToleranceMm: 25, noBridgeZones
+  }).filter(wall => wall.len >= minWallLengthMm && (wall.len >= 450 ||
+    [...facadeCurtainWalls, ...wallCleanup.walls].some(other => other.len >= 450 &&
+      [[wall.x1, wall.y1], [wall.x2, wall.y2]].some(([x, y]) =>
+        pointToSegDist(x, y, other.x1, other.y1, other.x2, other.y2) <= 250)) ||
+    columns.some(c => [[wall.x1, wall.y1], [wall.x2, wall.y2]].some(([x, y]) =>
+      hypot(Math.max(0, Math.abs(x - c.cx) - c.halfX), Math.max(0, Math.abs(y - c.cy) - c.halfY)) <= 250))))
+    .map(wall => ({ ...wall, curtain: true })) : [];
+  const curtainEntrances = routeCurtainEntrances(allOpenings, wallCleanup.walls, mergedCurtains, columns, input);
   const cornerIndices = new Map(cornerResult.walls.map((wall, i) => [wall, i]));
   const oldToNew = new Map();
-  const orderedWalls = orderWallsTopologically(wallCleanup.walls).map((w, idx) => {
-    oldToNew.set(cornerIndices.get(w), idx);
-    return { ...w, opId: `wall_${idx + 1}` };
+  const baseWalls = [...wallCleanup.walls, ...curtainEntrances.hosts];
+  const bindingCurtains = wallCleanup.curtainWalls;
+  const infillWalls = addOpeningInfillWalls(baseWalls, bindingCurtains, allOpenings, columns, noBridgeZones);
+  const provisionalWalls = orderWallsTopologically([...baseWalls, ...infillWalls]);
+  const provisionalById = new Map(provisionalWalls.map((wall, idx) => {
+    wall.opId = `wall_${idx + 1}`;
+    return [wall.opId, wall];
+  }));
+  const { bound, unbound: unboundOpenings } = bindOpeningsToWalls(allOpenings, provisionalWalls, bindingCurtains, input);
+  const reconciled = reconcileCurtainWalls(provisionalWalls, curtainEntrances.curtainWalls, bound, input, curtainThicknessMm);
+  const finalIndices = new Map();
+  const rawOrderedWalls = orderWallsTopologically(reconciled.walls).map((wall, idx) => {
+    finalIndices.set(wall, idx);
+    const original = cornerIndices.get(reconciled.originByFragment.get(wall) ?? wall);
+    if (original !== undefined) {
+      if (!oldToNew.has(original)) oldToNew.set(original, []);
+      oldToNew.get(original).push(idx);
+    }
+    return { ...wall, opId: `wall_${idx + 1}` };
   });
-  const curtainWallSegs = wallCleanup.curtainWalls.map((w, idx) => ({ ...w, opId: `cw_${idx + 1}` }));
+  const wallHealResult = input.healWallGapsAndColumnBoxes !== false
+    ? healWallGeometryGapsAndColumnBoxes(rawOrderedWalls, columns, bound, {
+        maxSnapMm: input.wallEndpointSnapMaxMm ?? 300
+      })
+    : { walls: rawOrderedWalls, stats: { prunedColumnBoxWallCount: 0, snappedWallEndpointCount: 0, snappedWallColumnEndpointCount: 0, healedFloatingHostedWallCount: 0 } };
+  const orderedWalls = wallHealResult.walls;
+  const curtainWallSegs = reconciled.curtains.map((w, idx) => ({ ...w, opId: `cw_${idx + 1}` }));
 
   const beamResult = solveStructuralBeams(primitives, beamLayers, columns, {
     xform,
@@ -2912,36 +3859,57 @@ export async function solveCadTopology(input) {
   });
   const orderedBeams = beamResult.beams;
 
-  const { bound: boundOpenings, unbound: unboundOpenings } = bindOpeningsToWalls(allOpenings, orderedWalls, curtainWallSegs);
+  const boundOpenings = bound.filter(opening => {
+    if (opening.curtainConflict) {
+      unboundOpenings.push({ ...opening, reason: 'curtain_opening_overlaps_another_opening' });
+      return false;
+    }
+    if (opening.curtainAxis) {
+      delete opening.hostWallId;
+      delete opening.hostWallIdx;
+      return true;
+    }
+    if (opening.standalone) return true;
+    const idx = finalIndices.get(opening.trimmedHost ?? provisionalById.get(opening.hostWallId));
+    delete opening.trimmedHost;
+    if (idx === undefined) {
+      unboundOpenings.push({ ...opening, reason: 'curtain_wall_cut_conflicts_with_host_span' });
+      return false;
+    }
+    opening.hostWallIdx = idx;
+    opening.hostWallId = orderedWalls[idx].opId;
+    return true;
+  });
   boundOpenings.forEach((o, idx) => {
     o.opId = `${o.kind}_${idx + 1}`;
     if (o.kind === 'window') o.sillHeightMm = resolveOpeningSillMm(o, input);
   });
   const parapets = roofParapetWalls([...orderedWalls, ...curtainWallSegs], roofs, floors, boundOpenings, input);
-  const semanticParapetHeight = input.semanticParapetHeightMm;
-  const parapetHeightMm = semanticParapetHeight >= 900 && semanticParapetHeight <= 1500 ? semanticParapetHeight : 1200;
+  const parapetHeightMm = roofParapetHeight(input.semanticParapetHeightMm);
+  const railingBoundary = floorBoundary ?? wallCleanup;
+  const railingProfiles = [...floors, ...(input.roofLevelId && input.roofLevelId !== levelId ? [] : roofs)];
+  const hasRailings = Number.isSafeInteger(input.railingTypeId) && input.railingTypeId > 0;
+  const rejectedRailings = input.deferRailingEdgeValidation && hasRailings ? new Set() : unsupportedRailingPaths(
+    railingResult.paths.map(rail => rail.points), railingProfiles, [...railingBoundary.walls, ...railingBoundary.curtainWalls]);
+  const railingPaths = railingResult.paths.filter(rail => !rejectedRailings.has(rail.points))
+    .map((rail, idx) => ({ ...rail, opId: `rail_${idx + 1}` }));
+
 
   const connectivity = analyzeConnectivity(orderedWalls, columns);
   const table = buildComponentTable(orderedWalls, columns, boundOpenings, orderedBeams, foundations, floors);
   const canRouteFireShutter = (Number.isSafeInteger(input.fireShutterSymbolId) && input.fireShutterSymbolId > 0) ||
     (Number.isSafeInteger(input.fireShutterWallTypeId) && input.fireShutterWallTypeId > 0);
-  const comboDoorSym = input.doorSymbolMap?.['M'] ?? input.doorSymbolId;
-  const comboWinSym = input.windowSymbolMap?.['C'] ?? input.windowSymbolId;
-  const canDecomposeCombo = input.decomposeDoorWindowCombos === true &&
-    Number.isSafeInteger(comboDoorSym) && comboDoorSym > 0 &&
-    Number.isSafeInteger(comboWinSym) && comboWinSym > 0;
-
   const isSpecialtyResolved = o => {
     if (o.ambiguousSpecialtyTags) return false;
     if (resolveOpeningSymbolId(o, input)) return true;
-    const cat = classifyOpeningCode(o.tagCode).category;
+    const cat = o.category;
     if (cat === 'curtain_wall' && canRouteCurtainWall) return true;
     if (cat === 'fire_shutter' && canRouteFireShutter) return true;
-    if (cat === 'door_window_combo' && canDecomposeCombo && (o.widthMm ?? 0) >= 1400) return true;
+    if (canSplitOpeningCombo(o, input)) return true;
     return false;
   };
   const openingMappingIssues = boundOpenings.filter(o => (o.ambiguousSpecialtyTags ||
-      explicitOpeningTypes.has(classifyOpeningCode(o.tagCode).category)) && !isSpecialtyResolved(o))
+      explicitOpeningTypes.has(o.category)) && !isSpecialtyResolved(o))
     .map(o => ({ handle: o.handle, layer: o.layer, xMm: o.xMm, yMm: o.yMm,
       codes: o.ambiguousSpecialtyTags ?? [o.tagCode],
       reason: o.ambiguousSpecialtyTags ? 'ambiguous_specialty_opening_tags' : 'explicit_opening_type_required' }));
@@ -2963,16 +3931,15 @@ export async function solveCadTopology(input) {
   let emittedCurtainWallCount = 0;
   let emittedFireShutterWallCount = 0;
   let facadeFinishPlan = { columnPaintCount: 0, beamPaintCount: 0, soffitPaintCount: 0, operations: [] };
-  let emittedCurbCount = 0;
 
   const ensureCurtainWallConfigured = () => {
     if (curtainWallConfigured || !canRouteCurtainWall) return;
     if (input.curtainWallGridConfig && typeof input.curtainWallGridConfig === 'object' && Object.keys(input.curtainWallGridConfig).length > 0) {
       operations.push({
+        ...input.curtainWallGridConfig,
         operationType: 'configure_curtain_wall_type',
         id: 'cfg_curtain_wall',
-        wallTypeId: input.curtainWallTypeId,
-        ...input.curtainWallGridConfig
+        wallTypeId: input.curtainWallTypeId
       });
     }
     curtainWallConfigured = true;
@@ -3039,7 +4006,7 @@ export async function solveCadTopology(input) {
         id: w.opId,
         wallTypeId: w.wallTypeId,
         levelId,
-        ...(parapets.has(w) ? { heightMm: parapetHeightMm }
+        ...(w.entranceHeightMm ? { heightMm: w.entranceHeightMm } : parapets.has(w) ? { heightMm: parapetHeightMm }
           : Number.isSafeInteger(topLevelId) && topLevelId > 0 ? { topLevelId, topOffsetMm } : { heightMm }),
         ...(baseOffsetMm !== 0 ? { offsetMm: baseOffsetMm } : {}),
         ...(w.structural ? { structural: true } : {}),
@@ -3172,17 +4139,21 @@ export async function solveCadTopology(input) {
     }
 
     const emittedCurbWalls = [];
-    const hasCurbs = Number.isSafeInteger(input.railingCurbWallTypeId) && input.railingCurbWallTypeId > 0 && railingPaths.length > 0;
+    const hasCurbs = Number.isSafeInteger(input.railingCurbWallTypeId) && input.railingCurbWallTypeId > 0;
     const curbHeightMm = Number.isFinite(input.railingCurbHeightMm) && input.railingCurbHeightMm > 0 ? input.railingCurbHeightMm : 300;
-    if (hasCurbs) {
-      for (const rp of railingPaths) {
-        for (let i = 0; i < rp.points.length - 1; i++) {
-          const p0 = rp.points[i];
-          const p1 = rp.points[i + 1];
-          if (hypot(p1.xMm - p0.xMm, p1.yMm - p0.yMm) < 200) continue;
-          emittedCurbCount++;
-          const curbId = `curb_${emittedCurbCount}`;
-          emittedCurbWalls.push({ opId: curbId, x1: p0.xMm, y1: p0.yMm, x2: p1.xMm, y2: p1.yMm, thicknessMm: input.railingCurbThicknessMm ?? 200 });
+    const railingOffsetMm = hasCurbs ? baseOffsetMm + curbHeightMm
+      : Number.isFinite(input.railingOffsetMm) ? input.railingOffsetMm : 0;
+    for (const rp of railingPaths) {
+      if (hasRailings && !isSimpleRailingPath(rp.points)) continue;
+      const curbIds = [];
+      if (hasCurbs) {
+        for (let i = 1; i < rp.points.length; i++) {
+          const [start, end] = [rp.points[i - 1], rp.points[i]];
+          if (!hasRailings && hypot(end.xMm - start.xMm, end.yMm - start.yMm) < 200) continue;
+          const curbId = `curb_${emittedCurbWalls.length + 1}`;
+          curbIds.push(curbId);
+          emittedCurbWalls.push({ opId: curbId, x1: start.xMm, y1: start.yMm, x2: end.xMm, y2: end.yMm,
+            thicknessMm: input.railingCurbThicknessMm ?? 200 });
           operations.push({
             operationType: 'create_wall',
             id: curbId,
@@ -3190,72 +4161,18 @@ export async function solveCadTopology(input) {
             levelId,
             heightMm: curbHeightMm,
             ...(baseOffsetMm !== 0 ? { offsetMm: baseOffsetMm } : {}),
-            start: { xMm: p0.xMm, yMm: p0.yMm },
-            end: { xMm: p1.xMm, yMm: p1.yMm }
+            locationLine: 'WallCenterline',
+            disallowJoin: true,
+            start,
+            end
           });
         }
       }
-    }
-
-    if (Number.isSafeInteger(input.railingTypeId) && input.railingTypeId > 0) {
-      const railingOffsetMm = Number.isFinite(input.railingOffsetMm)
-        ? input.railingOffsetMm
-        : (hasCurbs ? baseOffsetMm + curbHeightMm : 0);
-      const isSimpleRailingPath = (pts) => {
-        if (!Array.isArray(pts) || pts.length < 2) return false;
-        const eps = 5.0;
-        const samePt = (a, b) => Math.hypot(a.xMm - b.xMm, a.yMm - b.yMm) <= eps;
-        const isClosed = pts.length >= 4 && samePt(pts[0], pts[pts.length - 1]);
-        for (let i = 0; i < pts.length - 1; i++) {
-          if (Math.hypot(pts[i + 1].xMm - pts[i].xMm, pts[i + 1].yMm - pts[i].yMm) < 20) return false;
-        }
-        // Reject vertex degree > 2 (any duplicate vertex other than exact closing start==end)
-        for (let i = 0; i < pts.length; i++) {
-          for (let j = i + 1; j < pts.length; j++) {
-            if (isClosed && i === 0 && j === pts.length - 1) continue;
-            if (samePt(pts[i], pts[j])) return false;
-          }
-        }
-        // Reject sharp foldbacks (near-180 deg reversal)
-        const segCount = pts.length - 1;
-        for (let i = 0; i < segCount - 1; i++) {
-          const ax = pts[i + 1].xMm - pts[i].xMm, ay = pts[i + 1].yMm - pts[i].yMm;
-          const bx = pts[i + 2].xMm - pts[i + 1].xMm, by = pts[i + 2].yMm - pts[i + 1].yMm;
-          const cos = (ax * bx + ay * by) / (Math.hypot(ax, ay) * Math.hypot(bx, by));
-          if (cos < -0.95) return false;
-        }
-        if (isClosed) {
-          const ax = pts[segCount].xMm - pts[segCount - 1].xMm, ay = pts[segCount].yMm - pts[segCount - 1].yMm;
-          const bx = pts[1].xMm - pts[0].xMm, by = pts[1].yMm - pts[0].yMm;
-          if ((ax * bx + ay * by) / (Math.hypot(ax, ay) * Math.hypot(bx, by)) < -0.95) return false;
-        }
-        // Reject non-adjacent segment intersections (including T-junctions)
-        const orient = (p, q, r) => (q.xMm - p.xMm) * (r.yMm - p.yMm) - (q.yMm - p.yMm) * (r.xMm - p.xMm);
-        const onSeg = (p, q, r) => q.xMm <= Math.max(p.xMm, r.xMm) + eps && q.xMm >= Math.min(p.xMm, r.xMm) - eps &&
-          q.yMm <= Math.max(p.yMm, r.yMm) + eps && q.yMm >= Math.min(p.yMm, r.yMm) - eps;
-        const segsTouch = (a, b, c, d) => {
-          const o1 = orient(a, b, c), o2 = orient(a, b, d), o3 = orient(c, d, a), o4 = orient(c, d, b);
-          const tol = 1e-3;
-          if (((o1 > tol && o2 < -tol) || (o1 < -tol && o2 > tol)) && ((o3 > tol && o4 < -tol) || (o3 < -tol && o4 > tol))) return true;
-          if (Math.abs(o1) <= tol && onSeg(a, c, b)) return true;
-          if (Math.abs(o2) <= tol && onSeg(a, d, b)) return true;
-          if (Math.abs(o3) <= tol && onSeg(c, a, d)) return true;
-          if (Math.abs(o4) <= tol && onSeg(c, b, d)) return true;
-          return false;
-        };
-        for (let i = 0; i < segCount; i++) {
-          for (let j = i + 2; j < segCount; j++) {
-            if (isClosed && i === 0 && j === segCount - 1) continue;
-            if (segsTouch(pts[i], pts[i + 1], pts[j], pts[j + 1])) return false;
-          }
-        }
-        return true;
-      };
-      for (const rp of railingPaths) {
-        if (!isSimpleRailingPath(rp.points)) continue;
+      if (hasRailings) {
         operations.push({
           operationType: 'create_railing',
           id: rp.opId,
+          ...(curbIds.length && { dependencies: curbIds }),
           railingTypeId: input.railingTypeId,
           levelId,
           ...(railingOffsetMm !== 0 ? { offsetMm: railingOffsetMm } : {}),
@@ -3285,8 +4202,16 @@ export async function solveCadTopology(input) {
         const colWallAction = input.ensureColumnCutsWall === true ? 'ensure_first_cuts' : 'join';
         for (const pair of cornerResult.columnJoins) {
           const cId = columns[pair.columnIdx]?.opId;
-          const newWallIdx = oldToNew.get(pair.wallIdx);
-          if (emittedColumnIds.has(cId) && newWallIdx !== undefined) pushJoin(cId, orderedWalls[newWallIdx].opId, colWallAction);
+          if (!emittedColumnIds.has(cId)) continue;
+          const c = columns[pair.columnIdx];
+          const indices = oldToNew.get(pair.wallIdx) ?? [];
+          for (const idx of indices) {
+            const w = orderedWalls[idx];
+            if (w.len === cornerResult.walls[pair.wallIdx].len ||
+                pointToSegDist(c.cx, c.cy, w.x1, w.y1, w.x2, w.y2) <= Math.max(c.halfX, c.halfY) + w.thicknessMm * 0.5) {
+              pushJoin(cId, w.opId, colWallAction);
+            }
+          }
         }
         for (const pair of beamResult.beamColumnJoins) {
           const cId = columns[pair.columnIdx]?.opId;
@@ -3301,10 +4226,16 @@ export async function solveCadTopology(input) {
         }
       }
       for (const pair of cornerResult.wallJoins) {
-        const idxA = oldToNew.get(pair.firstWallIdx);
-        const idxB = oldToNew.get(pair.secondWallIdx);
-        if (idxA !== undefined && idxB !== undefined && idxA !== idxB) {
-          pushJoin(orderedWalls[Math.min(idxA, idxB)].opId, orderedWalls[Math.max(idxA, idxB)].opId);
+        for (const idxA of oldToNew.get(pair.firstWallIdx) ?? []) {
+          for (const idxB of oldToNew.get(pair.secondWallIdx) ?? []) {
+            const a = orderedWalls[idxA], b = orderedWalls[idxB];
+            const reaches = (wall, other) => [[wall.x1, wall.y1], [wall.x2, wall.y2]].some(([x, y]) =>
+              pointToSegDist(x, y, other.x1, other.y1, other.x2, other.y2) <= (wall.thicknessMm + other.thicknessMm) / 2);
+            if ((a.len === cornerResult.walls[pair.firstWallIdx].len &&
+                b.len === cornerResult.walls[pair.secondWallIdx].len) || reaches(a, b) || reaches(b, a)) {
+              pushJoin(orderedWalls[Math.min(idxA, idxB)].opId, orderedWalls[Math.max(idxA, idxB)].opId);
+            }
+          }
         }
       }
       for (const pair of beamResult.beamBeamJoins) {
@@ -3373,15 +4304,15 @@ export async function solveCadTopology(input) {
     const wallById = new Map(orderedWalls.map(w => [w.opId, w]));
     for (const o of boundOpenings) {
       if (o.ambiguousSpecialtyTags) continue;
-      const parsedTag = classifyOpeningCode(o.tagCode);
-      const symbolId = resolveOpeningSymbolId(o, input);
+      const category = o.category;
+      const symbolId = o.standalone || o.curtainAxis ? null : resolveOpeningSymbolId(o, input);
       const hostWall = wallById.get(o.hostWallId);
       const wallDx = hostWall ? (hostWall.x2 - hostWall.x1) : Math.cos(o.angleRad || 0);
       const wallDy = hostWall ? (hostWall.y2 - hostWall.y1) : Math.sin(o.angleRad || 0);
       const wallLen = hypot(wallDx, wallDy) || 1;
       const ux = wallDx / wallLen;
       const uy = wallDy / wallLen;
-      const spanW = o.widthMm || parsedTag.widthMm || 1500;
+      const spanW = o.widthMm;
       const halfSpan = spanW * 0.5;
 
       if (Number.isSafeInteger(symbolId) && symbolId > 0) {
@@ -3397,11 +4328,11 @@ export async function solveCadTopology(input) {
           zMm: round2(levelElevationMm + sillMm),
           ...(o.tagCode ? { mark: o.tagCode } : {})
         });
-      } else if (parsedTag.category === 'curtain_wall' && canRouteCurtainWall) {
+      } else if (category === 'curtain_wall' && canRouteCurtainWall) {
         ensureCurtainWallConfigured();
         emittedCurtainWallCount++;
         const sillMm = resolveOpeningSillMm({ ...o, kind: 'window' }, input);
-        const cwHeight = parsedTag.heightMm ?? (heightMm - sillMm);
+        const cwHeight = o.heightMm ?? (heightMm - sillMm);
         operations.push({
           operationType: 'create_wall',
           id: o.opId,
@@ -3410,11 +4341,11 @@ export async function solveCadTopology(input) {
           heightMm: Math.max(300, cwHeight),
           ...(baseOffsetMm + sillMm !== 0 ? { offsetMm: round2(baseOffsetMm + sillMm) } : {}),
           disallowJoin: true,
-          start: { xMm: round2(o.xMm - ux * halfSpan), yMm: round2(o.yMm - uy * halfSpan) },
-          end: { xMm: round2(o.xMm + ux * halfSpan), yMm: round2(o.yMm + uy * halfSpan) }
+          start: { xMm: round2(o.curtainAxis.x1), yMm: round2(o.curtainAxis.y1) },
+          end: { xMm: round2(o.curtainAxis.x2), yMm: round2(o.curtainAxis.y2) }
         });
-      } else if (parsedTag.category === 'fire_shutter' && canRouteFireShutter) {
-        if (Number.isSafeInteger(input.fireShutterSymbolId) && input.fireShutterSymbolId > 0) {
+      } else if (category === 'fire_shutter' && canRouteFireShutter) {
+        if (!o.standalone && Number.isSafeInteger(input.fireShutterSymbolId) && input.fireShutterSymbolId > 0) {
           operations.push({
             operationType: 'create_family_instance',
             id: o.opId,
@@ -3428,7 +4359,7 @@ export async function solveCadTopology(input) {
           });
         } else {
           emittedFireShutterWallCount++;
-          const shHeight = parsedTag.heightMm ?? heightMm;
+          const shHeight = o.heightMm ?? heightMm;
           operations.push({
             operationType: 'create_wall',
             id: o.opId,
@@ -3441,47 +4372,47 @@ export async function solveCadTopology(input) {
             end: { xMm: round2(o.xMm + ux * halfSpan), yMm: round2(o.yMm + uy * halfSpan) }
           });
         }
-      } else if (parsedTag.category === 'door_window_combo' && canDecomposeCombo && spanW >= 1400) {
-        const requestedDoorW = Number.isFinite(input.comboDoorWidthMm) ? input.comboDoorWidthMm : 900;
-        const doorW = Math.min(spanW - 400, Math.max(800, requestedDoorW));
-        const doorType = doorW >= 1400 ? input.doubleDoorSymbolId : comboDoorSym;
-        if (!Number.isSafeInteger(doorType) || doorType <= 0 || (doorW >= 1400 && doorType === comboDoorSym)) continue;
-        const winW = spanW - doorW;
-        const doorOffset = -halfSpan + doorW * 0.5;
-        const winOffset = halfSpan - winW * 0.5;
+      } else if (category === 'door_window_combo') {
+        const parts = comboOpeningParts(o, input, ux, uy, o.xMm, o.yMm);
+        if (!parts) continue;
+        const { door, windows } = parts;
         const winSillMm = resolveOpeningSillMm({ ...o, kind: 'window' }, input, true);
         const doorOpId = `${o.opId}_door`;
         const winOpId = `${o.opId}_win`;
         operations.push({
           operationType: 'create_family_instance',
           id: doorOpId,
-          symbolId: doorType,
+          symbolId: door.symbolId,
           hostElementId: `@${o.hostWallId}`,
           levelId,
-          xMm: round2(o.xMm + ux * doorOffset),
-          yMm: round2(o.yMm + uy * doorOffset),
+          xMm: round2(o.xMm + ux * door.offset),
+          yMm: round2(o.yMm + uy * door.offset),
           zMm: round2(levelElevationMm),
           ...(o.tagCode ? { mark: `${o.tagCode}-D` } : {})
         });
-        operations.push({
+        const windowOps = windows.map((window, i) => ({
           operationType: 'create_family_instance',
-          id: winOpId,
-          symbolId: comboWinSym,
+          id: i ? `${winOpId}_${i + 1}` : winOpId,
+          symbolId: window.symbolId,
           hostElementId: `@${o.hostWallId}`,
           levelId,
-          xMm: round2(o.xMm + ux * winOffset),
-          yMm: round2(o.yMm + uy * winOffset),
+          xMm: round2(o.xMm + ux * window.offset),
+          yMm: round2(o.yMm + uy * window.offset),
           zMm: round2(levelElevationMm + winSillMm),
-          ...(o.tagCode ? { mark: `${o.tagCode}-W` } : {})
-        });
+          ...(o.tagCode ? { mark: `${o.tagCode}-W${i ? i + 1 : ''}` } : {})
+        }));
+        operations.push(...windowOps);
         comboDecompositions.push({
           sourceOpId: o.opId,
           tagCode: o.tagCode,
           totalWidthMm: spanW,
-          doorWidthMm: doorW,
-          windowWidthMm: winW,
+          doorWidthMm: door.widthMm,
+          windowWidthMm: o.widthMm - door.widthMm,
           doorOpId,
-          windowOpId: winOpId
+          windowOpId: winOpId,
+          ...(windows.length > 1 && { sideWindows: windows.map((window, i) => ({
+            widthMm: window.widthMm, opId: windowOps[i].id
+          })) })
         });
       }
     }
@@ -3534,6 +4465,15 @@ export async function solveCadTopology(input) {
   const distinctDoorWidthsMm = [...new Set(boundOpenings.filter(o => o.kind === 'door').map(o => o.widthMm))].sort((a, b) => a - b);
   const distinctWindowWidthsMm = [...new Set(boundOpenings.filter(o => o.kind === 'window').map(o => o.widthMm))].sort((a, b) => a - b);
   const boundOpeningCountsByCode = {};
+  const placedOpeningCountsByCode = {};
+  const placedOpeningCountsByCategory = {};
+  const placementIds = new Set(operations.filter(op => ['create_wall', 'create_family_instance'].includes(op.operationType)).map(op => op.id));
+  const wallsById = new Map(orderedWalls.map(wall => [wall.opId, wall]));
+  const collisionWalls = [...orderedWalls, ...curtainWallSegs];
+  const placedExteriorDoors = [];
+  let placedOpeningCount = 0;
+  let placedExteriorDoorCount = 0;
+  let openingPerpendicularWallCollisionCount = 0;
   let untaggedBoundOpeningCount = 0;
   for (const o of boundOpenings) {
     if (o.tagCode) {
@@ -3542,6 +4482,36 @@ export async function solveCadTopology(input) {
     } else {
       untaggedBoundOpeningCount++;
     }
+    const placed = placementIds.has(o.opId) ||
+      (placementIds.has(`${o.opId}_door`) && placementIds.has(`${o.opId}_win`));
+    if (!placed) continue;
+    placedOpeningCount++;
+    if (o.tagCode) placedOpeningCountsByCode[o.tagCode] = (placedOpeningCountsByCode[o.tagCode] ?? 0) + 1;
+    const category = o.category === 'other' ? o.kind : o.category;
+    placedOpeningCountsByCategory[category] = (placedOpeningCountsByCategory[category] ?? 0) + 1;
+    const host = wallsById.get(o.hostWallId);
+    if (host && isExteriorOpening(o, host, collisionWalls)) {
+      placedExteriorDoorCount++;
+      placedExteriorDoors.push({ mark: o.tagCode ?? o.opId, xMm: o.xMm, yMm: o.yMm });
+    }
+    const axis = host ?? openingAxisSpan(o, { thicknessMm: 200 });
+    const at = wallAlong(axis, o.xMm, o.yMm);
+    openingPerpendicularWallCollisionCount += collisionWalls.filter(other =>
+      angleDiffRad(axis.angle, other.angle) >= 70 * DEG && openingCrossesWall(axis, at, o.widthMm, other)).length;
+  }
+
+  let floorBoundaryWalls;
+  if (floorBoundary && Number.isSafeInteger(levelId) && levelId > 0) {
+    const placementWallIds = new Set([...orderedWalls, ...curtainWallSegs].map(wall => wall.opId));
+    const sourceWalls = [...floorBoundary.walls, ...floorBoundary.curtainWalls, ...curtainEntrances.hosts, ...infillWalls];
+    floorBoundaryWalls = sourceWalls.map(wall => ({
+      operationType: 'create_wall',
+      ...(wall.entranceHeightMm ? { heightMm: wall.entranceHeightMm }
+        : Number.isSafeInteger(topLevelId) && topLevelId > 0 ? { topLevelId, topOffsetMm } : { heightMm }),
+      offsetMm: baseOffsetMm,
+      start: { xMm: wall.x1, yMm: wall.y1 }, end: { xMm: wall.x2, yMm: wall.y2 }
+    }));
+    floorBoundaryWalls.push(...operations.filter(op => op.operationType === 'create_wall' && !placementWallIds.has(op.id)));
   }
 
   return {
@@ -3555,10 +4525,15 @@ export async function solveCadTopology(input) {
       pairedWallCount: pairedWalls.length,
       mergedWallCount: mergedWalls.length,
       solvedWallCount: orderedWalls.length,
-      deduplicatedWallCount: wallCleanup.duplicateCount,
+      deduplicatedWallCount: wallCleanup.duplicateCount + reconciled.trimmedWallCount -
+        new Set(reconciled.originByFragment.values()).size,
       isolatedWallStubCount: wallCleanup.stubCount,
       parapetWallCount: parapets.size,
       curtainWallSegmentCount: canRouteCurtainWall ? curtainWallSegs.length : detectedCurtainWalls.length,
+      curtainWallSegmentsBeforeMerge: wallCleanup.curtainWalls.length,
+      curtainWallRunsAfterMerge: mergedCurtains.length,
+      curtainSolidWallTrimmedCount: reconciled.trimmedWallCount,
+      curtainSolidWallOverlapCount: reconciled.overlapCount,
       emittedCurtainWallCount,
       emittedFireShutterWallCount,
       comboDecomposedCount: comboDecompositions.length,
@@ -3573,7 +4548,8 @@ export async function solveCadTopology(input) {
       distinctPileDiametersMm,
       railingPathCount: railingPaths.length,
       ...railingResult.diagnostics,
-      railingCurbCount: emittedCurbCount,
+      filteredNonEdgeRailingPaths: rejectedRailings.size,
+      ...summarizeRailingCurbs(operations),
       floorCount: floors.length,
       floorInnerLoopCount: floors.reduce((sum, fl) => sum + (fl.innerLoops?.length ?? 0), 0),
       floorOpeningIssueCount: floorOpeningIssues.length,
@@ -3587,6 +4563,26 @@ export async function solveCadTopology(input) {
       unboundOpeningCount: unboundOpenings.length,
       untaggedBoundOpeningCount,
       boundOpeningCountsByCode,
+      placedOpeningCount,
+      placedOpeningCountsByCode,
+      placedOpeningCountsByCategory,
+      placedExteriorDoorCount,
+      ...wallHealResult.stats,
+      entranceStepCandidates: Math.abs(levelElevationMm) <= 500
+        ? (railingResult?.diagnostics?.treadArrays ?? []).map(arr => {
+            let nearest = null;
+            let nearestDist = Infinity;
+            for (const door of placedExteriorDoors) {
+              const d = hypot(arr.centroid.xMm - door.xMm, arr.centroid.yMm - door.yMm);
+              if (d < nearestDist) { nearestDist = d; nearest = door; }
+            }
+            return nearest && nearestDist <= 5000
+              ? { ...arr, nearDoorMark: nearest.mark, distanceToDoorMm: round2(nearestDist) }
+              : null;
+          }).filter(Boolean)
+        : [],
+      openingPerpendicularWallCollisionCount,
+      curtainEntranceCount: curtainEntrances.hosts.length,
       openingMappingIssueCount: openingMappingIssues.length,
       roomPlacementIssueCount: roomPlacementIssues.length,
       sealedCornerVertexCount: connectivity.sealedVertexCount,
@@ -3628,6 +4624,7 @@ export async function solveCadTopology(input) {
     floorOpeningIssues: floorOpeningIssues.slice(0, 50),
     ...(explicitFloorOpenings.length && { floorOpeningCandidates: explicitFloorOpenings.map(({ opId, boundary }) =>
       ({ id: opId, kind: 'cad_floor_void', polygon: boundary })) }),
+    ...(floorBoundaryWalls && { floorBoundaryWalls }),
     roomPlacementIssues: roomPlacementIssues.slice(0, 50),
     pileCandidates: piles.slice(0, 50),
     pileMappingIssues,

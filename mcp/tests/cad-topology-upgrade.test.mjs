@@ -7,7 +7,7 @@ import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { callRevit } from '../bridge.mjs';
-import { solveCadTopology, orderWallsTopologically, loadGeometryPrimitives } from '../cad-topology-solver.mjs';
+import { solveCadTopology, orderWallsTopologically, loadGeometryPrimitives, applyInferredRoofParapetHeights } from '../cad-topology-solver.mjs';
 import { draftCadMappingSpec } from '../cad-mapping-spec.mjs';
 import { planMepAutoConnect } from '../mep-autoconnect-planner.mjs';
 import { exportDeliveryPackage } from '../delivery-export.mjs';
@@ -24,6 +24,35 @@ import { previewRegisteredWriteWorkflow } from '../registered-planning.mjs';
 import { getWorkflow } from '../workflow-registry.mjs';
 import { validateStructuralElement } from '../structural-elements.mjs';
 import { validateCadGeometryArgs, readCadGeometry } from '../links-read.mjs';
+
+test('inherited roof perimeter lowers open parapets while preserving an adjacent enclosure', () => {
+  const point = (xMm, yMm) => ({ xMm, yMm, zMm: 6000 });
+  const wall = (id, a, b, extra = {}) => ({
+    id, operationType: 'create_wall', wallTypeId: 1, levelId: 2, heightMm: 3600,
+    start: point(...a), end: point(...b), ...extra
+  });
+  const deck = { boundary: [[0, 0], [5000, 0], [12000, 0], [12000, 9000], [0, 9000]].map(p => point(...p)) };
+  const operations = [
+    wall('parapet', [2500, 0], [7000, 0], { topLevelId: 3, topOffsetMm: -100 }),
+    wall('doorWall', [8000, 0], [10000, 0]),
+    { operationType: 'place_family', hostElementId: '@doorWall' },
+    wall('coreSide1', [0, 3000], [0, 5500]),
+    wall('coreSide2', [0, 5500], [2200, 5500]),
+    wall('coreSide3', [2200, 5500], [2200, 3000]),
+    wall('coreSide4', [2200, 3000], [0, 3000]),
+    wall('curtain', [12000, 2500], [12000, 5300], { wallTypeId: 4 }),
+    wall('partial', [12000, 8000], [12000, 11500])
+  ];
+  const updated = applyInferredRoofParapetHeights(operations, [deck], {
+    semanticParapetHeightMm: 1350, curtainWallTypeId: 4
+  });
+  assert.equal(updated[0].heightMm, 1350);
+  assert.equal(updated[0].topLevelId, undefined);
+  assert.equal(updated[0].topOffsetMm, undefined);
+  assert.equal(operations[0].heightMm, 3600);
+  assert.deepEqual(updated.slice(1), operations.slice(1));
+  validateOperations(updated.filter(op => op.operationType === 'create_wall'));
+});
 
 test('solveCadTopology seals L-corner, T-junction, diagonal wall, and wall-column joins with zero corner gaps', async () => {
   // Build double-line CAD walls (240mm outer box + 180mm interior T-partition + 400x400 column)

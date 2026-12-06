@@ -226,11 +226,12 @@ internal sealed class ArchitectureTypeCopyService
         var category = input.Category switch
         {
             "OST_StructuralColumns" => BuiltInCategory.OST_StructuralColumns,
+            "OST_StructuralFraming" => BuiltInCategory.OST_StructuralFraming,
             "OST_Doors" => BuiltInCategory.OST_Doors,
             "OST_Windows" => BuiltInCategory.OST_Windows,
             _ => throw Invalid("Unsupported architecture category.")
         };
-        var placement = category == BuiltInCategory.OST_StructuralColumns ? FamilyPlacementType.TwoLevelsBased : FamilyPlacementType.OneLevelBasedHosted;
+        var placement = category switch { BuiltInCategory.OST_StructuralColumns => FamilyPlacementType.TwoLevelsBased, BuiltInCategory.OST_StructuralFraming => FamilyPlacementType.CurveDrivenStructural, _ => FamilyPlacementType.OneLevelBasedHosted };
         if (source.Category?.Id.Value != (long)category || source.Family.FamilyPlacementType != placement)
             throw Invalid("Source type category or native placement does not match the explicitly reviewed architecture contract.");
         return source;

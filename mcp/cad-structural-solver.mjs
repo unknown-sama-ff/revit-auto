@@ -1,6 +1,8 @@
 import { readCadText } from './local-files.mjs';
 import { extractClosedRects } from './cad-topology-solver.mjs';
 
+export const structuralSectionRequestsKey = Symbol('structuralSectionRequests');
+
 const groundBeamTitle = /基础梁|地梁|(?:GROUND|GRADE|FOUNDATION)[\s_-]*BEAMS?/iu;
 const genericBasementTitle = /地下室|BASEMENT/iu;
 const defaultBeamLayer = /BEAM|结构梁|框架梁|基础梁|地梁/i;
@@ -1583,7 +1585,7 @@ function resolveSectionSymbol(widthMm, depthMm, symbolMap, defaultSymbolId) {
     if (Number.isSafeInteger(symbolMap[kSwap]) && symbolMap[kSwap] > 0) return { symbolId: symbolMap[kSwap], rotated90: true, sizeKey: kSwap };
   }
   if (Number.isSafeInteger(defaultSymbolId) && defaultSymbolId > 0) {
-    return { symbolId: defaultSymbolId, rotated90: false, sizeKey: widthMm && depthMm ? `${widthMm}x${depthMm}` : 'default' };
+    return { symbolId: defaultSymbolId, rotated90: false, fallback: true, sizeKey: widthMm && depthMm ? `${widthMm}x${depthMm}` : 'default' };
   }
   return null;
 }
@@ -1775,6 +1777,7 @@ export async function alignAndSolveStructuralCad(input = {}) {
   const archLevels = Array.isArray(input.archLevels) ? input.archLevels : [];
   const levelByFloorKey = new Map(archLevels.map(l => [String(l.floorKey).toUpperCase(), l]));
   const beamTopOffsetMm = Number.isFinite(input.beamTopOffsetMm) ? input.beamTopOffsetMm : -50;
+  const sectionRequests = Object.create(null);
   const beamSymbolMap = input.beamSymbolMap || {};
   const defaultBeamSymbolId = input.defaultBeamSymbolId ?? null;
   const columnSymbolMap = input.columnSymbolMap || {};
@@ -1903,6 +1906,9 @@ export async function alignAndSolveStructuralCad(input = {}) {
                 };
                 bucket.operations.push(op);
                 operationSources.set(op, emitted);
+                if (sym.fallback && Number.isSafeInteger(b.widthMm) && Number.isSafeInteger(b.depthMm) && b.widthMm > 0 && b.depthMm > 0 && !/steel|型钢|钢梁/i.test(b.materialHint ?? '')) {
+                  sectionRequests[op.id] = { kind: 'beam', widthMm: b.widthMm, depthMm: b.depthMm, sourceTypeId: sym.symbolId };
+                }
               } else if (b.widthMm && b.depthMm) {
                 bucket.unmappedBeamSizes.add(`${b.widthMm}x${b.depthMm}`);
               }
@@ -2011,6 +2017,9 @@ export async function alignAndSolveStructuralCad(input = {}) {
       if (Math.abs(rotation) > 0.01) op.rotationDegrees = round2(rotation);
       bucket.operations.push(op);
       emittedColumns.push(spec);
+      if (sym.fallback && Number.isSafeInteger(spec.widthMm) && Number.isSafeInteger(spec.depthMm) && spec.widthMm > 0 && spec.depthMm > 0) {
+        sectionRequests[op.id] = { kind: 'column', widthMm: spec.widthMm, depthMm: spec.depthMm, sourceTypeId: sym.symbolId };
+      }
       emitted.columnOperations++;
       totalColumnsEmitted++;
     }
@@ -2042,6 +2051,7 @@ export async function alignAndSolveStructuralCad(input = {}) {
       totalBeamsEmitted,
       totalColumnsExtracted,
       totalColumnsEmitted,
+      [structuralSectionRequestsKey]: sectionRequests,
       foundationPileCount: foundationInventory.pileCount,
       foundationCapCount: foundationInventory.capCount
     },
@@ -2049,4 +2059,44 @@ export async function alignAndSolveStructuralCad(input = {}) {
     floorFusions,
     foundationInventory
   };
+}
+
+/** Make one structural copy from previously inspected, exact native dimensions. */
+export function createCadStructuralTypeCopy({ kind, widthMm, depthMm, source, dimensions }) {
+  const categoryId = kind === 'beam' ? -2001320 : kind === 'column' ? -2001330 : null;
+  const placement = kind === 'beam' ? 'CurveDrivenStructural' : 'TwoLevelsBased';
+  const spec = [widthMm, depthMm];
+  const names = dimensions?.map(d => d.name);
+  if (categoryId === null || source?.categoryId !== categoryId || source?.placement !== placement ||
+      source?.className !== 'FamilySymbol' || !Number.isSafeInteger(source.id) || source.id <= 0 ||
+      typeof source.family !== 'string' || !source.family ||
+      !spec.every(mm => Number.isSafeInteger(mm) && mm > 0 && mm <= 15000) ||
+      names?.length !== 2 || new Set(names).size !== 2 ||
+      !dimensions.every(d => typeof d.name === 'string' && d.name.trim() === d.name && d.name.length > 0 &&
+        Number.isSafeInteger(d.id) && d.id !== 0 && d.storageType === 'Double' && d.readOnly === false) ||
+      dimensions[0].id === dimensions[1].id) return null;
+  const id = `section_${kind}_${widthMm}x${depthMm}`;
+  const name = `CAD ${kind} ${widthMm}x${depthMm}`;
+  return {
+    operation: { operationType: 'duplicate_type', id, sourceTypeId: source.id, name,
+      parameters: Object.fromEntries(names.map((key, index) => [key, { value: spec[index], unit: 'mm' }])) },
+    binding: { id, name, sourceTypeId: source.id, family: source.family, categoryId, placement,
+      dimensions: dimensions.map((d, index) => ({ id: d.id, name: d.name, mm: spec[index] })) }
+  };
+}
+
+/** Never use a source or arbitrary catalog ID in place of a verified new section. */
+export function verifyCadStructuralTypeCopy(binding, committedId, inspected) {
+  const s = inspected?.summary;
+  if (!Number.isSafeInteger(committedId) || committedId <= 0 || committedId === binding.sourceTypeId ||
+      s?.id !== committedId || s.className !== 'FamilySymbol' || s.categoryId !== binding.categoryId ||
+      s.placement !== binding.placement || s.name !== binding.name || s.family !== binding.family ||
+      !Array.isArray(inspected.parameters)) return null;
+  for (const expected of binding.dimensions) {
+    const matches = inspected.parameters.filter(p => p.id === expected.id && p.name === expected.name);
+    const [p] = matches;
+    if (matches.length !== 1 || p.storageType !== 'Double' || p.valueSupported !== true ||
+        !Number.isFinite(p.value) || Math.abs(p.value * 304.8 - expected.mm) > 0.01) return null;
+  }
+  return committedId;
 }

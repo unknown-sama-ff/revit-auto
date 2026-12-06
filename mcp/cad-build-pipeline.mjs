@@ -1,3 +1,4 @@
+import { planCadFamilyAutoload } from './cad-family-autoload.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { readCadText, prepareArtifactPath, writeNewArtifact, within } from './local-files.mjs';
@@ -10,14 +11,17 @@ import {
   extractFrameGridSystem,
   splitFloorOperationsIntoBatches
 } from './cad-multistory-orchestrator.mjs';
-import { alignAndSolveStructuralCad, extractStructuralFoundations } from './cad-structural-solver.mjs';
+import { alignAndSolveStructuralCad, createCadStructuralTypeCopy, extractStructuralFoundations, structuralSectionRequestsKey } from './cad-structural-solver.mjs';
 import { mergeBaselineTextTokens, solveStairDetails } from './cad-stair-solver.mjs';
 import { validateOperations } from './workflows.mjs';
 import { synthesizeBuildingSlabsAndRoofs } from './cad-slab-roof-closure.mjs';
+import { applyInferredRoofParapetHeights, summarizeRailingCurbs, unsupportedRailingPaths } from './cad-topology-solver.mjs';
 import { bindMepCatalog, buildMepStageOperations, hasMepPlanLabel, isMepLayer, isMepPlanTitle } from './cad-mep-stage.mjs';
 import { buildFoundationStageOperations } from './cad-foundation-stage.mjs';
-import { buildOpeningTypeCopyPlan } from './cad-opening-types.mjs';
+import { buildRoomCeilingOperations, dedupeAndNudgeRooms } from './cad-room-ceiling-stage.mjs';
+import { buildOpeningTypeCopyPlan, specialtyOpeningSourceKey } from './cad-opening-types.mjs';
 import { buildDeliveryStageOperations } from './cad-delivery-stage.mjs';
+import { buildFacadeMaterialStage, facadeMaterialStageOptions } from './cad-facade-material-stage.mjs';
 
 const round2 = (n) => Math.round(n * 100) / 100;
 
@@ -633,6 +637,11 @@ export function buildDatumOperations(levels, globalGridTable, revitCatalog = nul
     });
   }
 
+  const matchedLevelIds = new Set(matchedLevels.map(m => m.levelId));
+  const redundantExistingLevels = existingLevels
+    .filter(el => Number.isSafeInteger(el?.id) && el.id > 0 && !matchedLevelIds.has(el.id))
+    .map(el => ({ id: el.id, name: el.name ?? `Level ${el.id}`, elevationMm: el.elevationMm ?? null }));
+
   return {
     operations,
     matchedLevelCount: matchedLevels.length,
@@ -641,7 +650,9 @@ export function buildDatumOperations(levels, globalGridTable, revitCatalog = nul
     skippedExistingGridCount: skippedExistingGridKeys.size,
     skippedExistingGridNames: [...skippedExistingGridKeys].sort().map(key => existingGrids.get(key)),
     matchedLevels,
-    createdLevels
+    createdLevels,
+    redundantExistingLevelCount: redundantExistingLevels.length,
+    redundantExistingLevels
   };
 }
 
@@ -757,16 +768,25 @@ export function resolveCatalogBindings(mappingSpec, semanticReport, levels, revi
   const windowSymbolMap = (revitCatalog?.windowSymbolMap && typeof revitCatalog.windowSymbolMap === 'object')
     ? { ...revitCatalog.windowSymbolMap }
     : {};
+  const specialtySources = {};
+  for (const row of semanticReport?.openings?.inventory ?? []) {
+    const key = specialtyOpeningSourceKey(row.category, row.expectedLeafMode === 'double');
+    if (!key) continue;
+    if (hasSymbol(revitCatalog?.[key])) specialtySources[key] = revitCatalog[key];
+    if (isLiveCatalog || row.category === 'fire_shutter') continue;
+    const map = /window|louver/.test(row.category) ? windowSymbolMap : doorSymbolMap;
+    if (!hasSymbol(map[row.code])) map[row.code] = allocSynthetic();
+  }
 
   // Flag commercial opening catalog requirements from semanticReport
   const hasOpeningMapping = (map, pattern) => Object.entries(map).some(([code, id]) => pattern.test(code) && hasSymbol(id));
-  if (semanticReport?.openings?.fireDoorTypeCount > 0 && !hasSymbol(fireDoorSymbolId) && !hasOpeningMapping(doorSymbolMap, /^(?:GFM|FM)/i)) {
+  if (isLiveCatalog && semanticReport?.openings?.fireDoorTypeCount > 0 && !hasSymbol(fireDoorSymbolId) && !hasOpeningMapping(doorSymbolMap, /^(?:GFM|FM)/i)) {
     catalogGaps.push(`门窗表识别到 ${semanticReport.openings.fireDoorTypeCount} 种防火门（共 ${semanticReport.openings.categoryTotals?.fire_door?.effectiveQty || 0} 樘），实机落模前需映射经核验的防火门族类型。`);
   }
   if (semanticReport?.openings?.doubleLeafDoorTypeCount > 0 && isLiveCatalog && !doubleDoorSymbolId) {
     catalogGaps.push(`门窗表识别到 ${semanticReport.openings.doubleLeafDoorTypeCount} 种宽门 (>=1400mm)，实机落模前需映射经核验的双扇门 RFA 族类型。`);
   }
-  if (semanticReport?.openings?.louverTypeCount > 0 && !hasSymbol(louverWindowSymbolId) && !hasOpeningMapping(windowSymbolMap, /^LBY/i)) {
+  if (isLiveCatalog && semanticReport?.openings?.louverTypeCount > 0 && !hasSymbol(louverWindowSymbolId) && !hasOpeningMapping(windowSymbolMap, /^LBY/i)) {
     catalogGaps.push(`门窗表识别到 ${semanticReport.openings.louverTypeCount} 种铝合金百叶（共 ${semanticReport.openings.categoryTotals?.louver?.effectiveQty || 0} 樘），实机落模前需映射经核验的百叶窗族类型。`);
   }
 
@@ -807,9 +827,19 @@ export function resolveCatalogBindings(mappingSpec, semanticReport, levels, revi
     ...(Object.keys(doorSymbolMap).length > 0 ? { doorSymbolMap } : {}),
     ...(windowSymbolId ? { windowSymbolId } : {}),
     ...(hasSymbol(louverWindowSymbolId) ? { louverWindowSymbolId } : {}),
+    ...specialtySources,
+    ...(hasSymbol(revitCatalog?.fireShutterWallTypeId) ? { fireShutterWallTypeId: revitCatalog.fireShutterWallTypeId }
+      : !isLiveCatalog ? { fireShutterWallTypeId: allocSynthetic() } : {}),
+    ...(hasSymbol(revitCatalog?.curtainEntranceHostWallTypeId) ? { curtainEntranceHostWallTypeId: revitCatalog.curtainEntranceHostWallTypeId }
+      : !isLiveCatalog && wallThicknessRules.length ? { curtainEntranceHostWallTypeId: wallThicknessRules[0].wallTypeId } : {}),
     ...(Object.keys(windowSymbolMap).length > 0 ? { windowSymbolMap } : {}),
     ...(curtainWallTypeId ? { curtainWallTypeId } : {}),
     ...(railingTypeId ? { railingTypeId } : {}),
+    ...(hasSymbol(revitCatalog?.railingCurbWallTypeId) && {
+      railingCurbWallTypeId: revitCatalog.railingCurbWallTypeId,
+      railingCurbHeightMm: revitCatalog.railingCurbHeightMm,
+      railingCurbThicknessMm: revitCatalog.railingCurbThicknessMm
+    }),
     ...(floorTypeId ? { floorTypeId, floorStructural: true } : {}),
     ...(roofTypeId ? { roofTypeId, ensureWallCutsRoof: true } : {}),
     ...(stairTypeId ? { stairTypeId } : {}),
@@ -886,6 +916,40 @@ function collectOpAliasRefs(op) {
   return refs;
 }
 
+function refineFloorRailings(floor, autoSlabs) {
+  const operations = (floor.stagedBatches ?? []).flatMap(batch => batch.operations ?? []);
+  const railings = operations.filter(op => op.operationType === 'create_railing');
+  if (!railings.length) return;
+  const { floorKey } = floor;
+  const { levelId } = railings[0];
+  // The roof map includes the profiles referenced by terraceParapetRequirements.
+  const profiles = [...operations, ...(autoSlabs?.floorOpsByFloor.get(floorKey) ?? []),
+    ...(autoSlabs?.roofOpsByFloor.get(floorKey) ?? [])].filter(op => op.levelId === levelId &&
+      (op.operationType === 'create_floor' || op.operationType === 'create_footprint_roof'));
+  profiles.push(...(autoSlabs?.inferredRoofDecksByFloor.get(floorKey) ?? []));
+  const walls = (floor.floorBoundaryWalls ?? operations).filter(op => op.operationType === 'create_wall' &&
+    op.start && op.end && !op.id?.startsWith('curb_'))
+    .map(op => ({ x1: op.start.xMm, y1: op.start.yMm, x2: op.end.xMm, y2: op.end.yMm }));
+  const rejectedPaths = unsupportedRailingPaths(railings.map(rail => rail.path), profiles, walls);
+  const removedIds = new Set();
+  for (const rail of railings) {
+    if (!rejectedPaths.has(rail.path)) continue;
+    removedIds.add(rail.id);
+    for (const id of rail.dependencies ?? []) {
+      if (id.startsWith('curb_')) removedIds.add(id);
+    }
+  }
+  for (const batch of floor.stagedBatches) {
+    batch.operations = batch.operations.filter(op => !removedIds.has(op.id) &&
+      ![...collectOpAliasRefs(op)].some(id => removedIds.has(id)));
+  }
+  Object.assign(floor.topologySummary, {
+    railingPathCount: floor.topologySummary.railingPathCount - rejectedPaths.size,
+    filteredNonEdgeRailingPaths: rejectedPaths.size,
+    ...summarizeRailingCurbs(floor.stagedBatches.flatMap(batch => batch.operations))
+  });
+}
+
 /**
  * Split orchestrated operations into 5 clean BIM execution stages while preserving
  * strict intra-batch @id referential integrity, and validate 100% of batches via
@@ -920,6 +984,44 @@ export function buildLouverPatternOperations(semanticReport, revitCatalog, optio
   return planLouverPattern(semanticReport, revitCatalog, options).operations;
 }
 
+function compileFacadeStage(semanticReport, revitCatalog, input) {
+  if (input.facadeMaterialStage === undefined) return null;
+  const {wallRoutes = [], ...options} = facadeMaterialStageOptions.parse(input.facadeMaterialStage);
+  const {catalog} = options;
+  const catalogPin = revitCatalog?.metadata;
+  if (catalogPin?.documentIdentity !== catalog.documentIdentity ||
+      (catalogPin.documentRevision !== undefined && catalogPin.documentRevision !== catalog.documentRevision))
+    throw new Error('Facade materials require an explicit CAD catalog and reviewed evidence for the same document session and revision.');
+  const basicTypes = new Set(catalog.wallTypes.filter(type => type.kind === 'Basic').map(type => type.id));
+  if (wallRoutes.some(route => !basicTypes.has(route.sourceWallTypeId)))
+    throw new Error('Every facade wall route requires a reviewed basic source wall type.');
+  return {...buildFacadeMaterialStage({semanticReport, ...options}), wallRoutes};
+}
+
+function routeFacadeWalls(batches, facadeStage) {
+  const producers = new Map(facadeStage.operations
+    .filter(op => op.operationType === 'duplicate_type').map(op => ['@' + op.id, op.sourceTypeId]));
+  const replacements = new Map();
+  for (const route of facadeStage.wallRoutes ?? []) {
+    const candidates = batches.filter(batch => batch.floorKey === route.floorKey)
+      .flatMap(batch => batch.operations.filter(op => op.operationType === 'create_wall' && op.id === route.operationId));
+    const op = candidates[0];
+    if (candidates.length !== 1 || replacements.has(op) || op.wallTypeId !== route.sourceWallTypeId)
+      throw new Error('Facade wall route must match one unchanged wall by floor, operation ID and source wall type.');
+    const target = route.role === 'interior' ? facadeStage.interiorWallTypeId
+      : facadeStage.finishBindings.find(binding => binding.key === route.finishKey)?.exteriorWallTypeRef;
+    if (!(Number.isSafeInteger(target) && target > 0) && !producers.has(target))
+      throw new Error('Facade wall route has no reviewed destination type.');
+    replacements.set(op, {...op, wallTypeId: target, ...(route.role === 'exterior' && {flip: route.flip})});
+  }
+  for (const batch of batches) {
+    batch.operations = batch.operations.map(op => replacements.get(op) ?? op);
+    if (batch.operations.some(op => op.operationType === 'create_wall' && producers.has(op.wallTypeId)))
+      batch.selfContained = false;
+  }
+  return producers;
+}
+
 export function buildStagedExecutionPlan({
   datumResult,
   orchestrationResult,
@@ -929,6 +1031,11 @@ export function buildStagedExecutionPlan({
   foundationStage,
   openingTypePlan,
   louverPatternOperations = [],
+  familyOperations = [],
+  structuralCopyOperations = [],
+  deduplicateNestedShaftOpenings = false,
+  curtainTypeSetup = null,
+  facadeStage = null,
   maxOpsPerBatch = 900,
   includeOperations = true
 }) {
@@ -948,9 +1055,22 @@ export function buildStagedExecutionPlan({
     for (const b of batches) stageBuckets[0].batches.push({ ...b, floorKey: 'DATUMS' });
   }
 
+  if (facadeStage?.operations.length) {
+    if (facadeStage.operations.length > Math.min(maxOpsPerBatch, 1000))
+      throw new Error('Facade materials must fit in one self-contained batch.');
+    stageBuckets[2].batches.unshift({batchId:facadeStage.batchId, floorKey:'FACADE_MATERIALS',
+      operations:facadeStage.operations, selfContained:true});
+  }
+
   if (louverPatternOperations.length) {
     const batches = splitFloorOperationsIntoBatches(louverPatternOperations, 'MATERIALS', Math.max(2, maxOpsPerBatch));
     for (const batch of batches) stageBuckets[2].batches.push({ ...batch, floorKey: 'MATERIALS' });
+  }
+  if (curtainTypeSetup) {
+    stageBuckets[2].batches.push({
+      batchId: '03_architecture_curtain_type', floorKey: 'CURTAIN_TYPE', selfContained: true,
+      operations: [curtainTypeSetup], operationTypes: { configure_curtain_wall_type: 1 }
+    });
   }
 
   // Stage 2, 3, 5: Partition each floor's operations cleanly without ever breaking @id references
@@ -964,7 +1084,8 @@ export function buildStagedExecutionPlan({
   for (const floor of floors) {
     const allFloorOps = [];
     for (const b of (floor.stagedBatches || [])) {
-      if (Array.isArray(b.operations)) allFloorOps.push(...b.operations);
+      if (Array.isArray(b.operations)) allFloorOps.push(...b.operations.filter(op =>
+        !curtainTypeSetup || op.operationType !== 'configure_curtain_wall_type' || op.wallTypeId !== curtainTypeSetup.wallTypeId));
     }
     const { floorKey } = floor;
     const addAuto = autoSlabs && !packaged.has(floorKey);
@@ -1025,7 +1146,10 @@ export function buildStagedExecutionPlan({
       }
     }
     if (roomOps.length > 0) {
-      for (const b of splitFloorOperationsIntoBatches(roomOps, `${floor.floorKey}-ROOMS`, maxOpsPerBatch)) {
+      const floorWalls = archOps.filter(op => op.operationType === 'create_wall');
+      const floorCols = structOps.filter(op => op.operationType === 'create_structural_column');
+      const healedRooms = dedupeAndNudgeRooms(roomOps, floorWalls, floorCols);
+      for (const b of splitFloorOperationsIntoBatches(healedRooms.operations, `${floor.floorKey}-ROOMS`, maxOpsPerBatch)) {
         stageBuckets[4].batches.push({ ...b, floorKey: floor.floorKey });
       }
     }
@@ -1034,6 +1158,7 @@ export function buildStagedExecutionPlan({
   // Stage 4: Stairs & Shaft Openings (each create_stair MUST be isolated in its own batch because native StairsEditScope is atomic)
   const stairBatches = orchestrationResult?.stairReport?.stagedBatches || [];
   const nonStairStage4Ops = [];
+  const deduplicatedShaftOpeningIds = [];
   for (const b of stairBatches) {
     for (const op of (b.operations || [])) {
       if (op?.operationType === 'create_stair') {
@@ -1043,6 +1168,8 @@ export function buildStagedExecutionPlan({
           operations: [op],
           operationTypes: { create_stair: 1 }
         });
+      } else if (deduplicateNestedShaftOpenings && op?.operationType === 'create_opening' && autoSlabs?.nestedShaftOpeningIds?.has(op.id)) {
+        deduplicatedShaftOpeningIds.push(op.id);
       } else if (op) {
         nonStairStage4Ops.push(op);
       }
@@ -1053,6 +1180,19 @@ export function buildStagedExecutionPlan({
     for (const ob of openingBatches) stageBuckets[3].batches.push({ ...ob, floorKey: 'SHAFTS' });
   }
 
+  if (familyOperations.length) {
+    stageBuckets.unshift({
+      key: '00_families',
+      title: 'Registered family loads (rebuild catalog and plan afterward)',
+      batches: [{ floorKey: 'FAMILIES', operations: familyOperations, operationTypes: { load_family: familyOperations.length } }]
+    });
+  }
+  if (structuralCopyOperations.length) {
+    stageBuckets.find(stage => stage.key === '02_structure').batches.unshift({
+      batchId: '02_structure_batch_00_struct_types', floorKey: 'STRUCT_TYPES', operations: structuralCopyOperations,
+      operationTypes: { duplicate_type: structuralCopyOperations.length }, selfContained: true
+    });
+  }
   // Ensure every create_family_instance mark is globally unique across all stages/floors
   // Keep the suffix non-numeric so Revit's Mark increment does not collide with it.
   const globalUsedMarks = new Set();
@@ -1074,6 +1214,10 @@ export function buildStagedExecutionPlan({
     }
   }
 
+  const facadeTypeSources = facadeStage
+    ? routeFacadeWalls(stageBuckets.find(stage => stage.key === '03_architecture').batches, facadeStage)
+    : new Map();
+
   // Run mandatory validateOperations() gate across EVERY batch of EVERY stage
   let totalBatches = 0;
   let passedBatches = 0;
@@ -1093,7 +1237,12 @@ export function buildStagedExecutionPlan({
       let valid = true;
       let errorMessage = null;
       try {
-        validateOperations(ops);
+        // The runner substitutes the audited native type before it sends this batch.
+        const previewOps = st.key === '03_architecture' && facadeTypeSources.size
+          ? ops.map(op => op.operationType === 'create_wall' && facadeTypeSources.has(op.wallTypeId)
+            ? {...op, wallTypeId: facadeTypeSources.get(op.wallTypeId)} : op)
+          : ops;
+        validateOperations(previewOps);
         passedBatches++;
         validatedOperations += ops.length;
         stageValidOps += ops.length;
@@ -1140,6 +1289,13 @@ export function buildStagedExecutionPlan({
     },
     validationErrors,
     stages,
+    ...(facadeStage && {facadeMaterials: {
+      batchId: facadeStage.operations.length ? facadeStage.batchId : null,
+      documentIdentity: facadeStage.documentIdentity, expectedRevision: facadeStage.expectedRevision,
+      finishBindings: facadeStage.finishBindings, interiorWallTypeId: facadeStage.interiorWallTypeId,
+      louverMaterialRef: facadeStage.louverMaterialRef, louverDetected: facadeStage.louverDetected,
+      unmappedFinishKeys: facadeStage.unmappedFinishKeys, wallRouteCount: facadeStage.wallRoutes?.length ?? 0
+    }}),
     ...(omittedAutoRoofJoins.size && { omittedAutoRoofJoins: Object.fromEntries(omittedAutoRoofJoins) })
   };
 }
@@ -1242,6 +1398,10 @@ export function renderBuildPipelineMarkdownReport(result) {
       lines.push(`| **${fl.floorKey}** | ${res} | ${ts.solvedWallCount ?? 0} | ${ts.emittedCurtainWallCount ?? 0} | ${ts.columnCount ?? 0} | ${sf.beamCount ?? 0} | ${bom.planSolvedTotal ?? ts.boundOpeningCount ?? 0} / ${bom.scheduleExpectedTotal ?? 0} | ${ts.railingPathCount ?? 0} | ${fl.detectedRoomLabelCount ?? 0} |`);
     }
     lines.push('');
+    const coverage = result.openingCoverage;
+    if (coverage?.inventoryExpectedCount > 0) {
+      lines.push(`离线放置 ${coverage.placedCount} 处。按编号匹配门窗表及平面块参照 ${coverage.inventoryMatchedCount}/${coverage.inventoryExpectedCount}（${coverage.inventoryCoveragePct}%），其中逐层表列匹配 ${coverage.floorScheduleMatchedCount}/${coverage.floorScheduleExpectedCount}。地面层外门 ${coverage.groundFloorExteriorDoorCount ?? '未识别地面层'} 处，与垂直墙碰撞 ${coverage.perpendicularWallCollisionCount} 处。`, '');
+    }
   }
 
   const warnings = [...(result.warnings ?? []), ...(result.openingTypeWarnings ?? [])];
@@ -1487,7 +1647,10 @@ export async function runCadBuildPipeline(input = {}, internalOptions = {}) {
   const catalogBinding = resolveCatalogBindings(mappingSpec, semanticReport, levelTable.levels, revitCatalog, {
     ...input, bindMepTypes: byRole.mep_plan.length > 0 && input.autoConnectMep !== false
   });
-  const louverPattern = planLouverPattern(semanticReport, revitCatalog, input);
+  const facadeStage = compileFacadeStage(semanticReport, revitCatalog, input);
+  if (facadeStage && facadeStage.louverMaterialRef === null && facadeStage.louverDetected)
+    throw new Error('CAD louver evidence requires an explicit louverFinishKey and model pattern in the facade stage.');
+  const louverPattern = facadeStage ? {operations:[]} : planLouverPattern(semanticReport, revitCatalog, input);
   const warnings = louverPattern.warning ? [louverPattern.warning] : [];
   const isLiveCatalog = catalogBinding.catalogMode === 'live_revit_catalog';
   const openingTypePlan = buildOpeningTypeCopyPlan({ semanticReport, revitCatalog, isLiveCatalog, options: input });
@@ -1535,18 +1698,23 @@ export async function runCadBuildPipeline(input = {}, internalOptions = {}) {
   // Pre-merge schedule opening sill heights into solverDefaults so orchestrator applies them even when primitives are passed inline
   const scheduleAutoSillMap = {};
   const openingDimensionsByCode = {};
+  const openingCodeAliases = {};
   for (const item of (semanticReport.openings?.inventory || [])) {
     if (!item.code) continue;
     const code = item.code.toUpperCase();
     if (Number.isFinite(item.sillHeightMm)) scheduleAutoSillMap[code] = item.sillHeightMm;
-    openingDimensionsByCode[code] = { widthMm: item.widthMm, heightMm: item.heightMm };
+    openingDimensionsByCode[code] = { widthMm: item.widthMm, heightMm: item.heightMm,
+      category: item.category, expectedLeafMode: item.expectedLeafMode };
+    for (const alias of item.aliases ?? []) openingCodeAliases[alias] = code;
   }
   const mergedSolverDefaults = {
     ...catalogBinding.solverDefaults,
+    deferRailingEdgeValidation: true,
     ...(input.filterStairTreadsAndArrows !== undefined && { filterStairTreadsAndArrows: input.filterStairTreadsAndArrows }),
     ...(input.stairBBoxes !== undefined && { stairBBoxes: input.stairBBoxes }),
     openingSillMap: { ...scheduleAutoSillMap, ...(catalogBinding.solverDefaults.openingSillMap || {}) },
     openingDimensionsByCode: { ...openingDimensionsByCode, ...catalogBinding.solverDefaults.openingDimensionsByCode },
+    openingCodeAliases,
     plannedOpeningTypes: Object.fromEntries(openingTypePlan.typeBindings.map(binding =>
       [`${binding.category}:${binding.code}`, binding.sourceTypeId]))
   };
@@ -1570,7 +1738,7 @@ export async function runCadBuildPipeline(input = {}, internalOptions = {}) {
       autoPlaceRooms: input.autoPlaceRooms !== false,
       includeOperations: true,
       maxOpsPerBatch: input.maxOpsPerBatch ?? 900,
-      solverDefaults: mergedSolverDefaults,
+      solverDefaults: { ...mergedSolverDefaults, includeFloorBoundaryEvidence: input.autoCloseSlabsAndRoofs !== false },
       floorConfigs: catalogBinding.floorConfigs
     });
   } else {
@@ -1585,12 +1753,45 @@ export async function runCadBuildPipeline(input = {}, internalOptions = {}) {
   }
 
   const curtainTypeId = revitCatalog?.curtainWallTypeId;
+  let curtainTypeSetup = null;
+  const unmatchedSpecialtyCount = (orchestrationResult.floors ?? [])
+    .reduce((sum, floor) => sum + (floor.topologySummary?.openingMappingIssueCount ?? 0), 0);
+  if (isLiveCatalog && unmatchedSpecialtyCount > 0) {
+    const message = `有 ${unmatchedSpecialtyCount} 处门窗存在类型映射缺项或编号歧义，需核对编号并绑定相应原生族类型。`;
+    blockers.push({ severity: 'P1', category: 'revit_catalog_gap', message });
+    catalogBinding.catalogGaps.push(message);
+    catalogBinding.readyForLiveRevitExecution = false;
+  }
   if (catalogDiagnostics?.curtainWallBareDefault === true && Number.isSafeInteger(curtainTypeId) &&
       orchestrationResult.floors.some(floor => floor.stagedBatches?.some(batch => batch.operations?.some(op =>
         op.operationType === 'create_wall' && op.wallTypeId === curtainTypeId)))) {
-    const message = '当前模板的默认幕墙类型没有网格和竖梃。提交幕墙前请载入带网格和竖梃的幕墙类型并重新绑定。';
-    blockers.push({ severity: 'P1', category: 'revit_catalog_gap', message });
-    catalogBinding.readyForLiveRevitExecution = false;
+    const mullionId = revitCatalog.defaultCurtainMullionTypeId;
+    const checkedMullion = id => Number.isSafeInteger(id) && id > 0;
+    const settings = {
+      verticalGridLayout: 'maximum_spacing', verticalGridSpacingMm: 1500,
+      horizontalGridLayout: 'maximum_spacing', horizontalGridSpacingMm: 2400,
+      ...(checkedMullion(mullionId) && {
+        verticalInteriorMullionTypeId: mullionId, horizontalInteriorMullionTypeId: mullionId,
+        // A single bay can have no interior grid line. Its border still needs mullions.
+        verticalBorder1MullionTypeId: mullionId, verticalBorder2MullionTypeId: mullionId,
+        horizontalBorder1MullionTypeId: mullionId, horizontalBorder2MullionTypeId: mullionId
+      }),
+      ...(revitCatalog.curtainWallGridConfig ?? {}),
+      ...(mergedSolverDefaults.curtainWallGridConfig ?? {})
+    };
+    const hasGrid = settings.verticalGridLayout !== 'none' && settings.horizontalGridLayout !== 'none';
+    const hasInteriorMullions = checkedMullion(settings.verticalInteriorMullionTypeId) &&
+      checkedMullion(settings.horizontalInteriorMullionTypeId);
+    const hasBorderMullion = ['verticalBorder1MullionTypeId', 'verticalBorder2MullionTypeId',
+      'horizontalBorder1MullionTypeId', 'horizontalBorder2MullionTypeId'].some(key => checkedMullion(settings[key]));
+    if (hasGrid && hasInteriorMullions && hasBorderMullion) {
+      curtainTypeSetup = { ...settings, id: 'cfg_curtain_wall', operationType: 'configure_curtain_wall_type', wallTypeId: curtainTypeId };
+    } else {
+      const message = '当前模板的默认幕墙类型没有网格和竖梃。提交幕墙前请提供可用的原生竖梃类型及网格配置，或重新绑定已配置的幕墙类型。';
+      blockers.push({ severity: 'P1', category: 'revit_catalog_gap', message });
+      catalogBinding.catalogGaps.push(message);
+      catalogBinding.readyForLiveRevitExecution = false;
+    }
   }
 
   const foundationStage = buildFoundationStageOperations({
@@ -1612,10 +1813,15 @@ export async function runCadBuildPipeline(input = {}, internalOptions = {}) {
     revitCatalog,
     { gridMarginMm: input.gridMarginMm }
   );
+  if (datumResult.redundantExistingLevelCount > 0) {
+    const names = datumResult.redundantExistingLevels.map(l => `${l.name}(${l.elevationMm ?? '?'}mm)`).join('、');
+    warnings.push(`检测到 ${datumResult.redundantExistingLevelCount} 个未匹配 CAD 楼层的样板冗余标高（${names}），建议复核或复用以避免干扰视图与标高吸附。`);
+  }
 
   let autoSlabs;
   if (input.autoCloseSlabsAndRoofs !== false && input.solveFloors !== false) {
     const archFloorOperations = new Map();
+    const boundaryWallsByFloor = new Map();
     const structFloorOperations = new Map();
     const floorOpeningCandidatesByFloor = new Map();
     const floorByLevelId = new Map(catalogBinding.boundLevels.map(({ levelId, floorKey }) => [levelId, floorKey]));
@@ -1626,9 +1832,12 @@ export async function runCadBuildPipeline(input = {}, internalOptions = {}) {
       // frames contribute geometry but cannot supply aliases to that batch.
       const preceding = archFloorOperations.get(key);
       // Curtain walls use the same create_wall contract as solid walls.
-      const architecture = operations.filter(op => op.operationType !== 'create_structural_beam');
+      const architecture = operations.filter(op => op.operationType !== 'create_structural_beam' && !op.id?.startsWith('curb_'));
       archFloorOperations.set(key, [...(preceding ?? []), ...architecture.map(op =>
         preceding && op.operationType === 'create_wall' ? { ...op, id: undefined } : op)]);
+      const boundaryWalls = (floor.floorBoundaryWalls ?? architecture).filter(op =>
+        op.operationType === 'create_wall' && !op.id?.startsWith('curb_'));
+      boundaryWallsByFloor.set(key, [...(boundaryWallsByFloor.get(key) ?? []), ...boundaryWalls]);
       const beams = operations.filter(op => op.operationType === 'create_structural_beam');
       beams.push(...(floor.beams ?? []).map(beam => ({ ...beam, operationType: 'create_structural_beam' })));
       for (const beam of beams) {
@@ -1644,6 +1853,7 @@ export async function runCadBuildPipeline(input = {}, internalOptions = {}) {
     autoSlabs = synthesizeBuildingSlabsAndRoofs({
       boundLevels: catalogBinding.boundLevels,
       archFloorOperations,
+      boundaryWallsByFloor,
       structFloorOperations,
       floorOpeningCandidatesByFloor,
       stairOpeningOperations: (orchestrationResult.stairReport?.stagedBatches ?? [])
@@ -1652,9 +1862,35 @@ export async function runCadBuildPipeline(input = {}, internalOptions = {}) {
       roofTypeId: mergedSolverDefaults.roofTypeId,
       floorStructural: mergedSolverDefaults.floorStructural,
       emitJoinGeometry: input.emitJoinGeometry !== false && mergedSolverDefaults.emitJoinGeometry !== false,
-      options: { floorsFilter, mergeAdjacentContours: input.mergeAdjacentContours }
+      options: {
+        floorsFilter,
+        mergeAdjacentContours: input.mergeAdjacentContours,
+        emitTerraceRoofs: input.emitTerraceRoofs !== false,
+        emitPenthouseCapRoofs: input.emitPenthouseCapRoofs !== false,
+        includeSiteGround: input.includeSiteGround === true,
+        siteGroundMarginMm: input.siteGroundMarginMm,
+        siteGroundOffsetMm: input.siteGroundOffsetMm
+      }
     });
+    for (const floor of orchestrationResult.floors ?? []) {
+      const decks = autoSlabs.inferredRoofDecksByFloor.get(floor.floorKey);
+      const roofOptions = catalogBinding.floorConfigs[floor.floorKey];
+      if (!decks?.length || roofOptions?.isRoof !== true || !floor.stagedBatches?.length) continue;
+      const operations = floor.stagedBatches.flatMap(batch => batch.operations ?? []);
+      const updated = applyInferredRoofParapetHeights(operations, decks, { ...mergedSolverDefaults, ...roofOptions });
+      let offset = 0;
+      for (const batch of floor.stagedBatches) {
+        if (!batch.operations) continue;
+        const end = offset + batch.operations.length;
+        batch.operations = updated.slice(offset, end);
+        offset = end;
+      }
+      if (floor.topologySummary) {
+        floor.topologySummary.parapetWallCount += updated.filter((op, i) => op !== operations[i]).length;
+      }
+    }
   }
+  for (const floor of orchestrationResult.floors ?? []) refineFloorRailings(floor, autoSlabs);
 
   const mepStageResult = await buildMepStageOperations({
     sources: byRole.mep_plan, catalogBinding, globalGridTable: orchestrationResult.globalGridTable, options: input
@@ -1671,6 +1907,48 @@ export async function runCadBuildPipeline(input = {}, internalOptions = {}) {
   warnings.push(...deliveryStageResult.warnings);
 
   // Step 8: Package dependency-ordered stages & run 100% validateOperations() gate
+  const familyPlan = planCadFamilyAutoload({
+    enabled: input.autoLoadFamilies === true,
+    catalog: revitCatalog?.familyLibrary,
+    missing: [
+      ...(!explicitSteel && (catalogDiagnostics?.hasRectangularConcreteBeamFamily === false ||
+        catalogDiagnostics?.hasConcreteBeamFamily === false || catalogDiagnostics?.beamSteelOnlyFallback || !revitCatalog?.defaultBeamSymbolId) ? ['concreteBeam'] : []),
+      ...(!explicitSteel && (catalogDiagnostics?.hasRectangularConcreteColumnFamily === false ||
+        catalogDiagnostics?.hasConcreteColumnFamily === false || catalogDiagnostics?.columnSteelOnlyFallback || !revitCatalog?.defaultColumnSymbolId) ? ['concreteColumn'] : []),
+      ...((semanticReport?.openings?.doubleLeafDoorTypeCount ?? 0) > 0 && !revitCatalog?.doubleDoorSymbolId ? ['doubleDoor'] : []),
+      ...(input.includeFoundations !== false && ((foundationInv?.pileCount ?? 0) > 0 || (foundationInv?.capCount ?? 0) > 0) &&
+        (catalogDiagnostics?.hasIsolatedFoundationFamily === false || !revitCatalog?.defaultFoundationSymbolId) ? ['isolatedFoundation'] : [])
+    ]
+  });
+  if (input.autoLoadFamilies === true && familyPlan.unresolved.length) {
+    catalogBinding.readyForLiveRevitExecution = false;
+    const labels = { concreteBeam: '矩形混凝土梁', concreteColumn: '矩形混凝土柱', doubleDoor: '双扇门（≥1400 mm）', isolatedFoundation: '独立基础／承台' };
+    const reasons = { missing_asset: '注册目录无匹配资产', ambiguous_asset: '注册目录有多个匹配资产',
+      unverified_library: '缺少已核验的族库快照', invalid_library: '族库记录或哈希无效' };
+    for (const { kind, reason } of familyPlan.unresolved) {
+      blockers.push({ severity: 'P1', category: 'revit_catalog_gap', message: `${labels[kind]}：${reasons[reason]}。` });
+    }
+  }
+  const structuralBindings = [];
+  const structuralCopies = new Map();
+  const unresolvedStructuralPlacements = [];
+  if (input.autoLoadFamilies === true && !familyPlan.operations.length) {
+    const requests = orchestrationResult.structuralAlignment?.summary?.[structuralSectionRequestsKey] ?? {};
+    const packaged = new Set((orchestrationResult.floors ?? []).flatMap(floor =>
+      (floor.stagedBatches ?? []).flatMap(batch => (batch.operations ?? []).map(op => op.id))));
+    for (const [placementId, request] of Object.entries(requests)) {
+      if (!packaged.has(placementId)) continue;
+      const source = revitCatalog?.structuralCopySources?.[request.sourceTypeId];
+      const copy = source && createCadStructuralTypeCopy({ ...request, ...source });
+      if (!copy || (!structuralCopies.has(copy.operation.id) && structuralCopies.size >= (input.maxOpsPerBatch ?? 900)) ||
+          (structuralCopies.has(copy.operation.id) && structuralCopies.get(copy.operation.id).sourceTypeId !== copy.operation.sourceTypeId)) {
+        unresolvedStructuralPlacements.push(placementId);
+        continue;
+      }
+      structuralCopies.set(copy.operation.id, copy.operation);
+      structuralBindings.push({ placementId, section: copy.binding });
+    }
+  }
   const executionPlan = buildStagedExecutionPlan({
     datumResult,
     orchestrationResult,
@@ -1680,6 +1958,11 @@ export async function runCadBuildPipeline(input = {}, internalOptions = {}) {
     foundationStage,
     openingTypePlan,
     louverPatternOperations: louverPattern.operations,
+    familyOperations: familyPlan.operations,
+    structuralCopyOperations: [...structuralCopies.values()],
+    curtainTypeSetup,
+    facadeStage,
+    deduplicateNestedShaftOpenings: input.deduplicateNestedShaftOpenings === true,
     maxOpsPerBatch: input.maxOpsPerBatch ?? 900,
     includeOperations: input.includeOperations !== false
   });
@@ -1710,6 +1993,33 @@ export async function runCadBuildPipeline(input = {}, internalOptions = {}) {
     .filter(Number.isFinite);
   const archMaxResidualMm = archResiduals.length > 0 ? round2(Math.max(...archResiduals)) : null;
 
+  const placementsByCode = new Map();
+  const openingCoverage = { placedCount: 0, inventoryExpectedCount: 0, inventoryMatchedCount: 0,
+    floorScheduleExpectedCount: 0, floorScheduleMatchedCount: 0, groundFloorExteriorDoorCount: null,
+    perpendicularWallCollisionCount: 0 };
+  const groundFloor = levelTable.levels.find(level => level.sortOrder === 1);
+  for (const floor of orchestrationResult.floors ?? []) {
+    const summary = floor.topologySummary;
+    if (!summary) continue;
+    openingCoverage.placedCount += summary.placedOpeningCount ?? 0;
+    openingCoverage.perpendicularWallCollisionCount += summary.openingPerpendicularWallCollisionCount ?? 0;
+    openingCoverage.floorScheduleExpectedCount += floor.bomReconciliation?.scheduleExpectedTotal ?? 0;
+    openingCoverage.floorScheduleMatchedCount += floor.bomReconciliation?.placedMatchedQtyTotal ?? 0;
+    if (floor.floorKey === groundFloor?.floorKey) openingCoverage.groundFloorExteriorDoorCount = summary.placedExteriorDoorCount;
+    for (const [code, count] of Object.entries(summary.placedOpeningCountsByCode ?? {})) {
+      placementsByCode.set(code, (placementsByCode.get(code) ?? 0) + count);
+    }
+  }
+  for (const row of semanticReport.openings?.inventory ?? []) {
+    const qty = Math.max(row.scheduleQty, row.planInsertCount);
+    openingCoverage.inventoryExpectedCount += qty;
+    openingCoverage.inventoryMatchedCount += Math.min(qty, placementsByCode.get(row.code) ?? 0);
+  }
+  openingCoverage.inventoryCoveragePct = openingCoverage.inventoryExpectedCount
+    ? round2(100 * openingCoverage.inventoryMatchedCount / openingCoverage.inventoryExpectedCount) : null;
+  openingCoverage.floorScheduleCoveragePct = openingCoverage.floorScheduleExpectedCount
+    ? round2(100 * openingCoverage.floorScheduleMatchedCount / openingCoverage.floorScheduleExpectedCount) : null;
+
   const elapsedMs = Date.now() - startedAt;
   const result = {
     status: executionPlan.summary.allValid ? 'cad_build_pipeline_ready' : 'cad_build_pipeline_validation_failed',
@@ -1718,8 +2028,11 @@ export async function runCadBuildPipeline(input = {}, internalOptions = {}) {
     elapsedMs,
     warnings,
     ...(openingTypePlan.warnings.length > 0 && { openingTypeWarnings: openingTypePlan.warnings }),
+    ...(structuralBindings.length > 0 && { structuralBindings }),
+    ...(unresolvedStructuralPlacements.length > 0 && { unresolvedStructuralPlacements }),
     ...(openingTypePlan.typeBindings.length > 0 && { openingTypeBindings: openingTypePlan.typeBindings }),
     autoSlabsSummary,
+    openingCoverage,
     mepSummary: mepStageResult.summary,
     deliverySummary: deliveryStageResult.summary,
     summary: {

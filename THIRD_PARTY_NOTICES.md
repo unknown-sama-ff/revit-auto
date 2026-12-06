@@ -14,6 +14,20 @@ Original project source code and documentation are licensed under Apache-2.0 unl
 
 Sources reviewed for research/design are not included-code claims unless separately listed here. This notice is self-contained and does not claim upstream complete functionality has been validated.
 
+## Offline delivery-recipe checks adapted from revit-mcp-next
+
+`mcp/delivery-preflight.mjs` ports selected `ParseRecipe` and `ValidateRecipePaths` checks from [ModelDeliveryWorkflow.cs](https://github.com/BhaveshY/revit-mcp-next/blob/ab048d2b8b8b7eb85d1431501aa23512aed36e0d/addin/RevitMcpNext.Addin/Domains/Delivery/ModelDeliveryWorkflow.cs) (blob `522b3649d00f1f95167a193fa6c604c8002be8a8`) and the canonicalization and SHA-256 functions from [ModelDeliveryRecipeStore.ts](https://github.com/BhaveshY/revit-mcp-next/blob/ab048d2b8b8b7eb85d1431501aa23512aed36e0d/broker/src/recipes/ModelDeliveryRecipeStore.ts) (blob `c9f9fcb6d659c8003a66603c3ab69ec68b183a66`).
+
+- Copyright (c) 2026 BhaveshY, [MIT License](third_party/licenses/revit-mcp-next-MIT.txt), pinned license blob `6e19eb63dd29a164c4502ba7b16b10a78ed05e4c`.
+- Changes: use ordinal key ordering instead of locale-sensitive ordering, validate a local Windows path and cross-reference subset, and emit a path-free report. No saved recipe store, source document opens, cleanup, staging writes, package publication or new Revit write surface is imported.
+
+## Ranked model-warning groups adapted from rvt-mcp
+
+`v27/ModelWarningSummary.cs` adapts the grouping, count ranking and bounded example projection from [GetModelWarningsSummaryHandler.cs](https://github.com/bimwright/rvt-mcp/blob/52974e51e4ee026339fda9e9d9777a3c4a367c7b/src/shared/Handlers/Documents/GetModelWarningsSummaryHandler.cs), source blob `95c6909114ff9b357c5e06ff5586da3e904b232e`.
+
+- Apache-2.0; the pinned upstream LICENSE blob `9db8701179dfb8b92d9e67850cf26be39df754eb` is retained in [rvt-mcp-APACHE-2.0.txt](third_party/licenses/rvt-mcp-APACHE-2.0.txt). No upstream NOTICE is present at that revision.
+- Modified to group by native failure-definition GUID and severity, use stable tie breaks and bounded element IDs, and return the result through our existing read-only audit. No upstream command registration or JSON dependency is included.
+
 For hosted opening type replacement, [`ChangeElementTypeHandler.cs`](https://github.com/bimwright/rvt-mcp/blob/6d9ce8cecae90c78ce7752f613b4d67f1a3f3ce8/src/shared/Handlers/Elements/ChangeElementTypeHandler.cs) was reviewed as a reference for Autodesk's `IsValidType` and `ChangeTypeId` sequence. The local implementation applies that API sequence to explicitly selected same-size hosted openings and uses the local transaction and native readback path.
 
 ## Local tag association extraction adapted from rvt-mcp

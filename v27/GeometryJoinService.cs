@@ -15,7 +15,8 @@ internal sealed class GeometryJoinService
 
     public static void ValidateExisting(Document doc, JsonElement op, Element? first, Element? second)
     {
-        _ = GeometryJoinRules.Validate(op);
+        var input = GeometryJoinRules.Validate(op);
+        if (input.VerifiedWallEndOverlap && first is not null && second is not null) _ = CadSafeBatchService.VerifyOverlap(doc, first, second);
         if (first is not null) RequireJoinableElement(first, "firstElementId");
         if (second is not null) RequireJoinableElement(second, "secondElementId");
         if (first is not null && second is not null && first.Id == second.Id)
@@ -60,6 +61,7 @@ internal sealed class GeometryJoinService
         if (first.Id == second.Id)
             throw Invalid("join_geometry requires two distinct native elements.");
 
+        if (input.VerifiedWallEndOverlap) _ = CadSafeBatchService.VerifyOverlap(doc, first, second);
         var wasJoined = JoinGeometryUtils.AreElementsJoined(doc, first, second);
         bool? firstWasCutting = wasJoined ? SafeIsCutting(doc, first, second) : null;
         var noOp = false;

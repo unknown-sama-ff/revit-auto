@@ -221,6 +221,29 @@ test('synthesize deduplicates grid names and keeps the lowest valid ID and its d
   assert.deepEqual(catalog.metadata.countsByCategory, noGrids.metadata.countsByCategory);
 });
 
+test('bare curtain fallback discovers a straight native mullion and excludes corner and family types', async () => {
+  const [wallId, cornerId, familyId, plainId, straightId] = Array.from({ length: 5 }, (_, i) => i + 1);
+  const bare = { id: wallId, name: 'Curtain Wall', className: 'WallType', wallKind: 'Curtain' };
+  const mullions = [
+    { id: cornerId, name: 'Rectangular Corner Mullion', className: 'MullionType' },
+    { id: familyId, name: 'Rectangular Mullion', className: 'FamilySymbol' },
+    { id: plainId, name: 'Circular Mullion', className: 'MullionType' },
+    { id: straightId, name: 'Rectangular Mullion', className: 'MullionType' }
+  ];
+  const catalog = await fetchLiveRevitCatalog({ callRevitImpl: async (method, args) => {
+    if (method === 'revit.context.get') return { active: true, elementTypes: [bare] };
+    assert.equal(method, 'revit.search');
+    if (args.category !== 'OST_CurtainWallMullions') return { items: [] };
+    assert.equal(args.types, true);
+    return { items: mullions };
+  } });
+  assert.equal(catalog.curtainWallTypeId, wallId);
+  assert.equal(catalog.catalogDiagnostics.curtainWallBareDefault, true);
+  assert.equal(catalog.defaultCurtainMullionTypeId, straightId);
+  assert.equal(synthesizeRevitCatalogFromSnapshot({ elementTypes: [bare, ...mullions.slice(0, 2)] })
+    .defaultCurtainMullionTypeId, undefined);
+});
+
 test('snapshot uses an explicit or uniquely named louver material and retains its pattern flag', () => {
   const ordinary = { id: 11, name: 'Clear glass', hasModelPattern: true };
   const louvers = { id: 12, name: '铝合金百叶', hasModelPattern: true };
@@ -275,7 +298,9 @@ test('fetch paginates read-only searches, preserves context data and warns on fa
     }
   });
   assert.deepEqual(calls[0], ['revit.context.get', {}]);
-  assert.equal(calls.length, 14);
+  assert.equal(calls.length, 15);
+  assert.ok(calls.some(([method, args]) =>
+    method === 'revit.search' && args.category === 'OST_Ceilings' && args.types));
   assert.ok(calls.some(([method, args]) =>
     method === 'revit.search' && args.category === 'OST_StructuralFoundation' && args.types));
   assert.deepEqual(calls.filter(([, args]) => args.category === 'OST_Doors').map(([, args]) => args.offset), [0, 1]);

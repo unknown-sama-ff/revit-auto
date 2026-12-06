@@ -21,8 +21,8 @@ internal static class ArchitectureTypeCopyRules
         if (name.IndexOfAny("\\/:{}[]|;<>?`~".ToCharArray()) >= 0)
             throw Invalid("Type name cannot be a path or contain prohibited Revit name characters.");
         var category = JsonDefaults.String(op, "category");
-        if (category is not ("OST_StructuralColumns" or "OST_Doors" or "OST_Windows"))
-            throw Invalid("An explicit OST_StructuralColumns, OST_Doors or OST_Windows category is required.");
+        if (category is not ("OST_StructuralFraming" or "OST_StructuralColumns" or "OST_Doors" or "OST_Windows"))
+            throw Invalid("An explicit beam, column, door or window category is required.");
         if (op.TryGetProperty("id", out var metadataId)) _ = Text(metadataId, "id", trimmed: true, maxLength: 80);
         if (op.TryGetProperty("dependencies", out var values))
         {
@@ -81,6 +81,11 @@ internal static class ArchitectureTypeCopyRules
     public static void ValidatePlan(IReadOnlyList<JsonElement> operations)
     {
         var sourceIds = new HashSet<long>();
+        if (operations.Any(op => JsonDefaults.String(op, "operationType") == "duplicate_architecture_type" &&
+                JsonDefaults.String(op, "category") == "OST_StructuralFraming") &&
+            operations.Any(op => JsonDefaults.String(op, "operationType") != "duplicate_architecture_type" ||
+                JsonDefaults.String(op, "category") is not ("OST_StructuralFraming" or "OST_StructuralColumns")))
+            throw Conflict("Beam section copies are copy-only and can be batched only with reviewed structural section copies.");
         var copiedReferences = new HashSet<string>(StringComparer.Ordinal);
         var names = new HashSet<(long Source, string Name)>();
         foreach (var op in operations.Where(op => JsonDefaults.String(op, "operationType") == "duplicate_architecture_type"))

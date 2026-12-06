@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { buildOpeningTypeCopyPlan } from '../cad-opening-types.mjs';
+import { classifyOpeningCode, extractCadSemantics } from '../cad-semantic-extractor.mjs';
 import { synthesizeRevitCatalogFromSnapshot } from '../cad-live-catalog.mjs';
 import { validateArchitectureTypeCopyPlan } from '../architecture-type-copy.mjs';
 import { runStagedExecution } from '../cad-execution-runner.mjs';
@@ -57,6 +58,72 @@ test('wide or explicitly double-leaf doors cannot copy a single-leaf source', ()
     assert.deepEqual(result.skippedCodes.map(row => row.reason), Array(4).fill('missing_double_door_source'));
     assert.equal(result.warnings.length, 4);
   }
+});
+
+test('opening specialties copy only their own family sources', () => {
+  const categories = [
+    ['C1215', '', 'window', 1200, 'defaultWindowSymbolId'],
+    ['C1415', '平开窗', 'casement_window', 1400, 'casementWindowSymbolId'],
+    ['C1615', '固定窗', 'fixed_window', 1600, 'fixedWindowSymbolId'],
+    ['FCY1215', '', 'fire_window', 1200, 'fireWindowSymbolId'],
+    ['LBY1209', '', 'louver', 1200, 'louverWindowSymbolId'],
+    ['M0921', '', 'door', 900, 'defaultDoorSymbolId'],
+    ['M1821', '', 'door', 1800, 'doubleDoorSymbolId'],
+    ['FM0921', '', 'fire_door', 900, 'fireDoorSymbolId'],
+    ['FM1821', '', 'fire_door', 1800, 'doubleFireDoorSymbolId'],
+    ['GM0921', '', 'steel_door', 900, 'steelDoorSymbolId'],
+    ['GM1821', '', 'steel_door', 1800, 'doubleSteelDoorSymbolId'],
+    ['FJM3026', '', 'fire_shutter', 3000, 'fireShutterSymbolId']
+  ];
+  const catalog = {doorDimensionParams: dimensions, windowDimensionParams: dimensions};
+  const inventory = categories.map(([code, note, category, widthMm, key], index) => {
+    const tag = classifyOpeningCode(code, note);
+    assert.equal(tag.category, category);
+    assert.equal(tag.widthMm, widthMm);
+    if (category === 'door') assert.equal(tag.expectedLeafMode, widthMm >= 1400 ? 'double' : 'single');
+    catalog[key] = index + 1;
+    return tag;
+  });
+  const semanticReport = {openings: {inventory}};
+  const copied = buildOpeningTypeCopyPlan({semanticReport, revitCatalog: catalog, isLiveCatalog: true});
+  assert.deepEqual(copied.operations.map(op => op.sourceTypeId), categories.map((_, index) => index + 1));
+  validateOperations(copied.operations);
+  const absent = buildOpeningTypeCopyPlan({semanticReport, revitCatalog: {...catalog, doubleFireDoorSymbolId: null, fireWindowSymbolId: null}});
+  assert.deepEqual(absent.skippedCodes.map(row => row.code), ['FCY1215', 'FM1821']);
+});
+
+test('schedule notes and separate detail and elevation callouts retain distinct window sill heights', async () => {
+  const text = (src, v, column, row) => ({t: 'TEXT', __src: src, l: 'NOTES', v, p: [column * 1800, -row * 540]});
+  const semantic = await extractCadSemantics({primitives: [
+    text('schedule', '门窗编号', 0, 0), text('schedule', '类型', 1, 0),
+    text('schedule', '窗台高', 2, 0), text('schedule', '备注', 3, 0),
+    text('schedule', 'C1215', 0, 1), text('schedule', '平开窗', 1, 1), text('schedule', '600', 2, 1),
+    text('schedule', 'C1415', 0, 2), text('schedule', '固定窗', 1, 2), text('schedule', '窗台高900mm', 3, 2),
+    text('elevation', 'C1615 窗台高 1.20米', 0, 0),
+    text('detail', 'LBY1209', 0, 0), text('detail', '离地高度 1500 mm', 0, 1),
+    text('detail', 'C1815 窗台高 1.0m', 3, 1), text('detail', 'C1815 窗台高 1.1m', 3, 2)
+  ]});
+  assert.deepEqual(semantic.openings.inventory.map(({code, category, sillHeightMm}) => [code, category, sillHeightMm]), [
+    ['C1215', 'casement_window', 600], ['C1415', 'fixed_window', 900], ['C1615', 'window', 1200],
+    ['C1815', 'window', null], ['LBY1209', 'louver', 1500]
+  ]);
+});
+
+test('a zero-padded block code is reconciled only when its scaled width and table code agree', async () => {
+  const code = 'FM1824';
+  const alias = 'FM18024';
+  const top = t => [t * 2000, 0];
+  const row = (v, column, y = 0) => ({t: 'TEXT', l: 'SCHEDULE', v, p: [top(column)[0], y]});
+  const block = scale => ({t: 'INSERT', b: 'DOOR', s: [scale, scale], a: [{val: alias}]});
+  const primitives = [
+    row('门窗编号', 0), row('洞口尺寸', 1), row('数量', 2),
+    row(code, 0, -600), row('1800x2400', 1, -600), row('2', 2, -600)
+  ];
+  const agreed = await extractCadSemantics({primitives: [...primitives, block(1800)]});
+  assert.deepEqual(agreed.openings.inventory.map(({code: mark, aliases, planInsertCount}) => [mark, aliases, planInsertCount]),
+    [[code, [alias], 1]]);
+  const ambiguous = await extractCadSemantics({primitives: [...primitives, block(1800), block(2000)]});
+  assert.deepEqual(ambiguous.openings.inventory.map(({code: mark}) => mark), [alias, code]);
 });
 
 test('missing, duplicate or invalid dimension parameters skip cleanly', () => {

@@ -1246,12 +1246,15 @@ export function reconcileFloorBom(floorTopology, semanticReport, floorKey, optio
   const extraInPlan = [];
   let scheduleExpectedTotal = 0;
   let matchedQtyTotal = 0;
+  let placedMatchedQtyTotal = 0;
+  const placedByCode = floorTopology?.summary?.placedOpeningCountsByCode;
 
   for (const code of [...allCodes].sort()) {
     const exp = expectedByCode.get(code) || 0;
     const act = actualByCode.get(code) || 0;
     scheduleExpectedTotal += exp;
     matchedQtyTotal += Math.min(exp, act);
+    if (placedByCode) placedMatchedQtyTotal += Math.min(exp, placedByCode[code] ?? 0);
     if (exp === act && exp > 0) {
       matched.push({ code, category: classifyOpeningCode(code).category, expected: exp, actual: act });
     } else if (act < exp) {
@@ -1271,6 +1274,7 @@ export function reconcileFloorBom(floorTopology, semanticReport, floorKey, optio
     planSolvedTotal,
     untaggedPlanOpenings,
     coverageRatio: scheduleExpectedTotal > 0 ? round2(matchedQtyTotal / scheduleExpectedTotal) : null,
+    ...(placedByCode && { placedMatchedQtyTotal }),
     matched,
     missingInPlan,
     extraInPlan,
@@ -1283,7 +1287,7 @@ export function reconcileFloorBom(floorTopology, semanticReport, floorKey, optio
 }
 
 function collectAliasRefs(op) {
-  const refs = new Set();
+  const refs = new Set(op.dependencies ?? []);
   const scan = val => {
     if (typeof val === 'string' && val.startsWith('@') && val.length > 1) {
       refs.add(val.slice(1));
@@ -1294,7 +1298,7 @@ function collectAliasRefs(op) {
     }
   };
   for (const [k, v] of Object.entries(op)) {
-    if (k === 'id' || k === 'operationType') continue;
+    if (k === 'id' || k === 'operationType' || k === 'dependencies') continue;
     scan(v);
   }
   return [...refs];
@@ -1656,6 +1660,7 @@ export async function orchestrateMultiStoryCad(input = {}) {
       detectedRoomLabelCount: frameRoomLabels.length,
       topologySummary: solved ? solved.summary : null,
       ...(solved?.floorOpeningCandidates && { floorOpeningCandidates: solved.floorOpeningCandidates }),
+      ...(solved?.floorBoundaryWalls && { floorBoundaryWalls: solved.floorBoundaryWalls }),
       structuralFusion: structFloorFusion ? {
         sourceFrames: structFloorFusion.sourceFrames,
         beamCount: structFloorFusion.beamCount,

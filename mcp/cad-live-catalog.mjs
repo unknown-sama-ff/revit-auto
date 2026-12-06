@@ -1,11 +1,14 @@
 import { callRevit } from './bridge.mjs';
+import { readLiveFacadeCatalog } from './cad-facade-material-stage.mjs';
 
 const categories = {
   OST_Walls: /^(?:walls?|墙)$/i,
   OST_Floors: /^(?:floors?|楼板|楼地板)$/i,
+  OST_Ceilings: /^(?:ceilings?|天花板|吊顶)$/i,
   OST_Roofs: /^(?:roofs?|屋顶)$/i,
   OST_Stairs: /^(?:stairs?|楼梯)$/i,
   OST_StairsRailing: /^(?:railings?|栏杆|栏杆扶手)$/i,
+  OST_CurtainWallMullions: /^(?:curtain wall mullions?|幕墙竖梃|幕墙竖挺)$/i,
   OST_StructuralColumns: /^(?:structural columns?|结构柱)$/i,
   OST_StructuralFraming: /^(?:structural framing|结构框架)$/i,
   OST_StructuralFoundation: /^(?:structural foundations?|结构基础)$/i,
@@ -13,17 +16,19 @@ const categories = {
   OST_Windows: /^(?:windows?|窗)$/i
 };
 const systemClasses = {
-  OST_Walls: 'WallType', OST_Floors: 'FloorType', OST_Roofs: 'RoofType',
-  OST_Stairs: 'StairsType', OST_StairsRailing: 'RailingType'
+  OST_Walls: 'WallType', OST_Floors: 'FloorType', OST_Ceilings: 'CeilingType', OST_Roofs: 'RoofType',
+  OST_Stairs: 'StairsType', OST_StairsRailing: 'RailingType', OST_CurtainWallMullions: 'MullionType'
 };
 const curtain = /幕墙|curtain/i;
 const curtainWall = /幕墙|curtain|storefront|店面/i;
 const curtainGrid = /店面|storefront|竖挺|竖梃|横梃|mullion|grid|网格/i;
-const bareCurtainWall = /^(?:幕墙|curtain wall)$/i;
+const bareCurtainWall = /^(?:幕墙(?:\s*\d+)?|curtain wall(?:\s+\d+)?|裸幕墙|bare curtain wall|无网格幕墙|无竖[梃挺]幕墙)$/i;
 const interiorWall = /内部|内墙|隔断|隔墙|Interior|Partition|石膏板|Gypsum/i;
 const steelSection = /热轧H型钢|H型钢|工字钢|型钢|钢梁|钢柱|\b(?:UC|UB|HW|HM|HN)\b|steel|wide[ _-]?flange|universal[ _-]?(?:beam|column)/i;
 const concreteSection = /混凝土|concrete/i;
 const rectangularSection = /矩形|rectangular/i;
+const isRectangularConcreteFamily = name =>
+  concreteSection.test(name) && rectangularSection.test(name) && !steelSection.test(name);
 const stacked = /叠层|stacked/i;
 const shutter = /卷帘|shutter/i;
 const validId = id => Number.isSafeInteger(id) && id > 0;
@@ -93,7 +98,7 @@ export function parseSectionDimensionsFromName(name) {
 export function parseOpeningTypeMetadata(entry) {
   const labels = [entry.type, entry.name, entry.family].filter(Boolean);
   const match = labels.map(label => normalized(label).match(
-    /(?<![a-z0-9])(GFMY|GFMJ|GFMB|FJM|FM[甲乙丙]?|LBY|MQ|MC|FC|M|C)[\s_-]*(\d{4,5})((?:-[\p{L}\d]+)?)(?![a-z0-9])/iu
+    /(?<![a-z0-9])(GFMY|GFMJ|GFMB|FMB|FJM|FM[甲乙丙]?|LBY|BYC|MQ|MLC|MC|FC[JY]?|GM|LM|GDC|PC|M|C)[\s_-]*(\d{4,5})((?:-[\p{L}\d]+)?)(?![a-z0-9])/iu
   )).find(Boolean);
   const [rawCode = null, prefix, digits, suffix] = match ?? [];
   const code = match ? (prefix + digits + suffix).toUpperCase() : null;
@@ -108,7 +113,7 @@ export function parseOpeningTypeMetadata(entry) {
     isDoubleLeaf,
     isSingleLeaf: !isDoubleLeaf && /单扇|单开|\bsingle(?:[ _-]?(?:leaf|door|swing))?\b/i.test(label),
     isFireDoor: !shutter.test(label) && (/防火门|防火钢门|\bfire[ _-]?(?:rated|door)\b/i.test(label) || /^(?:GFM|FM)/.test(code ?? '')),
-    isLouver: /百叶|louv(?:er|re)/i.test(label) || /^LBY/.test(code ?? '')
+    isLouver: /百叶|louv(?:er|re)/i.test(label) || /^(?:LBY|BYC)/.test(code ?? '')
   };
 }
 
@@ -149,10 +154,24 @@ function exteriorWallScore(name) {
 }
 
 function openingBindings(entries, isDoor) {
-  const openings = entries.filter(entry => !shutter.test(description(entry)) && !curtain.test(description(entry)))
-    .map(entry => ({ id: entry.id, ...parseOpeningTypeMetadata(entry) }))
+  const classified = entries.filter(entry => !curtain.test(description(entry)))
+    .map(entry => {
+      const metadata = parseOpeningTypeMetadata(entry);
+      const code = metadata.code ?? '';
+      const label = normalized(description(entry));
+      return { id: entry.id, ...metadata, shutter: shutter.test(label),
+        isFireWindow: /防火窗|\bfire[ _-]?(?:rated|window)\b/i.test(label) || /^FC/.test(code),
+        isSteelDoor: /钢质门|钢门|\bsteel[ _-]?door\b/i.test(label) || /^GM/.test(code),
+        isFixedWindow: /固定窗|\bfixed\b/i.test(label) || /^GDC/.test(code),
+        isCasementWindow: /平开窗|\bcasement\b/i.test(label) || /^PC/.test(code),
+        isFireShutter: /防火卷帘|\bfire[ _-]?shutter\b/i.test(label) || /^FJM/.test(code)
+      };
+    });
+  const openings = classified.filter(opening => !opening.shutter && !opening.isFireShutter)
     .filter(opening => !/^(?:FJM|MQ)/.test(opening.code ?? ''));
-  const regular = openings.filter(opening => !opening.isFireDoor && !opening.isLouver);
+  const regular = openings.filter(opening => isDoor
+    ? !opening.isFireDoor && !opening.isSteelDoor
+    : !opening.isFireWindow && !opening.isLouver && !opening.isCasementWindow);
   const map = new Map();
   for (const opening of openings) {
     if (opening.code && !map.has(opening.code)) map.set(opening.code, opening.id);
@@ -165,10 +184,16 @@ function openingBindings(entries, isDoor) {
   return {
     map: Object.fromEntries(map),
     defaultId: (isDoor ? regular.find(opening => opening.isSingleLeaf) ?? regular.find(opening => !opening.isDoubleLeaf) : regular[0])?.id ?? null,
-    doubleId: openings.find(opening => opening.isDoubleLeaf && !opening.isFireDoor)?.id
-      ?? openings.find(opening => opening.isDoubleLeaf)?.id ?? null,
+    doubleId: regular.find(opening => opening.isDoubleLeaf)?.id ?? null,
     singleIds: openings.filter(opening => opening.isSingleLeaf).map(opening => opening.id),
-    fireId: openings.find(opening => opening.isFireDoor)?.id ?? null,
+    fireId: openings.find(opening => opening.isFireDoor && !opening.isDoubleLeaf)?.id ?? null,
+    doubleFireId: openings.find(opening => opening.isFireDoor && opening.isDoubleLeaf)?.id ?? null,
+    steelId: openings.find(opening => opening.isSteelDoor && !opening.isFireDoor && !opening.isDoubleLeaf)?.id ?? null,
+    doubleSteelId: openings.find(opening => opening.isSteelDoor && !opening.isFireDoor && opening.isDoubleLeaf)?.id ?? null,
+    fireWindowId: openings.find(opening => opening.isFireWindow)?.id ?? null,
+    fixedId: openings.find(opening => opening.isFixedWindow && !opening.isFireWindow && !opening.isLouver)?.id ?? null,
+    casementId: openings.find(opening => opening.isCasementWindow && !opening.isFireWindow && !opening.isLouver)?.id ?? null,
+    fireShutterId: classified.find(opening => opening.isFireShutter)?.id ?? null,
     louverId: openings.find(opening => opening.isLouver)?.id ?? null
   };
 }
@@ -202,7 +227,11 @@ export function synthesizeRevitCatalogFromSnapshot(snapshot = {}) {
   const walls = groups.OST_Walls.filter(entry => !shutter.test(description(entry)));
   const curtainTypes = walls.filter(entry => entry.wallKind ? entry.wallKind === 'Curtain' : curtainWall.test(description(entry)));
   const curtainType = rankEntries(curtainTypes, name =>
-    curtainGrid.test(name) ? 6 : /斜窗|sloped/i.test(name) ? -2 : 0)[0];
+    bareCurtainWall.test(normalized(name)) ? 0 : curtainGrid.test(name) ? 6 : /斜窗|sloped/i.test(name) ? -2 : 0)[0];
+  const straightMullions = groups.OST_CurtainWallMullions.filter(entry => entry.className === 'MullionType' &&
+    !/corner|trapezoid|quad[ _-]?corner|角[部隅]|转角|梯形/i.test(description(entry)));
+  const defaultCurtainMullionTypeId = rankEntries(straightMullions, name =>
+    /矩形|rectangular/i.test(name) ? 1 : 0)[0]?.id;
   const basicWalls = walls.filter(entry => entry.wallKind ? entry.wallKind === 'Basic'
     : !curtainTypes.includes(entry) && !stacked.test(description(entry)))
     .map(entry => {
@@ -227,10 +256,13 @@ export function synthesizeRevitCatalogFromSnapshot(snapshot = {}) {
   const catalogDiagnostics = {
     beamSteelOnlyFallback: beam.steelOnly, beamDefaultIsSteel: beam.defaultIsSteel,
     hasConcreteBeamFamily: beam.hasConcreteFamily,
+    hasRectangularConcreteBeamFamily: groups.OST_StructuralFraming.some(entry => isRectangularConcreteFamily(entry.family ?? '')),
     columnSteelOnlyFallback: column.steelOnly, columnDefaultIsSteel: column.defaultIsSteel,
     hasConcreteColumnFamily: column.hasConcreteFamily,
-    curtainWallBareDefault: Boolean(curtainType && bareCurtainWall.test(normalized(typeName(curtainType))) &&
-      !curtainGrid.test(description(curtainType))),
+    hasRectangularConcreteColumnFamily: groups.OST_StructuralColumns.some(entry => isRectangularConcreteFamily(entry.family ?? '')),
+    hasIsolatedFoundationFamily: groups.OST_StructuralFoundation.some(entry =>
+      entry.className !== 'WallFoundationType' && !stripFoundation.test(description(entry)) && capOrFooting.test(description(entry))),
+    curtainWallBareDefault: Boolean(curtainType && bareCurtainWall.test(normalized(typeName(curtainType)))),
     interiorWallOnlyFallback: !nonInteriorWalls.length && interiorWalls.length > 0
   };
   const warnings = [...(snapshot.warnings ?? [])];
@@ -240,7 +272,9 @@ export function synthesizeRevitCatalogFromSnapshot(snapshot = {}) {
     warnings.push('当前 Revit 目录仅有内墙类型，默认墙和外墙已回退到内墙类型。请添加外墙或常规墙类型。');
   }
   if (catalogDiagnostics.curtainWallBareDefault) {
-    warnings.push('默认幕墙为无网格、无竖梃类型。请添加店面或带网格和竖梃的幕墙类型。');
+    warnings.push(defaultCurtainMullionTypeId
+      ? '默认幕墙为无网格、无竖梃类型。CAD 构建可使用已核验的原生竖梃类型预先配置。'
+      : '默认幕墙为无网格、无竖梃类型。请添加店面或带网格和竖梃的幕墙类型。');
   }
   const foundation = foundationBindings(groups.OST_StructuralFoundation);
   const door = openingBindings(groups.OST_Doors, true);
@@ -286,9 +320,12 @@ export function synthesizeRevitCatalogFromSnapshot(snapshot = {}) {
     interiorWallTypeId: interiorWallType?.id ?? null, catalogDiagnostics,
     ...deliveryViewTypes,
     curtainWallTypeId: curtainType?.id ?? null,
+    ...(defaultCurtainMullionTypeId && { defaultCurtainMullionTypeId }),
     floorTypeId: rankEntries(groups.OST_Floors, name =>
       2 * Number(/结构|混凝土|通用|structural|concrete|generic|slab/i.test(name))
       - 4 * Number(/雨篷|雨棚|占位|铺装|装饰|placeholder|canopy|paving|finish/i.test(name)))[0]?.id ?? null,
+    ceilingTypeId: rankEntries(groups.OST_Ceilings, name =>
+      2 * Number(/石膏|复合|矿棉|通用|gypsum|compound|generic|plain/i.test(name)))[0]?.id ?? null,
     roofTypeId: groups.OST_Roofs[0]?.id ?? null,
     railingTypeId: rankEntries(groups.OST_StairsRailing, name => /1100|1200|防护|guard/i.test(name) ? 2 : /玻璃|glass/i.test(name) ? -1 : 0)[0]?.id ?? null,
     stairTypeId: groups.OST_Stairs[0]?.id ?? null,
@@ -299,6 +336,9 @@ export function synthesizeRevitCatalogFromSnapshot(snapshot = {}) {
     defaultDoorSymbolId: door.defaultId, doubleDoorSymbolId: door.doubleId,
     ...(door.singleIds.length && { singleLeafDoorSymbolIds: door.singleIds }),
     fireDoorSymbolId: door.fireId, doorSymbolMap: door.map,
+    doubleFireDoorSymbolId: door.doubleFireId, fireShutterSymbolId: door.fireShutterId,
+    steelDoorSymbolId: door.steelId, doubleSteelDoorSymbolId: door.doubleSteelId,
+    fireWindowSymbolId: window.fireWindowId, fixedWindowSymbolId: window.fixedId, casementWindowSymbolId: window.casementId,
     defaultWindowSymbolId: window.defaultId, louverWindowSymbolId: window.louverId, windowSymbolMap: window.map,
     existingOpeningTypeNames: ['OST_Doors', 'OST_Windows'].flatMap(category => groups[category]
       .filter(entry => normalized(typeName(entry)))
@@ -334,13 +374,19 @@ function openingDimensionParams(item) {
 
 /** Read the active document through context and bounded category searches. */
 export async function fetchLiveRevitCatalog({ callRevitImpl = callRevit, pageSize = 200, maxPagesPerCategory = 10,
-  includeMaterials = false, includeOpeningTypeParams = false } = {}) {
+  includeMaterials = false, includeOpeningTypeParams = false, includeFamilyLibrary = false, facadeMaterialStage } = {}) {
   if (!Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 500 ||
       !Number.isSafeInteger(maxPagesPerCategory) || maxPagesPerCategory < 1 || (maxPagesPerCategory - 1) * pageSize > 100000) {
     throw new RangeError('Live catalog pagination exceeds the supported Revit search bounds.');
   }
   const context = await callRevitImpl('revit.context.get', {});
   if (context.active === false) throw new Error(context.message ?? 'Open a project in Revit first.');
+  const facadePin = facadeMaterialStage === undefined ? null : context.document;
+  if (facadeMaterialStage !== undefined && (context.active !== true || !facadePin?.identity ||
+      facadePin.isFamilyDocument === true || !Number.isSafeInteger(facadePin.revision) || facadePin.revision < 0))
+    throw new Error('Facade evidence requires an active project with a document identity and revision.');
+  const pins = facadePin ? {documentIdentity:facadePin.identity, expectedRevision:facadePin.revision} : {};
+  const facadeEvidence = facadePin ? await readLiveFacadeCatalog(facadeMaterialStage, facadePin, callRevitImpl) : null;
   const warnings = [];
   const typesByCategory = {};
   async function searchCategory(category, types) {
@@ -348,20 +394,22 @@ export async function fetchLiveRevitCatalog({ callRevitImpl = callRevit, pageSiz
     for (let page = 0; page < maxPagesPerCategory; page++) {
       let result;
       try {
-        result = await callRevitImpl('revit.search', { category, types, limit: pageSize, offset: page * pageSize });
+        result = await callRevitImpl('revit.search', { category, types, limit: pageSize, offset: page * pageSize, ...pins });
         if (!Array.isArray(result?.items)) throw new Error('Search did not return an item list.');
       } catch (error) {
-        if (error.name === 'AbortError' || error.code === 'no_active_document') throw error;
+        if (facadePin || error.name === 'AbortError' || error.code === 'no_active_document') throw error;
         warnings.push(`${category}: ${error.message ?? error}`);
         if (!types) return [];
         break;
       }
-      if (context.document?.identity && result.documentIdentity && result.documentIdentity !== context.document.identity) {
+      if ((facadePin && result.documentIdentity !== facadePin.identity) ||
+          (context.document?.identity && result.documentIdentity && result.documentIdentity !== context.document.identity)) {
         throw new Error('The active Revit document changed during live catalog discovery.');
       }
       items.push(...result.items);
       if (result.hasMore !== true) break;
       if (page + 1 === maxPagesPerCategory) {
+        if (facadePin) throw new Error(`${category}: pinned catalog search reached the page limit.`);
         warnings.push(`${category}: search reached the page limit.`);
         if (category === 'OST_Materials') return [];
       }
@@ -369,22 +417,72 @@ export async function fetchLiveRevitCatalog({ callRevitImpl = callRevit, pageSiz
     return items;
   }
   for (const category of Object.keys(categories)) {
+    if (category === 'OST_CurtainWallMullions') continue;
     typesByCategory[category] = await searchCategory(category, true);
   }
   const grids = await searchCategory('OST_Grids', false);
   const materials = includeMaterials === true ? await searchCategory('OST_Materials', false) : context.materials;
-  const catalog = synthesizeRevitCatalogFromSnapshot({ ...context, typesByCategory, grids, materials, warnings });
+  const snapshot = { ...context, typesByCategory, grids, materials, warnings };
+  let catalog = synthesizeRevitCatalogFromSnapshot(snapshot);
+  if (catalog.catalogDiagnostics.curtainWallBareDefault && !catalog.defaultCurtainMullionTypeId) {
+    typesByCategory.OST_CurtainWallMullions = await searchCategory('OST_CurtainWallMullions', true);
+    catalog = synthesizeRevitCatalogFromSnapshot(snapshot);
+  }
+  if (includeFamilyLibrary) {
+    const documentIdentity = context.document?.identity;
+    const expectedRevision = context.document?.revision;
+    if (typeof documentIdentity !== 'string' || !documentIdentity || !Number.isSafeInteger(expectedRevision) || expectedRevision < 0) {
+      throw new Error('Family-library discovery requires the active document identity and revision.');
+    }
+    const library = await callRevitImpl('revit.family.library.get', { documentIdentity, expectedRevision });
+    if (library?.documentIdentity !== documentIdentity || library.documentRevision !== expectedRevision) {
+      throw new Error('The active Revit document changed during family-library discovery.');
+    }
+    catalog.familyLibrary = { assets: library.assets, catalogSha256: library.catalogSha256 };
+    const sources = [
+      ...(!catalog.catalogDiagnostics?.beamSteelOnlyFallback ? [catalog.defaultBeamSymbolId] : []),
+      ...(!catalog.catalogDiagnostics?.columnSteelOnlyFallback ? [catalog.defaultColumnSymbolId] : [])
+    ].filter(validId);
+    if (sources.length) {
+      const report = await callRevitImpl('revit.inspect', { elementIds: [...new Set(sources)] });
+      const active = (await callRevitImpl('revit.context.get', {}))?.document;
+      if (active?.identity !== documentIdentity || active.revision !== expectedRevision) {
+        throw new Error('The active Revit document changed during structural type discovery.');
+      }
+      catalog.structuralCopySources = Object.fromEntries((report?.items ?? []).flatMap(row => {
+        const s = row?.summary;
+        if (!sources.includes(s?.id) || !isRectangularConcreteFamily(s.family ?? '')) return [];
+        const parameters = row.parameters ?? [];
+        const width = parameters.filter(p => /^(?:b|width|宽度|截面宽度)$/iu.test(p.name));
+        const depth = parameters.filter(p => /^(?:h|height|depth|高度|截面高度)$/iu.test(p.name));
+        return width.length === 1 && depth.length === 1 ? [[s.id, { source: s, dimensions: [width[0], depth[0]] }]] : [];
+      }));
+    }
+  }
+  if (facadePin) {
+    catalog.metadata.documentRevision = facadePin.revision;
+    catalog.facadeEvidence = facadeEvidence;
+  }
+  const verifyFinalPin = async () => {
+    if (!facadePin) return;
+    const final = await callRevitImpl('revit.context.get', {});
+    if (final.active !== true || final.document?.identity !== facadePin.identity || final.document.revision !== facadePin.revision)
+      throw new Error('The active Revit document or revision changed during facade catalog discovery.');
+  };
   const openingTypes = [
     ['doorDimensionParams', catalog.defaultDoorSymbolId],
     ['windowDimensionParams', catalog.defaultWindowSymbolId]
   ].filter(([, id]) => validId(id));
-  if (!includeOpeningTypeParams || !openingTypes.length) return catalog;
+  if (!includeOpeningTypeParams || !openingTypes.length) {
+    await verifyFinalPin();
+    return catalog;
+  }
 
   let inspection;
   try {
-    inspection = await callRevitImpl('revit.inspect', { elementIds: [...new Set(openingTypes.map(([, id]) => id))] });
+    inspection = await callRevitImpl('revit.inspect', { elementIds: [...new Set(openingTypes.map(([, id]) => id))], ...pins });
   } catch (error) {
-    if (error.name === 'AbortError' || error.code === 'no_active_document') throw error;
+    if (facadePin || error.name === 'AbortError' || error.code === 'no_active_document') throw error;
     catalog.metadata.warnings.push(`Opening type inspection: ${error.message ?? error}`);
   }
   if (context.document?.identity && inspection?.documentIdentity &&
@@ -396,5 +494,6 @@ export async function fetchLiveRevitCatalog({ callRevitImpl = callRevit, pageSiz
     catalog[field] = openingDimensionParams(items.find(item => item?.summary?.id === id));
     if (!catalog[field]) catalog.metadata.warnings.push(`Opening type ${id}: writable Width/Height parameter IDs unavailable.`);
   }
+  await verifyFinalPin();
   return catalog;
 }

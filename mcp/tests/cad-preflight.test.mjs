@@ -319,3 +319,31 @@ test('runCadPreflight serializes concurrent DWG preflight runs and returns geome
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
+
+test('evaluateCadCompleteness detects INSUNITS vs MEASUREMENT unit conflict and dimension text override mismatches', () => {
+  const fixture = completeFixture();
+  fixture.insunits = 4; // Millimeters (metric)
+  fixture.measurement = 0; // Imperial conflict
+  fixture.dimensions = [
+    { handle: '20', layer: 'DIM', textOverride: '', measurement: 6000, dimStyle: 'ISO-25', dimType: 32 },
+    { handle: '21', layer: 'DIM', textOverride: '<>mm', measurement: 4500, dimStyle: 'ISO-25', dimType: 32 },
+    { handle: '22', layer: 'DIM', textOverride: '3.6m', measurement: 3600, dimStyle: 'ISO-25', dimType: 32 },
+    { handle: '23', layer: 'DIM', textOverride: '4200', measurement: 3800, dimStyle: 'ISO-25', dimType: 32 },
+    { handle: '24', layer: 'DIM', textOverride: '{\\A1;Ø250}', measurement: 200, dimStyle: 'ISO-25', dimType: 32 }
+  ];
+
+  const report = evaluateCadCompleteness(fixture, { modelingGoal: 'architecture' });
+  assert.equal(report.checks.unitsAndScale.measurementConflict, true);
+  assert.equal(report.checks.unitsAndScale.status, 'warning');
+  assert.ok(report.warnings.some(msg => /INSUNITS=4.*MEASUREMENT=0/.test(msg)));
+
+  assert.equal(report.checks.dimensionConsistency.status, 'warning');
+  assert.equal(report.checks.dimensionConsistency.checkedCount, 5);
+  assert.equal(report.checks.dimensionConsistency.overrideCount, 3);
+  assert.equal(report.checks.dimensionConsistency.mismatchCount, 2);
+  assert.deepEqual(
+    report.checks.dimensionConsistency.mismatches.map(m => m.handle),
+    ['23', '24']
+  );
+  assert.ok(report.warnings.some(msg => /手动改字且与几何实测值不一致/.test(msg)));
+});

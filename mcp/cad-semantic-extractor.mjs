@@ -28,20 +28,20 @@ function cleanCadText(raw) {
     .trim();
 }
 
+const openingCodePattern = /^(GFMJ|GFMY|GFMB|FMB|FM[甲乙丙]?|FJM|MLC|FC[JY]?|LBY|BYC|GM|LM|TM|DM|CM|MQ|MC|LC|GC|TC|PC|GDC|M|C)[\s_-]*(\d{2,3})(\d{2})(-[0-9A-Za-z]+)?$/iu;
+
 function parseCodeDimensions(code) {
-  const m = /(?:^|[^A-Za-z0-9])(GFMJ|GFMY|FMB|FM甲|FM乙|FM丙|FM|FJM|MLC|FCJ|FCY|LBY|BYC|GM|LM|TM|DM|CM|MQ|MC|LC|GC|TC|M|C)(\d{2,3})(\d{2})(?:-[0-9A-Za-z]+)?$/i.exec(code);
+  const m = openingCodePattern.exec(code);
   if (!m) return null;
   const prefix = m[1].toUpperCase();
-  const rawW = Number(m[2]);
-  const rawH = Number(m[3]);
-  const widthMm = m[2].length === 3 ? rawW * 100 : rawW * 100;
-  const heightMm = rawH * 100;
+  const widthMm = Number(m[2]) * 100;
+  const heightMm = Number(m[3]) * 100;
   if (widthMm < 300 || widthMm > 20000 || heightMm < 300 || heightMm > 15000) return null;
-  return { prefix, widthMm, heightMm };
+  return { prefix, widthMm, heightMm, code: prefix + m[2] + m[3] + (m[4] ?? '') };
 }
 
-export function classifyOpeningCode(code) {
-  const upper = String(code || '').trim().toUpperCase();
+export function classifyOpeningCode(code, description = '') {
+  const upper = cleanCadText(String(code || '').normalize('NFKC')).toUpperCase();
   const dims = parseCodeDimensions(upper);
   const prefix = dims?.prefix || (upper.match(/^[A-Z\u4e00-\u9fa5]+/)?.[0] ?? 'OTHER');
   let category = 'other';
@@ -60,7 +60,7 @@ export function classifyOpeningCode(code) {
     category = 'fire_door';
     fireRating = '乙级';
     materialClass = 'steel_fire_door';
-  } else if (/^FMB|^FM丙/.test(prefix)) {
+  } else if (/^GFMB|^FMB|^FM丙/.test(prefix)) {
     category = 'fire_door';
     fireRating = '丙级';
     materialClass = 'steel_fire_door';
@@ -94,9 +94,41 @@ export function classifyOpeningCode(code) {
     category = 'fire_window';
     fireRating = '乙级';
     materialClass = 'fire_rated_glass';
-  } else if (/^C|^LC|^GC|^TC/.test(prefix)) {
+  } else if (/^FC/.test(prefix)) {
+    category = 'fire_window';
+    fireRating = '防火窗';
+    materialClass = 'fire_rated_glass';
+  } else if (/^C|^LC|^GC|^TC|^PC|^GDC/.test(prefix)) {
     category = 'window';
     materialClass = 'aluminum_lowe_window';
+  }
+
+  if (category === 'window') {
+    if (/防火窗|fire[ -]rated/i.test(description)) {
+      category = 'fire_window';
+      fireRating = description.match(/[甲乙丙]级/u)?.[0] ?? '防火窗';
+      materialClass = 'fire_rated_glass';
+    } else if (/百叶|louv[er]/i.test(description)) {
+      category = 'louver';
+      materialClass = 'aluminum_louver';
+    } else if (/平开窗|casement/i.test(description) || prefix === 'PC') {
+      category = 'casement_window';
+    } else if (/固定窗|fixed/i.test(description) || prefix === 'GDC') {
+      category = 'fixed_window';
+    }
+  } else if (category === 'door' || category === 'steel_door') {
+    if (/防火卷帘|fire shutter/i.test(description)) {
+      category = 'fire_shutter';
+      fireRating = description.match(/[甲乙丙]级/u)?.[0] ?? '防火卷帘';
+      materialClass = 'fire_shutter_steel';
+    } else if (/防火门|fire[ -]rated/i.test(description)) {
+      category = 'fire_door';
+      fireRating = description.match(/[甲乙丙]级/u)?.[0] ?? '防火门';
+      materialClass = 'steel_fire_door';
+    } else if (/钢质门|钢门|steel door/i.test(description)) {
+      category = 'steel_door';
+      materialClass = 'steel_door';
+    }
   }
 
   const isDoorLike = ['door', 'fire_door', 'steel_door', 'aluminum_glass_door'].includes(category);
@@ -105,7 +137,7 @@ export function classifyOpeningCode(code) {
     : null;
 
   return {
-    code: upper,
+    code: dims?.code ?? upper,
     prefix,
     category,
     fireRating,
@@ -171,6 +203,41 @@ function extractHeightCallout(text) {
   return null;
 }
 
+const sillCallout = /(?:窗台高(?:度)?|窗台标高|台高|离地(?:高度)?|下口标高|底标高|立樘(?:高度)?|sill(?:\s*height)?)\s*[=:：为]?\s*(\+?\d+(?:\.\d+)?\s*(?:mm|m|毫米|米)?)/i;
+
+function parseSillHeight(value) {
+  const match = /^\+?(\d+(?:\.\d+)?)\s*(mm|m|毫米|米)?$/i.exec(value?.trim() ?? '');
+  if (!match) return null;
+  const raw = Number(match[1]);
+  const mm = /^(?:m|米)$/i.test(match[2]) || (!match[2] && raw <= 10) ? raw * 1000 : raw;
+  return mm <= 4000 ? Math.round(mm) : null;
+}
+
+export function openingSillCallout(text) {
+  return parseSillHeight(sillCallout.exec(cleanCadText(text))?.[1]);
+}
+
+function detailSillHeights(textRecords) {
+  const heights = new Map();
+  const labels = textRecords.filter(record => parseCodeDimensions(record.text.toUpperCase()));
+  for (const note of textRecords) {
+    const height = openingSillCallout(note.text);
+    if (height === null) continue;
+    const inlineCodes = note.text.match(/[A-Z]+[甲乙丙]?[\s_-]*\d{4,5}(?:-[A-Z0-9]+)?/gi) ?? [];
+    const nearby = inlineCodes.length ? inlineCodes : labels.filter(label =>
+      label.src === note.src && Math.hypot(label.x - note.x, label.y - note.y) <= 800
+    ).map(label => label.text);
+    const codes = new Set(nearby.map(code => classifyOpeningCode(code)).filter(tag =>
+      tag.widthMm !== null && /window|combo|louver|curtain_wall/.test(tag.category)
+    ).map(tag => tag.code));
+    if (codes.size !== 1) continue;
+    const code = codes.values().next().value;
+    if (!heights.has(code)) heights.set(code, new Set());
+    heights.get(code).add(height);
+  }
+  return heights;
+}
+
 function parseScheduleTables(textRecords) {
   const headers = textRecords.filter(t => t.text === '设计编号' || t.text === '门窗编号' || t.text === '编号');
   const tables = [];
@@ -178,7 +245,7 @@ function parseScheduleTables(textRecords) {
 
   for (const hdr of headers) {
     const sub = textRecords.filter(t =>
-      t.x >= hdr.x - 1500 && t.x <= hdr.x + 17000 &&
+      t.src === hdr.src && t.x >= hdr.x - 1500 && t.x <= hdr.x + 17000 &&
       t.y >= hdr.y - 35000 && t.y <= hdr.y + 2000
     );
     const headerBand = sub.filter(t => Math.abs(t.y - hdr.y) < 450);
@@ -198,8 +265,7 @@ function parseScheduleTables(textRecords) {
 
     for (const t of sub) {
       if (Math.abs(t.x - hdr.x) > 900 || t.y >= hdr.y - 150) continue;
-      if (!/^[A-Za-z]{1,4}\d{2,5}/i.test(t.text)) continue;
-      const cls = classifyOpeningCode(t.text);
+      if (!parseCodeDimensions(t.text.toUpperCase())) continue;
       const rowItems = sub.filter(c => Math.abs(c.y - t.y) < 180);
       const totCell = totCol
         ? rowItems.find(c => Math.abs(c.x - totCol.x) < 700 && /^\d+$/.test(c.text))
@@ -228,34 +294,9 @@ function parseScheduleTables(textRecords) {
         }
         if (Object.keys(floorMap).length > 0) perFloorQty = floorMap;
       }
-      let sillHeightMm = null;
-      if (sillCell) {
-        const sm = /^\+?(\d+(?:\.\d+)?)\s*(mm|m)?$/i.exec(sillCell.text.trim());
-        if (sm) {
-          const rawSill = Number(sm[1]);
-          const unit = (sm[2] || '').toLowerCase();
-          if (Number.isFinite(rawSill) && rawSill >= 0) {
-            sillHeightMm = unit === 'm' || (!unit && rawSill <= 10)
-              ? Math.round(rawSill * 1000)
-              : Math.round(rawSill);
-          }
-        }
-      }
-      // Fallback: extract embedded sill height callout from notes/remarks/row text (e.g., "窗台高900", "台高1.05m", "离地900mm", "sill=900")
-      if (sillHeightMm === null) {
-        const rowText = rowItems.map(c => c.text).join(' ');
-        const noteSillMatch = /(?:窗台高(?:度)?|窗台标高|台高|离地(?:高度)?|下口标高|底标高|立樘(?:高度)?|sill(?:\s*height)?)\s*[=:：为]?\s*\+?(\d+(?:\.\d+)?)\s*(mm|m)?/i.exec(rowText);
-        if (noteSillMatch) {
-          const rawVal = Number(noteSillMatch[1]);
-          const unit = (noteSillMatch[2] || '').toLowerCase();
-          if (Number.isFinite(rawVal) && rawVal >= 0) {
-            const mmVal = unit === 'm' || (!unit && rawVal <= 10)
-              ? Math.round(rawVal * 1000)
-              : Math.round(rawVal);
-            if (mmVal >= 0 && mmVal <= 4000) sillHeightMm = mmVal;
-          }
-        }
-      }
+      const rowText = rowItems.map(c => c.text).join(' ');
+      const cls = classifyOpeningCode(t.text, rowText);
+      const sillHeightMm = parseSillHeight(sillCell?.text) ?? openingSillCallout(rowText);
       let widthMm = cls.widthMm;
       let heightMm = cls.heightMm;
       if (sizeCell) {
@@ -319,7 +360,7 @@ export async function extractCadSemantics(input) {
   const allRecords = [];
   const sourceStats = [];
   if (Array.isArray(input.primitives)) {
-    allRecords.push(...input.primitives.map(p => ({ ...p, __src: 'inline' })));
+    allRecords.push(...input.primitives.map(p => ({ ...p, __src: p.__src ?? 'inline' })));
     sourceStats.push({ label: 'inline', recordCount: input.primitives.length });
   }
   for (const src of sources) {
@@ -339,6 +380,7 @@ export async function extractCadSemantics(input) {
 
   const textRecords = [];
   const planInsertTagCounts = new Map();
+  const planInsertWidths = new Map();
   const guardrailVectorLayers = new Map();
   const parapetCallouts = [];
   const guardrailCallouts = [];
@@ -383,9 +425,15 @@ export async function extractCadSemantics(input) {
     if (t === 'INSERT' && Array.isArray(rec.a) && rec.a.length > 0) {
       for (const attr of rec.a) {
         const val = cleanCadText(String(attr?.val ?? attr?.value ?? ''));
-        if (val && /^[A-Za-z]{1,4}\d{2,5}/i.test(val)) {
-          const upper = val.toUpperCase();
-          planInsertTagCounts.set(upper, (planInsertTagCounts.get(upper) || 0) + 1);
+        const tag = classifyOpeningCode(val);
+        if (tag.widthMm !== null) {
+          planInsertTagCounts.set(tag.code, (planInsertTagCounts.get(tag.code) || 0) + 1);
+          const measured = Math.round(Math.abs(rec.s?.[0] ?? 0));
+          if (measured >= 300 && measured <= 20000) {
+            if (!planInsertWidths.has(tag.code)) planInsertWidths.set(tag.code, new Set());
+            planInsertWidths.get(tag.code).add(measured);
+          }
+          break;
         }
       }
     }
@@ -461,7 +509,26 @@ export async function extractCadSemantics(input) {
 
   // Merge Schedule Tables + Plan INSERT tags into unified opening inventory
   const { tables: scheduleTables, scheduleCodes } = parseScheduleTables(textRecords);
-  const allOpeningCodes = new Set([...scheduleCodes.keys(), ...planInsertTagCounts.keys()]);
+  const detailSills = detailSillHeights(textRecords);
+  const aliasesByCode = new Map();
+  const planWidthsByCode = new Map();
+  for (const [code, widths] of planInsertWidths) {
+    const tag = classifyOpeningCode(code);
+    const drawn = widths.size === 1 ? [...widths][0] : null;
+    if (scheduleCodes.has(code) || !drawn || Math.abs(tag.widthMm / 10 - drawn) > 2) continue;
+    planWidthsByCode.set(code, drawn);
+    const suffix = /(-[0-9A-Z]+)$/.exec(code)?.[1] ?? '';
+    const candidate = tag.prefix + String(Math.round(drawn / 100)).padStart(2, '0') +
+      String(tag.heightMm / 100).padStart(2, '0') + suffix;
+    const scheduled = scheduleCodes.get(candidate);
+    if (scheduled?.widthMm !== drawn || scheduled.heightMm !== tag.heightMm || scheduled.category !== tag.category) continue;
+    const count = (planInsertTagCounts.get(candidate) ?? 0) + planInsertTagCounts.get(code);
+    planInsertTagCounts.set(candidate, count);
+    planInsertTagCounts.delete(code);
+    if (!aliasesByCode.has(candidate)) aliasesByCode.set(candidate, []);
+    aliasesByCode.get(candidate).push(code);
+  }
+  const allOpeningCodes = new Set([...scheduleCodes.keys(), ...planInsertTagCounts.keys(), ...detailSills.keys()]);
   const openingInventory = [];
   const openingCategoryTotals = {};
 
@@ -469,15 +536,17 @@ export async function extractCadSemantics(input) {
     const sched = scheduleCodes.get(code);
     const planCount = planInsertTagCounts.get(code) || 0;
     const base = sched || classifyOpeningCode(code);
+    const widthMm = planWidthsByCode.get(code) ?? base.widthMm;
     const effectiveQty = Math.max(base.scheduleQty || 0, planCount);
     openingInventory.push({
       code: base.code,
       category: base.category,
       fireRating: base.fireRating,
       materialClass: base.materialClass,
-      widthMm: base.widthMm,
+      widthMm,
       heightMm: base.heightMm,
-      sillHeightMm: base.sillHeightMm ?? null,
+      sillHeightMm: base.sillHeightMm ?? (detailSills.get(code)?.size === 1 ? [...detailSills.get(code)][0] : null),
+      ...(aliasesByCode.has(code) && { aliases: aliasesByCode.get(code) }),
       ...(base.perFloorQty ? { perFloorQty: base.perFloorQty } : {}),
       ...(base.typeNote ? { typeNote: base.typeNote } : {}),
       ...(base.notes ? { notes: base.notes } : {}),

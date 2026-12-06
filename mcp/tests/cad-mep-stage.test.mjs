@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { buildMepStageOperations, inferMepDomainFromSource } from '../cad-mep-stage.mjs';
+import { adjustMepElevationForBeamClearance, buildMepStageOperations, inferMepDomainFromSource } from '../cad-mep-stage.mjs';
 import { runCadBuildPipeline } from '../cad-build-pipeline.mjs';
 import { runCli } from '../cad-build-cli.mjs';
 import { runExecuteCli } from '../cad-execute-cli.mjs';
@@ -210,4 +210,26 @@ test('Runner previews exported 06_mep only, remaps its level and cancels the pla
   assert.equal(batch.stageKey, '06_mep');
   assert.equal(batch.status, 'preview_passed');
   assert.equal(batch.remappedCount, 4);
+});
+
+test('adjustMepElevationForBeamClearance lowers colliding runs below beam soffit and reports headroom conflicts', () => {
+  const ok = adjustMepElevationForBeamClearance({
+    levelElevationMm: 0, requestedOffsetMm: 2800, beamBottomEnvelopeMm: 3100, runHeightMm: 300, minClearanceMm: 100
+  });
+  assert.equal(ok.adjustedElevationMm, 2800);
+  assert.equal(ok.loweredMm, 0);
+  assert.equal(ok.headroomConflict, false);
+
+  const lowered = adjustMepElevationForBeamClearance({
+    levelElevationMm: 0, requestedOffsetMm: 2900, beamBottomEnvelopeMm: 2850, runHeightMm: 300, minClearanceMm: 100
+  });
+  assert.equal(lowered.adjustedElevationMm, 2600);
+  assert.equal(lowered.loweredMm, 300);
+  assert.equal(lowered.headroomConflict, false);
+
+  const conflict = adjustMepElevationForBeamClearance({
+    levelElevationMm: 0, requestedOffsetMm: 2800, beamBottomEnvelopeMm: 2300, runHeightMm: 400, minClearanceMm: 100, minHeadroomMm: 2100
+  });
+  assert.equal(conflict.adjustedElevationMm, 2000);
+  assert.equal(conflict.headroomConflict, true);
 });

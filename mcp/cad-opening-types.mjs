@@ -1,10 +1,23 @@
 import { classifyOpeningCode } from './cad-semantic-extractor.mjs';
 import { validateArchitectureTypeCopy } from './architecture-type-copy.mjs';
 
-const doors = new Set(['door', 'double_leaf_door', 'fire_door', 'steel_door', 'aluminum_glass_door', 'OST_Doors']);
-const windows = new Set(['window', 'louver', 'OST_Windows']);
+const doors = new Set(['door', 'double_leaf_door', 'fire_door', 'steel_door', 'aluminum_glass_door', 'fire_shutter', 'OST_Doors']);
+const windows = new Set(['window', 'fixed_window', 'casement_window', 'fire_window', 'louver', 'OST_Windows']);
 const validId = id => Number.isSafeInteger(id) && id > 0;
 const normalizeTypeName = value => typeof value === 'string' ? value.normalize('NFKC').trim().toUpperCase() : '';
+
+export function specialtyOpeningSourceKey(category, wide) {
+  switch (category) {
+    case 'fire_door': return wide ? 'doubleFireDoorSymbolId' : 'fireDoorSymbolId';
+    case 'steel_door': return wide ? 'doubleSteelDoorSymbolId' : 'steelDoorSymbolId';
+    case 'fire_shutter': return 'fireShutterSymbolId';
+    case 'fire_window': return 'fireWindowSymbolId';
+    case 'louver': return 'louverWindowSymbolId';
+    case 'fixed_window': return 'fixedWindowSymbolId';
+    case 'casement_window': return 'casementWindowSymbolId';
+    default: return null;
+  }
+}
 
 export function normalizeOpeningCategory(category) {
   if (/^(?:OST_Doors|doors?|门)$/i.test(category)) return 'OST_Doors';
@@ -93,17 +106,19 @@ export function buildOpeningTypeCopyPlan({ semanticReport, revitCatalog = null, 
     const hasDimensions = [widthMm, heightMm].every(value => Number.isFinite(value) && Math.round(value) > 0 &&
       Math.round(value) <= 1e8);
 
-    const wide = isDoor && (Math.round(widthMm) >= 1400 || row.isDoubleLeaf === true || row.expectedLeafMode === 'double' ||
+    const wide = isDoor && classification !== 'fire_shutter' &&
+      (Math.round(widthMm) >= 1400 || row.isDoubleLeaf === true || row.expectedLeafMode === 'double' ||
       classification === 'double_leaf_door');
-    const sourceTypeId = wide ? catalog.doubleDoorSymbolId : (isDoor
-      ? [classification === 'fire_door' ? catalog.fireDoorSymbolId : undefined, catalog.defaultDoorSymbolId]
-      : [classification === 'louver' ? catalog.louverWindowSymbolId : undefined, catalog.defaultWindowSymbolId]).find(validId);
+    const specialtyKey = specialtyOpeningSourceKey(classification, wide);
+    const sourceTypeId = specialtyKey ? catalog[specialtyKey]
+      : wide ? catalog.doubleDoorSymbolId : isDoor ? catalog.defaultDoorSymbolId : catalog.defaultWindowSymbolId;
     const names = sourceNames.get(sourceTypeId) ?? new Set();
     const nameCode = normalizedCode.replace(/[\\/:{}\[\]|;<>?`~\u0000-\u001f\u007f-\u009f]+/g, ' ').slice(0, 150).trim() || 'Opening';
     const nameBase = hasDimensions ? `${nameCode} (${Math.round(widthMm)}x${Math.round(heightMm)})` : null;
     let name = nameBase;
     for (let index = 2; name && names.has(name); index++) name = `${nameBase} ${index}`;
-    const existing = findExisting(category, normalizedCode, name);
+    const existing = findExisting(category, normalizedCode, name) ??
+      (row.aliases ?? []).map(alias => findExisting(category, normalizeOpeningCode(alias), null)).find(Boolean);
     if (existing) {
       const binding = { code, category, typeName: existing.typeName ?? name ?? code, symbolId: existing.symbolId };
       skippedExisting.push(binding);

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildFoundationStageOperations } from '../cad-foundation-stage.mjs';
+import { buildFoundationStageOperations, extractFoundationSpecFromNotes } from '../cad-foundation-stage.mjs';
+import { buildDatumOperations } from '../cad-build-pipeline.mjs';
 import { remapBatchOperations } from '../cad-execution-runner.mjs';
 import { validateOperations } from '../workflows.mjs';
 
@@ -106,4 +107,47 @@ test('execution runner remaps a foundation level without touching the symbol or 
   assert.deepEqual(remapped.operations, operations.map(op => ({ ...op, levelId: 32 })));
   assert.equal(operations[0].levelId, 12);
   validateOperations(remapped.operations);
+});
+
+test('extractFoundationSpecFromNotes parses pile and cap elevations and unblocks complete specs while preserving incomplete blockers', () => {
+  const notes = [
+    { t: 'MTEXT', v: '桩径Φ800mm，桩顶标高：-6.200m，桩底标高：-24.500m' },
+    { t: 'TEXT', v: '承台厚度1200mm，承台底标高-6.400m' }
+  ];
+  const spec = extractFoundationSpecFromNotes(notes);
+  assert.equal(spec.pileDiameterMm, 800);
+  assert.equal(spec.pileTopElevationMm, -6200);
+  assert.equal(spec.pileBottomElevationMm, -24500);
+  assert.equal(spec.capThicknessMm, 1200);
+  assert.equal(spec.capBottomElevationMm, -6400);
+
+  const records = [
+    ...notes,
+    { t: 'TEXT', l: 'TITLE', v: '基础平面布置图', p: [0, 0] },
+    cap(0, 0, 2000, 1600, 'CT1')
+  ];
+  const stage = buildFoundationStageOperations({
+    structRecords: records,
+    globalGridTable: { verticalMm: { '1': 0 }, horizontalMm: { A: 0 } },
+    boundLevels: [{ floorKey: 'B1', levelId: 10, elevationMm: -5400 }],
+    revitCatalog: { defaultFoundationSymbolId: 500, pileFoundationSymbolIds: [501] },
+    isLiveCatalog: true,
+    options: { allowUnalignedFoundations: true }
+  });
+  assert.equal(stage.resolvedCapSpec, true);
+  assert.equal(stage.operations.length, 1);
+  assert.equal(stage.operations[0].point.zMm, -6400);
+  assert.deepEqual(stage.capSizeGroups, [{ sizeKey: '2000X1600', widthMm: 2000, depthMm: 1600, count: 1 }]);
+});
+
+test('buildDatumOperations detects unmatched redundant template levels without creating duplicate matches', () => {
+  const res = buildDatumOperations(
+    [{ floorKey: '1F', name: '1F', elevationMm: 0 }, { floorKey: '2F', name: '2F', elevationMm: 5100 }],
+    { verticalMm: { '1': 0 }, horizontalMm: { A: 0 } },
+    { levels: [{ id: 311, name: '标高 1', elevationMm: 0 }, { id: 694, name: '标高 2', elevationMm: 4000 }] }
+  );
+  assert.equal(res.matchedLevelCount, 1);
+  assert.equal(res.createdLevelCount, 1);
+  assert.equal(res.redundantExistingLevelCount, 1);
+  assert.deepEqual(res.redundantExistingLevels, [{ id: 694, name: '标高 2', elevationMm: 4000 }]);
 });

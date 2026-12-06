@@ -6,14 +6,59 @@ import { extractFrameGridSystem } from './cad-multistory-orchestrator.mjs';
 const validId = id => Number.isSafeInteger(id) && id > 0;
 const boundedMm = value => Number.isFinite(value) && Math.abs(value) <= 1e8;
 
+function parseElevationMm(rawValue, unitHint = '') {
+  const n = Number(rawValue);
+  if (!Number.isFinite(n)) return null;
+  if (/mm/i.test(unitHint) || Math.abs(n) > 100) return Math.round(n * 100) / 100;
+  return Math.round(n * 1000 * 100) / 100;
+}
+
+export function extractFoundationSpecFromNotes(records = []) {
+  const spec = {
+    pileDiameterMm: null,
+    pileTopElevationMm: null,
+    pileBottomElevationMm: null,
+    capThicknessMm: null,
+    capBottomElevationMm: null
+  };
+  for (const r of records) {
+    if (r?.t !== 'TEXT' && r?.t !== 'MTEXT') continue;
+    const text = String(r.v ?? '').normalize('NFKC');
+    if (!text) continue;
+    if (spec.pileDiameterMm === null) {
+      const m = /(?:桩径|pile\s*dia(?:meter)?)\s*[:：=]?\s*[ΦφDd]?\s*(\d{3,4})\s*(?:mm)?/i.exec(text);
+      if (m) spec.pileDiameterMm = Number(m[1]);
+    }
+    if (spec.pileTopElevationMm === null) {
+      const m = /(?:桩顶标高|pile\s*top\s*elev(?:ation)?)\s*[:：=]?\s*([+-]?\d+(?:\.\d+)?)\s*(mm|m)?/i.exec(text);
+      if (m) spec.pileTopElevationMm = parseElevationMm(m[1], m[2] || '');
+    }
+    if (spec.pileBottomElevationMm === null) {
+      const m = /(?:桩底标高|pile\s*bottom\s*elev(?:ation)?)\s*[:：=]?\s*([+-]?\d+(?:\.\d+)?)\s*(mm|m)?/i.exec(text);
+      if (m) spec.pileBottomElevationMm = parseElevationMm(m[1], m[2] || '');
+    }
+    if (spec.capThicknessMm === null) {
+      const m = /(?:承台厚[度]?|基础厚[度]?|cap\s*thickness)\s*[:：=]?\s*(\d{3,4})\s*(?:mm)?/i.exec(text);
+      if (m) spec.capThicknessMm = Number(m[1]);
+    }
+    if (spec.capBottomElevationMm === null) {
+      const m = /(?:承台底标高|基础底标高|foundation\s*bottom\s*elev(?:ation)?)\s*[:：=]?\s*([+-]?\d+(?:\.\d+)?)\s*(mm|m)?/i.exec(text);
+      if (m) spec.capBottomElevationMm = parseElevationMm(m[1], m[2] || '');
+    }
+  }
+  return spec;
+}
+
 export function buildFoundationStageOperations({
   structRecords = [], structRecordGroups = [structRecords], globalGridTable, boundLevels = [],
   revitCatalog = null, isLiveCatalog = false, options = {}
 } = {}) {
   const operations = [], batches = [], catalogGaps = [], warnings = [], blockers = [];
+  const parsedSpec = extractFoundationSpecFromNotes(structRecordGroups.flat());
   const result = {
     operations, batches, alignedCapCount: 0, skippedCapCount: 0, pileCount: 0,
-    catalogGaps, warnings, blockers, resolvedCapSpec: false
+    catalogGaps, warnings, blockers, resolvedCapSpec: false, resolvedPileSpec: false,
+    parsedSpec, capSizeGroups: []
   };
   if (options.includeFoundations === false) return result;
 
@@ -21,12 +66,19 @@ export function buildFoundationStageOperations({
   const caps = [];
   const scale = Number.isFinite(options.scaleMmPerUnit) && options.scaleMmPerUnit > 0
     ? options.scaleMmPerUnit : undefined;
+  const pileIds = new Set(revitCatalog?.pileFoundationSymbolIds ?? []);
+  const hasCompletePileSpec = Number.isFinite(parsedSpec.pileDiameterMm) &&
+    Number.isFinite(parsedSpec.pileTopElevationMm) && Number.isFinite(parsedSpec.pileBottomElevationMm) &&
+    pileIds.size > 0;
   function collect(records, calibration) {
     const inventory = extractStructuralFoundations(records, {
       placementCandidates: true, scaleMmPerUnit: calibration?.scaleMmPerUnit ?? scale
     });
     result.pileCount += inventory.pileCount;
-    if (inventory.pileCount) specBlocker(inventory.blockers[0]);
+    if (inventory.pileCount) {
+      if (hasCompletePileSpec) result.resolvedPileSpec = true;
+      else specBlocker(inventory.blockers[0]);
+    }
     if (!calibration) {
       result.skippedCapCount += inventory.capCount;
       return;
@@ -78,12 +130,22 @@ export function buildFoundationStageOperations({
   result.alignedCapCount = caps.length;
   const lowest = boundLevels[0];
   const levelId = options.foundationLevelId ?? lowest?.levelId;
-  const hasExplicitElevation = Number.isFinite(options.foundationElevationMm);
-  const zMm = hasExplicitElevation ? options.foundationElevationMm : lowest?.elevationMm;
+  const resolvedFoundationElevationMm = Number.isFinite(options.foundationElevationMm)
+    ? options.foundationElevationMm
+    : parsedSpec.capBottomElevationMm;
+  const hasExplicitElevation = Number.isFinite(resolvedFoundationElevationMm);
+  const zMm = hasExplicitElevation ? resolvedFoundationElevationMm : lowest?.elevationMm;
   const usableLevel = validId(levelId) &&
     !(isLiveCatalog && boundLevels.some(level => level.levelId === levelId && level.isSyntheticLevelId === true));
-  const pileIds = new Set(revitCatalog?.pileFoundationSymbolIds ?? []);
   const capSymbol = id => validId(id) && !pileIds.has(id) && id !== revitCatalog?.wallFoundationTypeId;
+  const sizeGroupMap = new Map();
+  for (const cap of caps) {
+    const key = `${cap.widthMm}X${cap.depthMm}`;
+    const existing = sizeGroupMap.get(key) ?? { sizeKey: key, widthMm: cap.widthMm, depthMm: cap.depthMm, count: 0 };
+    existing.count += 1;
+    sizeGroupMap.set(key, existing);
+  }
+  result.capSizeGroups = [...sizeGroupMap.values()].sort((a, b) => a.sizeKey.localeCompare(b.sizeKey));
   const symbolMap = new Map(Object.entries(revitCatalog?.foundationSymbolMap ?? {})
     .filter(([, id]) => capSymbol(id)).map(([key, id]) =>
       [key.normalize('NFKC').replace(/[ _-]/g, '').replace(/[×*]/g, 'x').toUpperCase(), id]));
