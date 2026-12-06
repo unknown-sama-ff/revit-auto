@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
   "kind": "reusable-agent-source",
-  "generatedAtUtc": "2026-12-06T13:46:22.067Z",
+  "generatedAtUtc": "2026-12-06T13:57:29.936Z",
   "publicationPerformed": false,
   "counts": {
-    "files": 452,
+    "files": 453,
     "productionModules": 89,
     "auxiliaryModules": 5,
     "includedModules": 148,
-    "nativeSources": 258,
+    "nativeSources": 259,
     "portableTestFiles": 54
   },
   "externalPackages": [
@@ -1577,8 +1577,8 @@
     {
       "path": "v27/App.cs",
       "source": "v27/App.cs",
-      "bytes": 5918,
-      "sha256": "b7dd45dad8fb5ca14f1569be88dd0e4f56c9a84f335f1e99cf94415ce41069d9"
+      "bytes": 5972,
+      "sha256": "27ef95444ac736f93d29878fdbd65e73684292a56d7fa2c9306189fb8f95251b"
     },
     {
       "path": "v27/ArchitecturalGeometryAuditRules.cs",
@@ -2255,8 +2255,8 @@
     {
       "path": "v27/ObsidianPrismStatusWindow.cs",
       "source": "v27/ObsidianPrismStatusWindow.cs",
-      "bytes": 25761,
-      "sha256": "d24c32ec741e240140f771fd188d5f5965edeef02a090d507cb96e980d7e5b6b"
+      "bytes": 25786,
+      "sha256": "02d0705b3b8667f1bbc7d35357adbd1af976d7be55ef837e9d0c916d5416dbb6"
     },
     {
       "path": "v27/OpeningHostSurfaceReadbackService.cs",
@@ -2419,6 +2419,12 @@
       "source": "v27/RevitQueryService.cs",
       "bytes": 26513,
       "sha256": "6351cd268df2258a5d2b2c877b1b9fb19e64298786b6bc55feef69b5f6606f77"
+    },
+    {
+      "path": "v27/RibbonIconEnhancer.cs",
+      "source": "v27/RibbonIconEnhancer.cs",
+      "bytes": 6251,
+      "sha256": "c06cc63d0e15207b2003ac5238937985fc71124e9989ccf6ad5746d0825e3ded"
     },
     {
       "path": "v27/RoofCreationRules.cs",

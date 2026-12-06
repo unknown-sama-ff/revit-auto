@@ -54,7 +54,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
         this.snapshot = snapshot;
 
         Title = "Revit-Auto";
-        Width = 468;
+        Width = 608;
         SizeToContent = SizeToContent.Height;
         WindowStyle = WindowStyle.None;
         AllowsTransparency = true;
@@ -102,8 +102,8 @@ internal sealed class ObsidianPrismStatusWindow : Window
         // Outer shell with Obsidian drop shadow
         var shell = new Border
         {
-            Margin = new Thickness(18),
-            CornerRadius = new CornerRadius(16),
+            Margin = new Thickness(22),
+            CornerRadius = new CornerRadius(20),
             BorderBrush = BorderSubtle,
             BorderThickness = new Thickness(1),
             Background = CreateShellBrush(),
@@ -111,8 +111,8 @@ internal sealed class ObsidianPrismStatusWindow : Window
             Effect = new DropShadowEffect
             {
                 Color = Colors.Black,
-                BlurRadius = 28,
-                ShadowDepth = 10,
+                BlurRadius = 34,
+                ShadowDepth = 12,
                 Opacity = 0.62,
                 Direction = 270
             }
@@ -120,13 +120,13 @@ internal sealed class ObsidianPrismStatusWindow : Window
 
         // Clip inner content cleanly to rounded shell
         var clipGrid = new Grid();
-        var bodyStack = new StackPanel { Margin = new Thickness(20, 18, 20, 18) };
+        var bodyStack = new StackPanel { Margin = new Thickness(26, 24, 26, 24) };
 
         // 1. Prismatic top light bar (signature Obsidian Prism accent)
         var prismBar = new Border
         {
-            Height = 2,
-            Margin = new Thickness(24, 0, 24, 0),
+            Height = 2.5,
+            Margin = new Thickness(32, 0, 32, 0),
             VerticalAlignment = VerticalAlignment.Top,
             CornerRadius = new CornerRadius(0, 0, 2, 2),
             Background = CreatePrismSpectrumBrush()
@@ -135,9 +135,9 @@ internal sealed class ObsidianPrismStatusWindow : Window
         // Subtle ambient horizon aura behind header
         var ambientAura = new Border
         {
-            Height = 110,
+            Height = 144,
             VerticalAlignment = VerticalAlignment.Top,
-            CornerRadius = new CornerRadius(16, 16, 0, 0),
+            CornerRadius = new CornerRadius(20, 20, 0, 0),
             IsHitTestVisible = false,
             Background = new RadialGradientBrush
             {
@@ -175,7 +175,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
     {
         var headerGrid = new Grid
         {
-            Margin = new Thickness(0, 2, 0, 16),
+            Margin = new Thickness(0, 2, 0, 22),
             Background = Brushes.Transparent,
             Cursor = Cursors.SizeAll
         };
@@ -189,16 +189,16 @@ internal sealed class ObsidianPrismStatusWindow : Window
                 DragMove();
         };
 
-        // Mascot avatar badge
+        // Mascot avatar badge (+30% scale)
         var avatarFrame = new Border
         {
-            Width = 52,
-            Height = 52,
-            CornerRadius = new CornerRadius(12),
+            Width = 68,
+            Height = 68,
+            CornerRadius = new CornerRadius(15),
             Background = FreezeBrush(Tonal0),
             BorderBrush = FreezeBrush(Color.FromArgb(0x55, PrismSky.R, PrismSky.G, PrismSky.B)),
             BorderThickness = new Thickness(1),
-            Margin = new Thickness(0, 0, 14, 0),
+            Margin = new Thickness(0, 0, 18, 0),
             VerticalAlignment = VerticalAlignment.Center
         };
 
@@ -219,7 +219,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
             avatarFrame.Child = new TextBlock
             {
                 Text = "R",
-                FontSize = 22,
+                FontSize = 28,
                 FontWeight = FontWeights.Bold,
                 Foreground = AccentBrush,
                 HorizontalAlignment = HorizontalAlignment.Center,
@@ -235,27 +235,27 @@ internal sealed class ObsidianPrismStatusWindow : Window
         titleRow.Children.Add(new TextBlock
         {
             Text = "Revit-Auto",
-            FontSize = 17,
+            FontSize = 22,
             FontWeight = FontWeights.SemiBold,
             Foreground = TextPrimary,
             VerticalAlignment = VerticalAlignment.Center
         });
-        titleRow.Children.Add(CreatePill($"v{snapshot.Version}", SurfacePill, TextMuted, isMono: true, leftMargin: 8));
+        titleRow.Children.Add(CreatePill($"v{snapshot.Version}", SurfacePill, TextMuted, isMono: true, leftMargin: 10));
         titleStack.Children.Add(titleRow);
 
         var statusRow = new StackPanel
         {
             Orientation = Orientation.Horizontal,
-            Margin = new Thickness(0, 6, 0, 0),
+            Margin = new Thickness(0, 8, 0, 0),
             VerticalAlignment = VerticalAlignment.Center
         };
         statusRow.Children.Add(CreateStatusBadge(snapshot.State, snapshot.StateLabel));
         statusRow.Children.Add(new TextBlock
         {
             Text = $"Revit {snapshot.RevitVersion} · 本地桥接",
-            FontSize = 11.5,
+            FontSize = 14.5,
             Foreground = TextMuted,
-            Margin = new Thickness(8, 0, 0, 0),
+            Margin = new Thickness(10, 0, 0, 0),
             VerticalAlignment = VerticalAlignment.Center
         });
         titleStack.Children.Add(statusRow);
@@ -274,7 +274,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
     private UIElement BuildBridgeCard()
     {
         var card = CreateSectionCard("桥接服务");
-        var grid = new Grid { Margin = new Thickness(0, 10, 0, 0) };
+        var grid = new Grid { Margin = new Thickness(0, 13, 0, 0) };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -282,8 +282,8 @@ internal sealed class ObsidianPrismStatusWindow : Window
 
         AddMetricCell(grid, 0, 0, "监听地址", snapshot.EndpointDisplay, AccentBrush, isMono: true);
         AddMetricCell(grid, 0, 1, "构建版本", snapshot.VersionDisplay, TextSecondary, isMono: true);
-        AddMetricCell(grid, 1, 0, "通信协议", snapshot.Protocol, TextSecondary, isMono: true, topMargin: 10);
-        AddMetricCell(grid, 1, 1, "宿主进程", $"PID {snapshot.ProcessId}", TextMuted, isMono: true, topMargin: 10);
+        AddMetricCell(grid, 1, 0, "通信协议", snapshot.Protocol, TextSecondary, isMono: true, topMargin: 13);
+        AddMetricCell(grid, 1, 1, "宿主进程", $"PID {snapshot.ProcessId}", TextMuted, isMono: true, topMargin: 13);
 
         ((StackPanel)card.Child).Children.Add(grid);
         return card;
@@ -291,11 +291,11 @@ internal sealed class ObsidianPrismStatusWindow : Window
 
     private UIElement BuildDocumentCard()
     {
-        var card = CreateSectionCard("当前工作区", topMargin: 10);
+        var card = CreateSectionCard("当前工作区", topMargin: 13);
         var stack = (StackPanel)card.Child;
 
         // Document title row + saved badge
-        var docRow = new Grid { Margin = new Thickness(0, 8, 0, 0) };
+        var docRow = new Grid { Margin = new Thickness(0, 10, 0, 0) };
         docRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         docRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
@@ -303,18 +303,18 @@ internal sealed class ObsidianPrismStatusWindow : Window
         docInfo.Children.Add(new TextBlock
         {
             Text = "活动文档",
-            FontSize = 11,
+            FontSize = 14,
             Foreground = TextMuted
         });
         docInfo.Children.Add(new TextBlock
         {
             Text = snapshot.DocumentDisplay,
-            FontSize = 13.5,
+            FontSize = 17.5,
             FontWeight = FontWeights.Medium,
             Foreground = snapshot.DocumentTitle is null ? TextMuted : TextPrimary,
             TextTrimming = TextTrimming.CharacterEllipsis,
             ToolTip = snapshot.DocumentDisplay,
-            Margin = new Thickness(0, 2, 8, 0)
+            Margin = new Thickness(0, 3, 10, 0)
         });
         Grid.SetColumn(docInfo, 0);
         docRow.Children.Add(docInfo);
@@ -333,7 +333,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
             {
                 var color = saved ? PrismEmerald : PrismAmber;
                 var bg = FreezeBrush(Color.FromArgb(0x22, color.R, color.G, color.B));
-                badgeStack.Children.Add(CreatePill(saved ? "已保存" : "未保存", bg, FreezeBrush(color), isMono: false, leftMargin: 6));
+                badgeStack.Children.Add(CreatePill(saved ? "已保存" : "未保存", bg, FreezeBrush(color), isMono: false, leftMargin: 8));
             }
             Grid.SetColumn(badgeStack, 1);
             docRow.Children.Add(badgeStack);
@@ -345,25 +345,25 @@ internal sealed class ObsidianPrismStatusWindow : Window
         {
             Height = 1,
             Background = BorderCard,
-            Margin = new Thickness(0, 10, 0, 9)
+            Margin = new Thickness(0, 13, 0, 12)
         });
 
         // Runtime path row
         stack.Children.Add(new TextBlock
         {
             Text = "运行目录",
-            FontSize = 11,
+            FontSize = 14,
             Foreground = TextMuted
         });
         stack.Children.Add(new TextBlock
         {
             Text = snapshot.RuntimeDirectory,
             FontFamily = MonoFont,
-            FontSize = 11.5,
+            FontSize = 14.5,
             Foreground = TextSecondary,
             TextTrimming = TextTrimming.CharacterEllipsis,
             ToolTip = snapshot.RuntimeDirectory,
-            Margin = new Thickness(0, 2, 0, 0)
+            Margin = new Thickness(0, 3, 0, 0)
         });
 
         return card;
@@ -373,9 +373,9 @@ internal sealed class ObsidianPrismStatusWindow : Window
     {
         var border = new Border
         {
-            Margin = new Thickness(0, 10, 0, 0),
-            Padding = new Thickness(12, 10, 12, 10),
-            CornerRadius = new CornerRadius(10),
+            Margin = new Thickness(0, 13, 0, 0),
+            Padding = new Thickness(16, 13, 16, 13),
+            CornerRadius = new CornerRadius(12),
             Background = FreezeBrush(Color.FromArgb(0x1E, PrismCoral.R, PrismCoral.G, PrismCoral.B)),
             BorderBrush = FreezeBrush(Color.FromArgb(0x55, PrismCoral.R, PrismCoral.G, PrismCoral.B)),
             BorderThickness = new Thickness(1)
@@ -383,7 +383,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
         border.Child = new TextBlock
         {
             Text = errorMessage,
-            FontSize = 12,
+            FontSize = 15,
             Foreground = FreezeBrush(Color.FromRgb(0xFF, 0xB4, 0xAD)),
             TextWrapping = TextWrapping.Wrap
         };
@@ -392,7 +392,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
 
     private UIElement BuildFooter()
     {
-        var grid = new Grid { Margin = new Thickness(0, 16, 0, 0) };
+        var grid = new Grid { Margin = new Thickness(0, 22, 0, 0) };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
@@ -403,7 +403,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
         leftActions.Children.Add(openDirBtn);
 
         copyButton = CreateActionButton("复制状态", primary: false);
-        copyButton.Margin = new Thickness(8, 0, 0, 0);
+        copyButton.Margin = new Thickness(10, 0, 0, 0);
         copyButton.Click += (_, _) => CopyStatusToClipboard();
         leftActions.Children.Add(copyButton);
 
@@ -412,7 +412,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
         var closeBtn = CreateActionButton("关闭", primary: true);
         closeBtn.IsDefault = true;
         closeBtn.IsCancel = true;
-        closeBtn.MinWidth = 74;
+        closeBtn.MinWidth = 96;
         closeBtn.Click += (_, _) => Close();
         Grid.SetColumn(closeBtn, 1);
 
@@ -466,7 +466,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
         stack.Children.Add(new TextBlock
         {
             Text = heading,
-            FontSize = 11.5,
+            FontSize = 14.5,
             FontWeight = FontWeights.SemiBold,
             Foreground = TextMuted
         });
@@ -474,8 +474,8 @@ internal sealed class ObsidianPrismStatusWindow : Window
         return new Border
         {
             Margin = new Thickness(0, topMargin, 0, 0),
-            Padding = new Thickness(14, 12, 14, 12),
-            CornerRadius = new CornerRadius(11),
+            Padding = new Thickness(18, 16, 18, 16),
+            CornerRadius = new CornerRadius(14),
             Background = SurfaceCard,
             BorderBrush = BorderCard,
             BorderThickness = new Thickness(1),
@@ -485,22 +485,22 @@ internal sealed class ObsidianPrismStatusWindow : Window
 
     private static void AddMetricCell(Grid grid, int row, int col, string label, string value, Brush valueBrush, bool isMono, double topMargin = 0)
     {
-        var panel = new StackPanel { Margin = new Thickness(col == 1 ? 10 : 0, topMargin, 0, 0) };
+        var panel = new StackPanel { Margin = new Thickness(col == 1 ? 14 : 0, topMargin, 0, 0) };
         panel.Children.Add(new TextBlock
         {
             Text = label,
-            FontSize = 11,
+            FontSize = 14,
             Foreground = TextMuted
         });
         panel.Children.Add(new TextBlock
         {
             Text = value,
             FontFamily = isMono ? MonoFont : SansFont,
-            FontSize = 12.5,
+            FontSize = 16,
             FontWeight = FontWeights.Medium,
             Foreground = valueBrush,
             TextTrimming = TextTrimming.CharacterEllipsis,
-            Margin = new Thickness(0, 2, 0, 0)
+            Margin = new Thickness(0, 3, 0, 0)
         });
         Grid.SetRow(panel, row);
         Grid.SetColumn(panel, col);
@@ -519,16 +519,16 @@ internal sealed class ObsidianPrismStatusWindow : Window
         var panel = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         panel.Children.Add(new Ellipse
         {
-            Width = 6.5,
-            Height = 6.5,
+            Width = 8.5,
+            Height = 8.5,
             Fill = FreezeBrush(color),
-            Margin = new Thickness(0, 0, 5, 0),
+            Margin = new Thickness(0, 0, 7, 0),
             VerticalAlignment = VerticalAlignment.Center
         });
         panel.Children.Add(new TextBlock
         {
             Text = label,
-            FontSize = 11,
+            FontSize = 14,
             FontWeight = FontWeights.Medium,
             Foreground = FreezeBrush(color),
             VerticalAlignment = VerticalAlignment.Center
@@ -536,7 +536,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
 
         return new Border
         {
-            Padding = new Thickness(8, 2.5, 8, 2.5),
+            Padding = new Thickness(11, 3.5, 11, 3.5),
             CornerRadius = new CornerRadius(999),
             Background = FreezeBrush(Color.FromArgb(0x22, color.R, color.G, color.B)),
             BorderBrush = FreezeBrush(Color.FromArgb(0x40, color.R, color.G, color.B)),
@@ -548,7 +548,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
     private static Border CreatePill(string text, Brush background, Brush foreground, bool isMono, double leftMargin = 0) => new()
     {
         Margin = new Thickness(leftMargin, 0, 0, 0),
-        Padding = new Thickness(7, 2, 7, 2),
+        Padding = new Thickness(10, 3, 10, 3),
         CornerRadius = new CornerRadius(999),
         Background = background,
         VerticalAlignment = VerticalAlignment.Center,
@@ -556,7 +556,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
         {
             Text = text,
             FontFamily = isMono ? MonoFont : SansFont,
-            FontSize = 10.5,
+            FontSize = 13.5,
             Foreground = foreground
         }
     };
@@ -566,9 +566,9 @@ internal sealed class ObsidianPrismStatusWindow : Window
         var btn = new Button
         {
             Content = "✕",
-            Width = 28,
-            Height = 28,
-            FontSize = 12,
+            Width = 36,
+            Height = 36,
+            FontSize = 15,
             Foreground = TextMuted,
             Background = Brushes.Transparent,
             BorderThickness = new Thickness(0),
@@ -581,7 +581,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
             hoverBg: SurfacePillHover,
             pressedBg: SurfacePill,
             borderBrush: Brushes.Transparent,
-            cornerRadius: 8);
+            cornerRadius: 10);
         btn.Click += (_, _) => Close();
         return btn;
     }
@@ -596,14 +596,14 @@ internal sealed class ObsidianPrismStatusWindow : Window
         var btn = new Button
         {
             Content = text,
-            Height = 32,
-            Padding = new Thickness(14, 0, 14, 0),
-            FontSize = 12,
+            Height = 42,
+            Padding = new Thickness(18, 0, 18, 0),
+            FontSize = 15,
             FontWeight = primary ? FontWeights.SemiBold : FontWeights.Normal,
             Foreground = primary ? Brushes.White : TextSecondary,
             Cursor = Cursors.Hand
         };
-        btn.Template = BuildRoundedButtonTemplate(normalBg, hoverBg, pressedBg, border, cornerRadius: 8);
+        btn.Template = BuildRoundedButtonTemplate(normalBg, hoverBg, pressedBg, border, cornerRadius: 10);
         return btn;
     }
 

@@ -37,10 +37,11 @@ public sealed class App : IExternalApplication
             typeof(ConnectionStatus).FullName!)
         {
             ToolTip = "查看 Revit-Auto 本地桥接与当前模型状态",
-            LargeImage = PluginIconLoader.LoadEmbeddedIcon("revit-auto-icon-32.png"),
-            Image = PluginIconLoader.LoadEmbeddedIcon("revit-auto-icon-16.png")
+            LargeImage = PluginIconLoader.LoadEmbeddedIcon("revit-auto-icon-128.png"),
+            Image = PluginIconLoader.LoadEmbeddedIcon("revit-auto-icon-32.png")
         };
         panel.AddItem(buttonData);
+        RibbonIconEnhancer.Apply("RevitAutoStatus");
         return Result.Succeeded;
     }
     private void Initialize(object? sender, ApplicationInitializedEventArgs e)
