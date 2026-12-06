@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "kind": "reusable-agent-source",
-  "generatedAtUtc": "2026-12-06T10:38:20.346Z",
+  "generatedAtUtc": "2026-12-06T10:42:42.891Z",
   "publicationPerformed": false,
   "counts": {
     "files": 436,
@@ -1049,8 +1049,8 @@
     {
       "path": "README.md",
       "source": "public-docs/README.md",
-      "bytes": 12308,
-      "sha256": "9f3602130744123f1ddbff06a381c533877ba0dca918dc36765c2c88d72d3f50"
+      "bytes": 14834,
+      "sha256": "9493863a626fca66c7adbf486ff399ea8bf4493d99bf3982ee06a850cde4d177"
     },
     {
       "path": "skills/revit-cad-auto-modeling/SKILL.md",

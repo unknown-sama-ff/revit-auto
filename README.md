@@ -4,6 +4,19 @@ RevitAuto connects an MCP client to a local Revit add-in. An agent reads the act
 
 This is development source, provided under the **Apache License 2.0** (see [LICENSE](LICENSE) and [LICENSING.md](LICENSING.md)). It targets **Windows, Revit 2027.3 (27.3.x), .NET SDK 10, and Node.js 20.11 or later**. Both Revit API assemblies must come from the same 2027.3 installation. Autodesk software/API assemblies, models and families are not distributed.
 
+## 核心能力亮点（R18 / R19 Revit 2027 Full API Suite）
+
+当前仓库为 **单仓一体包（Monorepo）**：内置 `v27/` Revit 2027 C# 插件、`mcp/` `revit-custom` MCP 服务器、`skills/revit-cad-auto-modeling/SKILL.md` 看图自动建模技能与一键安装脚本，开箱提供 **110 项受控写操作** 与多项只读/交付能力：
+
+| 专业领域 | 已内置受控能力 |
+| :--- | :--- |
+| **CAD → RVT 多专业自动建模** | 自动分类图纸（建筑平面/立剖/说明表/楼梯详图/结构/机电）、多楼层轴网配准、端到端分阶段自包含批次编排与 `validateOperations()` 100% 校验门禁 |
+| **建筑与立面细节** | 标高/轴网、墙/板/天花/坡屋顶/拉伸屋顶、门窗洞口/竖井洞口/楼梯/栏杆/坡道、幕墙不等距分格与嵌板替换（幕墙门/开启扇/百叶）、墙饰条与外墙分隔缝、倾斜/变截面/无核心层复合墙体 |
+| **结构与分析模型** | 结构柱/梁/独基/条基、钢筋集/箍筋/面积配筋/路径配筋、结构梁系统与斜撑、几何连接顺序切换与空心族剪切、独立分析模型（`AnalyticalMember`/`AnalyticalPanel`）与节点连通性只读审计（`revit_structural_analytical_audit`） |
+| **机电四域（MEP）** | 水管/风管/桥架/线管自动路由与管件对接、遇梁净高避让、管线打断/在线阀门附件/保温内衬/软管软风管、暖通负荷空间/分区/系统创建、风量水量系统平衡只读审计（`revit_mep_system_balance`）与未连接端口诊断 |
+| **场地、族与增量溯源** | `Toposolid` 场地及道路/绿化子区域、布尔稳定控制、共享坐标/模型成组/受控清理未使用图元、程序化 `.rfa` 参数化族生成与动态载入、共享参数绑定与 `ExtensibleStorage` CAD 溯源指纹写入、工程阶段（Phase）与设计选项（DesignOption） |
+| **出图与原生多格式交付** | 平面/三维/剖面/四立面/详图索引视图、视图样板与过滤器上色、高程点/坡度/房间颜色填充图例/修订云线/明细表分组汇总与自动布图、原生矢量 **PDF / DWG / NWC / IFC** 受控导出 |
+
 ## 一句话让 AI Agent 一键安装并导入 Revit 2027（One-Prompt Agent Install）
 
 直接把下面这句话发给你的 AI Agent（Codex、Claude Code、Antigravity、Cursor 等）：
@@ -76,6 +89,21 @@ To register the MCP server with a supported client, choose only the clients you 
 ```
 
 These flags update that client's local configuration and create backups. The Codex CLI must be available for `-RegisterCodex`. Alternatively, configure a local stdio MCP server named `revit-custom`: command `node`, argument the **absolute path on your machine** to `mcp/revit-custom.mjs`. Reload the affected client to discover the tools. Keep a single controlled model-writing channel; do not enable an arbitrary-code or second writer beside this add-in.
+
+### 通用 MCP 客户端 JSON 配置示例（Antigravity / Claude Code / Cursor / Claude Desktop）
+
+将 `<INSTALL_DIR>` 替换为你本机克隆 `revit-auto` 的绝对路径（Windows JSON 中反斜杠需双写 `\\`）：
+
+```json
+{
+  "mcpServers": {
+    "revit-custom": {
+      "command": "node",
+      "args": ["<INSTALL_DIR>\\mcp\\revit-custom.mjs"]
+    }
+  }
+}
+```
 
 ## Start an agent session
 
