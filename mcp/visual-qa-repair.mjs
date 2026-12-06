@@ -36,7 +36,6 @@ export async function collectVisualQaBundle({
     documentIdentity,
     expectedRevision,
     viewIds,
-    outputDirectory: safeDir,
     pixelSize
   }, signal);
 

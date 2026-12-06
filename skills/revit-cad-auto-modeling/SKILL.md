@@ -23,7 +23,7 @@ description: Agent 驱动 RevitAuto (revit-custom) MCP 看图自动建模标准�
 ### Step 1 · Skills 与工具前置检查（有缺先确认）
 
 1. 检查当前会话可用的 CAD 看图与建模能力：
-   - MCP 工具：`revit_cad_preflight`、`revit_context_get`、`revit_operations_list`、`revit_plan_create`、`revit_plan_confirm`、`revit_inspect`
+   - MCP 工具：`revit_cad_preflight`、`revit_context_get`、`revit_operations_list`、`revit_plan_create`、`revit_plan_confirm`、`revit_inspect`、`revit_cad_trace_index`、`revit_cad_diff_plan`、`revit_visual_qa_bundle`、`revit_visual_repair_plan`
    - MCP 资源：先读取 `revit-custom://cad-preflight-guide`、`revit-custom://safety`、`revit-custom://operation-guide`
    - CAD 提取器：原厂 AutoCAD Core Console（`tools/inspect-cad-preflight.ps1` + `tools/cad-preflight-readonly.lsp`，零外部转换依赖）；若无 AutoCAD 才考虑 DXF/LibreDWG/ODA 备选路径。
 2. **如果缺少必须安装或启用的 skills / 工具**：立即停下，向用户列出具体名称、用途与安装方式，**等用户明确同意后再安装**。
@@ -123,6 +123,20 @@ description: Agent 驱动 RevitAuto (revit-custom) MCP 看图自动建模标准�
      - **结构楼板、基础工程、双扇宽门/防火门/百叶与房间齐全**：全部主体结构楼板必须设为 `structural: true`（`create_floor` 支持 `innerLoops` 一次带洞成形，确保 `nonStructuralMainFloorTotalCount === 0`）；多层/地下室项目必须按结构基础图建立真实 `OST_StructuralFoundation` 承台/灌注桩；宽门（`>=1400mm`）优先使用双扇门族、防火门/钢质门/百叶窗/防火卷帘按语义分材质与族型（`wideSingleLeafDoorTotalCount === 0`）；新建/复制材质直接传 `syncAppearanceAsset: true` 保证真实视图无串色无发灰（`materialAppearanceIssueTotalCount === 0`）；建筑封口后按 CAD 房间标注调用 `create_room` 生成真实房间对象（`OST_Rooms > 0`）；
    - **室外地坪/简单地形与入口台阶必核查**：按立剖面室外地坪标高与场地范围建立绕开地下室本体的室外地坪或地形模型（零侵入地下室室内）及主次入口室外踏步。
 
+### Step 5.5 · CAD 改图 Diff 增量同步工作流（R20，图纸修订 v1 → v2 专用）
+
+当用户基于已有 Revit 模型提供**修订版 CAD 图纸或局部改图**时，**严禁推倒重做整楼**，应优先执行 R20 精细增量同步闭环：
+
+1. **只读索引现有溯源指纹**：调用 `revit_cad_trace_index` 读取模型中带有 `RevitAutoCadTraceMetadata`（`cad_source_uid`、`cad_hash`、`cad_layer`）的构件台账。
+2. **只读计算精细 Diff 增量计划**：将新版 CAD 解析后的候选操作与现有台账传入 `revit_cad_diff_plan`（未改动的构件自动跳过，容差内浮点抖动不触发误更新）。引擎按以下优先级自动选择最小影响策略并全量通过 `validateOperations()`：
+   - **`in_place_opening_type_change`（门窗原位换型）**：仅型号/尺寸变化时调用 `change_hosted_opening_type`（可联动 `set_parameter` 调窗台高），保留宿主墙、房间边界与标注；
+   - **`in_place_translate`（刚体平移改位）**：仅坐标平移时调用 `move_elements`，保留原有 ElementId、标注与非几何参数；
+   - **`in_place_parameter_update`（纯参数更新）**：仅属性变化时原地 `set_parameter`；
+   - **`replace_mep_reroute`（机电管线改道与重连）**：清理旧管段及关联废弃管件（`relatedElementIds`），按新路径生成单/多段管线（`rerouteOperations`）并自动将 `@self` 重连指令绑定至新管段（`reconnectOperations`）；
+   - **`replace_geometry` + 宿主级联重绑**：几何拓扑变更时原子删旧建新，并自动将同批中引用旧墙的门窗 `hostElementId` 重绑至 `@replacementId`，确保宿主替换先于门窗落位。
+3. **删除保护闸门**：`revit_cad_diff_plan` 默认 `includeDeletes: false`，仅在报告中列出待删候选（`deletedCandidateCount`）；必须经用户确认删改清单后才可显式传 `includeDeletes: true`。
+4. **标准受控提交**：将 Diff 产出的 `operations` 经 `revit_plan_create` 预览 → `revit_plan_confirm` 单次提交，提交后自动同步刷新构件上的 `cad_hash`。
+
 ### Step 6 · 交付前自主全楼核对闸门（提交任务前强制自动执行，不得等待用户催促）
 
 楼梯的 CAD 踏板深度须满足选定 Revit 类型的最小深度。井道放不下时，按大样核对梯段数、踏板和平台后再规划。
@@ -151,7 +165,7 @@ description: Agent 驱动 RevitAuto (revit-custom) MCP 看图自动建模标准�
 4. **维度 4 · 原生几何自审、碰撞检查与多视角实图复核**：
    - 运行 `revit_audit_run` 核验 `architectureGeometryAudit` 全部核心项归零（竖向墙缝、穿顶楼梯、裸露无覆盖结构梁 `uncoveredStructuralBeams`、无顶盖屋面井道 `uncappedRooftopEnclosures`、外露室内隔墙 `exteriorInteriorPartitionWalls`、反坎与栏杆标高错位 `railingCurbMismatches`、墙-屋顶未连接重叠闪烁 `unjoinedWallRoofOverlaps`、墙柱端头缝、墙端断缝、缺失女儿墙、结构族材质错配、浮空门窗墙、洞口碰撞、孤立短墙头、双层套墙、过窄梯段，且首层外门与室外地坪完整）；对结构/机电或构件密集交错区同步调用 `revit_collision_check`；
    - **零静默放行**：任何审计告警都必须裁出原 CAD 局部放大图并连同文字标注交叉核实，严禁口头脑补归为“误报”放行；
-   - 导出并逐张目视检查 **全楼三维轴测 + 东/南/西/北四向立面 + 复杂节点近景（退台露台、天窗井、室外楼梯、屋面井道、入口门廊）**，发现瑕疵立即当场精修并重新导图复核。
+   - 导出并逐张目视检查 **全楼三维轴测 + 东/南/西/北四向立面 + 复杂节点近景（退台露台、天窗井、室外楼梯、屋面井道、入口门廊）**，发现瑕疵立即当场精修并重新导图复核；优先使用 R20 视觉 QA 闭环工具：先调用 `revit_visual_qa_bundle` 将多视角 PNG 与几何/结构分析/机电平衡审计一次性打包输出到 `exports/` 下的 `visual-qa-manifest.json`，再将识别出的结构化视觉缺陷传入 `revit_visual_repair_plan` 编译为受控修复预览计划（无法自动修复的审美/主观项自动分流至 `manualReviewItems`），经 `revit_plan_create` / `revit_plan_confirm` 闭环修复后复检。
 5. **维度 5 · 专业完整性、清单核对与交付收口**：
    - 逐项核对图纸所含楼层、房间/核心筒、楼梯座数、井道与门窗规格清单；若本次任务包含机电/管综/标注范围，同步运行 `revit_mep_disconnects` / `revit_electrical_audit` 或连接件/图面核验；
    - 清理全部临时辅助构件、孤立浮空元素与多余重复实例；

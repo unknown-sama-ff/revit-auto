@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "kind": "reusable-agent-source",
-  "generatedAtUtc": "2026-12-06T11:35:56.562Z",
+  "generatedAtUtc": "2026-12-06T12:03:09.715Z",
   "publicationPerformed": false,
   "counts": {
     "files": 440,
@@ -232,8 +232,8 @@
     {
       "path": "mcp/cad-diff-sync.mjs",
       "source": "mcp/cad-diff-sync.mjs",
-      "bytes": 7227,
-      "sha256": "e77a09b3053c8ccac4e23dd6a85cfb3566c5b2cc62a311c8304a723225f210ea"
+      "bytes": 18760,
+      "sha256": "d39aad81d58e34e3ae195e61efa4194790a408b73fcaa57f626b200d64763a69"
     },
     {
       "path": "mcp/cad-execute-cli.mjs",
@@ -965,8 +965,8 @@
     {
       "path": "mcp/tests/r20-diff-and-visual-qa.test.mjs",
       "source": "mcp/tests/r20-diff-and-visual-qa.test.mjs",
-      "bytes": 6059,
-      "sha256": "fe7f2acfafa388bbfac99cd54144dae070d0681ddd308e4448a5cc5a0d2f0f76"
+      "bytes": 11942,
+      "sha256": "30c925e5b0d88cf79e1a89e33dc30c0659fbae52f518b0c28e82bdbee31b7839"
     },
     {
       "path": "mcp/tests/rebar-creation.test.mjs",
@@ -1031,8 +1031,8 @@
     {
       "path": "mcp/visual-qa-repair.mjs",
       "source": "mcp/visual-qa-repair.mjs",
-      "bytes": 6532,
-      "sha256": "f028c5d43e4441f0b724041255c1c3ae3fe44b454fbc29989b5604621eb963a6"
+      "bytes": 6502,
+      "sha256": "ec588f1729cd454c805196dce512456d3b3770a2b6afd75d9cbcd7258348fa77"
     },
     {
       "path": "mcp/wall-foundation.mjs",
@@ -1067,14 +1067,14 @@
     {
       "path": "README.md",
       "source": "public-docs/README.md",
-      "bytes": 14834,
-      "sha256": "9493863a626fca66c7adbf486ff399ea8bf4493d99bf3982ee06a850cde4d177"
+      "bytes": 15343,
+      "sha256": "cf8d56c63c9e2d2897cf5d57086e1176d3fad144b43c5ee5f59308eb191d2f64"
     },
     {
       "path": "skills/revit-cad-auto-modeling/SKILL.md",
       "source": "skills/revit-cad-auto-modeling/SKILL.md",
-      "bytes": 39081,
-      "sha256": "3a26df6e62780a0cfb6a6cb4d9c6d53751d02eb1be4c36d4e23857a3a9485dfe"
+      "bytes": 41780,
+      "sha256": "65ed17bb43f9c01648d7271301b3bb9b9a64dcf56cfd9d53f4ca3ae7dcc1ba46"
     },
     {
       "path": "tests/CoreTests/AnnotationCreationRulesTests.cs",
