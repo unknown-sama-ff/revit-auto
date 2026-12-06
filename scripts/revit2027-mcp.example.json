@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "revit-custom": {
+      "command": "node",
+      "args": ["<ABSOLUTE_CHECKOUT_DIRECTORY>/mcp/revit-custom.mjs"]
+    }
+  }
+}

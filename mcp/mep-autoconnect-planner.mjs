@@ -721,6 +721,28 @@ export async function planMepAutoConnect(input) {
     outputSvgPath = await writeNewArtifact(input.outputSvgPath, svg, '.svg');
   }
 
+  // Separate planner calls reused fit_1, etc.; callers may opt into a stable plan-local
+  // namespace when merging scoped routes. Existing native numeric IDs never change.
+  const prefix = input.operationIdPrefix;
+  if (prefix !== undefined && (typeof prefix !== 'string' || !/^[A-Za-z][A-Za-z0-9_-]{0,23}$/u.test(prefix)))
+    throw new Error('operationIdPrefix must be a 1..24 character identifier beginning with a letter.');
+  const scopedId = value => prefix ? prefix + '_' + value : value;
+  const scopeOp = op => {
+    if (!prefix) return op;
+    const result = { ...op, id: scopedId(op.id) };
+    for (const field of ['firstElementId', 'secondElementId', 'thirdElementId', 'fourthElementId'])
+      if (typeof result[field] === 'string' && result[field].startsWith('@'))
+        result[field] = '@' + scopedId(result[field].slice(1));
+    return result;
+  };
+  const scopedStraight = straightOperations.map(scopeOp);
+  const scopedFittings = fittingOperations.map(scopeOp);
+  const scopedConnections = connectionOperations.map(scopeOp);
+  if (prefix) {
+    const ids = [...scopedStraight, ...scopedFittings, ...scopedConnections].map(op => op.id);
+    if (new Set(ids).size !== ids.length || ids.some(id => !/^[A-Za-z][A-Za-z0-9_-]{0,63}$/u.test(id)))
+      throw new Error('The scoped MEP operation IDs are duplicate or invalid.');
+  }
   return {
     status: skippedJunctions.length === 0 ? 'auto_connect_complete' : 'auto_connect_partial',
     readOnly: !outputSvgPath,
@@ -741,11 +763,11 @@ export async function planMepAutoConnect(input) {
         return acc;
       }, {})
     },
-    skippedJunctions,
+    skippedJunctions: prefix ? skippedJunctions.map(row => ({ ...row, connectedIds: row.connectedIds.map(scopedId) })) : skippedJunctions,
     skippedShortSegments,
-    straightOperations,
-    fittingOperations,
-    connectionOperations,
-    combinedOperations: [...straightOperations, ...fittingOperations, ...connectionOperations]
+    straightOperations: scopedStraight,
+    fittingOperations: scopedFittings,
+    connectionOperations: scopedConnections,
+    combinedOperations: [...scopedStraight, ...scopedFittings, ...scopedConnections]
   };
 }

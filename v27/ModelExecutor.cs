@@ -468,7 +468,7 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                 DocumentationAdvancedService.Validate(Doc, op, CheckElementValue); break;
             case "configure_project_coordinates": case "create_model_group": case "place_model_group": case "purge_unused_elements":
                 ProjectCoordinationAndPurgeService.Validate(Doc, op, CheckElementValue); break;
-            case "create_area_reinforcement": case "create_path_reinforcement": case "create_beam_system": case "create_structural_brace":
+            case "create_area_reinforcement": case "create_path_reinforcement": case "create_beam_system": case "create_structural_truss": case "create_structural_brace":
                 StructuralAdvancedService.Validate(Doc, op, CheckElementValue); break;
             case "generate_parametric_family":
                 ParametricFamilyGeneratorService.Validate(Doc, op, CheckElementValue); break;
@@ -817,7 +817,7 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                 return DocumentationAdvancedService.Execute(Doc, op, Id);
             case "configure_project_coordinates": case "create_model_group": case "place_model_group": case "purge_unused_elements":
                 return ProjectCoordinationAndPurgeService.Execute(Doc, op, Id);
-            case "create_area_reinforcement": case "create_path_reinforcement": case "create_beam_system": case "create_structural_brace":
+            case "create_area_reinforcement": case "create_path_reinforcement": case "create_beam_system": case "create_structural_truss": case "create_structural_brace":
                 return StructuralAdvancedService.Execute(Doc, op, Id);
             case "generate_parametric_family":
                 return ParametricFamilyGeneratorService.Execute(Doc, op, Id);

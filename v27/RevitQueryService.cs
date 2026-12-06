@@ -94,10 +94,45 @@ internal static class RevitQueryService
                 gridDimensionReference = GridDimensionReferenceService.Snapshot(e),
                 titleBlock = TitleBlockChangeService.Inspect(doc, e),
                 drawing = DrawingRelations(e),
+                structuralRole = e is FamilyInstance framing && e.Category?.Id.Value == (long)BuiltInCategory.OST_StructuralFraming ? framing.StructuralType.ToString() : null,
+                shapeVertices = boundsInput.IncludeBounds ? ReadShapeVertices(e, 128) : null,
                 bounds = boundsInput.IncludeBounds ? ElementBoundsService.Snapshot(e, boundsView) : null
             };
         }).ToList() };
     }
+    private static object? ReadShapeVertices(Element element, int limit)
+    {
+        if (element is not (Floor or RoofBase or Toposolid)) return null;
+        const string frame = "Revit internal/project origin, absolute XYZ millimeters";
+        try
+        {
+            var editor = element switch
+            {
+                Floor floor => floor.GetSlabShapeEditor(),
+                RoofBase roof => roof.GetSlabShapeEditor(),
+                Toposolid topo => topo.GetSlabShapeEditor(),
+                _ => null
+            };
+            if (editor is null) return new { status = "unavailable", reason = "native-shape-editor-absent", coordinateFrame = frame };
+            if (!editor.IsEnabled) return new { status = "unavailable", reason = "native-shape-editor-disabled", coordinateFrame = frame };
+            var all = editor.SlabShapeVertices;
+            var total = all.Size;
+            var positions = all.Cast<SlabShapeVertex>().Take(limit).Select(vertex => vertex.Position).ToArray();
+            if (positions.Length != Math.Min(total, limit) ||
+                positions.Any(p => !double.IsFinite(p.X) || !double.IsFinite(p.Y) || !double.IsFinite(p.Z)))
+                return new { status = "unavailable", reason = "invalid-native-vertex-readback", coordinateFrame = frame };
+            var vertices = positions.Select(pos => new
+            {
+                xMm = JsonDefaults.InternalToMm(pos.X), yMm = JsonDefaults.InternalToMm(pos.Y), zMm = JsonDefaults.InternalToMm(pos.Z)
+            }).ToArray();
+            return new { status = "available", coordinateFrame = frame, total, returned = vertices.Length, truncated = total > vertices.Length, vertices };
+        }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            return new { status = "unavailable", reason = "native-vertex-read-failed:" + error.GetType().Name, coordinateFrame = frame };
+        }
+    }
+
     public static object Audit(UIApplication app)
     {
         var doc = app.ActiveUIDocument?.Document ?? throw new BridgeException("no_active_document", "Open a project first.");

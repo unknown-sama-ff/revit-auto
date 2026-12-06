@@ -41,7 +41,19 @@ internal static class Phase1UpgradeRulesTests
             Throws("invalid_operation", () => PlanRules.Validate(Json("""[{"operationType":"edit_curtain_grid","wallId":1001,"addGridLines":[{"axis":"U","positionMm":1200,"fraction":0.5}]}]""")));
         });
 
+        test("Curtain type-driven overrides require an explicit boolean unpin request", () =>
+        {
+            PlanRules.Validate(Json("""[{"operationType":"edit_curtain_grid","wallId":1001,"replacePanels":[{"panelId":1002,"targetTypeId":1003,"allowUnpinForOverride":true}]}]"""));
+            Throws("invalid_operation", () => PlanRules.Validate(Json("""[{"operationType":"edit_curtain_grid","wallId":1001,"replacePanels":[{"panelId":1002,"targetTypeId":1003,"allowUnpinForOverride":"true"}]}]""")));
+        });
+
         // Slice #33: create_wall_sweep
+        test("Controlled truss accepts native type and horizontal baseline only", () =>
+        {
+            PlanRules.Validate(Json("""[{"operationType":"create_structural_truss","trussTypeId":2,"start":{"xMm":0,"yMm":0,"zMm":300},"end":{"xMm":500,"yMm":0,"zMm":300}}]"""));
+            Throws("invalid_operation", () => PlanRules.Validate(Json("""[{"operationType":"create_structural_truss","trussTypeId":2,"start":{"xMm":0,"yMm":0,"zMm":300},"end":{"xMm":500,"yMm":0,"zMm":301}}]""")));
+            Throws("invalid_operation", () => PlanRules.Validate(Json("""[{"operationType":"create_structural_truss","symbolId":2,"start":{"xMm":0,"yMm":0,"zMm":300},"end":{"xMm":500,"yMm":0,"zMm":300}}]""")));
+        });
         test("Slice33 create_wall_sweep accepts single and batch walls", () =>
         {
             PlanRules.Validate(Json("""[{"operationType":"create_wall_sweep","wallId":2001,"sweepType":"Sweep","orientation":"Horizontal","wallSide":"Exterior","distanceMm":300,"fromTop":true}]"""));

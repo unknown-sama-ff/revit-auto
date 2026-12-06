@@ -61,6 +61,15 @@ internal static class StructuralAdvancedRules
                     throw Invalid("create_structural_brace start and end must be at least 100 mm apart.");
                 break;
 
+            case "create_structural_truss":
+                ValidateAllowed(op, ["operationType", "id", "dependencies", "trussTypeId", "start", "end"]);
+                RequireIdOrRef(op, "trussTypeId");
+                var a = RequirePoint3D(op, "start");
+                var b = RequirePoint3D(op, "end");
+                if (a.Z != b.Z || Math.Sqrt(Math.Pow(b.X - a.X, 2) + Math.Pow(b.Y - a.Y, 2)) < 100.0)
+                    throw Invalid("create_structural_truss requires a horizontal baseline at least 100 mm long.");
+                break;
+
             default:
                 throw Invalid($"Unsupported advanced structural operation '{type}'.");
         }

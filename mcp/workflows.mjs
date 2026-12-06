@@ -31,7 +31,7 @@ export const OPERATIONS = new Set([
   'create_extrusion_roof','create_roof_edge_element','create_shaft_opening','create_ramp',
   'create_spot_annotation','configure_color_fill_scheme','create_revision_cloud','configure_schedule_formatting',
   'configure_project_coordinates','create_model_group','place_model_group','purge_unused_elements',
-  'create_area_reinforcement','create_path_reinforcement','create_beam_system','create_structural_brace','generate_parametric_family',
+  'create_area_reinforcement','create_path_reinforcement','create_beam_system','create_structural_truss','create_structural_brace','generate_parametric_family',
   'configure_wall_cross_section','set_coreless_compound_layers','create_analytical_member','create_analytical_panel',
   'create_mep_space','create_hvac_zone','create_mep_system','set_element_phase','manage_design_option',
   'create_sheet','create_schedule',

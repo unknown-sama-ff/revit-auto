@@ -102,36 +102,46 @@ internal static class CurtainGridEditService
                     throw Invalid($"Failed to add {axis} curtain grid line on wall {wallId.Value}.");
                 createdIds.Add(gridLine.Id.Value);
 
-                var mullionCount = 0;
+                var mullionIds = new List<long>();
                 if (addMullion)
                 {
                     MullionType? mType = item.TryGetProperty("mullionTypeId", out var mtEl)
                         ? doc.GetElement(resolveId(mtEl)) as MullionType
                         : new FilteredElementCollector(doc).OfClass(typeof(MullionType)).Cast<MullionType>().FirstOrDefault();
-                    if (mType is not null)
+                    if (mType is null)
+                        throw Invalid("No native mullion type is available for the requested grid line.");
+                    doc.Regenerate();
+                    var segments = gridLine.ExistingSegmentCurves.Cast<Curve>()
+                        .OrderBy(segment => segment.Distance(point)).ToArray();
+                    if (segments.Length == 0)
+                        throw Invalid("The native grid line has no existing segments to host mullions.");
+                    var requestedSegments = oneSeg ? segments.Take(1).ToArray() : segments;
+                    var added = gridLine.AddMullions(requestedSegments[0], mType, oneSeg);
+                    if (added is not null)
+                        createdIds.AddRange(added.Cast<ElementId>().Select(mid => mid.Value));
+                    doc.Regenerate();
+                    var candidates = grid.GetMullionIds()
+                        .Select(mid => doc.GetElement(mid)).OfType<Mullion>().ToArray();
+                    foreach (var segment in requestedSegments)
                     {
-                        var mullions = gridLine.AddMullions(gridLine.FullCurve, mType, oneSeg);
-                        if (mullions is not null)
-                        {
-                            foreach (ElementId mid in mullions)
-                            {
-                                createdIds.Add(mid.Value);
-                                mullionCount++;
-                            }
-                        }
+                        var center = segment.Evaluate(0.5, true);
+                        var matches = candidates.Where(m => m.LocationCurve is { } c && c.Distance(center) <= Mm(0.1)).ToArray();
+                        if (matches.Length != 1 || matches[0].GetTypeId() != mType.Id)
+                            throw Invalid($"Curtain grid line {gridLine.Id.Value} did not read back a unique mullion of type {mType.Id.Value} on each requested segment.");
+                        mullionIds.Add(matches[0].Id.Value);
                     }
                 }
 
-                addedGridLines.Add(new { axis, gridLineId = gridLine.Id.Value, mullionCount });
+                addedGridLines.Add(new { axis, gridLineId = gridLine.Id.Value, mullionCount = mullionIds.Distinct().Count(), mullionIds = mullionIds.Distinct().ToArray() });
             }
             doc.Regenerate();
         }
 
         if (op.TryGetProperty("replacePanels", out var panels))
         {
-            var panelIds = grid.GetPanelIds().ToList();
             foreach (var item in panels.EnumerateArray())
             {
+                var panelIds = grid.GetPanelIds().ToList();
                 ElementId panelId;
                 if (item.TryGetProperty("panelId", out var pidEl))
                 {
@@ -147,6 +157,8 @@ internal static class CurtainGridEditService
 
                 var panelEl = doc.GetElement(panelId)
                     ?? throw Invalid($"Panel element {panelId.Value} was not found.");
+                if (!panelIds.Contains(panelId))
+                    throw Invalid($"Panel {panelId.Value} does not belong to curtain wall {wallId.Value}.");
 
                 ElementType targetType;
                 if (item.TryGetProperty("targetTypeId", out var ttEl))
@@ -169,19 +181,27 @@ internal static class CurtainGridEditService
                 }
 
                 var wasPinned = panelEl.Pinned;
+                var keepUnpinned = wasPinned && JsonDefaults.Bool(item, "allowUnpinForOverride");
+                var finalId = panelId;
                 if (wasPinned) panelEl.Pinned = false;
                 try
                 {
                     var newId = panelEl.ChangeTypeId(targetType.Id);
-                    var finalId = newId != ElementId.InvalidElementId ? newId : panelEl.Id;
-                    changedIds.Add(finalId.Value);
-                    replacedPanels.Add(new { panelId = finalId.Value, targetTypeId = targetType.Id.Value, targetTypeName = targetType.Name });
+                    finalId = newId != ElementId.InvalidElementId ? newId : panelId;
                 }
                 finally
                 {
-                    if (wasPinned && doc.GetElement(panelEl.Id) is { } stillThere)
+                    if (wasPinned && !keepUnpinned && doc.GetElement(finalId) is { } stillThere)
                         stillThere.Pinned = true;
                 }
+                doc.Regenerate();
+                if (!grid.GetPanelIds().Contains(finalId) || doc.GetElement(finalId)?.GetTypeId() != targetType.Id)
+                    throw Invalid($"Curtain panel {finalId.Value} did not retain the requested host/type after regeneration. For a type-driven panel, explicitly allow unpinning to keep a local type override.");
+                var isPinned = doc.GetElement(finalId)!.Pinned;
+                if (isPinned != (wasPinned && !keepUnpinned))
+                    throw Invalid($"Curtain panel {finalId.Value} did not retain the reviewed pin state.");
+                changedIds.Add(finalId.Value);
+                replacedPanels.Add(new { panelId = finalId.Value, targetTypeId = targetType.Id.Value, targetTypeName = targetType.Name, wasPinned, isPinned, unpinnedForOverride = keepUnpinned });
             }
         }
 
@@ -195,7 +215,7 @@ internal static class CurtainGridEditService
     {
         var level = doc.GetElement(wall.LevelId) as Level;
         var baseOffset = wall.get_Parameter(BuiltInParameter.WALL_BASE_OFFSET)?.AsDouble() ?? 0.0;
-        return (level?.Elevation ?? 0.0) + baseOffset;
+        return (level?.ProjectElevation ?? 0.0) + baseOffset;
     }
 
     private static double GetWallHeight(Wall wall)

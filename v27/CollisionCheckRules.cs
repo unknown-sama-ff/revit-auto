@@ -4,7 +4,7 @@ namespace RevitAutoV27;
 
 internal sealed record CollisionCheckInput(string DocumentIdentity, long? ExpectedRevision,
     long[] TargetElementIds, long[] ExcludeElementIds, string[] CandidateCategories,
-    double ClearanceMm, double ToleranceMm, int MaxCandidates, LinkedCollisionCandidate[] LinkedCandidates);
+    double ClearanceMm, double ToleranceMm, int MaxCandidates, LinkedCollisionCandidate[] LinkedCandidates, long? LinkInstanceId);
 internal sealed record LinkedCollisionCandidate(long LinkInstanceId, long LinkedElementId);
 internal sealed record CollisionBounds(double MinX, double MinY, double MinZ, double MaxX, double MaxY, double MaxZ)
 {
@@ -30,7 +30,7 @@ internal static class CollisionCheckRules
         "OST_DuctCurves", "OST_DuctFitting", "OST_Walls", "OST_Floors", "OST_StructuralColumns",
         "OST_StructuralFraming", "OST_StructuralFoundation", "OST_Columns", "OST_Ceilings", "OST_Roofs"];
     private static readonly HashSet<string> Fields = new(StringComparer.Ordinal)
-        { "documentIdentity", "expectedRevision", "targetElementIds", "excludeElementIds", "candidateCategories", "clearanceMm", "toleranceMm", "maxCandidates", "linkedCandidates" };
+        { "documentIdentity", "expectedRevision", "targetElementIds", "excludeElementIds", "candidateCategories", "clearanceMm", "toleranceMm", "maxCandidates", "linkedCandidates", "linkInstanceId" };
     private static BridgeException Invalid(string message) => new("invalid_collision_request", message);
     public static CollisionCheckInput Parse(JsonElement request)
     {
@@ -85,7 +85,16 @@ internal static class CollisionCheckRules
             }
             if (linked.Distinct().Count() != linked.Count) throw Invalid("Duplicate linked collision candidates are not allowed.");
         }
-        return new(identity.GetString()!, revision, targets, exclusions, categories, clearance, tolerance, maxCandidates, [.. linked]);
+        long? linkInstanceId = null;
+        if (request.TryGetProperty("linkInstanceId", out var batch))
+        {
+            if (!PositiveId(batch, out var batchId))
+                throw Invalid("linkInstanceId must be a positive safe integer.");
+            if (!request.TryGetProperty("candidateCategories", out var selected) || selected.GetArrayLength() == 0)
+                throw Invalid("A linked batch requires explicit nonempty candidateCategories.");
+            linkInstanceId = batchId;
+        }
+        return new(identity.GetString()!, revision, targets, exclusions, categories, clearance, tolerance, maxCandidates, [.. linked], linkInstanceId);
     }
     private static bool PositiveId(JsonElement value, out long id)
     {

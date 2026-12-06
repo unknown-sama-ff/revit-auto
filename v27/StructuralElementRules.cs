@@ -139,7 +139,11 @@ internal static class StructuralElementRules
             actual.PlacementType != (beam ? "CurveDrivenStructural" : "OneLevelBased") || !actual.SymbolIsActive ||
             !double.IsFinite(actual.RotationRadians) ||
             Math.Abs(Math.Atan2(Math.Sin(actual.RotationRadians - Rotation(op)), Math.Cos(actual.RotationRadians - Rotation(op)))) > RotationToleranceRadians)
-            throw Invalid("Native structural identity, category, type, placement, level, activation or rotation differs from the reviewed input.");
+            throw Invalid($"Native structural readback differs: elementId={actual.ElementId}, identityMatches={actual.UniqueId == expectedUniqueId}, " +
+                $"symbol={actual.SymbolId}/{Id(op, "symbolId")}, level={actual.LevelId}/{Id(op, "levelId")}, " +
+                $"category={actual.CategoryId}/{expectedCategoryId} ({actual.CategoryKind}), role={actual.StructuralType}, " +
+                $"placement={actual.PlacementType}, active={actual.SymbolIsActive}, " +
+                $"rotationRad={actual.RotationRadians:R}/{Rotation(op):R} (native/reviewed).");
         if (beam)
         {
             var start = Point(op, "start"); var end = Point(op, "end");

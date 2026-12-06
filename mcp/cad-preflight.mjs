@@ -22,12 +22,115 @@ const INSUNITS_LABELS = {
 
 const METRIC_INSUNITS = new Set([4, 5, 6, 7]);
 const IMPERIAL_INSUNITS = new Set([1, 2, 3]);
+const INSUNITS_MM_PER_UNIT = {
+  1: 25.4,
+  2: 304.8,
+  3: 1609344,
+  4: 1,
+  5: 10,
+  6: 1000,
+  7: 1000000
+};
 const MEASUREMENT_LABELS = {
   0: 'Imperial (英制)',
   1: 'Metric (公制)'
 };
 
-function inspectDimensionConsistency(dimensions) {
+function parsePrintedScaleRatio(raw) {
+  const s = String(raw || '').replace(/：/g, ':').trim();
+  const m = s.match(/(\d+(?:\.\d+)?)\s*[:/]\s*(\d+(?:\.\d+)?)/);
+  if (!m) return null;
+  const num = Number(m[1]);
+  const den = Number(m[2]);
+  if (!Number.isFinite(num) || !Number.isFinite(den) || num <= 0 || den <= 0) return null;
+  return { raw: s, numerator: num, denominator: den, factor: den / num, label: `${num}:${den}` };
+}
+
+/**
+ * Dual-signal scale & unit confidence evaluator (inspired by multi-signal takeoff scale verification):
+ * Cross-checks printed scale notes + DWG INSUNITS against measured dimension consistency.
+ * Never silently guesses when signals conflict, multiple scales coexist, or NTS is present.
+ */
+export function inspectScaleDualSignal({
+  allStrings = [],
+  scaleMatches = [],
+  dimConsistency = { checkedCount: 0, overrideCount: 0, mismatchCount: 0, mismatches: [] },
+  insunits = 0,
+  measurementConflict = false
+}) {
+  const insunitsMmPerUnit = Object.prototype.hasOwnProperty.call(INSUNITS_MM_PER_UNIT, insunits)
+    ? INSUNITS_MM_PER_UNIT[insunits]
+    : null;
+  const parsedScales = [];
+  const seenLabels = new Set();
+  for (const raw of scaleMatches) {
+    const parsed = parsePrintedScaleRatio(raw);
+    if (parsed && !seenLabels.has(parsed.label)) {
+      seenLabels.add(parsed.label);
+      parsedScales.push(parsed);
+    }
+  }
+  const hasNts = allStrings.some(s => /\bN\.?\s*T\.?\s*S\.?\b|NOT\s+TO\s+SCALE|不按比例|非按比例/i.test(String(s || '')));
+
+  // Check whether dimension overrides show a systematic uniform scaling factor (e.g. drawn at 1:100 paper scale)
+  const ratios = [];
+  for (const m of dimConsistency.mismatches ?? []) {
+    if (Number.isFinite(m.parsedDisplayValue) && Number.isFinite(m.measuredValue) && m.measuredValue > 0) {
+      ratios.push(m.parsedDisplayValue / m.measuredValue);
+    }
+  }
+  let systematicRatio = null;
+  if (ratios.length >= 2) {
+    const median = [...ratios].sort((a, b) => a - b)[Math.floor(ratios.length / 2)];
+    const clusterCount = ratios.filter(r => Math.abs(r - median) / Math.max(median, 1e-6) <= 0.05).length;
+    if (clusterCount >= Math.max(2, Math.ceil(ratios.length * 0.6)) && Math.abs(median - 1) > 0.05) {
+      systematicRatio = Number(median.toFixed(4));
+    }
+  }
+
+  const reasons = [];
+  if (hasNts) reasons.push('图面包含“不按比例 / N.T.S.”声明，禁止自动套用单一比例。');
+  if (measurementConflict) reasons.push('DWG 文件头 INSUNITS 与 MEASUREMENT 存在公/英制冲突。');
+  if (parsedScales.length > 1) {
+    reasons.push(`图面同时出现多个比例标注（${parsedScales.map(s => s.label).join('、')}），需分区确认各视图比例。`);
+  }
+  if (systematicRatio !== null) {
+    reasons.push(`尺寸标注手动改字值与 CAD 实测几何存在系统性倍率偏差（约 ${systematicRatio}x），疑似按纸面比例缩放绘制。`);
+  }
+  if (insunitsMmPerUnit === null) {
+    reasons.push('既无有效 INSUNITS 单位定义，也未识别到图面比例标注。');
+  }
+
+  if (reasons.length > 0) {
+    return {
+      decision: 'ask',
+      confidence: 'low',
+      signalsCount: 0,
+      recommendedScaleMmPerUnit: insunitsMmPerUnit,
+      printedScales: parsedScales.map(s => s.label),
+      hasNts,
+      systematicDimensionRatio: systematicRatio,
+      reasons
+    };
+  }
+
+  const hasCleanDimensions = (dimConsistency.checkedCount ?? 0) > 0 && (dimConsistency.mismatchCount ?? 0) === 0;
+  const signalsCount = (insunitsMmPerUnit !== null ? 1 : 0) + (hasCleanDimensions ? 1 : 0);
+  return {
+    decision: 'apply',
+    confidence: signalsCount >= 2 ? 'high' : 'medium',
+    signalsCount,
+    recommendedScaleMmPerUnit: insunitsMmPerUnit,
+    printedScales: parsedScales.map(s => s.label),
+    hasNts: false,
+    systematicDimensionRatio: null,
+    reasons: signalsCount >= 2
+      ? [`DWG 单位（${INSUNITS_LABELS[insunits]}，${insunitsMmPerUnit} mm/unit）与 ${dimConsistency.checkedCount} 处实测尺寸标注一致，无冲突。`]
+      : ['仅存在单一来源单位/比例线索且无矛盾，正式落模前建议人工复核。']
+  };
+}
+
+function inspectDimensionConsistency(dimensions, insunits) {
   let checkedCount = 0;
   let overrideCount = 0;
   const mismatches = [];
@@ -45,13 +148,15 @@ function inspectDimensionConsistency(dimensions) {
     const unitSuffix = match[2]?.toLowerCase() ?? '';
     const tol = Math.max(0.5, Math.abs(measured) * 0.005);
     const scaleFactor = unitSuffix === 'm' ? 1000 : (unitSuffix === 'cm' ? 10 : 1);
-    const comparableDisplay = displayNum * scaleFactor;
+    const mmPerUnit = Object.hasOwn(INSUNITS_MM_PER_UNIT, insunits) ? INSUNITS_MM_PER_UNIT[insunits] : null;
+    if (unitSuffix && mmPerUnit === null) continue;
+    const comparableDisplay = unitSuffix ? (displayNum * scaleFactor) / mmPerUnit : displayNum;
     if (Math.abs(comparableDisplay - measured) > tol) {
       mismatches.push({
         handle: dim?.handle ?? null,
         layer: dim?.layer ?? null,
         textOverride: rawOverride,
-        parsedDisplayValue: displayNum,
+        parsedDisplayValue: comparableDisplay,
         measuredValue: Number(measured.toFixed(3)),
         delta: Number((comparableDisplay - measured).toFixed(3))
       });
@@ -493,7 +598,7 @@ export function evaluateCadCompleteness(rawData, options = {}) {
   }
 
   // 4b. Dimension Display Override vs Measured Geometry Audit
-  const dimConsistency = inspectDimensionConsistency(data.dimensions);
+  const dimConsistency = inspectDimensionConsistency(data.dimensions, data.insunits);
   checks.dimensionConsistency = {
     status: dimConsistency.mismatchCount > 0 ? 'warning' : 'pass',
     ...dimConsistency
@@ -504,6 +609,46 @@ export function evaluateCadCompleteness(rawData, options = {}) {
       .map(m => `handle=${m.handle ?? '?'} 显示"${m.textOverride}" vs 实测 ${m.measuredValue}`)
       .join('；');
     warnings.push(`检测到 ${dimConsistency.mismatchCount} 处尺寸标注存在手动改字且与几何实测值不一致（${sampleDesc}），落模前必须人工确认以标注文字为准还是以 CAD 几何实测为准。`);
+  }
+
+  // 4c. Dual-signal Scale Verification & Low-Confidence Review Queue
+  const scaleDualSignal = inspectScaleDualSignal({
+    allStrings,
+    scaleMatches,
+    dimConsistency,
+    insunits: data.insunits,
+    measurementConflict
+  });
+  checks.scaleDualSignal = {
+    status: scaleDualSignal.decision === 'apply' ? (scaleDualSignal.confidence === 'high' ? 'pass' : 'warning') : 'warning',
+    ...scaleDualSignal
+  };
+  const lowConfidenceReviewItems = [];
+  if (scaleDualSignal.decision === 'ask') {
+    warnings.push(`双信号比例校验未自动放行（decision=ask）：${scaleDualSignal.reasons.join(' ')}`);
+    lowConfidenceReviewItems.push({
+      id: 'scale_dual_signal_conflict',
+      category: 'units_and_scale',
+      confidence: 'low',
+      reason: scaleDualSignal.reasons.join(' '),
+      evidence: {
+        insunits: data.insunits,
+        printedScales: scaleDualSignal.printedScales,
+        hasNts: scaleDualSignal.hasNts,
+        systematicDimensionRatio: scaleDualSignal.systematicDimensionRatio
+      },
+      question: '请确认当前图纸的实际建模比例（每 CAD 绘图单位对应多少 mm），以及多比例视图的分区规则。'
+    });
+  }
+  if (dimConsistency.mismatchCount > 0) {
+    lowConfidenceReviewItems.push({
+      id: 'dimension_override_mismatch',
+      category: 'dimensions',
+      confidence: 'low',
+      reason: `发现 ${dimConsistency.mismatchCount} 处尺寸标注手动改字与 CAD 实测几何不一致。`,
+      evidence: dimConsistency.mismatches.slice(0, 5),
+      question: '建模时应以 CAD 几何实测坐标为准，还是以手动修改后的尺寸标注文字为准？'
+    });
   }
 
   // 5. Specs, Notes & Components
@@ -620,6 +765,7 @@ export function evaluateCadCompleteness(rawData, options = {}) {
     verifiedItems,
     missingOrAmbiguousItems,
     warnings,
+    lowConfidenceReviewItems,
     extractedHighlights: {
       topLayers,
       topBlocks,

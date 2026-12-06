@@ -79,7 +79,10 @@ internal static class CurtainGridEditRules
                     throw Invalid($"edit_curtain_grid supports at most {MaxPanelReplacements} replacePanels entries.");
                 if (item.ValueKind != JsonValueKind.Object)
                     throw Invalid("Each replacePanels entry must be an object.");
-                ValidateAllowed(item, ["panelId", "panelIndex", "targetTypeId", "targetFamilyName", "targetTypeName"]);
+                ValidateAllowed(item, ["panelId", "panelIndex", "targetTypeId", "targetFamilyName", "targetTypeName", "allowUnpinForOverride"]);
+                if (item.TryGetProperty("allowUnpinForOverride", out var allowUnpin) &&
+                    allowUnpin.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                    throw Invalid("replacePanels.allowUnpinForOverride must be a boolean.");
 
                 var hasPanelId = item.TryGetProperty("panelId", out _);
                 var hasPanelIdx = item.TryGetProperty("panelIndex", out var idxEl);

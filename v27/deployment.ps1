@@ -1,9 +1,12 @@
 # Shared deployment paths. Relative arguments are anchored to the repository, never the caller's cwd.
 function Get-V27DefaultDll([string]$Root) {
   [xml]$project=Get-Content -LiteralPath (Join-Path $Root 'v27\RevitAutoV27.csproj') -Raw
-  $output=[string]$project.Project.PropertyGroup.OutputPath
-  if([string]::IsNullOrWhiteSpace($output)){throw 'The native project must declare a default OutputPath.'}
-  return [IO.Path]::GetFullPath((Join-Path (Join-Path $Root 'v27') (Join-Path $output 'RevitAutoV27.dll')))
+  $nodes=$project.SelectNodes('/Project/PropertyGroup[not(@Condition)]/OutputPath[not(@Condition)]')
+  if($nodes.Count -ne 1 -or [string]::IsNullOrWhiteSpace($nodes[0].InnerText)){
+    throw 'The native project must declare exactly one unconditional default OutputPath.'
+  }
+  $output=$nodes[0].InnerText.Trim()
+  return Resolve-V27PackagePath $Root (Join-Path 'v27' (Join-Path $output 'RevitAutoV27.dll'))
 }
 function Resolve-V27PackagePath([string]$Root,[string]$Path) {
   if(-not [IO.Path]::IsPathRooted($Path)){$Path=Join-Path $Root $Path}

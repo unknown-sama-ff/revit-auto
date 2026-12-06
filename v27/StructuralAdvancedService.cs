@@ -41,6 +41,13 @@ internal static class StructuralAdvancedService
                 if (sym is not null && sym is not FamilySymbol) throw Invalid("create_structural_brace symbolId must refer to a FamilySymbol.");
                 break;
             }
+            case "create_structural_truss":
+            {
+                var trussType = checkElement(JsonDefaults.Get(op, "trussTypeId"));
+                if (trussType is not null && trussType is not TrussType)
+                    throw Invalid("create_structural_truss requires an existing native TrussType, not a beam symbol.");
+                break;
+            }
         }
     }
 
@@ -54,6 +61,7 @@ internal static class StructuralAdvancedService
             "create_path_reinforcement" => ExecuteCreatePathReinforcement(doc, op, resolveId),
             "create_beam_system" => ExecuteCreateBeamSystem(doc, op, resolveId),
             "create_structural_brace" => ExecuteCreateStructuralBrace(doc, op, resolveId),
+            "create_structural_truss" => ExecuteCreateStructuralTruss(doc, op, resolveId),
             _ => throw Invalid($"Unsupported advanced structural operation '{kind}'.")
         };
     }
@@ -172,6 +180,41 @@ internal static class StructuralAdvancedService
         return new([brace.Id.Value], [])
         {
             Evidence = new { braceId = brace.Id.Value, levelId = level.Id.Value, symbolId = symbol.Id.Value }
+        };
+    }
+
+    private static OperationReceipt ExecuteCreateStructuralTruss(Document doc, JsonElement op, Func<JsonElement, ElementId> resolveId)
+    {
+        var type = doc.GetElement(resolveId(JsonDefaults.Get(op, "trussTypeId"))) as TrussType
+            ?? throw Invalid("create_structural_truss requires an existing native TrussType.");
+        static XYZ Point(JsonElement p) => new(Mm(PlanRules.Number(p, "xMm")),
+            Mm(PlanRules.Number(p, "yMm")), Mm(PlanRules.Number(p, "zMm")));
+        var start = Point(op.GetProperty("start"));
+        var end = Point(op.GetProperty("end"));
+        using var line = Line.CreateBound(start, end);
+        using var plane = Plane.CreateByNormalAndOrigin(XYZ.BasisZ.CrossProduct(end - start).Normalize(), start);
+        var sketch = SketchPlane.Create(doc, plane);
+        var truss = Truss.Create(doc, type.Id, sketch.Id, line) ?? throw Invalid("Native Revit created no truss.");
+        doc.Regenerate();
+        var members = truss.Members.Cast<ElementId>().ToArray();
+        if (truss.GetTypeId() != type.Id || members.Length == 0 ||
+            members.Any(id => doc.GetElement(id) is not FamilyInstance member ||
+                member.Category?.BuiltInCategory != BuiltInCategory.OST_StructuralFraming))
+            throw Invalid("Native truss type or structural-framing members could not be verified.");
+        var native = (truss.Location as LocationCurve)?.Curve;
+        var curves = truss.Curves.Cast<Curve>().ToArray();
+        bool Matches(XYZ a, XYZ b) => a.DistanceTo(b) <= Mm(0.1);
+        bool MatchesBaseline(Curve? c) => c is Line { IsBound: true } &&
+            ((Matches(start, c.GetEndPoint(0)) && Matches(end, c.GetEndPoint(1))) ||
+             (Matches(start, c.GetEndPoint(1)) && Matches(end, c.GetEndPoint(0))));
+        if (!MatchesBaseline(native) && !curves.Any(MatchesBaseline))
+            throw Invalid("Native truss baseline did not match both reviewed endpoints within 0.1 mm.");
+        return new([truss.Id.Value], [])
+        {
+            Evidence = new { trussId = truss.Id.Value, trussTypeId = type.Id.Value, sketchPlaneId = sketch.Id.Value,
+                memberIds = members.Select(id => id.Value).ToArray(), layoutCurveCount = curves.Length, nativeBaselineVerified = true,
+                baselineEvidenceSource = MatchesBaseline(native) ? "native-location" : "native-layout-curve",
+                engineeringComplianceVerified = false }
         };
     }
 

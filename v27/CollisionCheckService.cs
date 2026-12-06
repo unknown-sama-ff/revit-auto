@@ -68,6 +68,10 @@ internal static class CollisionCheckService
         var missingBoundsCount = 0;
         var inventoryCount = 0;
         var inventoryTruncated = false;
+        var linkedInventoryCount = 0;
+        var linkedMissingBoundsCount = 0;
+        var linkedInventoryTruncated = false;
+        var linkedPairCollectionTruncated = false;
         var inventorySeen = new HashSet<long>();
         var pairs = new List<Pair>();
         try
@@ -147,6 +151,45 @@ internal static class CollisionCheckService
                 foreach (var target in targets)
                     if (boxes.TryGetValue(target.Id.Value, out var targetBox) && targetBox.Intersects(bounds,input.ClearanceMm + input.ToleranceMm))
                         pairs.Add(new(target,element, requested.LinkInstanceId));
+            }
+            if (input.LinkInstanceId is long batchLinkId)
+            {
+                CheckBudget(clock, cancellation);
+                var link = doc.GetElement(new ElementId(batchLinkId)) as RevitLinkInstance;
+                var linkedDoc = link?.GetLinkDocument();
+                using var transform = link?.GetTotalTransform();
+                if (linkedDoc is null || transform is null)
+                    unknown.Add(Unknown(null, null, "linked-batch", "link-not-loaded-or-linked-instance-unavailable", linkInstanceId: batchLinkId));
+                else
+                {
+                    var explicitIds = input.LinkedCandidates.Where(row => row.LinkInstanceId == batchLinkId)
+                        .Select(row => row.LinkedElementId).ToHashSet();
+                    using var inventory = new FilteredElementCollector(linkedDoc).WherePasses(categoryFilter).WhereElementIsNotElementType();
+                    var linkedPairs = 0;
+                    foreach (var element in inventory)
+                    {
+                        CheckBudget(clock, cancellation);
+                        if (element.ViewSpecific || explicitIds.Contains(element.Id.Value)) continue;
+                        if (linkedInventoryCount == MaxInventoryElements) { linkedInventoryTruncated = true; break; }
+                        linkedInventoryCount++;
+                        var bounds = ReadBounds(element, transform);
+                        if (bounds is null)
+                        {
+                            linkedMissingBoundsCount++;
+                            if (linkedMissingBoundsCount <= MaxUnknownBounds)
+                                unknown.Add(Unknown(null, element.Id.Value, "linked-batch", "linked-bounding-box-unavailable; proximity-unknown", linkInstanceId: batchLinkId));
+                            continue;
+                        }
+                        foreach (var target in targets)
+                            if (boxes.TryGetValue(target.Id.Value, out var targetBox) && targetBox.Intersects(bounds, input.ClearanceMm + input.ToleranceMm))
+                            {
+                                if (linkedPairs == MaxTargetCandidatePairs) { linkedPairCollectionTruncated = true; break; }
+                                linkedPairs++;
+                                pairs.Add(new(target, element, batchLinkId));
+                            }
+                        if (linkedPairCollectionTruncated) break;
+                    }
+                }
             }
             var allCandidates = pairs.Select(pair => pair.Key).Distinct().OrderBy(key => key.Link).ThenBy(key => key.Element).ToArray();
             var selectedCandidates = allCandidates.Take(input.MaxCandidates).ToHashSet();
@@ -239,7 +282,7 @@ internal static class CollisionCheckService
                 }
                 if (workTruncated) break;
             }
-            var truncated = inventoryTruncated || missingBoundsCount > MaxUnknownBounds || allCandidates.Length > selectedCandidates.Count || pairTruncated || workTruncated;
+            var truncated = inventoryTruncated || linkedInventoryTruncated || linkedPairCollectionTruncated || linkedMissingBoundsCount > MaxUnknownBounds || missingBoundsCount > MaxUnknownBounds || allCandidates.Length > selectedCandidates.Count || pairTruncated || workTruncated;
             if (RevitCommandRouter.Identity(doc) != identity || RevitCommandRouter.Revision(doc) != revision
                 || app.ActiveUIDocument?.Document is not { } current || !current.Equals(doc))
                 throw new BridgeException("document_revision_changed", "Document changed during inspection; discard this report.");
@@ -249,15 +292,15 @@ internal static class CollisionCheckService
             return new { documentIdentity = identity, documentRevision = revision,
                 scope = new { targetElementIds = input.TargetElementIds, excludeElementIds = input.ExcludeElementIds,
                     candidateCategories = input.CandidateCategories, clearanceMm = input.ClearanceMm, toleranceMm = input.ToleranceMm,
-                    maxCandidates = input.MaxCandidates, targetGroupExcludedFromExternalCandidates = true, linkedScopeIsExplicitPairsOnly = true,
-                    includesLinkedModels = input.LinkedCandidates.Length > 0, linkedCandidates = input.LinkedCandidates, includesInsulationOrFabricationParts = false, truncated },
+                    maxCandidates = input.MaxCandidates, targetGroupExcludedFromExternalCandidates = true, linkedScopeIsExplicitPairsOnly = input.LinkInstanceId is null, linkInstanceId = input.LinkInstanceId,
+                    includesLinkedModels = input.LinkedCandidates.Length > 0 || input.LinkInstanceId.HasValue, linkedCandidates = input.LinkedCandidates, includesInsulationOrFabricationParts = false, truncated },
                 collisions, clearanceCandidates, unknown,
                 diagnostics = new { candidateCount = allCandidates.Length, scannedCandidateCount = snapshots.Keys.Count(key => key.Link != 0 || !input.TargetElementIds.Contains(key.Element)),
                     candidatePairCount = pairs.Count, scannedPairCount, geometryReadCount = snapshots.Count, solidPairCount,
                     exactIntersectionCount = collisions.Count, clearanceCandidateCount = clearanceCandidates.Count,
                     noIntersectionAboveTolerancePairCount = clearedPairCount, unknownCount = unknown.Count,
                     missingBoundsCount, inventoryCount = Math.Min(inventoryCount, MaxInventoryElements), inventoryTruncated,
-                    pairTruncated, workTruncated, truncated, complete = !truncated && unknown.Count == 0 },
+                    linkedInventoryCount, linkedMissingBoundsCount, linkedInventoryTruncated, linkedPairCollectionTruncated, pairTruncated, workTruncated, truncated, complete = !truncated && unknown.Count == 0 },
                 note = "结果仅适用于指定本机模型范围和体积阈值，不检查目标组内元素，不证明精确净距、水力计算或工程合规。" };
         }
         finally { foreach (var snapshot in snapshots.Values) snapshot.Dispose(); }
