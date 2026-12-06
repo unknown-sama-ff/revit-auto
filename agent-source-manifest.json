@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "kind": "reusable-agent-source",
-  "generatedAtUtc": "2026-12-06T10:42:42.891Z",
+  "generatedAtUtc": "2026-12-06T11:26:40.978Z",
   "publicationPerformed": false,
   "counts": {
     "files": 436,
@@ -2627,8 +2627,8 @@
     {
       "path": "v27/WallSweepService.cs",
       "source": "v27/WallSweepService.cs",
-      "bytes": 6019,
-      "sha256": "b913603c693d88ebad232c4003b4d4838efdb573518aa14e16f6d101f8c7cea8"
+      "bytes": 6004,
+      "sha256": "161f29a4f4cf1a190ec2eae3e1203bd035762fa6f30a9ac8677ce71cad66f94d"
     },
     {
       "path": "v27/WallTopologyOrderRules.cs",

@@ -53,7 +53,7 @@ internal static class WallSweepService
 
         var sweepTypeId = ResolveSweepTypeIdExec(doc, op, resolveId, isReveal);
 
-        var info = new WallSweepInfo(isVertical ? false : true, isReveal ? WallSweepType.Reveal : WallSweepType.Sweep)
+        var info = new WallSweepInfo(isReveal ? WallSweepType.Reveal : WallSweepType.Sweep, isVertical)
         {
             WallSide = side,
             Distance = distFt,
