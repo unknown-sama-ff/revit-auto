@@ -1,0 +1,322 @@
+using System.Text.Json;
+using Autodesk.Revit.DB;
+
+namespace RevitAutoV27;
+
+// Read-only BOQ quantity takeoff service for R21 Slice #48: revit.boq.extract.
+// Aggregates physical model elements by discipline, level, category, and type with metric length/area/volume.
+internal static class BoqExtractService
+{
+    private static readonly BuiltInCategory[] DefaultBoqCategories =
+    [
+        BuiltInCategory.OST_Walls,
+        BuiltInCategory.OST_Floors,
+        BuiltInCategory.OST_Roofs,
+        BuiltInCategory.OST_Ceilings,
+        BuiltInCategory.OST_Doors,
+        BuiltInCategory.OST_Windows,
+        BuiltInCategory.OST_Stairs,
+        BuiltInCategory.OST_StairsRailing,
+        BuiltInCategory.OST_Ramps,
+        BuiltInCategory.OST_Columns,
+        BuiltInCategory.OST_CurtainWallPanels,
+        BuiltInCategory.OST_CurtainWallMullions,
+        BuiltInCategory.OST_StructuralColumns,
+        BuiltInCategory.OST_StructuralFraming,
+        BuiltInCategory.OST_StructuralFoundation,
+        BuiltInCategory.OST_Rebar,
+        BuiltInCategory.OST_PipeCurves,
+        BuiltInCategory.OST_PipeFitting,
+        BuiltInCategory.OST_PipeAccessory,
+        BuiltInCategory.OST_DuctCurves,
+        BuiltInCategory.OST_DuctFitting,
+        BuiltInCategory.OST_DuctAccessory,
+        BuiltInCategory.OST_CableTray,
+        BuiltInCategory.OST_Conduit,
+        BuiltInCategory.OST_MechanicalEquipment,
+        BuiltInCategory.OST_ElectricalEquipment,
+        BuiltInCategory.OST_LightingFixtures,
+        BuiltInCategory.OST_PlumbingFixtures,
+        BuiltInCategory.OST_Toposolid
+    ];
+
+    private sealed class Bucket
+    {
+        public int Count;
+        public double LengthM;
+        public double AreaM2;
+        public double VolumeM3;
+    }
+
+    public static object Extract(Document doc, JsonElement parameters)
+    {
+        var req = BoqExtractRules.Parse(parameters);
+        var levelNames = new FilteredElementCollector(doc)
+            .OfClass(typeof(Level))
+            .Cast<Level>()
+            .ToDictionary(l => l.Id.Value, l => l.Name);
+
+        var targetCategories = new List<BuiltInCategory>();
+        if (req.Categories is not null)
+        {
+            foreach (var catName in req.Categories)
+            {
+                if (!Enum.TryParse<BuiltInCategory>(catName, true, out var parsed))
+                    throw new BridgeException("invalid_boq_extract_request", $"Unknown BuiltInCategory '{catName}'.");
+                targetCategories.Add(parsed);
+            }
+        }
+        else
+        {
+            targetCategories.AddRange(DefaultBoqCategories);
+        }
+
+        var catFilter = new ElementMulticategoryFilter(targetCategories);
+        var collector = new FilteredElementCollector(doc)
+            .WhereElementIsNotElementType()
+            .WherePasses(catFilter);
+
+        var byDiscipline = new Dictionary<string, Bucket>(StringComparer.OrdinalIgnoreCase);
+        var byLevel = new Dictionary<string, Bucket>(StringComparer.OrdinalIgnoreCase);
+        var byGroup = new Dictionary<string, (string Discipline, string Level, string Category, string CategoryName, string FamilyName, string TypeName, string MaterialName, Bucket Totals)>(StringComparer.Ordinal);
+        var details = new List<object>();
+
+        var totalElements = 0;
+        var detailsTruncated = false;
+        double grandLengthM = 0;
+        double grandAreaM2 = 0;
+        double grandVolumeM3 = 0;
+
+        foreach (var el in collector)
+        {
+            var bic = el.Category?.BuiltInCategory.ToString() ?? "Unknown";
+            var discipline = BoqExtractRules.ClassifyDiscipline(bic);
+            if (req.Disciplines is not null && !req.Disciplines.Contains(discipline)) continue;
+
+            var levelName = ResolveLevelName(doc, el, levelNames);
+            if (req.Levels is not null && !req.Levels.Contains(levelName)) continue;
+
+            var lengthM = ReadLengthMeters(el);
+            var areaM2 = ReadAreaSquareMeters(el);
+            var volumeM3 = ReadVolumeCubicMeters(el);
+            var materialName = ResolvePrimaryMaterialName(doc, el);
+
+            var elemType = el.GetTypeId() != ElementId.InvalidElementId ? doc.GetElement(el.GetTypeId()) as ElementType : null;
+            var familyName = elemType?.FamilyName ?? string.Empty;
+            var typeName = elemType?.Name ?? el.Name ?? string.Empty;
+            var categoryName = el.Category?.Name ?? bic;
+
+            totalElements++;
+            grandLengthM += lengthM;
+            grandAreaM2 += areaM2;
+            grandVolumeM3 += volumeM3;
+
+            AddBucket(byDiscipline, discipline, lengthM, areaM2, volumeM3);
+            AddBucket(byLevel, levelName, lengthM, areaM2, volumeM3);
+
+            var groupKey = $"{discipline}|{levelName}|{bic}|{familyName}|{typeName}|{materialName}";
+            if (!byGroup.TryGetValue(groupKey, out var entry))
+            {
+                entry = (discipline, levelName, bic, categoryName, familyName, typeName, materialName, new Bucket());
+                byGroup[groupKey] = entry;
+            }
+            entry.Totals.Count++;
+            entry.Totals.LengthM += lengthM;
+            entry.Totals.AreaM2 += areaM2;
+            entry.Totals.VolumeM3 += volumeM3;
+
+            if (req.IncludeDetails)
+            {
+                if (details.Count < req.MaxDetailRows)
+                {
+                    details.Add(new
+                    {
+                        elementId = el.Id.Value,
+                        discipline,
+                        level = levelName,
+                        category = bic,
+                        categoryName,
+                        familyName,
+                        typeName,
+                        material = materialName,
+                        lengthM = BoqExtractRules.RoundMetric(lengthM),
+                        areaM2 = BoqExtractRules.RoundMetric(areaM2),
+                        volumeM3 = BoqExtractRules.RoundMetric(volumeM3)
+                    });
+                }
+                else
+                {
+                    detailsTruncated = true;
+                }
+            }
+        }
+
+        return new
+        {
+            documentTitle = doc.Title,
+            units = new { length = "m", area = "m2", volume = "m3" },
+            totals = new
+            {
+                elementCount = totalElements,
+                lengthM = BoqExtractRules.RoundMetric(grandLengthM),
+                areaM2 = BoqExtractRules.RoundMetric(grandAreaM2),
+                volumeM3 = BoqExtractRules.RoundMetric(grandVolumeM3)
+            },
+            byDiscipline = byDiscipline
+                .OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase)
+                .Select(kv => new
+                {
+                    discipline = kv.Key,
+                    count = kv.Value.Count,
+                    lengthM = BoqExtractRules.RoundMetric(kv.Value.LengthM),
+                    areaM2 = BoqExtractRules.RoundMetric(kv.Value.AreaM2),
+                    volumeM3 = BoqExtractRules.RoundMetric(kv.Value.VolumeM3)
+                }).ToArray(),
+            byLevel = byLevel
+                .OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase)
+                .Select(kv => new
+                {
+                    level = kv.Key,
+                    count = kv.Value.Count,
+                    lengthM = BoqExtractRules.RoundMetric(kv.Value.LengthM),
+                    areaM2 = BoqExtractRules.RoundMetric(kv.Value.AreaM2),
+                    volumeM3 = BoqExtractRules.RoundMetric(kv.Value.VolumeM3)
+                }).ToArray(),
+            summaryRows = byGroup.Values
+                .OrderBy(v => v.Discipline, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(v => v.Level, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(v => v.CategoryName, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(v => v.TypeName, StringComparer.OrdinalIgnoreCase)
+                .Select(v => new
+                {
+                    discipline = v.Discipline,
+                    level = v.Level,
+                    category = v.Category,
+                    categoryName = v.CategoryName,
+                    familyName = v.FamilyName,
+                    typeName = v.TypeName,
+                    material = v.MaterialName,
+                    count = v.Totals.Count,
+                    lengthM = BoqExtractRules.RoundMetric(v.Totals.LengthM),
+                    areaM2 = BoqExtractRules.RoundMetric(v.Totals.AreaM2),
+                    volumeM3 = BoqExtractRules.RoundMetric(v.Totals.VolumeM3)
+                }).ToArray(),
+            detailsTruncated,
+            detailsReturnedCount = details.Count,
+            details = details.ToArray()
+        };
+    }
+
+    private static void AddBucket(Dictionary<string, Bucket> map, string key, double lengthM, double areaM2, double volumeM3)
+    {
+        if (!map.TryGetValue(key, out var b))
+        {
+            b = new Bucket();
+            map[key] = b;
+        }
+        b.Count++;
+        b.LengthM += lengthM;
+        b.AreaM2 += areaM2;
+        b.VolumeM3 += volumeM3;
+    }
+
+    private static string ResolveLevelName(Document doc, Element el, Dictionary<long, string> levelNames)
+    {
+        if (el.LevelId != ElementId.InvalidElementId && levelNames.TryGetValue(el.LevelId.Value, out var direct))
+            return direct;
+
+        BuiltInParameter[] candidates =
+        [
+            BuiltInParameter.WALL_BASE_CONSTRAINT,
+            BuiltInParameter.FAMILY_LEVEL_PARAM,
+            BuiltInParameter.RBS_START_LEVEL_PARAM,
+            BuiltInParameter.SCHEDULE_LEVEL_PARAM,
+            BuiltInParameter.INSTANCE_REFERENCE_LEVEL_PARAM,
+            BuiltInParameter.ROOF_BASE_LEVEL_PARAM,
+            BuiltInParameter.STAIRS_BASE_LEVEL_PARAM
+        ];
+
+        foreach (var bip in candidates)
+        {
+            var p = el.get_Parameter(bip);
+            if (p is not null && p.StorageType == StorageType.ElementId)
+            {
+                var id = p.AsElementId();
+                if (id != ElementId.InvalidElementId)
+                {
+                    if (levelNames.TryGetValue(id.Value, out var name)) return name;
+                    if (doc.GetElement(id) is Level lvl) return lvl.Name;
+                }
+            }
+        }
+        return "Unassigned";
+    }
+
+    private static double ReadLengthMeters(Element el)
+    {
+        BuiltInParameter[] candidates = [BuiltInParameter.CURVE_ELEM_LENGTH, BuiltInParameter.INSTANCE_LENGTH_PARAM];
+        foreach (var bip in candidates)
+        {
+            var p = el.get_Parameter(bip);
+            if (p is not null && p.HasValue && p.StorageType == StorageType.Double)
+            {
+                var v = p.AsDouble();
+                if (double.IsFinite(v) && v > 0) return v * BoqExtractRules.FeetToMeters;
+            }
+        }
+        if (el.Location is LocationCurve lc && lc.Curve is not null)
+        {
+            var len = lc.Curve.Length;
+            if (double.IsFinite(len) && len > 0) return len * BoqExtractRules.FeetToMeters;
+        }
+        return 0;
+    }
+
+    private static double ReadAreaSquareMeters(Element el)
+    {
+        var p = el.get_Parameter(BuiltInParameter.HOST_AREA_COMPUTED);
+        if (p is not null && p.HasValue && p.StorageType == StorageType.Double)
+        {
+            var v = p.AsDouble();
+            if (double.IsFinite(v) && v > 0) return v * BoqExtractRules.SquareFeetToSquareMeters;
+        }
+        return 0;
+    }
+
+    private static double ReadVolumeCubicMeters(Element el)
+    {
+        var p = el.get_Parameter(BuiltInParameter.HOST_VOLUME_COMPUTED);
+        if (p is not null && p.HasValue && p.StorageType == StorageType.Double)
+        {
+            var v = p.AsDouble();
+            if (double.IsFinite(v) && v > 0) return v * BoqExtractRules.CubicFeetToCubicMeters;
+        }
+        return 0;
+    }
+
+    private static string ResolvePrimaryMaterialName(Document doc, Element el)
+    {
+        try
+        {
+            var matIds = el.GetMaterialIds(false);
+            if (matIds is not null && matIds.Count > 0)
+            {
+                foreach (var mid in matIds)
+                {
+                    if (doc.GetElement(mid) is Material m && !string.IsNullOrWhiteSpace(m.Name))
+                        return m.Name;
+                }
+            }
+        }
+        catch { /* ignore geometry-less elements */ }
+
+        var sp = el.get_Parameter(BuiltInParameter.STRUCTURAL_MATERIAL_PARAM);
+        if (sp is not null && sp.StorageType == StorageType.ElementId)
+        {
+            var mid = sp.AsElementId();
+            if (mid != ElementId.InvalidElementId && doc.GetElement(mid) is Material m && !string.IsNullOrWhiteSpace(m.Name))
+                return m.Name;
+        }
+        return string.Empty;
+    }
+}

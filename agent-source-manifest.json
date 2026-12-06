@@ -1,15 +1,15 @@
 {
   "schemaVersion": 1,
   "kind": "reusable-agent-source",
-  "generatedAtUtc": "2026-12-06T12:03:09.715Z",
+  "generatedAtUtc": "2026-12-06T12:17:36.860Z",
   "publicationPerformed": false,
   "counts": {
-    "files": 440,
-    "productionModules": 86,
+    "files": 447,
+    "productionModules": 89,
     "auxiliaryModules": 5,
-    "includedModules": 144,
-    "nativeSources": 250,
-    "portableTestFiles": 53
+    "includedModules": 148,
+    "nativeSources": 253,
+    "portableTestFiles": 54
   },
   "externalPackages": [
     "@modelcontextprotocol/sdk",
@@ -206,10 +206,16 @@
       "sha256": "9d1b1d36e8b5efc18f06d1dba4a261e0f8fc68677a34bb50d5a9fd2a5baa81ad"
     },
     {
+      "path": "mcp/boq-export.mjs",
+      "source": "mcp/boq-export.mjs",
+      "bytes": 7989,
+      "sha256": "fdc7b4d6b6d6e5a0404c962fb7c89a6f129ef34026f95f8a902c9d444e85c79e"
+    },
+    {
       "path": "mcp/bridge.mjs",
       "source": "mcp/bridge.mjs",
-      "bytes": 28923,
-      "sha256": "8dd989b7dbf1839378aaa9e79c1f27a4e897fc6502179aa0f3852795292c581e"
+      "bytes": 29062,
+      "sha256": "405f0b06312912d37917c99b4ed2ece37355c89f718ab12cdaacf49dd8bb2d0d"
     },
     {
       "path": "mcp/cad-build-cli.mjs",
@@ -641,8 +647,8 @@
     {
       "path": "mcp/revit-custom.mjs",
       "source": "mcp/revit-custom.mjs",
-      "bytes": 80085,
-      "sha256": "7a33f997b7dddb591abd85253b91f15de131382ca6756a8a1e2755e67e02796d"
+      "bytes": 83363,
+      "sha256": "3b0afccf78130dacb8524dd6f7d8d02dec87b956508ca67bfee12841dcb5fb5c"
     },
     {
       "path": "mcp/roof-creation.mjs",
@@ -673,6 +679,12 @@
       "source": "mcp/sheet-layout.mjs",
       "bytes": 12439,
       "sha256": "f1491f6336990e2afb953ef9f82169e1ad772b5369013642183084879f85f333"
+    },
+    {
+      "path": "mcp/sheet-set-planner.mjs",
+      "source": "mcp/sheet-set-planner.mjs",
+      "bytes": 9256,
+      "sha256": "06749c79122c48554451e59a7a5cb63ce46adec63ade5770c1e14db041109485"
     },
     {
       "path": "mcp/stair-connections.mjs",
@@ -969,6 +981,12 @@
       "sha256": "30c925e5b0d88cf79e1a89e33dc30c0659fbae52f518b0c28e82bdbee31b7839"
     },
     {
+      "path": "mcp/tests/r21-boq-and-sheet-set.test.mjs",
+      "source": "mcp/tests/r21-boq-and-sheet-set.test.mjs",
+      "bytes": 7733,
+      "sha256": "edec01636c5d3c0ff1417fa74891ac90e288ac92eac128b889e70fc0c3cfe71c"
+    },
+    {
       "path": "mcp/tests/rebar-creation.test.mjs",
       "source": "mcp/tests/rebar-creation.test.mjs",
       "bytes": 5757,
@@ -1059,6 +1077,12 @@
       "sha256": "59c3ae066e364b25c83a0188397f65779ecdeab43d33a1693914ef135a84ef65"
     },
     {
+      "path": "mcp/xlsx-writer.mjs",
+      "source": "mcp/xlsx-writer.mjs",
+      "bytes": 11576,
+      "sha256": "d23ba14cd5b0e425a8245437461d7222b1c951fc1192341adc1ce300b7b7c76c"
+    },
+    {
       "path": "NOTICE",
       "source": "NOTICE",
       "bytes": 423,
@@ -1067,14 +1091,14 @@
     {
       "path": "README.md",
       "source": "public-docs/README.md",
-      "bytes": 15343,
-      "sha256": "cf8d56c63c9e2d2897cf5d57086e1176d3fad144b43c5ee5f59308eb191d2f64"
+      "bytes": 15835,
+      "sha256": "efb53e9eb1ed8a083be62a48cd41eb4cbfc76e8407a38ced559e1db860dcb4c4"
     },
     {
       "path": "skills/revit-cad-auto-modeling/SKILL.md",
       "source": "skills/revit-cad-auto-modeling/SKILL.md",
-      "bytes": 41780,
-      "sha256": "65ed17bb43f9c01648d7271301b3bb9b9a64dcf56cfd9d53f4ca3ae7dcc1ba46"
+      "bytes": 42304,
+      "sha256": "a595ed5ff8d3423ed402e1d690cf0c723a88331aad46dcd69fc45d0b6ea88fac"
     },
     {
       "path": "tests/CoreTests/AnnotationCreationRulesTests.cs",
@@ -1119,6 +1143,12 @@
       "sha256": "508f6e402fb1f93100763f448cc27c0906f79f6ec360ea8352c77abc2c7446e5"
     },
     {
+      "path": "tests/CoreTests/BoqExtractRulesTests.cs",
+      "source": "tests/CoreTests/BoqExtractRulesTests.cs",
+      "bytes": 2678,
+      "sha256": "b3aaba0c5fbcc93a0cec4adb7a9ee87afd62a171d3deaaa0b25c7312df74c120"
+    },
+    {
       "path": "tests/CoreTests/CadAndJoinUpgradeTests.cs",
       "source": "tests/CoreTests/CadAndJoinUpgradeTests.cs",
       "bytes": 23496,
@@ -1151,8 +1181,8 @@
     {
       "path": "tests/CoreTests/CoreTests.csproj",
       "source": "tests/CoreTests/CoreTests.csproj",
-      "bytes": 10253,
-      "sha256": "7aa62d1c9e7bbdf8f694a18ffa7bcf820f02a8327c95cbeee841a3352117b598"
+      "bytes": 10328,
+      "sha256": "6523bcf44f31ef8e3a880435d4839b860400725a5710487e2c8bab0be6591cf3"
     },
     {
       "path": "tests/CoreTests/CreationSourceProtectionTests.cs",
@@ -1373,8 +1403,8 @@
     {
       "path": "tests/CoreTests/Program.cs",
       "source": "tests/CoreTests/Program.cs",
-      "bytes": 83112,
-      "sha256": "50cbe9bcd8cfd67f899bcc8655e909b474808d5c3222742970375a4825e81bdc"
+      "bytes": 83145,
+      "sha256": "cbf612862adb02e2647aa28f9f9348580a781d8dae0e0055d3007ecf111e75cd"
     },
     {
       "path": "tests/CoreTests/RebarCreationRulesTests.cs",
@@ -1603,6 +1633,18 @@
       "source": "v27/ArtifactPathRules.cs",
       "bytes": 2227,
       "sha256": "b1a30e1b6c6f30440fc84511bde2665eb458bca038ac324bb4c941f42e2f38cf"
+    },
+    {
+      "path": "v27/BoqExtractRules.cs",
+      "source": "v27/BoqExtractRules.cs",
+      "bytes": 5214,
+      "sha256": "4002394b20c8c5ae83d4e64b417ae3f195596445895f01ff7bb2319aaf391a4f"
+    },
+    {
+      "path": "v27/BoqExtractService.cs",
+      "source": "v27/BoqExtractService.cs",
+      "bytes": 12784,
+      "sha256": "c7ee4812c19146148ade73211590534393a60340affee031c1a68c97f4752852"
     },
     {
       "path": "v27/CadGeometryReadRules.cs",
@@ -2345,8 +2387,8 @@
     {
       "path": "v27/RevitCommandRouter.cs",
       "source": "v27/RevitCommandRouter.cs",
-      "bytes": 48382,
-      "sha256": "68276424df2e76448336cac7de891d84341d43070638468017f745207ae63d48"
+      "bytes": 48561,
+      "sha256": "842cf2c723353ce9164def0e814e253dc34eb804f0e49be0f310baf9ab589898"
     },
     {
       "path": "v27/RevitQueryService.cs",

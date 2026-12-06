@@ -4,7 +4,7 @@ RevitAuto connects an MCP client to a local Revit add-in. An agent reads the act
 
 This is development source, provided under the **Apache License 2.0** (see [LICENSE](LICENSE) and [LICENSING.md](LICENSING.md)). It targets **Windows, Revit 2027.3 (27.3.x), .NET SDK 10, and Node.js 20.11 or later**. Both Revit API assemblies must come from the same 2027.3 installation. Autodesk software/API assemblies, models and families are not distributed.
 
-## 核心能力亮点（R18 / R19 / R20 Revit 2027 Full API Suite）
+## 核心能力亮点（R18 / R19 / R20 / R21 Revit 2027 Full API Suite）
 
 当前仓库为 **单仓一体包（Monorepo）**：内置 `v27/` Revit 2027 C# 插件、`mcp/` `revit-custom` MCP 服务器、`skills/revit-cad-auto-modeling/SKILL.md` 看图自动建模技能与一键安装脚本，开箱提供 **110 项受控写操作** 与多项只读/交付能力：
 
@@ -17,6 +17,7 @@ This is development source, provided under the **Apache License 2.0** (see [LICE
 | **场地、族与增量溯源** | `Toposolid` 场地及道路/绿化子区域、布尔稳定控制、共享坐标/模型成组/受控清理未使用图元、程序化 `.rfa` 参数化族生成与动态载入、共享参数绑定与 `ExtensibleStorage` CAD 溯源指纹写入、工程阶段（Phase）与设计选项（DesignOption） |
 | **出图与原生多格式交付** | 平面/三维/剖面/四立面/详图索引视图、视图样板与过滤器上色、高程点/坡度/房间颜色填充图例/修订云线/明细表分组汇总与自动布图、原生矢量 **PDF / DWG / NWC / IFC** 受控导出 |
 | **CAD 改图 Diff 增量同步与视觉 QA 修复闭环（R20）** | 只读读取 `ExtensibleStorage` 溯源台账（`revit_cad_trace_index`）并计算精细增量更新计划（`revit_cad_diff_plan`：门窗原位换型、刚体平移、参数更新、MEP 管线改道重连、宿主墙替换级联重绑门窗，默认保护不误删）；一键打包多视角截图+三专业审计（`revit_visual_qa_bundle`）并将视觉缺陷编译为受控预览修复计划（`revit_visual_repair_plan`） |
+| **自动工程量清单（BOQ）与批量自动布图出图册（R21）** | 原生只读全模型工程量聚合（`revit_boq_extract`）并零依赖导出标准多工作表 Excel（`revit_boq_export`：总汇总/按楼层/按专业/构件明细 4 表 + 实时 `SUM` 公式 + UTF-8 BOM `.csv`/`.json`）；按 A0–A4 幅面自动套图框、避开图签区多视口排布（`revit_sheet_set_plan`）与一键批量导出 PDF/DWG 图册及图纸目录（`revit_sheet_set_export`） |
 
 ## 一句话让 AI Agent 一键安装并导入 Revit 2027（One-Prompt Agent Install）
 

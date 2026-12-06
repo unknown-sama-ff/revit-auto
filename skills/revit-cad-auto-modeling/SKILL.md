@@ -23,7 +23,7 @@ description: Agent 驱动 RevitAuto (revit-custom) MCP 看图自动建模标准�
 ### Step 1 · Skills 与工具前置检查（有缺先确认）
 
 1. 检查当前会话可用的 CAD 看图与建模能力：
-   - MCP 工具：`revit_cad_preflight`、`revit_context_get`、`revit_operations_list`、`revit_plan_create`、`revit_plan_confirm`、`revit_inspect`、`revit_cad_trace_index`、`revit_cad_diff_plan`、`revit_visual_qa_bundle`、`revit_visual_repair_plan`
+   - MCP 工具：`revit_cad_preflight`、`revit_context_get`、`revit_operations_list`、`revit_plan_create`、`revit_plan_confirm`、`revit_inspect`、`revit_cad_trace_index`、`revit_cad_diff_plan`、`revit_visual_qa_bundle`、`revit_visual_repair_plan`、`revit_boq_extract`、`revit_boq_export`、`revit_sheet_set_plan`、`revit_sheet_set_export`
    - MCP 资源：先读取 `revit-custom://cad-preflight-guide`、`revit-custom://safety`、`revit-custom://operation-guide`
    - CAD 提取器：原厂 AutoCAD Core Console（`tools/inspect-cad-preflight.ps1` + `tools/cad-preflight-readonly.lsp`，零外部转换依赖）；若无 AutoCAD 才考虑 DXF/LibreDWG/ODA 备选路径。
 2. **如果缺少必须安装或启用的 skills / 工具**：立即停下，向用户列出具体名称、用途与安装方式，**等用户明确同意后再安装**。
@@ -169,7 +169,7 @@ description: Agent 驱动 RevitAuto (revit-custom) MCP 看图自动建模标准�
 5. **维度 5 · 专业完整性、清单核对与交付收口**：
    - 逐项核对图纸所含楼层、房间/核心筒、楼梯座数、井道与门窗规格清单；若本次任务包含机电/管综/标注范围，同步运行 `revit_mep_disconnects` / `revit_electrical_audit` 或连接件/图面核验；
    - 清理全部临时辅助构件、孤立浮空元素与多余重复实例；
-   - 核对无误后向用户提交结构化验收报告：**5 维核对结论、原生审计核心指标、本次自主查出并修复的问题清单、剩余已知限制或图纸缺项假设、当前文档 `revision`**，并提示用户验收后手动 `Ctrl + S` 保存（绝不自动保存模型）。
+   - 核对无误后向用户提交结构化验收报告：**5 维核对结论、原生审计核心指标、本次自主查出并修复的问题清单、剩余已知限制或图纸缺项假设、当前文档 `revision`**，并提示用户验收后手动 `Ctrl + S` 保存（绝不自动保存模型）；如需交付工程量与成套施工图纸，可直接调用 R21 交付工具：`revit_boq_export`（只读汇总并导出含 4 个工作表与 `SUM` 公式的 `.xlsx` + `.csv` + `.json` 工程量清单）、`revit_sheet_set_plan`（按 A0–A4 幅面自动套图框、避开图签区排布多视口生成受控预览计划）与 `revit_sheet_set_export`（只读批量导出 PDF/DWG 图册与图纸目录 `sheet-index.csv`）。
 
 ## 防卡死自动检测、分级自愈与熔断规则
 
