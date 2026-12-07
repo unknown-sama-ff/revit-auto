@@ -97,7 +97,8 @@ test('real stdio broad authorization executes for a local model absent from the 
 for (const method of ['revit_plan_confirm', 'revit_import_commit']) test('real stdio scoped execution without another approval input: ' + method, async t => {
   const f = await fixture(t), tools = await f.client.listTools();
   const confirm = tools.tools.find(t => t.name === 'revit_plan_confirm');
-  assert.match(confirm.description, /project authorization/i); assert.deepEqual(Object.keys(confirm.inputSchema.properties), ['planId']);
+  assert.match(confirm.description, /project authorization/i); assert.deepEqual(Object.keys(confirm.inputSchema.properties), ['planId','approvedPlanId']);
+  assert.deepEqual(confirm.inputSchema.required,['planId']);
   const safety = await f.client.readResource({ uri: 'revit-custom://safety' }); assert.match(safety.contents[0].text, /standing project authorization/i);
   const preview = await call(f, 'revit_plan_get'); assert.equal(preview.data.requiresSpecificPlanChatApproval, false);
   const first = await call(f, method); assert.equal(first.error, false); assert.equal(first.data.status, 'committed');

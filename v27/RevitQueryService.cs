@@ -18,8 +18,10 @@ internal static class RevitQueryService
         var hotReloadEnabled = hotReloadAvailable && HotReloadPreference.Read(RuntimeFiles.DirectoryPath);
         var modelingPolicy = new { label = ModelingKickoff.Label(modelingMode), summary = ModelingKickoff.Summary(modelingMode), requiresKickoffConfirmation = true };
         if (app.ActiveUIDocument?.Document is not { } doc) return new { active = false, modelingMode, modelingPolicy, hotReloadAvailable, hotReloadEnabled, message = "Open a project in Revit first." };
+        var worksets = BimWorksets.Read(doc);
         return new
         {
+            isWorkshared = worksets.IsWorkshared, activeWorksetId = worksets.ActiveWorksetId, worksets = worksets.Worksets,
             active = true, modelingMode, modelingPolicy, hotReloadAvailable, hotReloadEnabled, revitVersion = app.Application.VersionNumber, revitBuild = app.Application.VersionBuild,
             document = new { title = doc.Title, path = doc.PathName, identity = RevitCommandRouter.Identity(doc), revision = RevitCommandRouter.Revision(doc), isWorkshared = doc.IsWorkshared, isReadOnly = doc.IsReadOnly, isModified = doc.IsModified, isFamilyDocument = doc.IsFamilyDocument },
             // Document title and OwnerFamily.Name are distinct evidence; never guess one from the other.
@@ -147,7 +149,7 @@ internal static class RevitQueryService
         }
     }
 
-    public static object Audit(UIApplication app)
+    public static object Audit(UIApplication app, JsonElement parameters)
     {
         var doc = app.ActiveUIDocument?.Document ?? throw new BridgeException("no_active_document", "Open a project first.");
         var instances = new FilteredElementCollector(doc).OfClass(typeof(FamilyInstance)).Cast<FamilyInstance>().Where(f => f.Category?.Id.Value is (long)BuiltInCategory.OST_LightingFixtures or (long)BuiltInCategory.OST_LightingDevices or (long)BuiltInCategory.OST_ElectricalEquipment).ToList();
@@ -183,6 +185,9 @@ internal static class RevitQueryService
             connectedMechanicalPorts = connected,
             unknownMechanicalPorts = unknown,
             mechanicalPortAudit = new { totalCount = mechanicalPortRows.Length, scannedCount = mechanicalPortSample.Length, truncated = mechanicalPortRows.Length > mechanicalPortSample.Length, classification = "connected|unconnected|unknown" },
+            bimHealth = JsonDefaults.Bool(parameters, "includeBimHealth")
+                ? BimGovernanceAudit.Build(doc, (int)Math.Clamp(JsonDefaults.Int64(parameters, "bimHealthTopN") ?? 20, 1, 100))
+                : null,
             architectureGeometryAudit = ArchitecturalGeometryAuditService.Run(doc)
         });
     }

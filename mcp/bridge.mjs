@@ -10,6 +10,7 @@ const runtime = path.resolve(import.meta.dirname,'..','runtime','bridge.json');
 const TRANSPORT_GRACE_MS = 5000;
 const READONLY_RETRY_DELAY_MS = 150;
 const READONLY_NATIVE_METHODS = new Set([
+  'revit.view.selection_filter', 'revit.parameter_table.resolve', 'revit.parameter_table.export',
   'revit.audit.run', 'revit.changes.get', 'revit.collision.check', 'revit.connector.resolve',
   'revit.context.get', 'revit.electrical.audit', 'revit.element.dependencies', 'revit.element.storage_schemas', 'revit.document.version_diff',
   'revit.family.library.get', 'revit.family.text_notes', 'revit.flow.diagnose', 'revit.inspect', 'revit.room.get', 'revit.material.quantities', 'revit.cad.facade_catalog',

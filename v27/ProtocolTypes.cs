@@ -86,6 +86,8 @@ internal sealed class ModelPlan
     public string Source { get; init; } = "assistant";
     public required List<JsonElement> Operations { get; init; }
     public FamilyHostGeometryPreflight? FamilyHostGeometryPreflight { get; init; }
+    public bool DiagnosticPreviewOnly { get; init; }
+    public JsonElement[]? BimOperationPreviews { get; init; }
     public List<string> Warnings { get; } = [];
     public string Status { get; set; } = "pending";
     public DateTime ExpiresAtUtc { get; init; } = PlanLifetimePolicy.Expires(DateTime.UtcNow);
@@ -98,6 +100,7 @@ internal sealed class ModelPlan
         source = Source, summary = Summary, operations = Operations,
         familyHostGeometryPreflight = FamilyHostGeometryPreflight,
         affectedCategories = Operations.Select(o => JsonDefaults.String(o, "category") ?? JsonDefaults.String(o, "operationType")).Distinct(),
+        diagnosticPreviewOnly = DiagnosticPreviewOnly, bimOperationPreviews = BimOperationPreviews, requiresExactBimApproval = BimOperationPreviews is not null,
         warnings = Warnings, requiresConfirmation = true, confirmation = "User approval in chat",
         confirmationMode = "chat", requiresRevitConfirmation = false,
         status, expiresAtUtc = ExpiresAtUtc, receipt
@@ -175,18 +178,21 @@ internal static class PlanRules
     {
         if (input.ValueKind != JsonValueKind.Array) throw new BridgeException("invalid_plan", "operations must be an array.");
         var operations = input.EnumerateArray().Select(x => x.Clone()).ToList();
+        if (operations.Count != 1 && operations.Any(o => JsonDefaults.String(o, "operationType") == "set_active_workset"))
+            throw BimOperationRules.Invalid("set_active_workset must be a standalone plan because it changes session state.");
         if (operations.Count is < 1 or > MaxOperations) throw new BridgeException("invalid_plan", $"A plan needs 1..{MaxOperations} operations.");
         var known = new HashSet<string>(StringComparer.Ordinal);
         foreach (var op in operations)
         {
             var type = JsonDefaults.String(op, "operationType");
-            if (type is null || !Supported.Contains(type)) throw new BridgeException("unsupported_operation", $"Unsupported operation '{type}'.");
+            if (type is null || (!Supported.Contains(type) && !BimOperationRules.IsOperation(type))) throw new BridgeException("unsupported_operation", $"Unsupported operation '{type}'.");
             CheckReferences(op, known);
             var key = JsonDefaults.String(op, "id");
             if (op.TryGetProperty("allowUnassignedEquipmentPort", out _) && type != "connect_elements")
                 throw new BridgeException("invalid_connection_input", "allowUnassignedEquipmentPort belongs only to connect_elements.");
             if (key is not null && (key.Length > 80 || !known.Add(key) || string.IsNullOrWhiteSpace(key)))
                 throw new BridgeException("invalid_operation_id", $"Duplicate or invalid operation id '{key}'.");
+            if (BimOperationRules.IsOperation(type)) { BimOperationRules.Validate(op, type); continue; }
             switch (type)
             {
                 case "move_lighting_fixtures": LightingMoveRules.Parse(op); break;
@@ -333,6 +339,7 @@ internal static class PlanRules
     {
         foreach (var property in op.EnumerateObject())
         {
+            if (property.Name == "worksetId" && BimOperationRules.IsWorkset(JsonDefaults.String(op, "operationType") ?? "")) continue;
             // Built-in category IDs are negative constants, not element references. The load schema validates them.
             if (JsonDefaults.String(op, "operationType") == "load_family" && property.Name == "expectedCategoryId") continue;
             if (JsonDefaults.String(op, "operationType") == "set_material_appearance" &&

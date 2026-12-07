@@ -75,7 +75,9 @@ export async function previewParameterImport(args,call,signal){
   const before=await call('revit.context.get',{},signal);
   assertContext(before,request);
   if(before.document.isReadOnly===true)fail('document_read_only','The active project cannot accept parameter-import changes.');
-  const parsed=await importInput(input);
+  const parsed=await importInput(input,{resolveParameterRows:rows=>call('revit.parameter_table.resolve',{
+    documentIdentity:before.document.identity,expectedRevision:before.document.revision,rows
+  },signal)});
   if(parsed.candidateOnly)fail('candidate_only_import','This input is candidate geometry, not a parameter table. Use the dedicated candidate workflow.');
   if(parsed.issues?.length){
     await recheckContext(before,call,signal);
@@ -95,4 +97,26 @@ export async function previewParameterImport(args,call,signal){
     throw error;
   }
   return {...metadata,status:'preview',planCreated:true,plan,documentIdentity:pin.documentIdentity,documentRevision:pin.expectedRevision,importedOperationCount:parsed.operations.length,note:'Preview only. Chat approval of this exact plan is required; no automatic save.'};
+}
+
+export async function exportParameterTable(args,call,signal){
+  signal?.throwIfAborted();
+  const before=await call('revit.context.get',{},signal);
+  assertContext(before,args);
+  const response=await call('revit.parameter_table.export',{
+    ...args,expectedRevision:before.document.revision
+  },signal);
+  if(response?.key!==args.key||!Array.isArray(response.rows)||response.rows.length!==args.elementIds.length*args.parameters.length)
+    fail('invalid_export_response','Native parameter export returned incomplete data.');
+  const csvCell=value=>'"'+value.replaceAll('"','""')+'"';
+  const lines=[[args.key,'parameter','valueJson'].map(csvCell).join(',')];
+  for(const row of response.rows){
+    if(['selector','parameter','valueJson'].some(field=>typeof row[field]!=='string'))fail('invalid_export_response','Native export row is invalid.');
+    // Spreadsheet formula injection: refuse unsafe raw selector or parameter cells without changing keys.
+    if(/^[\s]*[=+\-@]/.test(row.selector)||/^[\s]*[=+\-@]/.test(row.parameter))
+      fail('unsafe_csv_cell','A raw selector or parameter name resembles a spreadsheet formula; use a safer key.');
+    lines.push([row.selector,row.parameter,row.valueJson].map(csvCell).join(','));
+  }
+  await recheckContext(before,call,signal);
+  return {readOnly:true,documentIdentity:before.document.identity,documentRevision:before.document.revision,key:args.key,rowCount:response.rows.length,csv:lines.join('\r\n')+'\r\n'};
 }

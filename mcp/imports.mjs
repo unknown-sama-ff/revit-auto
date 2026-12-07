@@ -285,5 +285,51 @@ export async function importInput(args, dependencies = {}) {
     // Assistant candidates are entities in pixel coordinates, then pass through the same reviewed calibration path.
     return drawingCandidates(args.candidates,args.calibration,args.layerMapping);
   }
+  if(dependencies.resolveParameterRows&&Array.isArray(rows)){
+    const selected=await resolveParameterSelectors(rows,args.mapping,args.defaults,dependencies.resolveParameterRows);
+    if(selected.issues.length)return {operations:[],issues:selected.issues,candidateOnly:false};
+    return {...mapRows(selected.rows,selected.mapping,args.defaults),candidateOnly:false};
+  }
   return {...mapRows(rows,args.mapping,args.defaults),candidateOnly:false};
+}
+
+const selectorColumns=['ElementId','Mark','UniqueId'];
+async function resolveParameterSelectors(rows,mapping,defaults,resolve){
+  if(mapping&&Object.keys(mapping).length)return {rows,mapping,issues:[]};
+  if(!rows.some(row=>row&&selectorColumns.some(key=>Object.hasOwn(row,key))))return {rows,mapping,issues:[]};
+  if(rows.length<1||rows.length>MAX_ROWS)throw new Error('Invalid parameter table row count.');
+  const requests=[],issues=[],results=[];
+  const issue=(row,field,message)=>issues.push({row:sourceRows.get(row)??rows.indexOf(row)+2,field,message});
+  rows.forEach((row,i)=>{
+    if(!tableRecord(row)){issue(row,'row','Expected a parameter row.');return;}
+    const keys=selectorColumns.filter(key=>row[key]!==undefined&&row[key]!==null&&row[key]!=='');
+    if(keys.length!==1){issue(row,'selector','Provide exactly one of ElementId, Mark or UniqueId.');return;}
+    if((row.operationType??defaults?.operationType??'set_parameter')!=='set_parameter'){
+      issue(row,'operationType','Automatic table selectors only support set_parameter.');return;
+    }
+    if(Object.hasOwn(row,'elementId')||Object.hasOwn(defaults??{},'elementId')){
+      issue(row,'elementId','Do not mix elementId with the standard selector columns.');return;
+    }
+    const kind=keys[0], value=String(row[kind]);
+    if(!value.trim()){issue(row,kind,'Selector is blank.');return;}
+    const op=Object.fromEntries(Object.entries(row).filter(([key])=>!selectorColumns.includes(key)));
+    op.operationType='set_parameter';
+    if(sourceRows.has(row))sourceRows.set(op,sourceRows.get(row));
+    results[i]=op;
+    if(kind==='ElementId'){
+      if(!/^\d+$/.test(value)||!Number.isSafeInteger(Number(value))||Number(value)<=0)issue(row,kind,'Expected a positive safe integer ElementId.');
+      else op.elementId=Number(value);
+    }else requests.push({i,kind,value});
+  });
+  if(!issues.length&&requests.length){
+    const returned=await resolve(requests.map(({kind,value})=>({kind,value})));
+    if(!Array.isArray(returned?.rows)||returned.rows.length!==requests.length)throw new Error('Invalid native selector resolution receipt.');
+    requests.forEach(({i,kind},index)=>{
+      const matches=returned.rows[index]?.matches;
+      if(!Array.isArray(matches)||matches.some(id=>!Number.isSafeInteger(id)||id<=0))throw new Error('Invalid native selector result.');
+      if(matches.length!==1)issue(rows[i],kind,matches.length?'Selector matches multiple elements.':'Selector did not match an element.');
+      else results[i].elementId=matches[0];
+    });
+  }
+  return {rows:results,mapping,issues};
 }

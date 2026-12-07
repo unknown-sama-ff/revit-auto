@@ -70,8 +70,11 @@ internal static class RevitCommandRouter
         {
             if (!DocumentLifecycleService.Allows(method))
                 throw new BridgeException("lifecycle_busy", "A local test-copy lifecycle lease rejects this command.");
-            if (method is "revit.structural.end_contact" or "revit.model.outliers" or "revit.search" or "revit.inspect" or "revit.type.resolve" or "revit.view.get" or "revit.room.get" or "revit.audit.run" or "revit.element.storage_schemas" or "revit.document.version_diff" or "revit.material.quantities" or "revit.links.list" or "revit.links.elements" or "revit.links.cad_geometry" or "revit.export.ifc" or "revit.export.pdf" or "revit.export.dwg" or "revit.export.nwc" or "revit.schedule.data" or "revit.mep.disconnects" or "revit.structural.analytical_audit" or "revit.mep.system_balance" or "revit.cad.trace_index" or "revit.boq.extract")
+            if (method is "revit.view.navigate" or "revit.view.selection_filter" or "revit.export.families" or "revit.parameter_table.resolve" or "revit.parameter_table.export" or "revit.structural.end_contact" or "revit.model.outliers" or "revit.search" or "revit.inspect" or "revit.type.resolve" or "revit.view.get" or "revit.room.get" or "revit.audit.run" or "revit.element.storage_schemas" or "revit.document.version_diff" or "revit.material.quantities" or "revit.links.list" or "revit.links.elements" or "revit.links.cad_geometry" or "revit.export.ifc" or "revit.export.pdf" or "revit.export.dwg" or "revit.export.nwc" or "revit.schedule.data" or "revit.mep.disconnects" or "revit.structural.analytical_audit" or "revit.mep.system_balance" or "revit.cad.trace_index" or "revit.boq.extract")
             {
+                if ((method is "revit.view.navigate" or "revit.export.families") &&
+                    JsonDefaults.String(parameters, "documentIdentity") is null)
+                    throw new BridgeException("invalid_document_read_pin", "Supply the reviewed active document identity.");
                 var readDocument = Active(app);
                 DocumentReadPinRules.Validate(parameters, Identity(readDocument), Revision(readDocument));
             }
@@ -79,7 +82,7 @@ internal static class RevitCommandRouter
                 return CommandResult.Success(DocumentLifecycleService.Dispatch(app, method, parameters, cancellation)).PrepareBounded();
             return method switch
             {
-                "revit.bridge.info" => CommandResult.Success(new { protocol = "revit-auto-2027-v2", version = "0.4.0", informationalVersion = typeof(App).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion, moduleVersionId = typeof(App).Module.ModuleVersionId.ToString(), features = new[] { "build-fingerprint", "modeling-kickoff-v1", "modeling-kickoff-chat-v2", "model-outlier-preflight-v1", "material-resolve-or-clone", "catalog-type-fallback-v1", "collision-explicit-generic-connections-v1", "structural-end-contact-v1", "cad-safe-batch-preview", "readonly-query-pins", "plan-confirm-document-path-pin", "document-change-history", "room-boundaries", "native-type-resolver", "view-image-export", "batch-view-image-export", "controlled-structural-columns", "controlled-structural-elements", "foundation-plan-size-readback", "foundation-vertical-extent-readback", "controlled-structural-foundation-family-generation", "controlled-wall-foundation", "controlled-rebar-creation", "controlled-ceiling-creation", "controlled-material-creation", "controlled-material-assignment", "isolated-material-appearance", "controlled-compound-material-assignment", "controlled-compound-layers", "wall-profile-creation", "controlled-railing-creation", "controlled-curtain-wall-config", "curtain-wall-audit-geometry", "controlled-railing-type-config", "commercial-cad-to-bim-v1", "controlled-element-transforms", "controlled-face-painting", "controlled-material-appearance", "material-fill-patterns", "controlled-fill-pattern-creation", "controlled-direct-shape", "controlled-slab-shape", "controlled-toposolid", "controlled-room-separation", "controlled-model-lines", "controlled-view-creation", "controlled-view-display", "controlled-elevation-callout-views", "controlled-view-templates-and-filters", "controlled-roof-creation", "readonly-material-quantities", "readonly-facade-catalog", "readonly-links-audit", "readonly-cad-link-geometry", "confined-cad-jsonl-export", "controlled-geometry-join", "deterministic-join-cut-order", "wall-per-end-join-control", "multi-discipline-topology-and-mep-fittings", "controlled-ifc-export", "confined-ifc-export", "controlled-pdf-export", "controlled-dwg-export", "controlled-nwc-export", "r19-full-revit-api-suite", "readonly-analytical-audit", "readonly-mep-system-balance", "readonly-cad-trace-index", "readonly-boq-extract", "readonly-schedule-data", "controlled-2d-annotations", "controlled-electrical-runs", "readonly-mep-disconnects", "architecture-type-copy", "architecture-primary-readback", "structural-floor-readback", "room-creation-readback", "grid-creation-readback", "opening-creation-readback", "opening-profile-failure-evidence", "opening-host-surface-readback", "explicit-grid-geometry", "controlled-titleblock-change", "controlled-hosted-opening-type-change", "controlled-hosted-opening-resize", "legacy-point-placement", "lighting-evidence", "panel-schedule-naming", "plan-lifetime-policy", "view-settings", "view-configuration", "viewport-geometry", "drawing-placement-move", "viewport-label-offset", "tag-leader-readback", "tag-target-readback", "tag-head-position-snapshot", "room-tag-leader-geometry-snapshot", "annotation-input-contracts", "dimension-creation-readback", "grid-dimension-reference-snapshot", "explicit-crop-bounds", "connector-resolution", "connector-criteria-connections", "fitting-connection-readback", "finite-parameter-values", "connector-orientation-evidence", "assigned-piping-classification", "connection-port-reservations", "assigned-system-type-evidence", "mechanical-port-audit-tristate", "ui-thread-audit-snapshot", "bounded-element-dependencies", "element-bounds-snapshot", "controlled-lighting-move", "native-stair-connections", "family-text-notes", "family-text-known-empty-owner", "family-text-pagination-view-bounds", "element-storage-schema-audit", "document-version-diff", "sheet-layout-diagnostics", "native-opening", "electrical-circuit-audit", "collision-check", "collision-exact-clearance", "collision-boolean-diagnostics", "flow-direction-diagnostic", "controlled-family-loading", "external-family-metadata-audit", "external-template-metadata-audit", "duct-dimension-contracts", "multiport-fitting-readback", "known-unassigned-equipment-connection", "family-catalog-snapshot", "native-change-receipts", "parameter-noop-receipts", "stair-cleanup-evidence", "explicit-stair-geometry", "native-stair-tread-minimum", "controlled-stairs-edit-scope" }.Concat(typeof(Document).GetMethod("IsInEditMode", Type.EmptyTypes) is null
+                "revit.bridge.info" => CommandResult.Success(new { protocol = "revit-auto-2027-v2", version = "0.4.0", informationalVersion = typeof(App).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion, moduleVersionId = typeof(App).Module.ModuleVersionId.ToString(), features = new[] { "build-fingerprint", "bim-governance-v030", "modeling-kickoff-v1", "modeling-kickoff-chat-v2", "model-outlier-preflight-v1", "material-resolve-or-clone", "catalog-type-fallback-v1", "collision-explicit-generic-connections-v1", "structural-end-contact-v1", "cad-safe-batch-preview", "readonly-query-pins", "plan-confirm-document-path-pin", "document-change-history", "room-boundaries", "native-type-resolver", "view-image-export", "batch-view-image-export", "controlled-structural-columns", "controlled-structural-elements", "foundation-plan-size-readback", "foundation-vertical-extent-readback", "controlled-structural-foundation-family-generation", "controlled-wall-foundation", "controlled-rebar-creation", "controlled-ceiling-creation", "controlled-material-creation", "controlled-material-assignment", "isolated-material-appearance", "controlled-compound-material-assignment", "controlled-compound-layers", "wall-profile-creation", "controlled-railing-creation", "controlled-curtain-wall-config", "curtain-wall-audit-geometry", "controlled-railing-type-config", "commercial-cad-to-bim-v1", "controlled-element-transforms", "controlled-face-painting", "controlled-material-appearance", "material-fill-patterns", "controlled-fill-pattern-creation", "controlled-direct-shape", "controlled-slab-shape", "controlled-toposolid", "controlled-room-separation", "controlled-model-lines", "controlled-view-creation", "controlled-view-display", "controlled-elevation-callout-views", "controlled-view-templates-and-filters", "controlled-roof-creation", "readonly-material-quantities", "readonly-facade-catalog", "readonly-links-audit", "readonly-cad-link-geometry", "confined-cad-jsonl-export", "controlled-geometry-join", "deterministic-join-cut-order", "wall-per-end-join-control", "multi-discipline-topology-and-mep-fittings", "controlled-ifc-export", "confined-ifc-export", "controlled-pdf-export", "controlled-dwg-export", "controlled-nwc-export", "r19-full-revit-api-suite", "readonly-analytical-audit", "readonly-mep-system-balance", "readonly-cad-trace-index", "readonly-boq-extract", "readonly-schedule-data", "controlled-2d-annotations", "controlled-electrical-runs", "readonly-mep-disconnects", "architecture-type-copy", "architecture-primary-readback", "structural-floor-readback", "room-creation-readback", "grid-creation-readback", "opening-creation-readback", "opening-profile-failure-evidence", "opening-host-surface-readback", "explicit-grid-geometry", "controlled-titleblock-change", "controlled-hosted-opening-type-change", "controlled-hosted-opening-resize", "legacy-point-placement", "lighting-evidence", "panel-schedule-naming", "plan-lifetime-policy", "view-settings", "view-configuration", "viewport-geometry", "drawing-placement-move", "viewport-label-offset", "tag-leader-readback", "tag-target-readback", "tag-head-position-snapshot", "room-tag-leader-geometry-snapshot", "annotation-input-contracts", "dimension-creation-readback", "grid-dimension-reference-snapshot", "explicit-crop-bounds", "connector-resolution", "connector-criteria-connections", "fitting-connection-readback", "finite-parameter-values", "connector-orientation-evidence", "assigned-piping-classification", "connection-port-reservations", "assigned-system-type-evidence", "mechanical-port-audit-tristate", "ui-thread-audit-snapshot", "bounded-element-dependencies", "element-bounds-snapshot", "controlled-lighting-move", "native-stair-connections", "family-text-notes", "family-text-known-empty-owner", "family-text-pagination-view-bounds", "element-storage-schema-audit", "document-version-diff", "sheet-layout-diagnostics", "native-opening", "electrical-circuit-audit", "collision-check", "collision-exact-clearance", "collision-boolean-diagnostics", "flow-direction-diagnostic", "controlled-family-loading", "external-family-metadata-audit", "external-template-metadata-audit", "duct-dimension-contracts", "multiport-fitting-readback", "known-unassigned-equipment-connection", "family-catalog-snapshot", "native-change-receipts", "parameter-noop-receipts", "stair-cleanup-evidence", "explicit-stair-geometry", "native-stair-tread-minimum", "controlled-stairs-edit-scope" }.Concat(typeof(Document).GetMethod("IsInEditMode", Type.EmptyTypes) is null
                     ? Array.Empty<string>() : new[] { "local-test-copy-lifecycle" }).ToArray(), planLifetimeMinutes = RuntimeFiles.ReadSettings().PlanLifetimeMinutes, connectorInspectionPolicy = "capability-aware-v2", documentIdentityPolicy = "native-session-equality", confirmationMode = "chat", requiresRevitConfirmation = false, revitVersion = app.Application.VersionNumber, revitBuild = app.Application.VersionBuild, pid = Environment.ProcessId }),
                 "revit.modeling.kickoff.request" => CommandResult.Success(ModelingKickoffService.Request(app, parameters)),
                 "revit.modeling.kickoff.status" => CommandResult.Success(ModelingKickoffService.Status(app, parameters)),
@@ -91,6 +94,11 @@ internal static class RevitCommandRouter
                 "revit.type.resolve" => CommandResult.Success(TypeService.Resolve(app,parameters)),
                 "revit.view.export_image" => CommandResult.Success(ViewEvidenceService.ExportImage(app,parameters)),
                 "revit.view.export_images" => CommandResult.Success(ViewEvidenceService.ExportImages(app,parameters,cancellation)),
+                "revit.view.navigate" => CommandResult.Success(BimVisualOperations.NavigateView(app.ActiveUIDocument!, parameters)).PrepareBounded(),
+                "revit.view.selection_filter" => CommandResult.Success(BimVisualOperations.GetSelectionFilter(Active(app), parameters)).PrepareBounded(),
+                "revit.parameter_table.resolve" => CommandResult.Success(BimParameterOperations.ResolveTable(Active(app), parameters)).PrepareBounded(),
+                "revit.parameter_table.export" => CommandResult.Success(BimParameterOperations.ExportTable(Active(app), parameters)).PrepareBounded(),
+                "revit.export.families" => ExportBimFamilies(app, parameters),
                 "revit.view.get" => CommandResult.Success(ViewConfigurationService.Get(app,parameters)),
                 "revit.room.get" => CommandResult.Success(RoomService.Get(app, parameters)),
                 "revit.changes.get" => GetChanges(app,parameters),
@@ -121,9 +129,9 @@ internal static class RevitCommandRouter
                 "revit.external_asset.metadata" => CommandResult.Success(ExternalFamilyMetadataService.Get(app, parameters, cancellation)),
                 "revit.external_asset.type_catalog_probe" => CommandResult.Success(ExternalFamilyMetadataService.Get(app, parameters, cancellation, allowTypeProbe: true)),
                 "revit.electrical.audit" => CommandResult.Success(ElectricalAuditService.Run(app, parameters, cancellation)),
-                "revit.audit.run" => CommandResult.Success(RevitQueryService.Audit(app)),
+                "revit.audit.run" => CommandResult.Success(RevitQueryService.Audit(app, parameters)),
                 "revit.flow.diagnose" => CommandResult.Success(FlowDirectionDiagnostic.Diagnose(app, parameters)),
-                "revit.operations.list" => CommandResult.Success(new { operations = PlanRules.Supported.Order().ToArray(), units = "mm", references = "Use @operation-id for earlier created elements", confirmation = "User approval in chat", confirmationMode = "chat", requiresRevitConfirmation = false }),
+                "revit.operations.list" => CommandResult.Success(new { operations = PlanRules.Supported.Concat(BimOperationRules.Fields.Keys).Order().ToArray(), units = "mm", references = "Use @operation-id for earlier created elements", confirmation = "User approval in chat", confirmationMode = "chat", requiresRevitConfirmation = false }),
                 "revit.plan.create" => Create(app, parameters, requireMode: true),
                 "revit.cad.safe_batch.preview" => SafeCadBatch(app, parameters),
                 "revit.workflow.run" or "revit.import.preview" => Create(app, parameters, requireMode: true),
@@ -136,6 +144,24 @@ internal static class RevitCommandRouter
         catch (BridgeException ex) { return CommandResult.Failure(ex.Code, ex.Message, ex.Details); }
         catch (Exception ex) { Log.Write(ex.ToString()); return CommandResult.Failure("revit_error", ex.Message); }
     }
+    private static CommandResult ExportBimFamilies(UIApplication app, JsonElement parameters)
+    {
+        var doc = Active(app);
+        if (parameters.TryGetProperty("preview", out var preview) && preview.ValueKind == JsonValueKind.False
+            && !JsonDefaults.Bool(parameters, "approvedInChat"))
+            throw new BridgeException("exact_export_approval_required", "Confirm the exact family export preview in chat before writing files.");
+        return CommandResult.Success(BimGovernanceService.ExportFamilies(doc, parameters, Identity(doc), Revision(doc))).PrepareBounded();
+    }
+
+    private static JsonElement[]? PreviewBimOperations(ModelExecutor executor, IReadOnlyList<JsonElement> operations)
+    {
+        var previews = operations.Select((op, index) => (op, index, type: JsonDefaults.String(op, "operationType")!))
+            .Where(o => BimOperationRules.IsOperation(o.type))
+            .Select(o => JsonSerializer.SerializeToElement(new { operationIndex = o.index + 1, operationType = o.type,
+                preview = executor.PreviewBimOperation(o.op, o.type) }, JsonDefaults.Options)).ToArray();
+        return previews.Length == 0 ? null : previews;
+    }
+
     private static CommandResult GetChanges(UIApplication app,JsonElement parameters)
     {
         var doc=Active(app);
@@ -166,7 +192,11 @@ internal static class RevitCommandRouter
     private static CommandResult Create(UIApplication app, JsonElement parameters, bool requireMode = false, (string Id, string Scope)? pin = null)
     {
         var doc = Active(app);
-        pin ??= ReadModePin(doc, parameters, requireMode);
+        var diagnostic = JsonDefaults.Bool(parameters, "diagnosticPreviewOnly");
+        if (diagnostic && (JsonDefaults.String(parameters, "documentIdentity") != Identity(doc) ||
+            JsonDefaults.Int64(parameters, "expectedRevision") != Revision(doc)))
+            throw new BridgeException("bim_diagnostic_pin_required", "A diagnostic preview requires the exact current document identity and revision.");
+        pin ??= ReadModePin(doc, parameters, requireMode && !diagnostic);
         if (doc.IsReadOnly) throw new BridgeException("read_only", "The current project is read-only.");
         if (JsonDefaults.String(parameters, "documentIdentity") is { } requested && requested != Identity(doc))
             throw new BridgeException("document_changed", "The active project changed while preparing this plan; read context again.");
@@ -177,6 +207,8 @@ internal static class RevitCommandRouter
             operations = WallTopologyOrderRules.ReorderBuildOperationsSafely(operations);
         else if (JsonDefaults.Bool(parameters, "topologicalWallOrder"))
             operations = WallTopologyOrderRules.ReorderOperationsSafely(operations);
+        if (diagnostic && operations.Any(o => !BimOperationRules.IsOperation(JsonDefaults.String(o, "operationType"))))
+            throw BimOperationRules.Invalid("Non-committable diagnostic previews are limited to BIM governance operations.");
         if (operations.Any(o => JsonDefaults.String(o, "operationType") == "create_stair") && operations.Count != 1)
             throw new BridgeException("invalid_stair", "create_stair must be the only operation in its plan; StairsEditScope is an atomic native scope.");
         var executor = new ModelExecutor(app, new Dictionary<string, ElementId>(StringComparer.Ordinal));
@@ -190,6 +222,8 @@ internal static class RevitCommandRouter
             DocumentIdentity = Identity(doc), DocumentRevision = Revision(doc),
             Summary = JsonDefaults.StringOr(parameters, "summary", "AI 建模变更"),
             Source = JsonDefaults.StringOr(parameters, "source", "assistant"), Operations = operations,
+            DiagnosticPreviewOnly = diagnostic,
+            BimOperationPreviews = PreviewBimOperations(executor, operations),
             FamilyHostGeometryPreflight = familyHostGeometryPreflight.TotalEntryCount == 0 ? null : familyHostGeometryPreflight,
             ExpiresAtUtc = PlanLifetimePolicy.Expires(DateTime.UtcNow, RuntimeFiles.ReadSettings().PlanLifetimeMinutes)
         };
@@ -309,6 +343,8 @@ internal static class RevitCommandRouter
             return CommandResult.Success(plan.Receipt);
         }
         if (plan.Status != "pending") throw new BridgeException("plan_not_pending", $"Plan is {plan.Status}. Re-preview before trying again.");
+        if (plan.DiagnosticPreviewOnly)
+            throw new BridgeException("diagnostic_preview_only", "This diagnostic preview can be cancelled but cannot be executed. Confirm modeling mode and create a normal reviewed plan to write.");
         var doc = Active(app);
         if (plan.DocumentIdentity != Identity(doc) || plan.DocumentRevision != Revision(doc)) return StalePlan(plan,doc);
         if (ModePins.TryGetValue(plan.PlanId, out var modePin)
@@ -316,6 +352,8 @@ internal static class RevitCommandRouter
             throw new BridgeException("modeling_kickoff_required", "The modeling mode confirmation expired or changed. Reconfirm and prepare a new preview.");
         ValidateConfirmPath(parameters, doc);
         PlanLifecycle.ValidateConfirmation(plan, Identity(doc), Revision(doc), DateTime.UtcNow);
+        if (plan.BimOperationPreviews is not null && JsonDefaults.String(parameters, "approvedPlanId") != plan.PlanId)
+            throw new BridgeException("exact_bim_approval_required", "Confirm the exact BIM operation plan in chat and provide its approvedPlanId.");
         var references = new Dictionary<string, ElementId>(StringComparer.Ordinal);
         var executor = new ModelExecutor(app, references);
         foreach (var op in plan.Operations) executor.Validate(op);
@@ -341,6 +379,9 @@ internal static class RevitCommandRouter
         using var status = ConnectionStatus.BeginActivity("批量建模");
         using var group = new TransactionGroup(doc, undoLabel);
         using var transaction = new Transaction(doc, plan.Summary);
+        var initialActiveWorkset = plan.Operations.Count == 1 && JsonDefaults.String(plan.Operations[0], "operationType") == "set_active_workset" && doc.IsWorkshared
+            ? doc.GetWorksetTable().GetActiveWorksetId() : null;
+        var bimReceipts = new List<OperationReceipt>();
         try
         {
             plan.Status = "executing";
@@ -354,7 +395,17 @@ internal static class RevitCommandRouter
                 failedElementId=JsonDefaults.Int64(op,"elementId");
                 cancellation.ThrowIfCancellationRequested();
                 executor.Validate(op);
+                var isBim = BimOperationRules.IsOperation(failedOperationType);
+                if (isBim)
+                {
+                    var index = progress.CompletedOperationCount + 1;
+                    var reviewed = plan.BimOperationPreviews!.Single(p => p.GetProperty("operationIndex").GetInt32() == index);
+                    var fresh = JsonSerializer.SerializeToElement(executor.PreviewBimOperation(op, failedOperationType!), JsonDefaults.Options);
+                    if (!string.Equals(reviewed.GetProperty("preview").GetRawText(), fresh.GetRawText(), StringComparison.Ordinal))
+                        throw new BridgeException("bim_preview_changed", "The native findings differ from the reviewed plan. Nothing will be committed; preview again.");
+                }
                 var receipt = executor.Execute(op);
+                if (isBim) bimReceipts.Add(receipt);
                 created.AddRange(receipt.Created); changed.AddRange(receipt.Changed);
                 if (receipt.Evidence is not null) operationEvidence.Add(new { operationIndex = progress.CompletedOperationCount + 1, operationType = JsonDefaults.String(op, "operationType"), evidence = receipt.Evidence });
                 var referenceId = failedOperationType == "create_fill_pattern"
@@ -420,6 +471,9 @@ internal static class RevitCommandRouter
             var multiportFittingCreationVerification = executor.VerifyMultiportFittingCreations("after-transaction-commit");
             var unassignedConnectionVerification = executor.VerifyUnassignedConnections("after-transaction-commit");
             var lightingMoveVerification = executor.VerifyLightingMoves("after-transaction-commit");
+            foreach (var receipt in bimReceipts) receipt.VerifyBimReadback?.Invoke();
+            if (bimReceipts.SelectMany(r => r.Created.Concat(r.Changed)).Any(id => doc.GetElement(new ElementId(id)) is not { IsValidObject: true }))
+                throw new BridgeException("bim_post_commit_readback", "A reviewed BIM result failed the post-transaction existence check.");
             var createdIds = created.Distinct().ToArray(); var changedIds = changed.Distinct().ToArray();
             var resolvedReferences = references.ToDictionary(x => x.Key, x => x.Value.Value);
             var warnings = plan.Warnings.Concat(failureCapture.Messages).Distinct().ToArray();
@@ -456,6 +510,14 @@ internal static class RevitCommandRouter
             {
                 if (transaction.GetStatus() == TransactionStatus.Started) transaction.RollBack();
                 if (group.GetStatus() == TransactionStatus.Started) group.RollBack();
+                if (initialActiveWorkset is not null)
+                {
+                    var table = doc.GetWorksetTable();
+                    if (table.GetActiveWorksetId().IntegerValue != initialActiveWorkset.IntegerValue)
+                        table.SetActiveWorksetId(initialActiveWorkset);
+                    if (table.GetActiveWorksetId().IntegerValue != initialActiveWorkset.IntegerValue)
+                        throw new InvalidOperationException("Active workset restoration could not be verified.");
+                }
                 rolledBack = group.GetStatus() == TransactionStatus.RolledBack || group.GetStatus() == TransactionStatus.Uninitialized;
             }
             catch { rolledBack = false; }

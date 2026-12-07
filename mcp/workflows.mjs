@@ -1,3 +1,4 @@
+import {bimOperationNames,validateBimOperation} from './bim-governance.mjs';
 import {validateLightingMove} from './lighting-move.mjs';
 import {validateStair} from './stair-rules.mjs';
 import {validateOpening} from './opening-rules.mjs';
@@ -21,6 +22,7 @@ import {validateElectricalRun,validateElectricalRunPlan} from './electrical-runs
 import {connectionPrefixes,validateConnectionTopology} from './mep-connection-contracts.mjs';
 
 export const OPERATIONS = new Set([
+  ...bimOperationNames,
   'move_lighting_fixtures','adjust_structural_endpoints','create_family_instance','duplicate_type','duplicate_architecture_type','set_parameter','delete_element','load_family',
   'create_level','create_grid','create_structural_column','create_structural_beam','create_isolated_foundation','create_wall_foundation','create_rebar_set','create_rebar_stirrup','create_ceiling','create_wall','create_floor','create_opening','create_room','create_stair','create_railing','configure_curtain_wall_type','configure_railing_type','create_material','duplicate_material','create_footprint_roof','assign_material','set_compound_layer_material','set_compound_layer_width','set_compound_layers','create_fill_pattern','set_material_appearance','paint_face','create_direct_shape','edit_slab_shape','create_toposolid','create_room_separation','create_model_line','create_filled_region','move_elements','rotate_elements','copy_elements','mirror_elements','join_geometry',
   'create_circuit','create_wire','create_cable_tray','create_conduit','create_view_plan','create_view_3d','create_view_section','set_view_display',
@@ -171,6 +173,7 @@ export function validateOperations(operations) {
       if(op.operationType==='load_family'&&field==='expectedCategoryId')continue;
       if (op.operationType === 'set_material_appearance' && value === -1 && materialPatternIdFields.includes(field)) continue;
       if (field.endsWith('ConnectorId') && !(Number.isSafeInteger(value) && value >= 0)) throw new Error('Connector ids must be nonnegative integers.');
+      if (field === 'worksetId' && bimOperationNames.includes(op.operationType)) continue;
       const ids = field.endsWith('ConnectorId') ? [] : field.endsWith('Ids') && Array.isArray(value) ? value : field.endsWith('Id') ? [value] : [];
       for (const id of ids) {
         if (id === null || id === undefined) continue;
@@ -182,6 +185,7 @@ export function validateOperations(operations) {
       if (typeof op.id !== 'string' || !op.id.trim() || op.id.length > 80 || known.has(op.id)) throw new Error(`Duplicate or invalid operation id '${op.id}'.`);
       known.add(op.id);
     }
+    if (bimOperationNames.includes(op.operationType)) { validateBimOperation(op,operations.length); continue; }
     switch (op.operationType) {
       case 'move_lighting_fixtures': validateLightingMove(op); break;
       case 'generate_parametric_family': if (isFoundationGeneration(op)) validateFoundationGeneration(op); break;

@@ -76,6 +76,21 @@ test('missing configuration preserves the existing exact-chat interface', async 
   assert.equal(f.calls.length, 1); assert.equal(f.commits.length, 1);
 });
 
+test('BIM governance requires exact approval even with standing approval, and rejects diagnostic writes',async t=>{
+  const f=await fixture(t,{plan:{requiresExactBimApproval:true}});
+  assert.deepEqual(await f.auth.present(f.plan),f.plan);
+  await assert.rejects(commit(f),{code:'exact_bim_approval_required'});
+  await assert.rejects(f.auth.commit('revit.plan.confirm',{planId:f.plan.planId,approvedPlanId:'0'.repeat(32)}),{code:'exact_bim_approval_required'});
+  f.plan.diagnosticPreviewOnly=true;
+  await assert.rejects(f.auth.commit('revit.plan.confirm',{planId:f.plan.planId,approvedPlanId:f.plan.planId}),{code:'diagnostic_preview_only'});
+  assert.equal(f.commits.length,0);
+  f.plan.diagnosticPreviewOnly=false;
+  f.context.document.isWorkshared=true;
+  const result=await f.auth.commit('revit.plan.confirm',{planId:f.plan.planId,approvedPlanId:f.plan.planId});
+  assert.equal(result.confirmationMode,'chat');
+  assert.equal(f.commits.length,1);
+});
+
 test('a separate bridge profile does not inherit the main profile standing grant', async t => {
   const f = await fixture(t);
   await fs.mkdir(path.join(f.root, 'runtime'));

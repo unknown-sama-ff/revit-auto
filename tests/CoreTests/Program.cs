@@ -28,6 +28,11 @@ Test("hot reload settings persist atomically and fail closed on malformed data",
     finally { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
 });
 ModelingKickoffTests.Run(Test);
+BimDrawingContractsTests.Run(Test);
+Test("BIM governance scoring, safe names and deletion fences", BimGovernanceRuleTests.Run);
+BimParameterRulesTests.Run(Test);
+BimVisualTests.Run(Test);
+BimWorksetsRulesTests.Run(Test);
 ModelPreflightTests.Run(Test);
 Test("explicit generic and structural connection collision categories leave defaults unchanged", () =>
 {

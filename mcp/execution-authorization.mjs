@@ -126,7 +126,7 @@ export async function createExecutionAuthorization({ repoRoot, call, policyPath,
   async function present(data, signal) {
     if (startup.mode !== 'project-authorization' || !object(data)) return data;
     const plan = data.status === 'pending' && Array.isArray(data.operations) ? data : data.plan?.status === 'pending' ? data.plan : null;
-    if (!plan) return data;
+    if (!plan || plan.requiresExactBimApproval===true) return data;
     let policy, context;
     try { policy = await current(); context = await call('revit.context.get', {}, signal); }
     catch (error) {
@@ -149,9 +149,17 @@ export async function createExecutionAuthorization({ repoRoot, call, policyPath,
     if (!policy.grant.allowedActions.includes(method)) fail('execution_action_not_authorized', 'This standing authorization does not include the requested action.');
     if (!/^[a-f0-9]{32}$/.test(args.planId)) fail('invalid_plan_id', 'A native plan ID is required.');
     const context = await call('revit.context.get', {}, signal);
-    if (!await inScope(policy, context)) fail('execution_document_not_authorized', 'The active document is outside the standing authorization scope. No commit was sent.');
+    const scoped = await inScope(policy, context);
+    if (!scoped && args.approvedPlanId===undefined) fail('execution_document_not_authorized', 'The active document is outside standing authorization. BIM governance requires approval of the exact plan. No commit was sent.');
     const plan = await call('revit.plan.get', { planId: args.planId }, signal);
     if (plan.planId !== args.planId) fail('execution_plan_mismatch', 'Native plan status returned a different plan.');
+    if (plan.diagnosticPreviewOnly===true) fail('diagnostic_preview_only', 'Diagnostic previews can be cancelled but never executed.');
+    if (plan.requiresExactBimApproval===true) {
+      if (args.approvedPlanId!==plan.planId) fail('exact_bim_approval_required', 'Standing authorization cannot approve BIM governance operations. Confirm the exact plan in chat.');
+      await current(); signal?.throwIfAborted();
+      return call(method,args,signal);
+    }
+    if (!scoped) fail('execution_document_not_authorized', 'The active document is outside the standing authorization scope. No commit was sent.');
     if (['committed', 'failed'].includes(plan.status)) return plan;
     if (plan.status !== 'pending' || !Array.isArray(plan.operations) || !plan.operations.length || !Number.isFinite(Date.parse(plan.expiresAtUtc)) || clock() >= Date.parse(plan.expiresAtUtc))
       fail('execution_plan_not_pending', 'The original plan is not pending or has expired. Do not recreate or retry automatically.');

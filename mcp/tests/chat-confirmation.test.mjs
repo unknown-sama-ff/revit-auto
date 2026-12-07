@@ -15,7 +15,7 @@ test('transaction warnings are captured and returned to chat instead of asking i
   assert.match(source,/ProceedWithRollBack/);
   assert.match(source,/warnings = failureCapture\.Messages/);
 });
-test('MCP confirmation instructions require one chat approval and no new confirmation input',async t=>{
+test('MCP keeps one chat approval and exposes optional exact BIM plan attestation',async t=>{
   const client=new Client({name:'chat-confirmation-contract',version:'1.0'});
   t.after(()=>client.close());
   await client.connect(new StdioClientTransport({command:process.execPath,args:[path.join(root,'mcp/revit-custom.mjs')],env:{REVIT_AI_EXECUTION_AUTHORIZATION:path.join(root,'work','manual-chat-contract-'+process.pid+'.json')},stderr:'pipe'}));
@@ -23,7 +23,8 @@ test('MCP confirmation instructions require one chat approval and no new confirm
   for(const name of ['revit_plan_confirm','revit_import_commit']){
     const tool=list.tools.find(t=>t.name===name);
     assert.deepEqual(tool.inputSchema.required,['planId']);
-    assert.deepEqual(Object.keys(tool.inputSchema.properties),['planId']);
+    assert.deepEqual(Object.keys(tool.inputSchema.properties),['planId','approvedPlanId']);
+    assert.equal(tool.inputSchema.properties.approvedPlanId.pattern,'^[a-f0-9]{32}$');
     assert.match(tool.description,/chat approval/i);
     assert.match(tool.description,/without.*Revit.*dialog/i);
   }

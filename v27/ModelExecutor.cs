@@ -12,6 +12,30 @@ namespace RevitAutoV27;
 internal sealed class ModelExecutor(UIApplication app, Dictionary<string, ElementId> references)
 {
     private Document Doc => app.ActiveUIDocument!.Document;
+    private ElementId ActiveViewId => app.ActiveUIDocument!.ActiveView.Id;
+    private static ElementId[] CadIds(JsonElement op) => BimOperationRules.Ids(op, "elementIds").Select(id => new ElementId(id)).ToArray();
+    internal object PreviewBimOperation(JsonElement op, string type)
+    {
+        if (BimOperationRules.IsDrawing(type)) return BimDrawingOperations.Preview(Doc, op, ActiveViewId);
+        if (BimOperationRules.IsWorkset(type)) return BimWorksets.Preview(Doc, type, op);
+        return type switch
+        {
+            "cleanup_cad_links" => BimGovernanceService.PreviewCadCleanup(Doc, CadIds(op)),
+            "transfer_parameters" => BimParameterOperations.Preview(Doc, op),
+            _ => BimVisualOperations.Preview(Doc, op)
+        };
+    }
+    private OperationReceipt ExecuteBimOperation(JsonElement op, string type)
+    {
+        if (BimOperationRules.IsDrawing(type)) return BimDrawingOperations.Execute(Doc, op, ActiveViewId);
+        if (BimOperationRules.IsWorkset(type)) return BimWorksets.Execute(Doc, type, op);
+        return type switch
+        {
+            "cleanup_cad_links" => BimGovernanceService.ExecuteCadCleanup(Doc, CadIds(op)),
+            "transfer_parameters" => BimParameterOperations.Apply(Doc, op),
+            _ => BimVisualOperations.Execute(Doc, op)
+        };
+    }
     private readonly Dictionary<string, Type> predicted = new(StringComparer.Ordinal);
     private readonly Dictionary<string, JsonElement> predictedOperations = new(StringComparer.Ordinal);
     private readonly Dictionary<long, JsonElement> materializedOperations = new();
@@ -493,6 +517,8 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
         switch (kind)
         {
             case "move_lighting_fixtures": LightingMoveService.Validate(Doc, op); break;
+            case string bimKind when BimOperationRules.IsOperation(bimKind):
+                _ = PreviewBimOperation(op, bimKind); break;
             case "adjust_structural_endpoints": StructuralEndpointService.Preview(Doc, op); break;
             case "create_structural_beam": case "create_isolated_foundation": StructuralElementService.Validate(Doc, op); break;
             case "create_wall_foundation": WallFoundationService.Validate(Doc, op); break;
@@ -847,6 +873,8 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
         switch (kind)
         {
             case "move_lighting_fixtures": return lightingMoves.Apply(Doc, op);
+            case string bimKind when BimOperationRules.IsOperation(bimKind):
+                return ExecuteBimOperation(op, bimKind);
             case "adjust_structural_endpoints": return endpointAdjuster.Apply(Doc, op);
             case "create_structural_beam": case "create_isolated_foundation": return structuralElements.Create(Doc, op);
             case "create_wall_foundation": return wallFoundations.Create(Doc, op);

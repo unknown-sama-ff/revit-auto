@@ -1,4 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup><Compile Include="../../v27/BimGovernanceRules.cs" Link="BimGovernanceRules.cs" /><Compile Include="../../v27/BimOperationRules.cs" Link="BimOperationRules.cs" /><Compile Include="../../v27/BimParameterRules.cs" Link="BimParameterRules.cs" /><Compile Include="../../v27/BimVisualRules.cs" Link="BimVisualRules.cs" /><Compile Include="../../v27/BimWorksetsRules.cs" Link="BimWorksetsRules.cs" /></ItemGroup>
   <ItemGroup><Compile Include="..\..\v27\HotReloadPreference.cs" Link="HotReloadPreference.cs" /></ItemGroup>
   <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable></PropertyGroup>
   <ItemGroup><Compile Include="..\..\v27\DocumentVersionDiffRules.cs" Link="DocumentVersionDiffRules.cs"/><Compile Include="..\..\v27\ViewportReadPolicy.cs" Link="ViewportReadPolicy.cs"/></ItemGroup>
