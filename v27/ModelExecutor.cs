@@ -32,6 +32,8 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
     private readonly MultiportFittingReadbackService multiportFittingCreations = new();
     private readonly UnassignedEquipmentConnectionService unassignedConnections = new();
     private readonly LightingMoveService lightingMoves = new();
+    private readonly StructuralEndpointService endpointAdjuster = new();
+    internal object VerifyStructuralEndpoints() => endpointAdjuster.Verify(Doc);
     private readonly StructuralElementService structuralElements = new();
     internal object VerifyStructuralElements(string phase) => structuralElements.VerifyCompleted(Doc, phase);
     private readonly WallFoundationService wallFoundations = new();
@@ -491,6 +493,7 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
         switch (kind)
         {
             case "move_lighting_fixtures": LightingMoveService.Validate(Doc, op); break;
+            case "adjust_structural_endpoints": StructuralEndpointService.Preview(Doc, op); break;
             case "create_structural_beam": case "create_isolated_foundation": StructuralElementService.Validate(Doc, op); break;
             case "create_wall_foundation": WallFoundationService.Validate(Doc, op); break;
             case "create_rebar_set": case "create_rebar_stirrup": RebarCreationService.Validate(Doc, op); break;
@@ -844,6 +847,7 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
         switch (kind)
         {
             case "move_lighting_fixtures": return lightingMoves.Apply(Doc, op);
+            case "adjust_structural_endpoints": return endpointAdjuster.Apply(Doc, op);
             case "create_structural_beam": case "create_isolated_foundation": return structuralElements.Create(Doc, op);
             case "create_wall_foundation": return wallFoundations.Create(Doc, op);
             case "create_rebar_set": case "create_rebar_stirrup": return rebarCreations.Create(Doc, op);

@@ -1,3 +1,4 @@
+using static RevitAutoV27.FamilyLibraryRules;
 using System.Text.Json;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.UI;
@@ -80,6 +81,7 @@ internal static class FamilyLibraryService
         using var typeCatalog = FamilyLibraryRules.OpenVerifiedTypeCatalog(Root, asset);
         if (typeCatalog is not null && input.ConflictPolicy == "replace")
             throw new BridgeException("family_type_catalog_replace_unsupported", "A declared type catalog cannot replace an existing family; review additive or keep-existing scope first.");
+        if (input.AllowTypeCatalogFallback) ReadFallback(typeCatalog!, input.RequiredTypes);
         var existing = Existing(doc, input.ExpectedFamilyName);
         if (existing is not null)
         {
@@ -93,7 +95,7 @@ internal static class FamilyLibraryService
             .Where(instance => typeIds.Contains(instance.GetTypeId().Value)).Select(instance => instance.Id.Value).ToArray();
         return new { familyKey = input.FamilyKey, sha256 = input.Sha256, catalogSha256 = input.CatalogSha256, expectedFamilyName = input.ExpectedFamilyName,
             expectedCategoryId = input.ExpectedCategoryId, requiredTypes = input.RequiredTypes, typeCatalogSha256 = asset.TypeCatalogSha256,
-            conflictPolicy = input.ConflictPolicy, overwriteTypeParameters = input.OverwriteTypeParameters,
+            allowTypeCatalogFallback = input.AllowTypeCatalogFallback, conflictPolicy = input.ConflictPolicy, overwriteTypeParameters = input.OverwriteTypeParameters,
             existingFamilyId = existing?.Id.Value, affectedInstanceCount = input.ConflictPolicy == "replace" ? affected.Length : 0,
             affectedInstanceIds = input.ConflictPolicy == "replace" ? affected.Take(100).ToArray() : [],
             affectedInstanceIdsTruncated = input.ConflictPolicy == "replace" && affected.Length > 100,
@@ -139,22 +141,38 @@ internal static class FamilyLibraryService
         var options = new LoadOptions(input);
         Family? family = null;
         bool loaded;
+        bool generatedFallback = false;
         if (typeCatalog is null)
             loaded = doc.LoadFamily(file.Name, options, out family);
         else
         {
+            using var attempt = input.AllowTypeCatalogFallback ? new SubTransaction(doc) : null;
+            if (attempt is not null && attempt.Start() != TransactionStatus.Started) throw UnsupportedCatalog();
             foreach (var name in input.RequiredTypes)
             {
                 options = new LoadOptions(input, sameNewFamilyInBatch: family is not null);
-                if (!doc.LoadFamilySymbol(file.Name, name, options, out var symbol) || symbol is null ||
-                    options.SharedConflict || symbol.Name != name)
-                    throw new BridgeException("family_type_catalog_load_failed", $"Revit did not load the reviewed type '{name}'. The whole transaction must roll back.");
+                var success = doc.LoadFamilySymbol(file.Name, name, options, out var symbol);
+                if (options.SharedConflict)
+                    throw new BridgeException("shared_family_not_supported", "Native shared-family conflict is not eligible for fallback.");
+                if (!success || symbol is null)
+                {
+                    if (attempt is null)
+                        throw new BridgeException("family_type_catalog_load_failed", $"Revit did not load the reviewed type '{name}'. The whole transaction must roll back.");
+                    if (attempt.RollBack() != TransactionStatus.RolledBack) throw UnsupportedCatalog();
+                    family = BuildAndLoadFallback(doc, file, typeCatalog, input);
+                    generatedFallback = true;
+                    break;
+                }
+                if (symbol.Name != name)
+                    throw new BridgeException("family_metadata_mismatch", "Native symbol returned a different name.");
                 var symbolFamily = symbol.Family;
                 if (symbolFamily.Name != input.ExpectedFamilyName || symbolFamily.FamilyCategory?.Id.Value != input.ExpectedCategoryId ||
                     (family is not null && symbolFamily.Id != family.Id) || Shared(symbolFamily))
                     throw new BridgeException("family_metadata_mismatch", "The loaded symbol does not belong to the reviewed ordinary family. The whole transaction must roll back.");
                 family = symbolFamily;
             }
+            if (attempt is not null && !generatedFallback && attempt.Commit() != TransactionStatus.Committed)
+                throw UnsupportedCatalog();
             loaded = family is not null;
         }
         if (options.SharedConflict) throw new BridgeException("shared_family_not_supported", "Native shared-family conflict was refused; the approved transaction must roll back.");
@@ -164,8 +182,110 @@ internal static class FamilyLibraryService
         var after = AllFamilyElements(doc);
         var changed = FamilyLibraryRules.ReplacementChangedIds(existingId, oldTypes, after);
         return new(after.Except(before).Order().ToList(), changed) {
-            Evidence = NativeEvidence(doc, family, input, loaded ? existing is null ? "loaded-new" : "replaced-existing" : "unchanged-native-file", loaded, asset.TypeCatalogSha256) };
+            Evidence = NativeEvidence(doc, family, input, generatedFallback ? "loaded-generated-catalog-types" : loaded ? existing is null ? "loaded-new" : "replaced-existing" : "unchanged-native-file", loaded, asset.TypeCatalogSha256) };
     }
+    private static void CheckMm(double? raw, string expected)
+    {
+        if (raw is not double value || !double.IsFinite(value) ||
+            Math.Abs(UnitUtils.ConvertFromInternalUnits(value, UnitTypeId.Millimeters) - CatalogMillimeters(expected)) > 0.1)
+            throw new BridgeException("type_catalog_fallback_readback", "Catalog dimension did not read back within 0.1 mm.");
+    }
+
+    private static Family BuildAndLoadFallback(Document target, FileStream source, FileStream catalog, FamilyLoadInput input)
+    {
+        var (columns, rows) = ReadFallback(catalog, input.RequiredTypes);
+        var directory = Directory.CreateTempSubdirectory("revit-auto-family-");
+        var rfa = Path.Combine(directory.FullName, Path.GetFileName(source.Name));
+        try
+        {
+            source.Position = 0;
+            using (var copyFile = new FileStream(rfa, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                source.CopyTo(copyFile);
+            var copy = target.Application.OpenDocumentFile(rfa);
+            try
+            {
+                if (!copy.IsFamilyDocument || copy.OwnerFamily is not Family owner ||
+                    owner.FamilyCategory?.Id.Value != input.ExpectedCategoryId || Shared(owner))
+                    throw new BridgeException("family_metadata_mismatch", "Only ordinary family copies in the reviewed category are eligible.");
+                using var manager = copy.FamilyManager;
+                var parameters = columns.Select(c =>
+                {
+                    var matches = manager.GetParameters().Where(p => p.Definition.Name == c.Name).Take(2).ToArray();
+                    if (matches.Length != 1) throw UnsupportedCatalog();
+                    var p = matches[0];
+                    if (p.IsInstance || p.IsReadOnly || p.IsReporting || p.IsDeterminedByFormula ||
+                        (c.Length ? p.StorageType != StorageType.Double || p.Definition.GetDataType() != SpecTypeId.Length
+                                  : p.StorageType != StorageType.ElementId || p.Definition.GetDataType() != SpecTypeId.Reference.Material))
+                        throw UnsupportedCatalog();
+                    return p;
+                }).ToArray();
+                using var materials = new FilteredElementCollector(copy);
+                var byName = materials.OfClass(typeof(Material)).Cast<Material>().ToLookup(m => m.Name, StringComparer.Ordinal);
+                using var tx = new Transaction(copy, "Build pinned catalog types in isolated family");
+                if (tx.Start() != TransactionStatus.Started) throw UnsupportedCatalog();
+                foreach (var row in rows)
+                {
+                    var matches = manager.Types.Cast<FamilyType>().Where(t => t.Name == row.Name).Take(2).ToArray();
+                    if (matches.Length > 1) throw UnsupportedCatalog();
+                    var type = matches.SingleOrDefault() ?? manager.NewType(row.Name);
+                    manager.CurrentType = type;
+                    for (int i = 0; i < parameters.Length; i++)
+                    {
+                        var value = row.Values[i];
+                        if (columns[i].Length)
+                            manager.Set(parameters[i], UnitUtils.ConvertToInternalUnits(CatalogMillimeters(value), UnitTypeId.Millimeters));
+                        else
+                        {
+                            var material = byName[value].Take(2).ToArray();
+                            if (material.Length != 1) throw UnsupportedCatalog();
+                            manager.Set(parameters[i], material[0].Id);
+                        }
+                    }
+                    copy.Regenerate();
+                    for (int i = 0; i < parameters.Length; i++)
+                    {
+                        if (columns[i].Length) CheckMm(type.AsDouble(parameters[i]), row.Values[i]);
+                        else if (type.AsElementId(parameters[i]) is not ElementId id ||
+                                 (copy.GetElement(id) as Material)?.Name != row.Values[i]) throw UnsupportedCatalog();
+                    }
+                }
+                if (tx.Commit() != TransactionStatus.Committed) throw UnsupportedCatalog();
+                copy.SaveAs(rfa, new SaveAsOptions { OverwriteExistingFile = true, MaximumBackups = 1 });
+            }
+            finally
+            {
+                if (!copy.Close(false)) throw new BridgeException("type_catalog_fallback_close", "Isolated family could not be closed; no project load is certified.");
+            }
+            Family? generated = null;
+            foreach (var row in rows)
+            {
+                var loadOptions = new LoadOptions(input, sameNewFamilyInBatch: generated is not null);
+                if (!target.LoadFamilySymbol(rfa, row.Name, loadOptions, out var symbol) ||
+                    symbol is null || loadOptions.SharedConflict || symbol.Name != row.Name ||
+                    (generated is not null && symbol.Family.Id != generated.Id))
+                    throw new BridgeException("type_catalog_fallback_load_failed", "Revit did not load the reviewed embedded type from the isolated family.");
+                generated = symbol.Family;
+            }
+            if (generated is null) throw UnsupportedCatalog();
+            Verify(target, generated, input);
+            foreach (var row in rows)
+            {
+                var symbol = generated.GetFamilySymbolIds().Select(target.GetElement).OfType<FamilySymbol>().Single(s => s.Name == row.Name);
+                for (int i = 0; i < columns.Length; i++)
+                {
+                    var values = symbol.GetParameters(columns[i].Name);
+                    if (values.Count != 1) throw UnsupportedCatalog();
+                    var p = values[0];
+                    if (columns[i].Length) CheckMm(p.StorageType == StorageType.Double ? p.AsDouble() : null, row.Values[i]);
+                    else if (p.StorageType != StorageType.ElementId || (target.GetElement(p.AsElementId()) as Material)?.Name != row.Values[i])
+                        throw UnsupportedCatalog();
+                }
+            }
+            return generated;
+        }
+        finally { directory.Delete(true); } // Only the uniquely allocated scratch directory is removed.
+    }
+
     private static object NativeEvidence(Document doc, Family family, FamilyLoadInput input, string outcome, bool loaded, string? typeCatalogSha256 = null)
         => new { familyKey = input.FamilyKey, sha256 = input.Sha256, catalogSha256 = input.CatalogSha256, familyId = family.Id.Value, familyName = family.Name,
             categoryId = family.FamilyCategory?.Id.Value, conflictPolicy = input.ConflictPolicy,

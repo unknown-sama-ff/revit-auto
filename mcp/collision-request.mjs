@@ -1,5 +1,5 @@
 import {z} from 'zod';
-export const collisionCategories = ['OST_MechanicalEquipment','OST_PipeCurves','OST_PipeFitting','OST_DuctCurves','OST_DuctFitting','OST_Walls','OST_Floors','OST_StructuralColumns','OST_StructuralFraming','OST_StructuralFoundation','OST_Columns','OST_Ceilings','OST_Roofs'];
+export const collisionCategories = ['OST_MechanicalEquipment','OST_PipeCurves','OST_PipeFitting','OST_DuctCurves','OST_DuctFitting','OST_Walls','OST_Floors','OST_StructuralColumns','OST_StructuralFraming','OST_StructuralFoundation','OST_Columns','OST_Ceilings','OST_Roofs','OST_GenericModel','OST_StructConnections'];
 const id = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const ids = max => z.array(id).max(max).refine(values => new Set(values).size === values.length, 'Duplicate element IDs are not allowed.');
 export const collisionInputSchema = z.object({

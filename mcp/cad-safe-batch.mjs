@@ -23,7 +23,7 @@ const pin={
     path.win32.extname(s).toLowerCase()==='.rvt','An exact absolute local RVT path is required.')
 };
 export const cadSafeBatchPreviewSchema=z.object({
-  ...pin,mode:z.enum(['blank','sections','wallJoins']),
+  ...pin,modelingKickoffId:z.string().regex(/^[a-f0-9]{32}$/).optional(),modelingScope:z.string().trim().min(1).max(120).optional(),mode:z.enum(['blank','sections','wallJoins']),
   sections:z.array(section).min(1).max(20).optional(),
   wallPairs:z.array(pair).min(1).max(20).optional()
 }).strict().superRefine((v,ctx)=>{
@@ -40,5 +40,5 @@ export const cadSafeBatchPreviewDescription='Verify an exact saved blank local p
 export async function previewCadSafeBatch(input,call,signal){
  const args=cadSafeBatchPreviewSchema.parse(input);
  signal?.throwIfAborted();
- return call('revit.cad.safe_batch.preview',args,signal,{requiredFeatures:['cad-safe-batch-preview']});
+ return call('revit.cad.safe_batch.preview',args,signal,{requiredFeatures:args.mode==='blank'?['cad-safe-batch-preview']:['cad-safe-batch-preview','modeling-kickoff-v1']});
 }

@@ -114,6 +114,9 @@ export async function callRevit(method,params = {},signal,{requiredFeatures=[],i
     if(params.operations?.some(op=>['create_rebar_set','create_rebar_stirrup'].includes(op.operationType)))required.push('controlled-rebar-creation');
     if(params.operations?.some(op=>op.operationType==='create_ceiling'))required.push('controlled-ceiling-creation');
     if(params.operations?.some(op=>op.operationType==='create_material'||op.operationType==='duplicate_material'))required.push('controlled-material-creation');
+    if(params.operations?.some(op=>op.operationType==='load_family'&&op.allowTypeCatalogFallback===true))required.push('catalog-type-fallback-v1');
+    if(params.operations?.some(op=>op.operationType==='adjust_structural_endpoints'))required.push('structural-end-contact-v1');
+    if(params.operations?.some(op=>op.operationType==='duplicate_material'&&op.resolveExisting===true))required.push('material-resolve-or-clone');
     if(params.operations?.some(op=>op.operationType==='assign_material'))required.push('controlled-material-assignment');
     if(params.operations?.some(op=>op.operationType==='set_compound_layer_material'||op.operationType==='set_compound_layer_width'))required.push('controlled-compound-material-assignment');
     if(params.operations?.some(op=>op.operationType==='set_compound_layers'))required.push('controlled-compound-layers');

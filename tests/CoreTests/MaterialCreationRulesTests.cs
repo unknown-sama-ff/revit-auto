@@ -5,6 +5,15 @@ internal static class MaterialCreationRulesTests
 {
     internal static void Run(Action<string, Action> test)
     {
+        test("resolve-or-clone is explicit, category-bound and does not edit assets", () =>
+        {
+            var input = MaterialCreationRules.Validate(Json("""{"operationType":"duplicate_material","name":"M","sourceMaterialId":5,"resolveExisting":true,"requiredSourceCategory":"Category"}"""));
+            if (!input.ResolveExisting || input.RequiredSourceCategory != "Category" || input.SourceMaterialId != 5)
+                throw new Exception("The resolve-or-clone contract was not retained.");
+            Reject("""[{"operationType":"duplicate_material","name":"M","sourceMaterialId":5,"resolveExisting":true}]""");
+            Reject("""[{"operationType":"duplicate_material","name":"M","sourceMaterialId":5,"resolveExisting":false,"requiredSourceCategory":"Category"}]""");
+            Reject("""[{"operationType":"duplicate_material","name":"M","sourceMaterialId":5,"resolveExisting":true,"requiredSourceCategory":"Category","transparency":42}]""");
+        });
         test("appearance edits require a native asset owned exclusively by the target material", () =>
         {
             if (!MaterialCreationRules.IsExclusiveAppearanceOwner(15, [15]) ||

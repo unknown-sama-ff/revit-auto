@@ -313,3 +313,15 @@ test('explicit recovery joins only the original receipt and previews without rew
   assert.equal(r.status,'completed',JSON.stringify(r));assert.equal(confirmations,1);assert.equal(created,2);
   assert.equal(JSON.parse(await fs.readFile(cpPath,'utf8')).batches[0].recoveredFrom,'commit_unverified');
 });
+
+test('explicit type catalog fallback requires pinned additive named types', async () => {
+  const { familyLoadOperations } = await import('../family-load.mjs');
+  const row = { familyKey: asset.familyKey, conflictPolicy: 'reject', overwriteTypeParameters: false };
+  const input = { families: [{ ...row, allowTypeCatalogFallback: true }] };
+  const pinned = { ...asset, typeCatalogSha256: 'c'.repeat(64) };
+  assert.equal(familyLoadOperations({ families: [row] }, [pinned], catalog.catalogSha256)[0].allowTypeCatalogFallback, undefined);
+  assert.equal(familyLoadOperations(input, [pinned], catalog.catalogSha256)[0].allowTypeCatalogFallback, true);
+  assert.throws(() => familyLoadOperations(input, [asset], catalog.catalogSha256), e => e.code === 'type_catalog_not_pinned');
+  assert.throws(() => familyLoadOperations(input, [{ ...pinned, requiredTypes: [] }], catalog.catalogSha256));
+  assert.throws(() => familyLoadOperations({ families: [{ ...input.families[0], conflictPolicy: 'replace' }] }, [pinned], catalog.catalogSha256));
+});

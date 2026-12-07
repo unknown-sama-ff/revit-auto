@@ -5,9 +5,40 @@ internal sealed record NativeReceiptEvent(long Revision, string Operation, strin
 internal sealed record NativeChangeEvidence(string DocumentIdentity, long StartRevision, long EndRevision,
     string ExecutionOutcome, string EvidenceKind, int ObservedEventCount, NativeReceiptEvent[] Events,
     long[] ObservedAddedElementIds, long[] ObservedModifiedElementIds, long[] ObservedDeletedElementIds,
+    NativeDeletionClassification DeletionClassification,
     long[] AdditionalAddedElementIds, long[] UnreportedModifiedElementIds, long[] ObservedThenDeletedElementIds,
     bool ElementIdsTruncated, bool EventMetadataTruncated, bool RevisionCoverageComplete,
     bool ElementEvidenceComplete, bool CaptureComplete, bool NetModelDiffVerified, bool SideEffectsVerified, string Note);
+
+internal sealed record NativeDeletionFingerprint(long Id, bool HasCategory, string TypeName, bool IsRevitApiType);
+internal sealed record NativeDeletionBaseline(NativeDeletionFingerprint[] Fingerprints, bool Complete);
+internal sealed record NativeDeletionClassification(long[] BusinessElementIds, long[] InternalDerivedElementIds,
+    long[] UnknownElementIds, bool BaselineComplete, string Note);
+internal static class NativeDeletionRules
+{
+    // Exact, assembly-verified, categoryless Revit API type only. Neither categoryless
+    // nor a name/title containing "tracker" is enough. Unknown types fail closed.
+    internal static bool IsVerifiedInternal(NativeDeletionFingerprint e) =>
+        !e.HasCategory && e.IsRevitApiType &&
+        e.TypeName == "Autodesk.Revit.DB.AutomaticJoinTracker";
+
+    internal static NativeDeletionClassification Classify(IEnumerable<long> deleted,
+        NativeDeletionBaseline baseline, HashSet<long> added, HashSet<long> modified)
+    {
+        var known = baseline.Fingerprints.GroupBy(e => e.Id)
+            .Where(g => g.Count() == 1).ToDictionary(g => g.Key, g => g.Single());
+        List<long> business = [], internalDerived = [], unknown = [];
+        foreach (var id in deleted.Distinct().Order())
+        {
+            if (!known.TryGetValue(id, out var e) || added.Contains(id)) unknown.Add(id);
+            else if (e.HasCategory) business.Add(id);
+            else if (!modified.Contains(id) && IsVerifiedInternal(e)) internalDerived.Add(id);
+            else unknown.Add(id);
+        }
+        return new(business.ToArray(), internalDerived.ToArray(), unknown.ToArray(), baseline.Complete,
+            "This is a classification of raw observed deletion IDs, not a final net diff. Unknown IDs and classified business deletions still require review.");
+    }
+}
 
 // Independent of the bounded user-facing document journal. It records only the native
 // session/command lifetime, never labels unknown native elements as harmless or predicts a net diff.
@@ -17,6 +48,12 @@ internal sealed class NativeChangeReceipt
     private readonly HashSet<long> added = [], modified = [], deleted = [];
     private readonly List<NativeReceiptEvent> events = [];
     private int eventCount;
+    private NativeDeletionBaseline deletionBaseline = new([], false);
+    internal void LoadDeletionBaseline(NativeDeletionBaseline baseline)
+    {
+        if (eventCount != 0) throw new InvalidOperationException("Deletion baseline must precede native changes.");
+        deletionBaseline = baseline;
+    }
     private readonly string documentIdentity;
     private readonly long startRevision;
     private readonly int elementLimit, eventLimit;
@@ -33,11 +70,11 @@ internal sealed class NativeChangeReceipt
     private bool idsTruncated, metadataTruncated, invalidEvidence;
     private bool sequentialRevisions = true;
     // Upper bound for replacing a missing nativeChanges field after group assimilation:
-    // six ID arrays, at most 21 bytes per ID; bounded operation/three labels, at most
+    // nine ID arrays, at most 21 bytes per ID; bounded operation/three labels, at most
     // six JSON bytes per UTF-16 code unit; 1 KiB/event and 16 KiB for fixed metadata.
     // Derive this from the actual recorder caps, so increasing a cap cannot invalidate it.
     internal int ResponseSizeReservationBytes => checked(32 + 16 * 1024 + documentIdentity.Length * 6
-        + 6 * elementLimit * 21 + eventLimit * (6 * (120 + 3 * 500) + 1024));
+        + 9 * elementLimit * 21 + eventLimit * (6 * (120 + 3 * 500) + 1024));
     public void Record(string identity, long revision, string operation, IEnumerable<string> names,
         IEnumerable<long> addedIds, IEnumerable<long> modifiedIds, IEnumerable<long> deletedIds)
     {
@@ -77,6 +114,7 @@ internal sealed class NativeChangeReceipt
         bool complete = elementComplete && !metadataTruncated;
         return new(documentIdentity, startRevision, endRevision, outcome, "document-changed-event-union", eventCount, events.ToArray(),
             added.Order().ToArray(), modified.Order().ToArray(), deleted.Order().ToArray(),
+            NativeDeletionRules.Classify(deleted, deletionBaseline, added, modified),
             added.Except(created).Order().ToArray(), modified.Except(created).Except(changed).Order().ToArray(),
             added.Intersect(deleted).Order().ToArray(), idsTruncated, metadataTruncated, revisionCoverage,
             elementComplete, complete, false, false,

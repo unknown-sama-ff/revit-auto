@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -7,7 +9,7 @@ namespace RevitAutoV27;
 internal sealed record FamilyAsset(string FamilyKey, string RelativePath, string Sha256, string ExpectedFamilyName,
     long ExpectedCategoryId, string[] RequiredTypes, string? TypeCatalogSha256 = null);
 internal sealed record FamilyLoadInput(string FamilyKey, string Sha256, string ExpectedFamilyName,
-    long ExpectedCategoryId, string[] RequiredTypes, string ConflictPolicy, bool OverwriteTypeParameters, string CatalogSha256);
+    long ExpectedCategoryId, string[] RequiredTypes, string ConflictPolicy, bool OverwriteTypeParameters, string CatalogSha256, bool AllowTypeCatalogFallback = false);
 
 internal static class FamilyLibraryRules
 {
@@ -78,7 +80,7 @@ internal static class FamilyLibraryRules
     }
     internal static FamilyLoadInput Operation(JsonElement op)
     {
-        ExactFields(op, "operationType", "familyKey", "sha256", "expectedFamilyName", "expectedCategoryId", "requiredTypes", "conflictPolicy", "overwriteTypeParameters", "catalogSha256");
+        ExactFields(op, "operationType", "familyKey", "sha256", "expectedFamilyName", "expectedCategoryId", "requiredTypes", "conflictPolicy", "overwriteTypeParameters", "catalogSha256", "allowTypeCatalogFallback");
         if (Text(op, "operationType") != "load_family") throw Invalid("Expected load_family operation.");
         var key = Text(op, "familyKey", 80); Key(key);
         var hash = Text(op, "sha256", 64); Hash(hash);
@@ -88,12 +90,22 @@ internal static class FamilyLibraryRules
         if (!op.TryGetProperty("overwriteTypeParameters", out var overwrite) || overwrite.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
             throw Invalid("overwriteTypeParameters must be explicitly true or false.");
         if (overwrite.GetBoolean() && policy != "replace") throw Invalid("Only replace can overwrite existing type parameters.");
+        var fallback = false;
+        if (op.TryGetProperty("allowTypeCatalogFallback", out var flag))
+        {
+            if (flag.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) throw Invalid("allowTypeCatalogFallback must be boolean.");
+            fallback = flag.GetBoolean();
+        }
         var types = Types(op);
+        if (fallback && (policy != "reject" || types.Length == 0))
+            throw Invalid("Type catalog fallback requires a strictly additive load and reviewed named types.");
         if (types.Length == 0 && policy != "reject") throw Invalid("Single native default discovery is allowed only for an additive load with reject conflict policy.");
-        return new(key, hash.ToLowerInvariant(), Text(op, "expectedFamilyName"), Category(op), types, policy, overwrite.GetBoolean(), catalogHash.ToLowerInvariant());
+        return new(key, hash.ToLowerInvariant(), Text(op, "expectedFamilyName"), Category(op), types, policy, overwrite.GetBoolean(), catalogHash.ToLowerInvariant(), fallback);
     }
     internal static void Match(FamilyAsset catalog, FamilyLoadInput op)
     {
+        if (op.AllowTypeCatalogFallback && catalog.TypeCatalogSha256 is null)
+            throw Invalid("Type catalog fallback requires a pinned sidecar.");
         if (catalog.FamilyKey != op.FamilyKey || catalog.Sha256 != op.Sha256 || catalog.ExpectedFamilyName != op.ExpectedFamilyName
             || catalog.ExpectedCategoryId != op.ExpectedCategoryId || !catalog.RequiredTypes.SequenceEqual(op.RequiredTypes))
             throw new BridgeException("family_asset_changed", "Family asset metadata changed after review. Obtain a new catalog and preview; no file is loaded.");
@@ -173,4 +185,67 @@ internal static class FamilyLibraryRules
         }
         catch { stream?.Dispose(); throw; }
     }
+
+    internal sealed record CatalogColumn(string Name, bool Length);
+    internal sealed record CatalogRow(string Name, string[] Values);
+    internal static BridgeException UnsupportedCatalog() => new("type_catalog_fallback_unsupported",
+        "Fallback supports bounded unquoted catalogs with millimeter lengths and explicit named materials only.");
+
+    internal static (CatalogColumn[] Columns, CatalogRow[] Rows) ReadFallback(Stream file, string[] required)
+    {
+        file.Position = 0;
+        var bytes = new byte[checked((int)file.Length)];
+        file.ReadExactly(bytes);
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        var utf8 = new UTF8Encoding(false, true);
+        string decoded;
+        try
+        {
+            if (bytes.AsSpan().StartsWith(new byte[] { 255, 254 }))
+                decoded = new UnicodeEncoding(false, true, true).GetString(bytes);
+            else if (bytes.AsSpan().StartsWith(new byte[] { 254, 255 }))
+                decoded = new UnicodeEncoding(true, true, true).GetString(bytes);
+            else
+            {
+                try { decoded = utf8.GetString(bytes); }
+                catch (DecoderFallbackException) when (!bytes.AsSpan().StartsWith(new byte[] { 239, 187, 191 }))
+                {
+                    decoded = Encoding.GetEncoding(936, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback).GetString(bytes);
+                }
+            }
+        }
+        catch (DecoderFallbackException) { throw UnsupportedCatalog(); }
+        var lines = decoded.TrimStart('\uFEFF').Split(['\r','\n'], StringSplitOptions.RemoveEmptyEntries);
+        if (lines.Length is < 2 or > 201 || lines.Any(l => l.Contains('"'))) throw UnsupportedCatalog();
+        var headers = lines[0].Split(',');
+        if (headers.Length is < 2 or > 33 || headers[0] != "") throw UnsupportedCatalog();
+        var columns = headers.Skip(1).Select(h =>
+        {
+            var f = h.Split("##", StringSplitOptions.None);
+            if (f.Length != 3 || string.IsNullOrWhiteSpace(f[0]) || f[0].Length > 200 ||
+                !((f[1] == "LENGTH" && f[2] == "MILLIMETERS") || (f[1] == "OTHER" && f[2] == "")))
+                throw UnsupportedCatalog();
+            return new CatalogColumn(f[0], f[1] == "LENGTH");
+        }).ToArray();
+        if (!columns.Any(c => c.Length) || columns.Select(c => c.Name).Distinct(StringComparer.Ordinal).Count() != columns.Length)
+            throw UnsupportedCatalog();
+        var rows = lines.Skip(1).Select(l =>
+        {
+            var fields = l.Split(',');
+            if (fields.Length != headers.Length || fields.Any(f => string.IsNullOrWhiteSpace(f) || f.Length > 200)) throw UnsupportedCatalog();
+            var vals = fields.Skip(1).ToArray();
+            for (var i = 0; i < vals.Length; ++i) if (columns[i].Length) CatalogMillimeters(vals[i]);
+            return new CatalogRow(fields[0], vals);
+        }).ToArray();
+        if (!rows.Select(r => r.Name).Order(StringComparer.Ordinal).SequenceEqual(required.Order(StringComparer.Ordinal))) throw UnsupportedCatalog();
+        return (columns, rows);
+    }
+
+    internal static double CatalogMillimeters(string input)
+    {
+        if (!double.TryParse(input, NumberStyles.Float, CultureInfo.InvariantCulture, out var value) ||
+            !double.IsFinite(value) || Math.Abs(value) > 10000000) throw UnsupportedCatalog();
+        return value;
+    }
+
 }

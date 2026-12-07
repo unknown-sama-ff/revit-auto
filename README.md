@@ -108,3 +108,21 @@ Uninstall removes only the matching per-user registration for this checkout. It 
 Changes go through a preview and an approval bound to the exact plan. Geometric and connector checks retain the applicable 0.1 mm / 1 mm acceptance limits; missing evidence is reported separately. No automatic saving, document switching or rebooting is implied by the workflow.
 
 See [license](LICENSE), [licensing details](LICENSING.md), and [third-party notices](THIRD_PARTY_NOTICES.md).
+
+## 开工前选择建模模式
+
+每次独立建模任务先通过 `revit_context_get` 读取活动文档、修订及 `modelingMode`，然后显式问操作者本次沿用快速出模还是切换精细建模。读到 fast 并不等于同意开工，原有项目执行授权不替代选模式。用户在聊天中明确确认后，Agent 调用开工接口，用用户选择、任务范围和刚读取的文档/修订同步模式并领取开工凭证。面板仅显示和点选模式，点选立即保存，不设二次确认按钮。若用户先在面板换模式，Agent 重新读取上下文。非本次模型、过期凭证、模式变化、拒绝或无回应均不得开工。开工确认不替代具体写入计划的审批。只读盘点可先行。
+
+- **快速出模（默认）**：明确尺寸标注优先于 CAD 图元量测，次要缺省可采用有依据的常规构造；一类样板通过后连续批量推进。逐项记录《自动裁决与假设清单》，包括来源、影响与回读。轴网、标高与主体定位继续执行 0.1 / 1 mm 原门槛及零新增警告：修复真实硬碰撞、悬空脱节和图纸明确的核心次构件漏项；不得以回缩端头伪造无碰撞。可登记的豁免仅限原族固有偏差、无实体原族或完全缺图，不得把未知或真实碰撞写成通过。
+- **精细建模**：在文字和图元冲突、原族偏差、缺省参数、样板完成时分别提交证据与建议，经操作者逐项书面确认再继续。
+
+模式仅影响协作节奏，不降低几何容差、不授权覆盖任何文件、不授权绕过模型审批。
+
+包括低阶 `revit_plan_create` 在内，所有模型计划预览均须传入 `modelingKickoffId` 和 `modelingScope`；插件在预览与提交两处核对。CAD 分批 CLI 可用 `--modeling-kickoff-id` 与 `--modeling-scope` 传入同一份开工凭证。只读 CAD 提取及候选编排不生成 Revit 写入计划，允许在确认前使用。开工证明仅说明用户选定了本次模式，不替代具体计划批准。
+
+### 方案辅助与复核证据
+- 族类型目录：仅显式启用且侧车已锁定哈希的普通族可兜底，隔离副本生成并回读所选类型。默认不替换已有族；未支持的单位、参数或缺失值会报错。
+- 结构端头与碰撞：读取实际端面，原位轴向微调只允许经核对的端部和障碍物。薄壁斜贴的辅助证据仍与 native Boolean 的 `unknown` 分开，不能覆盖已证实的穿模。
+- 材质：`duplicate_material` 可显式提供 `resolveExisting: true` 和 `requiredSourceCategory`；同名唯一匹配只回读，新建回执标记 `[cloned]`。保存模式不构成单独的写入授权。
+- 盘点：游离构件工具只给待复核候选。原生删除回执保留全部 ID，并单列有事前证据的内部对象、业务对象和无法分类对象。
+- 屋面与洞口：离线给出斜屋面排布、屋脊检测、洞口分段与角柱避让；坐标来自经审阅输入，不能替代 Revit 实体复核。

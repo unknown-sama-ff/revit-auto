@@ -22,7 +22,9 @@ internal static class CollisionCheckService
         ["OST_StructuralFoundation"] = BuiltInCategory.OST_StructuralFoundation,
         ["OST_Columns"] = BuiltInCategory.OST_Columns,
         ["OST_Ceilings"] = BuiltInCategory.OST_Ceilings,
-        ["OST_Roofs"] = BuiltInCategory.OST_Roofs
+        ["OST_Roofs"] = BuiltInCategory.OST_Roofs,
+        ["OST_GenericModel"] = BuiltInCategory.OST_GenericModel,
+        ["OST_StructConnections"] = BuiltInCategory.OST_StructConnections
     };
     private const int MaxInventoryElements = 20000;
     private const int MaxUnknownBounds = 100;
@@ -61,6 +63,7 @@ internal static class CollisionCheckService
         var excluded = input.TargetElementIds.Concat(input.ExcludeElementIds).ToHashSet();
         var clock = Stopwatch.StartNew();
         var unknown = new List<object>();
+        var contactAnalysisRemaining = 24;
         var collisions = new List<object>();
         var clearanceViolations = new List<object>();
         var clearanceMeasurements = new List<object>();
@@ -230,6 +233,8 @@ internal static class CollisionCheckService
                 var booleanComplete = true;
                 string? booleanError = null;
                 CollisionBooleanFailureDetails? booleanDetails = null;
+                var failedSolidPairs = 0;
+                var contactEvidence = new List<object>();
                 for (var targetSolidIndex = 0; targetSolidIndex < targetGeometry.Solids.Count; targetSolidIndex++)
                 {
                     var first = targetGeometry.Solids[targetSolidIndex];
@@ -258,12 +263,19 @@ internal static class CollisionCheckService
                         {
                             booleanComplete = false;
                             booleanError = "boolean-intersection-unavailable:" + error.GetType().Name;
-                            booleanDetails = CollisionBooleanDiagnostics.Capture(error, targetSolidIndex, candidateSolidIndex,
+                            booleanDetails ??= CollisionBooleanDiagnostics.Capture(error, targetSolidIndex, candidateSolidIndex,
                                 targetGeometry.Solids.Count, candidateGeometry.Solids.Count, first.Bounds, second.Bounds);
-                            break;
+                            failedSolidPairs++;
+                            if (contactAnalysisRemaining > 0)
+                            {
+                                contactAnalysisRemaining--;
+                                var witness = TryPlanarContact(first.Solid, second.Solid, () => CheckBudget(clock, cancellation));
+                                if (witness is not null) contactEvidence.Add(new { targetSolidIndex, candidateSolidIndex, witness });
+                            }
+                            // Do not stop: a subsequent solid pair can have a known hard clash.
                         }
                     }
-                    if (!booleanComplete) break;
+                    if (workTruncated) break;
                 }
                 var state = CollisionCheckRules.Classify(true, booleanComplete, maxVolume, input.ToleranceMm, input.ClearanceMm);
                 var pairInfo = new { target = Describe(pair.Target), candidate = Describe(pair.Candidate) };
@@ -347,7 +359,11 @@ internal static class CollisionCheckService
                         break;
                     }
                     case CollisionPairState.Unknown:
-                        unknown.Add(Unknown(pair.Target.Id.Value, pair.Candidate.Id.Value, "pair", booleanError ?? "intersection-unknown", booleanDetails, pair.LinkInstanceId));
+                        unknown.Add(Unknown(pair.Target.Id.Value, pair.Candidate.Id.Value, "pair", booleanError ?? "intersection-unknown", booleanDetails, pair.LinkInstanceId,
+                            contactDiagnostic: contactEvidence.Count == 0 ? null : new {
+                                status = !workTruncated && maxVolume == 0 && contactEvidence.Count == failedSolidPairs
+                                    ? "planar-contact-supported" : "partial-contact-evidence",
+                                failedSolidPairs, contactEvidence, nativeClassificationRemainsUnknown = true }));
                         break;
                     default: clearedPairCount++; break;
                 }
@@ -499,6 +515,54 @@ internal static class CollisionCheckService
             radii.Where(row=>Math.Abs(row.Radius-outer)<=nearMm).Select(row=>row.Side).ToArray());
     }
 
+    // Auxiliary evidence only; clearance and business waiver decisions remain with the caller.
+    private static object? TryPlanarContact(Solid first, Solid second, Action budget)
+    {
+        try
+        {
+            if (first.Faces.Size > 24 || second.Faces.Size > 24 || first.Edges.Size > 48 || second.Edges.Size > 48) return null;
+            var a = ReadPlanarSolid(first, budget);
+            var b = ReadPlanarSolid(second, budget);
+            if (a is null || b is null) return null;
+            var av = a.Edges.SelectMany(e => new[] { e.Start, e.End }).Distinct().ToArray();
+            var bv = b.Edges.SelectMany(e => new[] { e.Start, e.End }).Distinct().ToArray();
+            foreach (var plane in first.Faces.Cast<Face>().OfType<PlanarFace>())
+            {
+                budget();
+                var origin = Mm(plane.Origin);
+                var n = plane.FaceNormal;
+                var normal = new ClearancePoint(n.X, n.Y, n.Z);
+                if (!CollisionCheckRules.SupportsContactPlane(av, bv, origin, normal)) continue;
+                foreach (var opposite in second.Faces.Cast<Face>().OfType<PlanarFace>())
+                {
+                    budget();
+                    if (n.DotProduct(opposite.FaceNormal) > -1 + 1e-10) continue;
+                    foreach (var t in new[] { (0.5, 0.5), (0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75) })
+                    {
+                        budget();
+                        var box = plane.GetBoundingBox();
+                        var uv = new UV(box.Min.U + (box.Max.U - box.Min.U) * t.Item1, box.Min.V + (box.Max.V - box.Min.V) * t.Item2);
+                        if (!plane.IsInside(uv)) continue;
+                        var point = plane.Evaluate(uv);
+                        var delta = point - opposite.Origin;
+                        var otherUV = new UV(delta.DotProduct(opposite.XVector), delta.DotProduct(opposite.YVector));
+                        if (!opposite.IsInside(otherUV)) continue;
+                        var other = opposite.Evaluate(otherUV);
+                        var gapMm = point.DistanceTo(other) * 304.8;
+                        if (gapMm <= 0.1) return new { method = "native-planar-support-plane-and-trimmed-face-sample",
+                            gapMm, targetPoint = Point(point), candidatePoint = Point(other),
+                            numericalEpsilonMm = CollisionCheckRules.ContactNumericalEpsilonMm };
+                    }
+                }
+            }
+        }
+        catch (Exception error) when (error is not OperationCanceledException and not BridgeException)
+        {
+            // Unsupported native geometry remains unknown.
+        }
+        return null;
+    }
+
     private static PlanarSolid? ReadPlanarSolid(Solid solid, Action budget)
     {
         if (solid.Edges.Size < 3 || solid.Edges.Size > MaxClearanceFeaturesPerSolid
@@ -627,8 +691,8 @@ internal static class CollisionCheckService
     private static object Point(XYZ point) => new { xMm = point.X * 304.8, yMm = point.Y * 304.8, zMm = point.Z * 304.8 };
     private static object Describe(Element element) => new { id = element.Id.Value, category = element.Category?.Name,
         categoryId = element.Category?.Id.Value, className = element.GetType().Name };
-    private static object Unknown(long? target, long? candidate, string role, string reason, CollisionBooleanFailureDetails? details = null, long? linkInstanceId = null, object? clearanceDiagnostic = null)
-        => new { targetElementId = target, candidateElementId = candidate, linkInstanceId, role, reason, details, clearanceDiagnostic };
+    private static object Unknown(long? target, long? candidate, string role, string reason, CollisionBooleanFailureDetails? details = null, long? linkInstanceId = null, object? clearanceDiagnostic = null, object? contactDiagnostic = null)
+        => new { targetElementId = target, candidateElementId = candidate, linkInstanceId, role, reason, details, clearanceDiagnostic, contactDiagnostic };
     private static void CheckBudget(Stopwatch clock, CancellationToken cancellation)
     {
         cancellation.ThrowIfCancellationRequested();

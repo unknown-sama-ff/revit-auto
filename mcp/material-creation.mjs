@@ -30,13 +30,24 @@ export function validateMaterialCreation(operation) {
   const copying = kind === 'duplicate_material';
   fields(operation, ['operationType', 'id', 'dependencies', 'name',
     ...(copying
-      ? ['sourceMaterialId', 'color', 'transparency', 'syncAppearanceAsset']
+      ? ['sourceMaterialId', 'color', 'transparency', 'syncAppearanceAsset', 'resolveExisting', 'requiredSourceCategory']
       : ['materialClass', 'materialCategory', 'color', 'transparency', 'syncAppearanceAsset'])]);
   text(operation.name, 'name');
   if (/[{}\[\]|;<>?\u0060~]/u.test(operation.name)) throw invalid('name contains a prohibited material name character.');
   if (copying) {
     if (!Number.isSafeInteger(operation.sourceMaterialId) || operation.sourceMaterialId <= 0) {
       throw invalid('sourceMaterialId must identify an existing native material using a positive safe integer.');
+    }
+    const resolve = Object.hasOwn(operation, 'resolveExisting');
+    const category = Object.hasOwn(operation, 'requiredSourceCategory');
+    if (resolve !== category || (resolve && operation.resolveExisting !== true)) {
+      throw invalid('Resolve-or-clone requires explicit resolveExisting=true and requiredSourceCategory.');
+    }
+    if (resolve) {
+      text(operation.requiredSourceCategory, 'requiredSourceCategory');
+      if (Object.hasOwn(operation, 'color') || Object.hasOwn(operation, 'transparency') || operation.syncAppearanceAsset) {
+        throw invalid('Resolve-or-clone does not edit graphics or shared appearance assets.');
+      }
     }
   } else {
     for (const field of ['materialClass', 'materialCategory']) {

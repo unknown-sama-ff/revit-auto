@@ -8,6 +8,8 @@ const help = `Usage: revit-cad-execute [--input] <artifactDir> [options]
   --allow-document <path>       Required absolute RVT path for --execute
   --stages <stage,stage,...>     Run selected stages in manifest order
   --resume                      Skip completed batches from the checkpoint
+  --modeling-kickoff-id <id>    Operator-approved Revit kickoff for this task
+  --modeling-scope <scope>      Same task scope as the operator-approved request
   --recover-structural-copy     Reconcile an exact two-type receipt before preview or resume
   --audit-after | --no-audit-after
   --continue-on-error           Continue after recoverable batch errors
@@ -44,6 +46,8 @@ export function parseExecuteCliArgs(argv) {
         options.stagesFilter = value().split(',').map(stage => stage.trim());
         if (options.stagesFilter.some(stage => !stage)) throw new Error('--stages requires a comma-separated list of stage keys.');
         break;
+      case '--modeling-kickoff-id': options.modelingKickoffId = value(); break;
+      case '--modeling-scope': options.modelingScope = value(); break;
       case '--resume': options.resume = true; break;
       case '--recover-structural-copy': options.recoverStructuralCopy = true; break;
       case '--audit-after': options.auditAfter = true; break;

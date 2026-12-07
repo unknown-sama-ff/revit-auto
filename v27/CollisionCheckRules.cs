@@ -26,9 +26,10 @@ internal static class CollisionCheckRules
     public const int MaxSolidsPerElement = 128;
     public const int MaxGeometryDepth = 16;
     public const int MaxAnalysisSeconds = 20;
-    public static readonly string[] Categories = ["OST_MechanicalEquipment", "OST_PipeCurves", "OST_PipeFitting",
+    private static readonly string[] DefaultCategories = ["OST_MechanicalEquipment", "OST_PipeCurves", "OST_PipeFitting",
         "OST_DuctCurves", "OST_DuctFitting", "OST_Walls", "OST_Floors", "OST_StructuralColumns",
         "OST_StructuralFraming", "OST_StructuralFoundation", "OST_Columns", "OST_Ceilings", "OST_Roofs"];
+    public static readonly string[] Categories = [.. DefaultCategories, "OST_GenericModel", "OST_StructConnections"];
     private static readonly HashSet<string> Fields = new(StringComparer.Ordinal)
         { "documentIdentity", "expectedRevision", "targetElementIds", "excludeElementIds", "candidateCategories", "clearanceMm", "toleranceMm", "maxCandidates", "linkedCandidates", "linkInstanceId" };
     private static BridgeException Invalid(string message) => new("invalid_collision_request", message);
@@ -50,7 +51,7 @@ internal static class CollisionCheckRules
         var targets = Ids(request, "targetElementIds", MaxTargets, required: true);
         var exclusions = Ids(request, "excludeElementIds", MaxExcluded, required: false);
         if (targets.Intersect(exclusions).Any()) throw Invalid("A target cannot also be excluded.");
-        string[] categories = [.. Categories];
+        string[] categories = [.. DefaultCategories];
         if (request.TryGetProperty("candidateCategories", out var c))
         {
             if (c.ValueKind != JsonValueKind.Array || c.GetArrayLength() > Categories.Length) throw Invalid("candidateCategories must be a bounded category array.");
@@ -127,13 +128,29 @@ internal static class CollisionCheckRules
             || (inclusiveMin ? value < min : value <= min) || value > max) throw Invalid($"{name} must be finite in {(inclusiveMin ? "[" : "(")}{min},{max}] mm.");
         return value;
     }
+    // Native planar/linear solids are entirely contained in the half-spaces
+    // bounding all their edge vertices. No tessellation or AABB fallback.
+    internal const double ContactNumericalEpsilonMm = 1e-7;
+    internal static bool SupportsContactPlane(IReadOnlyList<ClearancePoint> first,
+        IReadOnlyList<ClearancePoint> second, ClearancePoint origin, ClearancePoint normal)
+    {
+        if (first.Count < 4 || second.Count < 4 || Math.Abs(normal.LengthSquared - 1) > 1e-10) return false;
+        var a = first.Select(p => (p-origin).Dot(normal)).ToArray();
+        var b = second.Select(p => (p-origin).Dot(normal)).ToArray();
+        return a.Concat(b).All(double.IsFinite)
+            && a.Max() <= ContactNumericalEpsilonMm && b.Min() >= -ContactNumericalEpsilonMm
+            && a.Max() >= -0.1 && b.Min() <= 0.1
+            && b.Min() - a.Max() <= 0.1
+            && a.Min() < -ContactNumericalEpsilonMm && b.Max() > ContactNumericalEpsilonMm;
+    }
     public static double VolumeThreshold(double toleranceMm) => Math.Max(1, Math.Pow(toleranceMm, 3));
     public static CollisionPairState Classify(bool geometryComplete, bool booleanComplete, double maxIntersectionMm3,
         double toleranceMm, double clearanceMm)
     {
-        if (!geometryComplete || !booleanComplete || !double.IsFinite(maxIntersectionMm3) || maxIntersectionMm3 < 0)
+        if (!geometryComplete || !double.IsFinite(maxIntersectionMm3) || maxIntersectionMm3 < 0)
             return CollisionPairState.Unknown;
         if (maxIntersectionMm3 > VolumeThreshold(toleranceMm)) return CollisionPairState.Collision;
+        if (!booleanComplete) return CollisionPairState.Unknown;
         return clearanceMm > 0 ? CollisionPairState.ClearanceCandidate : CollisionPairState.NoIntersectionAboveTolerance;
     }
 }

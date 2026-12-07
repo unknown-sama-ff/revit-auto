@@ -14,12 +14,13 @@ async function fixture(t, outside = false, broad = false) {
   const model = path.join(dir, 'isolated.rvt'), other = path.join(dir, 'other.rvt');
   await fs.writeFile(model, 'test fixture'); await fs.writeFile(other, 'test fixture');
   const id = randomUUID().replaceAll('-', ''), calls = [], sockets = new Set();
-  let committed = false;
+  let committed = false, operatorKickoffApproved = false;
   const plan = { planId: id, documentIdentity: 'doc-a', documentRevision: 0, status: 'pending',
     expiresAtUtc: new Date(Date.now() + 3600000).toISOString(), operations: [{ operationType: 'set_parameter' }], warnings: [],
     requiresConfirmation: true, confirmationMode: 'chat', confirmation: 'User approval in chat' };
   const context = { active: true, document: { identity: 'doc-a', revision: 0, path: outside ? other : model,
     isModified: false, isFamilyDocument: false, isReadOnly: false, isWorkshared: false } };
+  const modelingKickoffId = 'a'.repeat(32), modelingScope = 'sheet setup';
   const token = 'fixture-token-not-an-actual-credential'.repeat(2);
   const server = net.createServer(socket => {
     sockets.add(socket); socket.on('close', () => sockets.delete(socket)); let buffer = '';
@@ -27,10 +28,30 @@ async function fixture(t, outside = false, broad = false) {
       buffer += chunk.toString('utf8'); const end = buffer.indexOf(String.fromCharCode(10)); if (end < 0) return;
       const request = JSON.parse(buffer.slice(0, end)); assert.equal(request.token, token); calls.push(request.method);
       let value;
-      if (request.method === 'revit.bridge.info') value = { protocol: 'revit-auto-2027-v2', confirmationMode: 'chat', features: [] };
-      else if (request.method === 'revit.context.get') value = context;
+      if (request.method === 'revit.bridge.info') value = { protocol: 'revit-auto-2027-v2', confirmationMode: 'chat', features: ['modeling-kickoff-v1','modeling-kickoff-chat-v2'] };
+      else if (request.method === 'revit.context.get') value = {...context,modelingMode:operatorKickoffApproved?'precision':'fast',modelingPolicy:{requiresKickoffConfirmation:true}};
+      else if (request.method === 'revit.modeling.kickoff.request') {
+        assert.equal(request.params.expectedMode,'fast'); assert.equal(request.params.requestedMode,'precision');
+        assert.equal(request.params.scope,modelingScope); assert.equal(request.params.documentIdentity,'doc-a');
+        assert.equal(request.params.expectedRevision,0);
+        assert.equal(request.params.confirmationSource,'user_chat');
+        operatorKickoffApproved=true;
+        value={id:modelingKickoffId,state:'approved'};
+      }
+      else if (request.method === 'revit.modeling.kickoff.status') {
+        assert.equal(request.params.kickoffId,modelingKickoffId);
+        value={id:modelingKickoffId,state:operatorKickoffApproved?'approved':'pending'};
+      }
       else if (request.method === 'revit.search') value = { items: [], hasMore: false };
       else if (request.method === 'revit.plan.create') {
+        if (request.params.source === 'workflow:electrical.sheet:explicit') {
+          if (!request.params.modelingKickoffId) {
+            socket.end(JSON.stringify({protocol:'revit-auto-2027-v2',ok:false,error:{code:'modeling_kickoff_required',message:'Native kickoff required.'}})+String.fromCharCode(10));
+            return;
+          }
+          assert.equal(request.params.modelingKickoffId, modelingKickoffId);
+          assert.equal(request.params.modelingScope, modelingScope);
+        }
         Object.assign(plan, {source:request.params.source,summary:request.params.summary,operations:request.params.operations}); value=plan;
       }
       else if (request.method === 'revit.plan.get') value = committed ? { planId: id, status: 'committed', confirmationMode: 'chat', saved: false } : plan;
@@ -57,7 +78,7 @@ async function fixture(t, outside = false, broad = false) {
   });
   await client.connect(new StdioClientTransport({ command: process.execPath, args: [path.join(root, 'mcp/revit-custom.mjs')],
     env: { REVIT_AI_CONFIG: config, REVIT_AI_EXECUTION_AUTHORIZATION: policy }, stderr: 'pipe' }));
-  return { client, calls, id, plan };
+  return { client, calls, id, plan, modelingKickoffId, modelingScope, approveKickoff:()=>{operatorKickoffApproved=true;} };
 }
 const call = async (f, name) => { const r = await f.client.callTool({ name, arguments: { planId: f.id } }); return { error: r.isError === true, data: JSON.parse(r.content[0].text) }; };
 
@@ -95,7 +116,7 @@ test('real stdio outside-scope request is refused before reaching native commit'
 for(const outside of [false,true]) test('real stdio electrical sheet review note follows '+(outside?'outside-scope chat':'scoped project authorization')+' policy',async t=>{
   const f=await fixture(t,outside),userText='这是基于用户明确约束生成的预览，仍需聊天确认。';
   const raw=await f.client.callTool({name:'revit_workflow_run',arguments:{name:'electrical.sheet',documentIdentity:'doc-a',expectedRevision:0,
-    planningMode:'explicit',summary:userText,input:{sheets:[{number:'E901',name:userText}]}}});
+    modelingKickoffId:f.modelingKickoffId,modelingScope:f.modelingScope,planningMode:'explicit',summary:userText,input:{sheets:[{number:'E901',name:userText}]}}});
   const result=JSON.parse(raw.content[0].text);assert.notEqual(raw.isError,true,JSON.stringify(result));
   assert.equal(result.planCreated,true);assert.equal(result.plan.operations[0].name,userText);
   assert.equal(result.plan.summary,f.plan.summary);assert.ok(result.plan.summary.includes(userText));
@@ -110,4 +131,35 @@ for(const outside of [false,true]) test('real stdio electrical sheet review note
     assert.equal(result.plan.requiresSpecificPlanChatApproval,false);assert.equal(result.plan.nativeConfirmation.text,'User approval in chat');
   }
   assert.equal(f.calls.filter(method=>['revit.plan.confirm','revit.import.commit'].includes(method)).length,0);
+});
+
+test('automated native planning refuses to start without modeling kickoff', async t => {
+  const f=await fixture(t);
+  const result=await f.client.callTool({name:'revit_workflow_run',arguments:{name:'electrical.sheet',documentIdentity:'doc-a',expectedRevision:0,
+    planningMode:'explicit',input:{sheets:[{number:'E901',name:'Fixture'}]}}});
+  assert.equal(result.isError,true);
+  assert.match(result.content[0].text,/modeling_kickoff_required/);
+  assert.equal(f.calls.filter(method=>method==='revit.plan.create').length,1);
+  assert.ok(!f.calls.includes('revit.plan.confirm'));
+  const guide=await f.client.readResource({uri:'revit-custom://modeling-mode'});
+  assert.match(guide.contents[0].text,/0\.1 \/ 1 mm/);
+});
+
+test('real stdio kickoff requires a chat attestation and synchronizes the mode without a panel click',async t=>{
+  const f=await fixture(t);
+  const callTool=async(name,args={})=>{
+    const result=await f.client.callTool({name,arguments:args});
+    assert.notEqual(result.isError,true,result.content[0].text);
+    return JSON.parse(result.content[0].text);
+  };
+  assert.equal((await callTool('revit_context_get')).modelingMode,'fast');
+  const args={expectedMode:'fast',requestedMode:'precision',documentIdentity:'doc-a',expectedRevision:0,scope:f.modelingScope};
+  const rejected=await f.client.callTool({name:'revit_modeling_kickoff_request',arguments:args});
+  assert.equal(rejected.isError,true);
+  assert.ok(!f.calls.includes('revit.modeling.kickoff.request'));
+  const kickoff=await callTool('revit_modeling_kickoff_request',{...args,confirmationSource:'user_chat'});
+  assert.equal(kickoff.state,'approved');
+  assert.equal((await callTool('revit_modeling_kickoff_status',{kickoffId:kickoff.id})).state,'approved');
+  assert.equal((await callTool('revit_context_get')).modelingMode,'precision');
+  assert.ok(!f.calls.includes('revit.plan.confirm')&&!f.calls.includes('revit.plan.create'));
 });

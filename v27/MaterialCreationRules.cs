@@ -6,7 +6,7 @@ internal sealed record MaterialRgb(int Red, int Green, int Blue);
 internal sealed record MaterialGraphics(string MaterialClass, string MaterialCategory, MaterialRgb Color, int Transparency,
     int Shininess, int Smoothness, bool UseRenderAppearanceForShading);
 internal sealed record MaterialInput(string Name, long? SourceMaterialId, string? MaterialClass, string? MaterialCategory,
-    MaterialRgb? Color, int? Transparency, bool SyncAppearanceAsset = false);
+    MaterialRgb? Color, int? Transparency, bool SyncAppearanceAsset = false, bool ResolveExisting = false, string? RequiredSourceCategory = null);
 
 internal static class MaterialCreationRules
 {
@@ -50,7 +50,7 @@ internal static class MaterialCreationRules
         if (!IsCreation(kind)) throw Invalid("Expected create_material or duplicate_material.");
         var copies = kind == "duplicate_material";
         CheckFields(operation, copies
-            ? ["operationType", "id", "dependencies", "name", "sourceMaterialId", "color", "transparency", "syncAppearanceAsset"]
+            ? ["operationType", "id", "dependencies", "name", "sourceMaterialId", "color", "transparency", "syncAppearanceAsset", "resolveExisting", "requiredSourceCategory"]
             : ["operationType", "id", "dependencies", "name", "materialClass", "materialCategory", "color", "transparency", "syncAppearanceAsset"]);
 
         var name = Text(JsonDefaults.Get(operation, "name"), "name", allowEmpty: false);
@@ -82,7 +82,14 @@ internal static class MaterialCreationRules
             if (source.ValueKind != JsonValueKind.Number || !source.TryGetInt64(out var sourceId)
                 || sourceId <= 0 || sourceId > 9007199254740991)
                 throw Invalid("sourceMaterialId must identify an existing native material using a positive safe integer.");
-            return new(name, sourceId, null, null, color, transparency, syncAppearanceAsset);
+            var resolve = operation.TryGetProperty("resolveExisting", out var flag);
+            var hasCategory = operation.TryGetProperty("requiredSourceCategory", out var categoryNode);
+            if (resolve != hasCategory || (resolve && flag.ValueKind != JsonValueKind.True))
+                throw Invalid("Resolve-or-clone requires explicit resolveExisting=true and requiredSourceCategory.");
+            if (resolve && (color is not null || transparency.HasValue || syncAppearanceAsset))
+                throw Invalid("Resolve-or-clone does not edit graphics or shared appearance assets.");
+            var category = hasCategory ? Text(categoryNode, "requiredSourceCategory", allowEmpty: false) : null;
+            return new(name, sourceId, null, null, color, transparency, syncAppearanceAsset, resolve, category);
         }
 
         return new(name, null, OptionalText(operation, "materialClass"), OptionalText(operation, "materialCategory"), color,

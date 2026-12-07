@@ -409,9 +409,13 @@ async function reconcileStructuralCopy({ invoke, doc, existing, original, sectio
 
 export async function runStagedExecution({
   artifactDir, mode = 'dry-run-preview', allowDocumentPath, stagesFilter, resume = false,
-  auditAfter = mode === 'execute', stopOnError = true, recoverStructuralCopy = false, callRevitImpl
+  auditAfter = mode === 'execute', stopOnError = true, recoverStructuralCopy = false, modelingKickoffId, modelingScope, callRevitImpl
 } = {}) {
   if (!artifactDir) throw new Error('artifactDir is required.');
+  const modePin = modelingKickoffId !== undefined || modelingScope !== undefined;
+  if (modePin && (typeof modelingKickoffId !== 'string' || !/^[a-f0-9]{32}$/.test(modelingKickoffId) ||
+      typeof modelingScope !== 'string' || !modelingScope.trim() || modelingScope.length > 120))
+    throw new Error('Supply the operator-approved modeling kickoff ID and matching scope together.');
   if (!['dry-run-preview', 'execute'].includes(mode)) throw new Error('Invalid execution mode.');
   const invoke = callRevitImpl ?? ((method, params) => callRevit(method, params, undefined, {
     requiredFeatures: mode === 'execute' && ['revit.plan.create', 'revit.plan.confirm'].includes(method)
@@ -465,6 +469,8 @@ export async function runStagedExecution({
     result.batchesTotal = selected.length;
     const { syntheticLevelMap, isDryRunSyntheticCatalog } = collectSyntheticIdsFromManifest(manifest);
     const ctx = await invoke('revit.context.get', {});
+    if (ctx?.modelingPolicy?.requiresKickoffConfirmation === true && !modePin)
+      return block('blocked_modeling_kickoff', 'Read Revit context and obtain the operator’s kickoff before previewing batches.');
     const doc = ctx?.document;
     if (ctx?.active !== true || typeof doc?.identity !== 'string' || !doc.identity ||
         !Number.isSafeInteger(doc.revision) || doc.revision < 0) {
@@ -652,7 +658,8 @@ export async function runStagedExecution({
 
         row.status = 'failed_preview';
         const preview = await invoke('revit.plan.create', {
-          summary: batch.summary ?? batchId, documentIdentity: identity, expectedRevision: revision, operations
+          summary: batch.summary ?? batchId, documentIdentity: identity, expectedRevision: revision, operations,
+          ...(modePin ? {modelingKickoffId, modelingScope} : {})
         });
         if (typeof preview?.planId === 'string' && preview.planId.trim()) {
           row.planId = preview.planId;

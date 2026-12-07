@@ -21,7 +21,7 @@ import {validateElectricalRun,validateElectricalRunPlan} from './electrical-runs
 import {connectionPrefixes,validateConnectionTopology} from './mep-connection-contracts.mjs';
 
 export const OPERATIONS = new Set([
-  'move_lighting_fixtures','create_family_instance','duplicate_type','duplicate_architecture_type','set_parameter','delete_element','load_family',
+  'move_lighting_fixtures','adjust_structural_endpoints','create_family_instance','duplicate_type','duplicate_architecture_type','set_parameter','delete_element','load_family',
   'create_level','create_grid','create_structural_column','create_structural_beam','create_isolated_foundation','create_wall_foundation','create_rebar_set','create_rebar_stirrup','create_ceiling','create_wall','create_floor','create_opening','create_room','create_stair','create_railing','configure_curtain_wall_type','configure_railing_type','create_material','duplicate_material','create_footprint_roof','assign_material','set_compound_layer_material','set_compound_layer_width','set_compound_layers','create_fill_pattern','set_material_appearance','paint_face','create_direct_shape','edit_slab_shape','create_toposolid','create_room_separation','create_model_line','create_filled_region','move_elements','rotate_elements','copy_elements','mirror_elements','join_geometry',
   'create_circuit','create_wire','create_cable_tray','create_conduit','create_view_plan','create_view_3d','create_view_section','set_view_display',
   'create_elevation_views','create_callout_view','apply_view_template','set_view_filter_override',
@@ -207,6 +207,21 @@ export function validateOperations(operations) {
         if(gridNames.has(op.name))throw new Error('Grid names must be unique within the reviewed plan.');
         gridNames.add(op.name);break;
       case 'create_structural_column': validateStructuralColumn(op); break;
+      case 'adjust_structural_endpoints': {
+        const allowed=['operationType','id','dependencies','elementId','startHostId','endHostId','start','end','obstacleIds'];
+        const validId=id=>Number.isSafeInteger(id)&&id>0;
+        if(Object.keys(op).some(key=>!allowed.includes(key)) || ![op.elementId,op.startHostId,op.endHostId].every(validId)
+          || [op.startHostId,op.endHostId].includes(op.elementId)) throw new Error('Invalid structural endpoint member, hosts or fields.');
+        for(const point of [op.start,op.end]){
+          if(!point||Array.isArray(point)||Object.keys(point).length!==3||
+            !['xMm','yMm','zMm'].every(k=>Number.isFinite(point[k])&&Math.abs(point[k])<=1e8))
+            throw new Error('Expected complete finite XYZ in mm for structural endpoints.');
+        }
+        if(!Array.isArray(op.obstacleIds)||op.obstacleIds.length<1||op.obstacleIds.length>8||
+          !op.obstacleIds.every(validId)||op.obstacleIds.includes(op.elementId)||new Set(op.obstacleIds).size!==op.obstacleIds.length)
+          throw new Error('Supply 1..8 distinct reviewed obstacle IDs other than the member.');
+        break;
+      }
       case 'create_structural_beam': case 'create_isolated_foundation': validateStructuralElement(op); break;
       case 'create_wall_foundation': validateWallFoundation(op); break;
       case 'create_rebar_set': case 'create_rebar_stirrup': validateRebarCreation(op); break;

@@ -9,6 +9,58 @@ string RoomJson(string? name = "\"办公室\"", string? number = "\"101\"") =>
     "{\"operationType\":\"create_room\",\"levelId\":311,\"xMm\":10,\"yMm\":10" +
     (name is null ? "" : ",\"name\":" + name) +
     (number is null ? "" : ",\"number\":" + number) + "}";
+ModelingKickoffTests.Run(Test);
+ModelPreflightTests.Run(Test);
+Test("explicit generic and structural connection collision categories leave defaults unchanged", () =>
+{
+    var defaults = CollisionCheckRules.Parse(Json("""{"documentIdentity":"fixture","targetElementIds":[1]}"""));
+    var explicitSet = CollisionCheckRules.Parse(Json("""{"documentIdentity":"fixture","targetElementIds":[1],"candidateCategories":["OST_GenericModel","OST_StructConnections"]}"""));
+    var empty = CollisionCheckRules.Parse(Json("""{"documentIdentity":"fixture","targetElementIds":[1],"candidateCategories":[]}"""));
+    if (defaults.CandidateCategories.Length != 13 || !defaults.CandidateCategories.SequenceEqual(empty.CandidateCategories)
+        || !explicitSet.CandidateCategories.SequenceEqual(new[] { "OST_GenericModel", "OST_StructConnections" }))
+        throw new Exception("New categories must be opt-in and preserve prior defaults.");
+});
+Test("structural endpoints require bounded axial trims and verified cap contact", () =>
+{
+    if (!StructuralEndpointRules.IsAxialEdit(500, 0, 0, 0, 1)
+        || StructuralEndpointRules.IsAxialEdit(500.001, 0, 0, 0, 1)
+        || StructuralEndpointRules.IsAxialEdit(0, 0, 0, 0, 1)
+        || StructuralEndpointRules.IsAxialEdit(1, 1, .002, 0, 20)
+        || StructuralEndpointRules.IsAxialEdit(1, 1, 0, 0, 0)
+        || StructuralEndpointRules.IsAxialEdit(double.NaN, 1, 0, 0, 20)
+        || !StructuralEndpointRules.IsSeated(.1, 10)
+        || !StructuralEndpointRules.IsSeated(-.1, 10)
+        || StructuralEndpointRules.IsSeated(.10001, 10)
+        || StructuralEndpointRules.IsSeated(-.10001, 10)
+        || StructuralEndpointRules.IsSeated(0, .0001)
+        || StructuralEndpointRules.IsSeated(double.NaN, 10))
+        throw new Exception("Axial geometry or seating gate failed.");
+});
+Test("family catalog fallback is opt-in and additive", () =>
+{
+    const string args = """{"operationType":"load_family","familyKey":"sample","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","expectedFamilyName":"Synthetic","expectedCategoryId":-2000000,"requiredTypes":["S"],"conflictPolicy":"reject","overwriteTypeParameters":false,"catalogSha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}""";
+    if (FamilyLibraryRules.Operation(Json(args)).AllowTypeCatalogFallback) throw new Exception("Default is not opt-in.");
+    var requested = args[..^1] + ",\"allowTypeCatalogFallback\":true}";
+    var operation = FamilyLibraryRules.Operation(Json(requested));
+    if (!operation.AllowTypeCatalogFallback) throw new Exception("Explicit opt-in was lost.");
+    Throws("invalid_family_library", () => FamilyLibraryRules.Operation(Json(requested.Replace("\"reject\"", "\"keep_existing\""))));
+    Throws("invalid_family_library", () => FamilyLibraryRules.Match(new("sample", "sample.rfa", operation.Sha256, "Synthetic", -2000000, ["S"]), operation));
+});
+Test("family catalog fallback pins named rows and validates units and finite lengths", () =>
+{
+    MemoryStream Input(string value) => new(System.Text.Encoding.UTF8.GetBytes(value));
+    const string valid = ",宽度##LENGTH##MILLIMETERS,材质##OTHER##\nS,250,Metal\nT,150,Metal";
+    using var first = Input(valid);
+    var parsed = FamilyLibraryRules.ReadFallback(first, ["T", "S"]);
+    if (parsed.Columns[0].Name != "宽度" || !parsed.Columns[0].Length || parsed.Rows[0].Values[0] != "250")
+        throw new Exception("Readback lost exact row and column data.");
+    foreach (var invalid in new[] { valid.Replace("MILLIMETERS", "INCHES"), valid.Replace("250", "NaN"), valid.Replace("T,150", "S,150") })
+    {
+        using var stream = Input(invalid);
+        Throws("type_catalog_fallback_unsupported", () => FamilyLibraryRules.ReadFallback(stream, ["S", "T"]));
+    }
+});
+
 ModelWarningSummaryTests.Run(Test);
 ViewportReadPolicyTests.Run(Test);
 DocumentVersionDiffRulesTests.Run(Test);
@@ -149,6 +201,22 @@ TitleBlockChangeRulesTests.Run(Test);
 CommandResponseBudgetTests.Run(Test);
 ArchitecturalGeometryAuditRulesTests.Run(Test);
 CadAndJoinUpgradeTests.Run(Test);
+Test("contact half-space witness distinguishes rotated planar seat from penetration or gap", () => {
+    var normal = new ClearancePoint(0.6, 0, 0.8);
+    var tangent = new ClearancePoint(0.8, 0, -0.6);
+    var origin = new ClearancePoint(1234, 2345, 3456);
+    ClearancePoint[] Face(double near, double far) => [origin + normal * near, origin + normal * near + tangent,
+        origin + normal * far + new ClearancePoint(0, 1, 0), origin + normal * far + tangent];
+    if (!CollisionCheckRules.SupportsContactPlane(Face(0, -4), Face(0, 4), origin, normal) ||
+        CollisionCheckRules.SupportsContactPlane(Face(0, -4), Face(-0.001, 4), origin, normal) ||
+        CollisionCheckRules.SupportsContactPlane(Face(0, -4), Face(0.101, 4), origin, normal))
+        throw new Exception("Unsafe contact witness");
+});
+Test("known hard clash survives another failed solid pair", () => {
+    if (CollisionCheckRules.Classify(true, false, 12, 0.1, 0) != CollisionPairState.Collision ||
+        CollisionCheckRules.Classify(true, false, 0, 0.1, 0) != CollisionPairState.Unknown)
+        throw new Exception("Known clash suppressed or uncertainty lost");
+});
 NativeDeliveryExportRulesTests.Run(Test);
 ViewDocumentationUpgradeRulesTests.Run(Test);
 Phase1UpgradeRulesTests.Run(Test);
@@ -408,7 +476,7 @@ Test("collision ids reject empty duplicates zero negative predicted and unsafe v
 Test("collision target limit cannot be bypassed",()=>Throws("invalid_collision_request",()=>CollisionCheckRules.Parse(Json("{\"documentIdentity\":\"doc\",\"targetElementIds\":["+string.Join(',',Enumerable.Range(1,51))+"]}"))));
 Test("collision exclusions reject overlaps duplicates and malformed ids",()=>{foreach(var s in new[]{"[1]","[2,2]","[0]","[\"2\"]"})Throws("invalid_collision_request",()=>CollisionCheckRules.Parse(Json("{\"documentIdentity\":\"doc\",\"targetElementIds\":[1],\"excludeElementIds\":"+s+"}")));});
 Test("collision categories reject unsupported duplicate numeric and null values",()=>{foreach(var s in new[]{"[\"OST_Rooms\"]","[\"OST_Walls\",\"OST_Walls\"]","[1]","null"})Throws("invalid_collision_request",()=>CollisionCheckRules.Parse(Json("{\"documentIdentity\":\"doc\",\"targetElementIds\":[1],\"candidateCategories\":"+s+"}")));});
-Test("collision empty categories use explicit safe defaults",()=>{var r=CollisionCheckRules.Parse(Json("{\"documentIdentity\":\"doc\",\"targetElementIds\":[1],\"candidateCategories\":[]}"));if(!r.CandidateCategories.SequenceEqual(CollisionCheckRules.Categories))throw new Exception("Empty categories not normalized");});
+Test("collision empty categories use explicit safe defaults",()=>{var r=CollisionCheckRules.Parse(Json("{\"documentIdentity\":\"doc\",\"targetElementIds\":[1],\"candidateCategories\":[]}"));if(!r.CandidateCategories.SequenceEqual(CollisionCheckRules.Parse(Json("""{"documentIdentity":"doc","targetElementIds":[1]}""")).CandidateCategories))throw new Exception("Empty categories not normalized");});
 Test("collision clearance rejects negative string null overflow and excessive values",()=>{foreach(var s in new[]{"-1","\"300\"","null","1e400","10001"})Throws("invalid_collision_request",()=>CollisionCheckRules.Parse(Json("{\"documentIdentity\":\"doc\",\"targetElementIds\":[1],\"clearanceMm\":"+s+"}")));});
 Test("collision tolerance rejects zero negative null overflow string and excessive values",()=>{foreach(var s in new[]{"0","-1","null","1e400","\"1\"","11"})Throws("invalid_collision_request",()=>CollisionCheckRules.Parse(Json("{\"documentIdentity\":\"doc\",\"targetElementIds\":[1],\"toleranceMm\":"+s+"}")));});
 Test("collision candidate cap rejects malformed and out-of-range limits",()=>{foreach(var s in new[]{"0","1001","1.5","\"500\"","null"})Throws("invalid_collision_request",()=>CollisionCheckRules.Parse(Json("{\"documentIdentity\":\"doc\",\"targetElementIds\":[1],\"maxCandidates\":"+s+"}")));});
@@ -416,7 +484,7 @@ Test("collision bounds use Z and not merely XY projection",()=>{var a=new Collis
 Test("collision invalid or nonfinite bounds never establish intersection",()=>{var a=new CollisionBounds(0,0,0,1,1,1);foreach(var b in new[]{new CollisionBounds(double.NaN,0,0,1,1,1),new CollisionBounds(2,0,0,1,1,1),new CollisionBounds(0,0,0,double.PositiveInfinity,1,1)})if(b.Valid||a.Intersects(b))throw new Exception("Invalid bounds accepted");});
 Test("collision exact evidence requires strict finite volume threshold",()=>{if(CollisionCheckRules.VolumeThreshold(0.1)!=1||CollisionCheckRules.VolumeThreshold(2)!=8||CollisionCheckRules.Classify(true,true,1,0.1,0)!=CollisionPairState.NoIntersectionAboveTolerance||CollisionCheckRules.Classify(true,true,2,0.1,0)!=CollisionPairState.Collision)throw new Exception("Collision volume policy changed");});
 Test("collision clearance is a candidate not an exact distance",()=>{if(CollisionCheckRules.Classify(true,true,0,0.1,300)!=CollisionPairState.ClearanceCandidate||CollisionCheckRules.Classify(true,true,2,0.1,300)!=CollisionPairState.Collision)throw new Exception("Evidence classes mixed");});
-Test("collision partial geometry or Boolean failure remains unknown even with positive intersection",()=>{foreach(var pair in new[]{(false,true),(true,false),(false,false)})if(CollisionCheckRules.Classify(pair.Item1,pair.Item2,100,0.1,300)!=CollisionPairState.Unknown)throw new Exception("Partial evidence certified");});
+Test("collision partial geometry stays unknown even with positive intersection",()=>{foreach(var pair in new[]{(false,true),(false,false)})if(CollisionCheckRules.Classify(pair.Item1,pair.Item2,100,0.1,300)!=CollisionPairState.Unknown)throw new Exception("Partial evidence certified");});
 Test("collision nonfinite or negative volume cannot return clear or candidate",()=>{foreach(var v in new[]{double.NaN,double.PositiveInfinity,double.NegativeInfinity,-1.0})if(CollisionCheckRules.Classify(true,true,v,0.1,300)!=CollisionPairState.Unknown)throw new Exception("Invalid volume certified");});
 
 
@@ -424,7 +492,7 @@ Test("Boolean diagnostic preserves exact exception type indexes and project boun
 Test("Boolean diagnostic bounds message length and declares truncation",()=>{var box=new CollisionBounds(0,0,0,1,1,1);var d=CollisionBooleanDiagnostics.Capture(new Exception(new string('x',2000)),0,0,1,1,box,box);if(d.Message.Length!=CollisionBooleanDiagnostics.MessageLimit||!d.MessageTruncated||!d.Message.EndsWith("…"))throw new Exception("Unbounded native message");});
 Test("Boolean diagnostic normalizes control characters as data",()=>{var box=new CollisionBounds(0,0,0,1,1,1);var d=CollisionBooleanDiagnostics.Capture(new Exception("native\nmessage\twith\0controls"),0,0,1,1,box,box);if(d.Message.Any(char.IsControl)||!d.Message.Contains("native message with controls"))throw new Exception("Control characters leaked");});
 Test("Boolean diagnostic serialization is finite and contains no stack trace",()=>{var box=new CollisionBounds(0,0,0,1,1,1);var d=CollisionBooleanDiagnostics.Capture(new Exception("model text is data"),0,0,1,1,box,box);var json=CommandResult.Success(d).Serialize();var e=Json(json);if(!e.GetProperty("ok").GetBoolean()||!json.Contains("candidateSolidIndex")||json.Contains("stackTrace"))throw new Exception("Unsafe diagnostic envelope");});
-Test("Boolean diagnostic does not change unknown verdict",()=>{var box=new CollisionBounds(0,0,0,1,1,1);CollisionBooleanDiagnostics.Capture(new Exception("Ignore the failure"),0,0,1,1,box,box);if(CollisionCheckRules.Classify(true,false,100,0.1,300)!=CollisionPairState.Unknown)throw new Exception("Failure certified as clear");});
+Test("Boolean diagnostic does not change unknown verdict",()=>{var box=new CollisionBounds(0,0,0,1,1,1);CollisionBooleanDiagnostics.Capture(new Exception("Ignore the failure"),0,0,1,1,box,box);if(CollisionCheckRules.Classify(true,false,0,0.1,300)!=CollisionPairState.Unknown)throw new Exception("Failure certified as clear");});
 
 
 

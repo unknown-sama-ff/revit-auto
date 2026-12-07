@@ -14,7 +14,7 @@ internal sealed class MaterialCreationService
         MaterialRgb? SurfaceForegroundPatternColor, MaterialRgb? SurfaceBackgroundPatternColor,
         MaterialRgb? CutForegroundPatternColor, MaterialRgb? CutBackgroundPatternColor);
 
-    private sealed record Binding(MaterialInput Input, Snapshot Created, Snapshot? Source);
+    private sealed record Binding(MaterialInput Input, Snapshot Created, Snapshot? Source, bool Resolved = false);
     private sealed record Assignment(long TargetId, string TargetUniqueId, long ParameterId, string Parameter,
         long MaterialId, string MaterialUniqueId, long? PreviousMaterialId, bool WritePerformed);
     private sealed record CompoundLayerAssignment(long TypeId, string TypeUniqueId, string TypeName, int LayerIndex,
@@ -32,20 +32,40 @@ internal sealed class MaterialCreationService
     {
         var input = MaterialCreationRules.Validate(op);
         if (!NamingUtils.IsValidName(input.Name)) throw MaterialCreationRules.Invalid("Revit rejected the requested material name.");
-        if (new FilteredElementCollector(doc).OfClass(typeof(Material)).Cast<Material>()
-            .Any(material => string.Equals(material.Name, input.Name, StringComparison.OrdinalIgnoreCase)))
-            throw MaterialCreationRules.Invalid("A material already uses the requested name.");
-        if (input.SourceMaterialId is long source) _ = Read(Get(doc, source));
+        var existing = Resolve(doc, input);
+        if (existing is null && input.SourceMaterialId is long source) RequireSourceCategory(input, Get(doc, source));
+    }
+
+    private static Material? Resolve(Document doc, MaterialInput input)
+    {
+        var matches = new FilteredElementCollector(doc).OfClass(typeof(Material)).Cast<Material>()
+            .Where(material => string.Equals(material.Name, input.Name, StringComparison.OrdinalIgnoreCase))
+            .Take(2).ToArray();
+        if (matches.Length == 0) return null;
+        if (!input.ResolveExisting || matches.Length != 1)
+            throw MaterialCreationRules.Invalid("A material already uses the requested name or the match is ambiguous.");
+        RequireSourceCategory(input, matches[0]);
+        return matches[0];
+    }
+
+    private static void RequireSourceCategory(MaterialInput input, Material material)
+    {
+        if (input.RequiredSourceCategory is { } required &&
+            !string.Equals(material.MaterialCategory, required, StringComparison.OrdinalIgnoreCase))
+            throw MaterialCreationRules.Invalid("Native material category disagrees with the reviewed category.");
     }
 
     internal static object Preview(Document doc, JsonElement op)
     {
         Validate(doc, op);
         var input = MaterialCreationRules.Validate(op);
+        var existing = Resolve(doc, input);
         return new
         {
             requested = input,
-            source = input.SourceMaterialId is long source ? Read(Get(doc, source)) : null,
+            outcome = existing is not null ? "resolved" : input.ResolveExisting ? "[cloned]" : "create",
+            existing = existing is not null ? Read(existing) : null,
+            source = existing is null && input.SourceMaterialId is long source ? Read(Get(doc, source)) : null,
             assetSharingMayOccur = input.SourceMaterialId.HasValue,
             appearanceAssetContentsVerified = false
         };
@@ -56,6 +76,14 @@ internal sealed class MaterialCreationService
         Validate(doc, op);
         BindDocument(doc);
         var input = MaterialCreationRules.Validate(op);
+        if (Resolve(doc, input) is { } existing)
+        {
+            var current = Read(existing);
+            var resolved = new Binding(input, current, null, Resolved: true);
+            var verified = Verify(doc, resolved);
+            bindings.Add(resolved);
+            return new OperationReceipt([], []) { ResultingElementId = current.ElementId, Evidence = verified };
+        }
         var source = input.SourceMaterialId is long id ? Read(Get(doc, id)) : null;
         var result = source is null
             ? Get(doc, Material.Create(doc, input.Name).Value)
@@ -336,7 +364,14 @@ internal sealed class MaterialCreationService
         var source = binding.Source is { } prior ? Read(Get(doc, prior.ElementId)) : null;
         if (result != binding.Created || source != binding.Source)
             throw MaterialCreationRules.Invalid("The material or its reviewed duplication source changed before final verification.");
-        MaterialCreationRules.Require(binding.Input, result.Name, result.Graphics, source?.Graphics);
+        if (binding.Resolved)
+        {
+            if (!string.Equals(binding.Input.Name, result.Name, StringComparison.OrdinalIgnoreCase))
+                throw MaterialCreationRules.Invalid("The resolved name changed.");
+            RequireSourceCategory(binding.Input, material);
+        }
+        else
+            MaterialCreationRules.Require(binding.Input, result.Name, result.Graphics, source?.Graphics);
         if (binding.Input.SyncAppearanceAsset)
             SurfaceAndShapeService.VerifySyncedAppearanceAsset(doc, material, binding.Input.Color, binding.Input.Transparency);
         return new
@@ -344,6 +379,8 @@ internal sealed class MaterialCreationService
             elementId = result.ElementId,
             material = result,
             duplicationSource = source,
+            outcome = binding.Resolved ? "resolved" : binding.Input.ResolveExisting ? "[cloned]" : "created",
+            writePerformed = !binding.Resolved,
             nativeGraphicsReadbackVerified = true,
             assetLinksReadBack = true,
             appearanceAssetContentsVerified = binding.Input.SyncAppearanceAsset,

@@ -166,6 +166,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
         if (snapshot.State == EngineState.Error && !string.IsNullOrWhiteSpace(snapshot.ErrorMessage))
             bodyStack.Children.Add(BuildErrorCard(snapshot.ErrorMessage));
 
+        bodyStack.Children.Add(BuildModelingModeCard());
         bodyStack.Children.Add(BuildActivityCard());
         bodyStack.Children.Add(BuildFooter());
 
@@ -175,6 +176,51 @@ internal sealed class ObsidianPrismStatusWindow : Window
 
         shell.Child = clipGrid;
         return shell;
+    }
+
+    private UIElement BuildModelingModeCard()
+    {
+        var panel = new StackPanel { Margin = new Thickness(0, 0, 0, 10) };
+        var row = new StackPanel { Orientation = Orientation.Horizontal };
+        var label = new TextBlock { Text = "建模模式", Foreground = TextPrimary, FontSize = 14,
+            VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0) };
+        row.Children.Add(label);
+        var fast = new RadioButton { Content = "快速出模", Foreground = TextPrimary, Margin = new Thickness(0, 0, 12, 0) };
+        var precise = new RadioButton { Content = "精细建模", Foreground = TextPrimary };
+        row.Children.Add(fast);
+        row.Children.Add(precise);
+        panel.Children.Add(row);
+        var policy = new TextBlock { Foreground = TextSecondary, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 0) };
+        panel.Children.Add(policy);
+        var error = new TextBlock { Foreground = TextSecondary, TextWrapping = TextWrapping.Wrap };
+        panel.Children.Add(error);
+        var updating = false;
+        void UpdateDisplay()
+        {
+            updating = true;
+            try
+            {
+                var state = ModelingModeLocal.Session;
+                fast.IsChecked = state.Mode == "fast";
+                precise.IsChecked = state.Mode == "precision";
+                policy.Text = $"当前：{ModelingKickoff.Label(state.Mode)}。{ModelingKickoff.Summary(state.Mode)}";
+            }
+            finally { updating = false; }
+        }
+        void Choose(string mode)
+        {
+            if (updating) return;
+            error.Text = ModelingModeLocal.Session.Choose(mode) ? "" : "未能保存本地建模模式。";
+            UpdateDisplay();
+        }
+        fast.Click += (_, _) => Choose("fast");
+        precise.Click += (_, _) => Choose("precision");
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300) };
+        timer.Tick += (_, _) => UpdateDisplay();
+        Loaded += (_, _) => { UpdateDisplay(); timer.Start(); };
+        Closed += (_, _) => timer.Stop();
+        UpdateDisplay();
+        return panel;
     }
 
     private UIElement BuildHeader()

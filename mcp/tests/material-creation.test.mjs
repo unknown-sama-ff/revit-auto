@@ -86,3 +86,14 @@ test('compound layer material assignment supports duplicate_type and material re
     ],
   ]) assert.throws(() => validateOperations(bad), { code: 'invalid_material_creation' });
 });
+
+test('resolve or clone is explicit and category-bound without appearance edits', () => {
+  const reviewed = { operationType: 'duplicate_material', sourceMaterialId: 43, name: 'Example',
+    resolveExisting: true, requiredSourceCategory: 'Example category' };
+  validateOperations([reviewed]);
+  for (const change of [
+    { resolveExisting: false }, { requiredSourceCategory: undefined },
+    { requiredSourceCategory: '' }, { syncAppearanceAsset: true }, { transparency: 5 },
+    { operationType: 'create_material' }
+  ]) assert.throws(() => validateOperations([{ ...reviewed, ...change }]));
+});
