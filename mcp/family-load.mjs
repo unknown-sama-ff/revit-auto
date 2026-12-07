@@ -4,7 +4,7 @@ const sha256=z.string().regex(/^[0-9a-fA-F]{64}$/);
 const text=z.string().trim().min(1).max(200);
 const revision=z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const category=z.number().int().negative().min(-10000000);
-const types=z.array(text).min(1).max(200).refine(v=>new Set(v).size===v.length,'Required types must be distinct.');
+const types=z.array(text).max(200).refine(v=>new Set(v).size===v.length,'Required types must be distinct.');
 export const familyLoadSchema=z.object({
   families:z.array(z.object({familyKey,conflictPolicy:z.enum(['reject','keep_existing','replace']),overwriteTypeParameters:z.boolean()}).strict()
     .refine(row=>row.conflictPolicy==='replace'||row.overwriteTypeParameters===false,'Only replace may overwrite type parameters.'))
@@ -13,7 +13,8 @@ export const familyLoadSchema=z.object({
 const assetSchema=z.object({familyKey,sha256,expectedFamilyName:text,expectedCategoryId:category,requiredTypes:types});
 export const loadFamilyOperationSchema=z.object({operationType:z.literal('load_family'),familyKey,sha256,catalogSha256:sha256,
   expectedFamilyName:text,expectedCategoryId:category,requiredTypes:types,conflictPolicy:z.enum(['reject','keep_existing','replace']),overwriteTypeParameters:z.boolean()})
-  .strict().refine(row=>row.conflictPolicy==='replace'||!row.overwriteTypeParameters,'Only replace may overwrite type parameters.');
+  .strict().refine(row=>(row.conflictPolicy==='replace'||!row.overwriteTypeParameters)&&
+   (row.requiredTypes.length>0||row.conflictPolicy==='reject'),'An unnamed default must be added with reject conflict policy; only replace may overwrite parameters.');
 function fail(code,message){const e=new Error(message);e.code=code;throw e;}
 function documentSnapshot(context,args){
  if(context?.active===false)fail('no_active_document','Open a project for family-load preview.');

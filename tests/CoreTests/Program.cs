@@ -432,6 +432,28 @@ Test("Boolean diagnostic does not change unknown verdict",()=>{var box=new Colli
 var familyCatalogAsset = new FamilyAsset("approved-family", "nested/approved.rfa", new string('a',64), "Reviewed Family", -2001120, ["Standard"]);
 JsonElement FamilyLoadOp(string policy="reject",bool overwrite=false) => JsonSerializer.SerializeToElement(new { operationType="load_family",catalogSha256=new string('b',64),familyKey=familyCatalogAsset.FamilyKey,sha256=familyCatalogAsset.Sha256,expectedFamilyName=familyCatalogAsset.ExpectedFamilyName,expectedCategoryId=familyCatalogAsset.ExpectedCategoryId,requiredTypes=familyCatalogAsset.RequiredTypes,conflictPolicy=policy,overwriteTypeParameters=overwrite });
 Test("approved family catalog parses declared names hash category and required types",()=>{var catalog=JsonSerializer.SerializeToElement(new{schemaVersion=1,assets=new[]{familyCatalogAsset}},JsonDefaults.Options);var a=FamilyLibraryRules.Catalog(catalog).Single();if(a.FamilyKey!=familyCatalogAsset.FamilyKey||a.ExpectedCategoryId!=-2001120||a.RequiredTypes.Single()!="Standard")throw new Exception("Catalog fields changed");});
+
+Test("registered type catalogs use only the hash-pinned sibling TXT", () => {
+    var root = Path.Combine(Path.GetTempPath(), "revit-type-catalog-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(root);
+    var sidecar = Path.Combine(root, "test.txt");
+    try
+    {
+        File.WriteAllText(sidecar, ",D##LENGTH##MILLIMETERS\nSample,250\n");
+        var sha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(sidecar))).ToLowerInvariant();
+        var entry = new { familyKey="sample", relativePath="test.rfa", sha256=new string('a',64), expectedFamilyName="Test", expectedCategoryId=-2000151, requiredTypes=new[]{"Sample"}, typeCatalogSha256=sha.ToUpperInvariant() };
+        var asset=FamilyLibraryRules.Catalog(JsonSerializer.SerializeToElement(new {schemaVersion=1,assets=new[]{entry}})).Single();
+        if (asset.TypeCatalogSha256 != sha) throw new Exception("Catalog hash is not normalized");
+        using (var verified = FamilyLibraryRules.OpenVerifiedTypeCatalog(root, asset))
+            if (verified is null || verified.Name != sidecar) throw new Exception("Wrong catalog path");
+        File.AppendAllText(sidecar, "Other,400\n");
+        Throws("family_asset_changed", () => FamilyLibraryRules.OpenVerifiedTypeCatalog(root, asset)?.Dispose());
+        if (FamilyLibraryRules.OpenVerifiedTypeCatalog(root, asset with { TypeCatalogSha256=null }) is not null)
+            throw new Exception("Undeclared sidecar treated as approved");
+    }
+    finally { File.Delete(sidecar); Directory.Delete(root); }
+});
+
 Test("empty approved catalog is valid but contains no load permission",()=>{if(FamilyLibraryRules.Catalog(Json("{\"schemaVersion\":1,\"assets\":[]}")).Count!=0)throw new Exception("Empty catalog created permission");});
 Test("family catalog snapshot pins exact manifest bytes and rejects changed reviewed hash",()=>{
  var root=Path.Combine(Path.GetTempPath(),"revit-family-core-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(root);var path=Path.Combine(root,"library.json");try{var json=JsonSerializer.Serialize(new{schemaVersion=1,assets=new[]{familyCatalogAsset}},JsonDefaults.Options);File.WriteAllText(path,json);string firstHash;using(var snap=FamilyCatalogSnapshot.Open(path)){firstHash=snap.Sha256;if(snap.Assets.Count!=1||snap.Assets[0].FamilyKey!=familyCatalogAsset.FamilyKey)throw new Exception("Snapshot assets changed");}File.WriteAllText(path,json+"\n");using(var changed=FamilyCatalogSnapshot.Open(path)){if(changed.Sha256==firstHash)throw new Exception("Manifest snapshot hash did not change");}Throws("family_catalog_changed",()=>FamilyLibraryRules.MatchCatalogHash(firstHash,new string('b',64)));}finally{if(!root.StartsWith(Path.Combine(Path.GetTempPath(),"revit-family-core-"),StringComparison.Ordinal))throw new Exception("Unsafe cleanup");Directory.Delete(root,true);}});
@@ -444,7 +466,15 @@ Test("family key is not a script or file path",()=>{foreach(var key in new[]{"..
 Test("family hash rejects incomplete and invalid hex",()=>{foreach(var hash in new[]{"","abc",new string('g',64),new string('a',63),new string('a',65)})Throws("invalid_family_library",()=>FamilyLibraryRules.Hash(hash));FamilyLibraryRules.Hash(new string('F',64));});
 Test("approved RFA paths reject traversal absolute ADS and nonRFA",()=>{foreach(var path in new[]{"../x.rfa","nested/../x.rfa","D:/x.rfa","\\\\host\\x.rfa","nested//x.rfa","x.rfa:stream","x.csx","x.rfa.","./x.rfa","x*.rfa"})Throws("invalid_family_library",()=>FamilyLibraryRules.Relative(path));FamilyLibraryRules.Relative("nested/灯具.rfa");});
 Test("family asset metadata changes require a new preview",()=>{var load=FamilyLibraryRules.Operation(FamilyLoadOp());FamilyLibraryRules.Match(familyCatalogAsset,load);foreach(var changed in new[]{familyCatalogAsset with{Sha256=new string('b',64)},familyCatalogAsset with{ExpectedFamilyName="Other"},familyCatalogAsset with{ExpectedCategoryId=-2000011},familyCatalogAsset with{RequiredTypes=["Different"]}})Throws("family_asset_changed",()=>FamilyLibraryRules.Match(changed,load));});
-Test("family type catalog rejects empty and duplicate required types",()=>{var op=FamilyLoadOp().GetRawText();foreach(var s in new[]{"[]","[\"\"]","[\"Standard\",\"Standard\"]"})Throws("invalid_family_library",()=>FamilyLibraryRules.Operation(Json(op.Replace("[\"Standard\"]",s))));});
+Test("default-only family loads never replace or use a type catalog",()=>{
+   var op=FamilyLoadOp().GetRawText().Replace("[\"Standard\"]","[]");
+   if(FamilyLibraryRules.Operation(Json(op)).RequiredTypes.Length!=0)throw new Exception("Default-only scope lost");
+   foreach(var policy in new[]{"keep_existing","replace"})
+       Throws("invalid_family_library",()=>FamilyLibraryRules.Operation(Json(op.Replace("\"reject\"","\""+policy+"\""))));
+   var a=familyCatalogAsset with {RequiredTypes=[],TypeCatalogSha256=new string('a',64)};
+   Throws("invalid_family_library",()=>FamilyLibraryRules.Catalog(JsonSerializer.SerializeToElement(new{schemaVersion=1,assets=new[]{a}},JsonDefaults.Options)));
+});
+Test("family type requirements reject blank and duplicate names",()=>{var op=FamilyLoadOp().GetRawText();foreach(var s in new[]{"[\"\"]","[\"Standard\",\"Standard\"]"})Throws("invalid_family_library",()=>FamilyLibraryRules.Operation(Json(op.Replace("[\"Standard\"]",s))));});
 Test("verified family stream pins SHA and refuses edited bytes",()=>{
  var root=Path.Combine(Path.GetTempPath(),"revit-family-core-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(root);var path=Path.Combine(root,"approved.rfa");try{File.WriteAllBytes(path,[1,2,3]);var hash=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(path))).ToLowerInvariant();var asset=familyCatalogAsset with{RelativePath="approved.rfa",Sha256=hash};using(var file=FamilyLibraryRules.OpenVerified(root,asset)){if(file.Position!=0||file.Length!=3)throw new Exception("Hash stream not reset");}File.WriteAllBytes(path,[3,2,1]);Throws("family_asset_changed",()=>FamilyLibraryRules.OpenVerified(root,asset));}finally{if(!root.StartsWith(Path.Combine(Path.GetTempPath(),"revit-family-core-"),StringComparison.Ordinal))throw new Exception("Unsafe cleanup");Directory.Delete(root,true);}
 });

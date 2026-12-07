@@ -5,7 +5,7 @@ using System.Text.RegularExpressions;
 namespace RevitAutoV27;
 
 internal sealed record FamilyAsset(string FamilyKey, string RelativePath, string Sha256, string ExpectedFamilyName,
-    long ExpectedCategoryId, string[] RequiredTypes);
+    long ExpectedCategoryId, string[] RequiredTypes, string? TypeCatalogSha256 = null);
 internal sealed record FamilyLoadInput(string FamilyKey, string Sha256, string ExpectedFamilyName,
     long ExpectedCategoryId, string[] RequiredTypes, string ConflictPolicy, bool OverwriteTypeParameters, string CatalogSha256);
 
@@ -43,7 +43,7 @@ internal static class FamilyLibraryRules
     }
     private static string[] Types(JsonElement input)
     {
-        if (!input.TryGetProperty("requiredTypes", out var value) || value.ValueKind != JsonValueKind.Array || value.GetArrayLength() is < 1 or > 200)
+        if (!input.TryGetProperty("requiredTypes", out var value) || value.ValueKind != JsonValueKind.Array || value.GetArrayLength() > 200)
             throw Invalid("Specify 1–200 reviewed required type names.");
         var names = value.EnumerateArray().Select(v => v.ValueKind == JsonValueKind.String ? v.GetString() : null).ToArray();
         if (names.Any(n => string.IsNullOrWhiteSpace(n) || n!.Length > 200) || names.Distinct(StringComparer.Ordinal).Count() != names.Length)
@@ -59,11 +59,19 @@ internal static class FamilyLibraryRules
         var result = new List<FamilyAsset>();
         foreach (var row in assets.EnumerateArray())
         {
-            ExactFields(row, "familyKey", "relativePath", "sha256", "expectedFamilyName", "expectedCategoryId", "requiredTypes");
+            ExactFields(row, "familyKey", "relativePath", "sha256", "expectedFamilyName", "expectedCategoryId", "requiredTypes", "typeCatalogSha256");
             var key = Text(row, "familyKey", 80); Key(key);
             var relative = Text(row, "relativePath", 500); Relative(relative);
             var hash = Text(row, "sha256", 64); Hash(hash);
-            result.Add(new(key, relative, hash.ToLowerInvariant(), Text(row, "expectedFamilyName"), Category(row), Types(row)));
+            string? sidecar = null;
+            if (row.TryGetProperty("typeCatalogSha256", out _))
+            {
+                sidecar = Text(row, "typeCatalogSha256", 64);
+                Hash(sidecar);
+            }
+            var types = Types(row);
+            if (types.Length == 0 && sidecar is not null) throw Invalid("A type catalog requires explicit named types.");
+            result.Add(new(key, relative, hash.ToLowerInvariant(), Text(row, "expectedFamilyName"), Category(row), types, sidecar?.ToLowerInvariant()));
         }
         if (result.Select(a => a.FamilyKey).Distinct(StringComparer.Ordinal).Count() != result.Count) throw Invalid("Duplicate familyKey in trusted catalog.");
         return result;
@@ -80,7 +88,9 @@ internal static class FamilyLibraryRules
         if (!op.TryGetProperty("overwriteTypeParameters", out var overwrite) || overwrite.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
             throw Invalid("overwriteTypeParameters must be explicitly true or false.");
         if (overwrite.GetBoolean() && policy != "replace") throw Invalid("Only replace can overwrite existing type parameters.");
-        return new(key, hash.ToLowerInvariant(), Text(op, "expectedFamilyName"), Category(op), Types(op), policy, overwrite.GetBoolean(), catalogHash.ToLowerInvariant());
+        var types = Types(op);
+        if (types.Length == 0 && policy != "reject") throw Invalid("Single native default discovery is allowed only for an additive load with reject conflict policy.");
+        return new(key, hash.ToLowerInvariant(), Text(op, "expectedFamilyName"), Category(op), types, policy, overwrite.GetBoolean(), catalogHash.ToLowerInvariant());
     }
     internal static void Match(FamilyAsset catalog, FamilyLoadInput op)
     {
@@ -103,7 +113,7 @@ internal static class FamilyLibraryRules
     // Audit callers must supply the exact registered kind; loading wrappers stay RFA-only.
     internal static void Relative(string relative, string expectedExtension)
     {
-        if (expectedExtension is not (".rfa" or ".rte")) throw Invalid("Unsupported registered asset extension.");
+        if (expectedExtension is not (".rfa" or ".rte" or ".txt")) throw Invalid("Unsupported registered asset extension.");
         var parts = relative.Split(['/', '\\']);
         if (Path.IsPathRooted(relative) || relative.Contains(':') || relative.Contains('*') || relative.Contains('?')
             || parts.Any(p => p.Length == 0 || p is "." or ".." || p.EndsWith(' ') || p.EndsWith('.'))
@@ -134,6 +144,15 @@ internal static class FamilyLibraryRules
     }
     internal static FileStream OpenVerified(string root, FamilyAsset asset)
         => OpenVerified(root, asset.RelativePath, asset.Sha256);
+    internal static FileStream? OpenVerifiedTypeCatalog(string root, FamilyAsset asset)
+    {
+        if (asset.TypeCatalogSha256 is null) return null;
+        var sidecar = Path.ChangeExtension(asset.RelativePath, ".txt");
+        var stream = OpenVerified(root, sidecar, asset.TypeCatalogSha256, ".txt");
+        if (stream.Length <= 1024 * 1024) return stream;
+        stream.Dispose();
+        throw Invalid("Approved type catalog may not exceed 1 MB.");
+    }
     // Read-only metadata consumers reuse the same path/hash guard without inventing
     // expected native family metadata or changing any loading policy.
     internal static FileStream OpenVerified(string root, string relativePath, string sha256)

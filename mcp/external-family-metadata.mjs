@@ -6,7 +6,7 @@ const key=z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/);
 const hash=z.string().regex(/^[a-f0-9]{64}$/i);
 const requestId=z.string().uuid().transform(v=>v.toLowerCase());
 const run=z.object({mode:z.literal('run').default('run'),requestId,assetKeys:z.array(key).min(1).max(4)
- .refine(v=>new Set(v).size===v.length),expectedCatalogSha256:hash.optional()}).strict();
+ .refine(v=>new Set(v).size===v.length),expectedCatalogSha256:hash.optional(),includeFamilyGeometry:z.literal(true).optional()}).strict();
 const status=z.object({mode:z.literal('status'),requestId}).strict();
 export const externalFamilyMetadataInputSchema=z.union([run,status]);
 export const externalFamilyMetadataRequestSchema=z.union([run.extend({documentIdentity:text,
@@ -17,8 +17,18 @@ const field=value=>z.object({known:z.boolean(),value:value.nullable(),reason:z.s
 const nativeString=z.string().max(300);
 const safeCount=z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const category=z.object({id:z.number().int().safe(),name:nativeString}).strict();
+const localPoint=z.object({x:z.number().finite(),y:z.number().finite(),z:z.number().finite()}).strict();
+const familyGeometry=z.object({
+ coordinates:z.literal('owned-family-local-mm'),placementType:nativeString.nullable(),
+ referencePlanes:z.array(z.object({id:safeCount,name:nativeString,definesOrigin:z.boolean().nullable(),originMm:localPoint,normal:localPoint}).strict()).max(128),
+ solidCount:safeCount,planarFaceCount:safeCount,facesTruncated:z.boolean(),
+ cylinders:z.array(z.object({elementId:safeCount,radiusMm:z.number().positive().finite(),axis:localPoint,originMm:localPoint}).strict()).max(512).optional(),
+ planarFacesByArea:z.array(z.object({elementId:safeCount,areaMm2:z.number().positive().finite(),normal:localPoint,originMm:localPoint}).strict()).max(128)
+}).strict().refine(g=>g.planarFacesByArea.length===Math.min(128,g.planarFaceCount)&&g.facesTruncated===(g.planarFaceCount>128));
 const familyMetadata=z.object({documentTitle:field(nativeString),ownerFamilyName:field(nativeString),category:field(category),
- typeNames:field(z.array(nativeString).max(2000)),typeCount:field(safeCount)}).strict();
+ typeNames:field(z.array(nativeString).max(2000)),typeCount:field(safeCount),
+ familyGeometry:field(familyGeometry).optional(),
+ familyParameters:field(z.array(z.object({name:nativeString,dataType:nativeString,storageType:z.enum(["None","Integer","Double","String","ElementId"]),isInstance:z.boolean(),isReadOnly:z.boolean(),isReporting:z.boolean(),isFormulaDriven:z.boolean()}).strict()).max(128)).optional()}).strict();
 const templateCategories=['OST_Walls','OST_Windows','OST_LightingFixtures'];
 const legacySymbolCategory=name=>['门','窗','照明','灯具','电气','图框','结构柱'].some(part=>name.includes(part));
 const sourceElementId=z.string().regex(/^[1-9][0-9]{0,18}$/)
@@ -88,7 +98,10 @@ function validate(value,request){
     fail('external_family_response_invalid','Native template symbol scope, count or source identifiers differ.');
    total+=rows.length;
   }
-  if(a.status==='complete'&&(!a.metadata||!Object.values(a.metadata).every(v=>v.known)||!a.sourceSha256||!a.sourceBytes||
+  if(a.kind==='rfa'&&a.status==='complete'&&request.mode==='run'&&
+   (a.metadata.familyGeometry!==undefined)!==(request.includeFamilyGeometry===true))
+   fail('external_family_response_invalid','Native family geometry does not match the requested scope.');
+  if(a.status==='complete'&&(!a.metadata||!Object.entries(a.metadata).every(([key,v])=>key==="familyParameters"||key==="familyGeometry"||v.known)||!a.sourceSha256||!a.sourceBytes||
    a.sourceBytes>100*1024*1024||a.sourceBytesUnchanged!==true||!a.openedInBackground||!a.ownershipVerified||
    a.ownedDocumentClosed!==true||a.copyDeleted!==true||a.error!==null||a.cleanupError!==null))
    fail('external_family_response_invalid','Complete asset lacks metadata or safe ownership/cleanup evidence.');

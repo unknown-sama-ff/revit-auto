@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Globalization;
+using System.Text;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Autodesk.Revit.DB;
@@ -41,7 +43,7 @@ internal static class ExternalFamilyMetadataService
         static error => error is Autodesk.Revit.Exceptions.OperationCanceledException);
     private static Dictionary<string, object?>? EmptyMetadata(string? kind) => kind switch {
         "rfa" => new() { ["documentTitle"] = Field(null), ["ownerFamilyName"] = Field(null), ["category"] = Field(null),
-            ["typeNames"] = Field(null), ["typeCount"] = Field(null) },
+            ["typeNames"] = Field(null), ["typeCount"] = Field(null), ["familyParameters"] = Field(null) },
         "rte" => new() { ["documentTitle"] = Field(null), ["instanceCounts"] = Field(null), ["symbolScope"] = Field(null),
             ["symbols"] = Field(null), ["symbolCount"] = Field(null) },
         _ => null };
@@ -86,12 +88,15 @@ internal static class ExternalFamilyMetadataService
         }
         catch { held.Dispose(); throw; }
     }
-    public static object Get(UIApplication app, JsonElement request, CancellationToken cancellation)
+    public static object Get(UIApplication app, JsonElement request, CancellationToken cancellation, bool allowTypeProbe = false)
     {
         var input = ExternalFamilyMetadataRules.Parse(request);
-        if (input.Mode == "status") return Envelope(input.RequestId, Runs.GetValueOrDefault(input.RequestId));
+        if (input.Mode == "run" && input.ProbeTypeCatalog != allowTypeProbe)
+            throw new BridgeException("external_family_operation_mismatch", "Read-only metadata and owned-copy transaction probes require distinct native routes.");
+        if (input.Mode == "status") return Envelope(input.RequestId, Runs.GetValueOrDefault((allowTypeProbe ? "probe:" : "") + input.RequestId));
+        var runKey = (allowTypeProbe ? "probe:" : "") + input.RequestId;
         var fingerprint = ExternalFamilyMetadataRules.Fingerprint(input);
-        if (Runs.TryGetValue(input.RequestId, out var prior))
+        if (Runs.TryGetValue(runKey, out var prior))
         {
             if (prior.Fingerprint != fingerprint) throw new BridgeException("external_family_request_conflict", "requestId was already used for a different request.");
             return Envelope(input.RequestId, prior);
@@ -100,7 +105,7 @@ internal static class ExternalFamilyMetadataService
         foreach (var pair in Runs.Where(p => p.Value.State != "running" && !p.Value.HasCleanupFailure && DateTime.UtcNow - p.Value.Created > TimeSpan.FromMinutes(30)).ToArray())
             Runs.Remove(pair.Key);
         if (Runs.Count >= 16) throw new BridgeException("external_family_request_capacity", "Audit recovery history is full; no external document opened.");
-        var entry = new Entry(fingerprint); Runs.Add(input.RequestId, entry);
+        var entry = new Entry(fingerprint); Runs.Add(runKey, entry);
         var results = input.AssetKeys.Select(Asset).ToList();
         var errors = new List<object>();
         string? catalogSha = null;
@@ -152,7 +157,7 @@ internal static class ExternalFamilyMetadataService
                 for (var index = 0; index < selected.Length; index++)
                 {
                     Check();
-                    var stop = ReadOne(app, selected[index]!, results[index], before, input.RequestId, index, cancellation, Check, ref totalBytes, ref totalTypes);
+                    var stop = ReadOne(app, selected[index]!, results[index], before, input.RequestId, index, cancellation, Check, input.ProbeTypeCatalog, input.IncludeFamilyGeometry, ref totalBytes, ref totalTypes);
                     if (stop) break;
                 }
             }
@@ -172,7 +177,7 @@ internal static class ExternalFamilyMetadataService
         catch (Exception exception) { errors.Add(Error("external_family_final_state_unknown", exception.GetType().Name)); }
         if (!activeUnchanged || !existingUnchanged) errors.Add(Error("external_family_state_not_preserved", "Active or existing document preservation was not verified."));
         var complete = errors.Count == 0 && results.All(a => Equals(a["status"], "complete")) && activeUnchanged && existingUnchanged;
-        entry.Report = new { readOnly = true, planCreated = false, modelWritesRequested = false, familyLoaded = false,
+        entry.Report = new { readOnly = !input.ProbeTypeCatalog, planCreated = false, modelWritesRequested = false, familyLoaded = false,
             automaticSave = false, automaticRetry = false, externalReferenceIsolationVerified = false,
             documentIdentity = input.DocumentIdentity!, documentRevision = input.ExpectedRevision!.Value,
             catalogSha256 = catalogSha, activeProjectUnchanged = activeUnchanged, existingDocumentsUnchanged = existingUnchanged,
@@ -181,7 +186,7 @@ internal static class ExternalFamilyMetadataService
         {
             foreach (var result in results) { result["status"] = "failed"; result["metadata"] = EmptyMetadata(result["kind"] as string); result["error"] ??= Error("external_family_output_budget", "Native report exceeded its byte budget."); }
             errors.Add(Error("external_family_output_budget", "Native report exceeded its byte budget; metadata was not certified."));
-            entry.Report = new { readOnly = true, planCreated = false, modelWritesRequested = false, familyLoaded = false,
+            entry.Report = new { readOnly = !input.ProbeTypeCatalog, planCreated = false, modelWritesRequested = false, familyLoaded = false,
                 automaticSave = false, automaticRetry = false, externalReferenceIsolationVerified = false,
                 documentIdentity = input.DocumentIdentity!, documentRevision = input.ExpectedRevision!.Value,
                 catalogSha256 = catalogSha, activeProjectUnchanged = activeUnchanged, existingDocumentsUnchanged = existingUnchanged,
@@ -192,9 +197,192 @@ internal static class ExternalFamilyMetadataService
         entry.HasCleanupFailure = results.Any(a => a["cleanupError"] is not null);
         return Envelope(input.RequestId, entry);
     }
+    // Explicit diagnostic: only an owned, background RFA byte-copy is transacted.
+    // The transaction must roll back; no type is persisted or loaded into the project.
+    private static object ProbeTypeCatalog(Document copy, ExternalFamilyAsset audited, Action check)
+    {
+        using var snapshot = FamilyCatalogSnapshot.Open(Path.Combine(Root, "library.json"));
+        var asset = snapshot.Assets.SingleOrDefault(a => a.FamilyKey == audited.AssetKey &&
+            a.Sha256 == audited.Sha256 && a.RelativePath == audited.RelativePath && a.TypeCatalogSha256 is not null)
+            ?? throw new BridgeException("type_catalog_not_pinned", "Audit and load catalogs do not pin the same family and sidecar.");
+        using var file = FamilyLibraryRules.OpenVerifiedTypeCatalog(Root, asset)!;
+        var bytes = new byte[(int)file.Length];
+        file.ReadExactly(bytes);
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        var encoding = bytes.AsSpan().StartsWith(new byte[] {255,254}) ? new UnicodeEncoding(false, true, true)
+            : bytes.AsSpan().StartsWith(new byte[] {239,187,191}) ? new UTF8Encoding(true, true)
+            : Encoding.GetEncoding(936, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback);
+        var lines = encoding.GetString(bytes).TrimStart('\uFEFF').Split(['\r','\n'], StringSplitOptions.RemoveEmptyEntries);
+        static BridgeException Unsupported() => new("type_catalog_probe_unsupported", "Only bounded unquoted type rows with length in millimeters and explicit named material are supported.");
+        if (lines.Length is < 2 or > 33 || lines.Any(l => l.Contains('"'))) throw Unsupported();
+        var headers = lines[0].Split(',');
+        if (headers.Length is < 2 or > 33 || headers[0] != "") throw Unsupported();
+        var columns = headers.Skip(1).Select(h => h.Split("##", StringSplitOptions.None)).ToArray();
+        if (columns.Any(c => c.Length != 3 || c[0].Length is < 1 or > 200 ||
+            !(c[1] == "LENGTH" && c[2] == "MILLIMETERS" || c[1] == "OTHER" && c[2] == "")) ||
+            columns.Select(c => c[0]).Distinct(StringComparer.Ordinal).Count() != columns.Length) throw Unsupported();
+        var rows = lines.Skip(1).Select(l => l.Split(',')).ToArray();
+        if (rows.Any(r => r.Length != headers.Length || r.Any(v => v.Length is < 1 or > 200)) ||
+            !rows.Select(r => r[0]).Order(StringComparer.Ordinal).SequenceEqual(asset.RequiredTypes.Order(StringComparer.Ordinal))) throw Unsupported();
+        using var manager = copy.FamilyManager;
+        var parameters = columns.Select(c => {
+            var p = manager.GetParameters().Where(p => p.Definition.Name == c[0]).Take(2).ToArray();
+            if (p.Length != 1 || p[0].IsInstance || p[0].IsReadOnly || p[0].IsReporting || p[0].IsDeterminedByFormula ||
+                (c[1] == "LENGTH" ? p[0].StorageType != StorageType.Double || p[0].Definition.GetDataType() != SpecTypeId.Length
+                 : p[0].StorageType != StorageType.ElementId || p[0].Definition.GetDataType() != SpecTypeId.Reference.Material)) throw Unsupported();
+            return p[0];
+        }).ToArray();
+        using var collected = new FilteredElementCollector(copy);
+        var materials = collected.OfClass(typeof(Material)).Cast<Material>().ToLookup(m => m.Name, StringComparer.Ordinal);
+        var output = new List<object>();
+        using var transaction = new Transaction(copy, "Probe registered type catalog in disposable family");
+        if (transaction.Start() != TransactionStatus.Started) throw new BridgeException("type_catalog_probe_transaction", "Could not start isolated family transaction.");
+        try
+        {
+            foreach (var row in rows)
+            {
+                check();
+                var type = manager.NewType(row[0]);
+                var values = new List<object>();
+                for (int i = 0; i < parameters.Length; i++)
+                {
+                    var p = parameters[i]; var value = row[i + 1]; var parameter = columns[i][0];
+                    if (columns[i][1] == "LENGTH")
+                    {
+                        if (!double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var mm) ||
+                            !double.IsFinite(mm) || Math.Abs(mm) > 10000000) throw Unsupported();
+                        manager.Set(p, UnitUtils.ConvertToInternalUnits(mm, UnitTypeId.Millimeters));
+                    }
+                    else
+                    {
+                        var matching = materials[value].Take(2).ToArray();
+                        if (matching.Length == 1) manager.Set(p, matching[0].Id);
+                    }
+                }
+                copy.Regenerate();
+                var passed = type.Name == row[0];
+                for (int i = 0; i < parameters.Length; i++)
+                {
+                    var p = parameters[i]; var value = row[i + 1]; var parameter = columns[i][0];
+                    string? actual;
+                    bool matched;
+                    if (columns[i][1] == "LENGTH")
+                    {
+                        var mm = type.AsDouble(p) is double raw ? UnitUtils.ConvertFromInternalUnits(raw, UnitTypeId.Millimeters) : (double?)null;
+                        actual = mm?.ToString("G17", CultureInfo.InvariantCulture);
+                        matched = mm is double read && Math.Abs(read - double.Parse(value, CultureInfo.InvariantCulture)) <= 0.1;
+                    }
+                    else
+                    {
+                        actual = type.AsElementId(p) is ElementId id ? (copy.GetElement(id) as Material)?.Name : null;
+                        matched = materials[value].Take(2).Count() == 1 && actual == value;
+                    }
+                    passed &= matched;
+                    values.Add(new { parameter, expected = value, actual, matched });
+                }
+                output.Add(new { name = row[0], nativeName = type.Name, passed, values });
+            }
+        }
+        finally
+        {
+            if (transaction.GetStatus() != TransactionStatus.Started || transaction.RollBack() != TransactionStatus.RolledBack)
+                throw new BridgeException("type_catalog_probe_rollback", "Native rollback was not verified; no result is certified.");
+        }
+        return new { rolledBack = true, rows = output };
+    }
+    private sealed record LocalPoint(double X, double Y, double Z);
+    private sealed record LocalFace(long ElementId, double AreaMm2, LocalPoint Normal, LocalPoint OriginMm);
+    private sealed record LocalCylinder(long ElementId, double RadiusMm, LocalPoint Axis, LocalPoint OriginMm);
+    // Analytic axes used to compare existing host bolts to exact family holes, not envelope centers.
+    private static void WalkSolids(GeometryElement source, Action check, Action<Solid> visit, ref int seen, int depth = 0)
+    {
+        if (depth > 12) throw GeometryBudget();
+        foreach (var obj in source)
+        {
+            check();
+            if (++seen > 4096) throw GeometryBudget();
+            if (obj is GeometryInstance instance)
+            {
+                using var nested = instance.GetInstanceGeometry();
+                if (nested is not null) WalkSolids(nested, check, visit, ref seen, depth + 1);
+            }
+            else if (obj is Solid solid && solid.Faces.Size > 0 && solid.Volume > 0) visit(solid);
+        }
+    }
+    private static LocalPoint Point(XYZ p, double scale) => new(p.X * scale, p.Y * scale, p.Z * scale);
+    private static BridgeException GeometryBudget() =>
+        new("external_family_geometry_budget", "Bounded native geometry scope was exceeded.");
+    private static void ReadCylinder(Face face, long elementId, List<LocalCylinder> cylinders)
+    {
+        if (face is not CylindricalFace cylinder) return;
+        if (cylinders.Count == 512) throw GeometryBudget();
+        var radius = cylinder.get_Radius(0).GetLength() * 304.8;
+        if (!double.IsFinite(radius) || radius <= 0) throw new BridgeException("invalid_native_cylinder", "Native radius is invalid.");
+        cylinders.Add(new(elementId, radius, Point(cylinder.Axis, 1), Point(cylinder.Origin, 304.8)));
+    }
+    internal static object ReadInstanceCylinders(Element element, Action check)
+    {
+        var result = new List<LocalCylinder>();
+        using var options = new Options { DetailLevel = ViewDetailLevel.Fine };
+        using var geometry = element.get_Geometry(options);
+        int seen = 0, faces = 0;
+        if (geometry is not null)
+            WalkSolids(geometry, check, solid => {
+                foreach (Face face in solid.Faces) {
+                    check();
+                    if (++faces > 4096) throw GeometryBudget();
+                    ReadCylinder(face, element.Id.Value, result);
+                }
+            }, ref seen);
+        return new { coordinates = "project-internal-mm", geometricEvidenceAvailable = geometry is not null,
+            faceCount = faces, cylinders = result };
+    }
+    private static object ReadFamilyGeometry(Document doc, Action check)
+    {
+        const int maxPlanes = 128, maxObjects = 4096, maxPlanarFaces = 128;
+        var planes = new List<object>();
+        foreach (ReferencePlane reference in new FilteredElementCollector(doc).OfClass(typeof(ReferencePlane)))
+        {
+            check();
+            if (planes.Count == maxPlanes) throw GeometryBudget();
+            using var plane = reference.GetPlane();
+            var name = reference.Name;
+            ExternalFamilyMetadataRules.NativeString(name);
+            using var flag = reference.get_Parameter(BuiltInParameter.DATUM_PLANE_DEFINES_ORIGIN);
+            planes.Add(new { id = reference.Id.Value, name, definesOrigin = flag?.StorageType == StorageType.Integer
+                ? (bool?)(flag.AsInteger() != 0) : null, originMm = Point(plane.Origin, 304.8), normal = Point(plane.Normal, 1) });
+        }
+        using var options = new Options { DetailLevel = ViewDetailLevel.Fine };
+        var faces = new List<LocalFace>();
+        var cylinders = new List<LocalCylinder>();
+        var solidCount = 0;
+        var seen = 0; var faceCount = 0;
+        foreach (var cls in new[] { typeof(GenericForm), typeof(FamilyInstance) })
+        foreach (var element in new FilteredElementCollector(doc).OfClass(cls).WhereElementIsNotElementType())
+        {
+            check();
+            if (++seen > maxObjects) throw GeometryBudget();
+            if (element is GenericForm form && !form.IsSolid) continue;
+            using var geometry = element.get_Geometry(options);
+            if (geometry is not null)
+                WalkSolids(geometry, check, solid => {
+                    solidCount++;
+                    foreach (Face face in solid.Faces) {
+                        check();
+                        if (++faceCount > maxObjects) throw GeometryBudget();
+                        if (face is PlanarFace planar && double.IsFinite(planar.Area) && planar.Area > 0)
+                            faces.Add(new(element.Id.Value, planar.Area * 304.8 * 304.8, Point(planar.FaceNormal, 1), Point(planar.Origin, 304.8)));
+                        ReadCylinder(face, element.Id.Value, cylinders);
+                    }
+                }, ref seen);
+        }
+        return new { coordinates = "owned-family-local-mm", placementType = doc.OwnerFamily?.FamilyPlacementType.ToString(),
+            referencePlanes = planes, solidCount, planarFaceCount = faces.Count, facesTruncated = faces.Count > maxPlanarFaces,
+            planarFacesByArea = faces.OrderByDescending(x => x.AreaMm2).Take(maxPlanarFaces).ToArray(), cylinders };
+    }
     private static bool ReadOne(UIApplication app, ExternalFamilyAsset asset, Dictionary<string, object?> result,
         List<Existing> before, string requestId, int index, CancellationToken cancellation, Action check,
-        ref long totalBytes, ref int totalTypes)
+        bool probeTypeCatalog, bool includeFamilyGeometry, ref long totalBytes, ref int totalTypes)
     {
         FileStream? source = null, stageLock = null; Document? opened = null; bool owned = false, stop = false;
         string? ownedSessionId = null;
@@ -342,6 +530,29 @@ internal static class ExternalFamilyMetadataService
                     if (category is null) throw new BridgeException("external_family_category_unknown", "Native owner category is unavailable.");
                     var name = category.Name; ExternalFamilyMetadataRules.NativeString(name); return new { id = category.Id.Value, name };
                 });
+                Read("familyParameters", () => {
+                    using var manager = opened.FamilyManager;
+                    var rows = new List<object>();
+                    foreach (var parameter in manager.GetParameters())
+                    {
+                        check();
+                        if (rows.Count == 128)
+                            throw new BridgeException("external_family_parameter_budget", "Native family parameter inventory exceeds 128 rows.");
+                        var definition = parameter.Definition;
+                        var name = definition.Name;
+                        ExternalFamilyMetadataRules.NativeString(name);
+                        var dataType = definition.GetDataType().TypeId;
+                        ExternalFamilyMetadataRules.NativeString(dataType);
+                        rows.Add(new { name, dataType, storageType = parameter.StorageType.ToString(),
+                            isInstance = parameter.IsInstance, isReadOnly = parameter.IsReadOnly,
+                            isReporting = parameter.IsReporting, isFormulaDriven = parameter.IsDeterminedByFormula });
+                    }
+                    return rows;
+                });
+                if (probeTypeCatalog)
+                    Read("typeCatalogProbe", () => ProbeTypeCatalog(opened, asset, check));
+                if (includeFamilyGeometry)
+                    Read("familyGeometry", () => ReadFamilyGeometry(opened, check));
                 var names = new List<string>();
                 try
                 {
@@ -363,7 +574,7 @@ internal static class ExternalFamilyMetadataService
                 finally { totalTypes += names.Count; }
             }
             check();
-            if (meta.Values.Cast<Dictionary<string, object?>>().Any(f => !Equals(f["known"], true)))
+            if (meta.Where(f => f.Key != "familyParameters" && f.Key != "typeCatalogProbe" && f.Key != "familyGeometry").Any(f => !Equals(((Dictionary<string, object?>)f.Value!)["known"], true)))
                 throw new BridgeException("external_family_metadata_incomplete", "One or more native metadata fields remain unknown.");
             result["status"] = "complete";
         }

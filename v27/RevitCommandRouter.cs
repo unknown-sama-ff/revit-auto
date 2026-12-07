@@ -103,6 +103,7 @@ internal static class RevitCommandRouter
                 "revit.collision.check" => CheckCollisionWithStatus(app, parameters, cancellation),
                 "revit.family.library.get" => CommandResult.Success(FamilyLibraryService.Catalog(app, parameters)),
                 "revit.external_asset.metadata" => CommandResult.Success(ExternalFamilyMetadataService.Get(app, parameters, cancellation)),
+                "revit.external_asset.type_catalog_probe" => CommandResult.Success(ExternalFamilyMetadataService.Get(app, parameters, cancellation, allowTypeProbe: true)),
                 "revit.electrical.audit" => CommandResult.Success(ElectricalAuditService.Run(app, parameters, cancellation)),
                 "revit.audit.run" => CommandResult.Success(RevitQueryService.Audit(app)),
                 "revit.flow.diagnose" => CommandResult.Success(FlowDirectionDiagnostic.Diagnose(app, parameters)),

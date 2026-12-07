@@ -347,3 +347,26 @@ test('evaluateCadCompleteness detects INSUNITS vs MEASUREMENT unit conflict and 
   );
   assert.ok(report.warnings.some(msg => /手动改字且与几何实测值不一致/.test(msg)));
 });
+
+test('Nested CAD annotations retain child provenance and label local dimensions', async () => {
+  const source = await fs.readFile(lspScript, 'utf8');
+  const begin = source.indexOf('(defun cp-expand-block');
+  assert.ok(begin >= 0);
+  const block = source.slice(begin, begin + 10000);
+  assert.match(block, /\(= btyp "TEXT"\)/);
+  assert.match(block, /\(= btyp "MTEXT"\)/);
+  assert.match(block, /\(= btyp "ATTRIB"\)/);
+  assert.match(block, /cp-quote \(cp-dxf 2 bd\)/);
+  assert.match(block, /\(= btyp "DIMENSION"\)/);
+  assert.match(block, /childHandle/);
+  assert.match(block, /measurementSpace.*block_local/);
+  assert.match(block, /cp-xform \(cp-dxf 13 bd\)/);
+});
+test('CAD preflight preserves World-XY filled symbols in polygon order and does not classify them', async () => {
+  const source = await fs.readFile(lspScript, 'utf8');
+  const helper = source.slice(source.indexOf('(defun cp-write-solid2'), source.indexOf('(defun cp-expand-block'));
+  assert.match(helper, /foreach code '\(10 11 13 12\)/);
+  assert.match(helper, /equal normal '\(0\.0 0\.0 1\.0\)/);
+  assert.match(source, /\(= btyp "SOLID"\)/);
+  assert.match(source, /\(= typ "SOLID"\)/);
+});

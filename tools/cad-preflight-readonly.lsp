@@ -197,9 +197,23 @@
       (write-line "]}" gf)
       T)
     nil))
+(defun cp-write-solid2 (gf qh qlay d bx by ix iy sx sy cs sn extra / pts code p normal row sep)
+  (setq normal (cp-dxf 210 d) pts nil)
+  (if (or (null normal) (equal normal '(0.0 0.0 1.0) 1e-12))
+    (progn
+      (foreach code '(10 11 13 12)
+        (setq p (cp-xform (cp-dxf code d) bx by ix iy sx sy cs sn))
+        (if p (setq pts (cons p pts))))
+      (if (= (length pts) 4)
+        (progn
+          (setq row (strcat "{\"t\":\"SOLID\",\"h\":" qh ",\"l\":" qlay extra
+                     ",\"childHandle\":" (cp-quote (cp-dxf 5 d)) ",\"pts\":[") sep "")
+          (foreach p (reverse pts) (setq row (strcat row sep (cp-pt2 p)) sep ","))
+          (write-line (strcat row "]}") gf)
+          T)))))
 (defun cp-expand-block (gf qh parentLayer bname qBname insPt sx sy rot
                         depth / bdef be bp bx by ix iy cs sn bd btyp
-                        blay effLay qLay fbJson p1 p2 pc rr a1 a2
+                        blay effLay qLay fbJson p1 p2 pc rr a1 a2 childH txtVal textRot textH
                         subName subQ subPt subSx subSy subRot
                         subIns subAng)
   (if (and gf (< depth 4) (< geomCount 80000)
@@ -232,6 +246,9 @@
                         layQuotes (cons (cons effLay qLay) layQuotes)))
                 (if (not (member (strcase effLay) '("REBAR" "REIN" "HATCH" "PUB_HATCH")))
                   (cond
+                    ((= btyp "SOLID")
+                     (if (cp-write-solid2 gf qh qLay bd bx by ix iy sx sy cs sn fbJson)
+                       (setq geomCount (1+ geomCount))))
                     ((= btyp "LINE")
                      (setq p1 (cp-xform (cp-dxf 10 bd) bx by ix iy sx sy cs sn)
                            p2 (cp-xform (cp-dxf 11 bd) bx by ix iy sx sy cs sn))
@@ -270,6 +287,37 @@
                            ",\"r\":" (cp-num4 rr) ",\"a1\":" (cp-num4 a1)
                            ",\"a2\":" (cp-num4 a2) "}") gf)
                          (setq geomCount (1+ geomCount)))))
+                    ;; Attached attribute coordinates already live in the enclosing
+                    ;; block; do not apply the referenced INSERT transform again.
+                    ((or (= btyp "TEXT") (= btyp "MTEXT") (= btyp "ATTDEF") (= btyp "ATTRIB"))
+                     (setq p1 (cp-xform (cp-dxf 10 bd) bx by ix iy sx sy cs sn)
+                           childH (cp-quote (cp-dxf 5 bd))
+                           txtVal (if (= btyp "MTEXT") (cp-mtext bd) (cp-dxf 1 bd))
+                           textRot (if (numberp (cp-dxf 50 bd)) (+ rot (cp-dxf 50 bd)) rot)
+                           textH (if (numberp (cp-dxf 40 bd)) (* (abs sy) (cp-dxf 40 bd)) 0.0))
+                     (if p1
+                       (progn
+                         (write-line (strcat "{\"t\":" (cp-quote btyp)
+                           ",\"h\":" qh ",\"childHandle\":" childH
+                           ",\"l\":" qLay fbJson ",\"v\":" (cp-quote txtVal)
+                           (if (= btyp "ATTRIB")
+                             (strcat ",\"tag\":" (cp-quote (cp-dxf 2 bd))) "")
+                           ",\"p\":" (cp-pt2 p1) ",\"ht\":" (cp-num4 textH)
+                           ",\"r\":" (cp-num4 textRot) "}") gf)
+                         (setq geomCount (1+ geomCount)))))
+                    ((= btyp "DIMENSION")
+                     (setq p1 (cp-xform (cp-dxf 13 bd) bx by ix iy sx sy cs sn)
+                           p2 (cp-xform (cp-dxf 14 bd) bx by ix iy sx sy cs sn)
+                           pc (cp-xform (cp-dxf 10 bd) bx by ix iy sx sy cs sn)
+                           childH (cp-quote (cp-dxf 5 bd)))
+                     (write-line (strcat "{\"t\":\"DIM\",\"h\":" qh
+                       ",\"childHandle\":" childH ",\"l\":" qLay fbJson
+                       ",\"v\":" (cp-quote (cp-dxf 1 bd))
+                       ",\"m\":" (cp-num4 (cp-dxf 42 bd))
+                       ",\"measurementSpace\":\"block_local\""
+                       ",\"p10\":" (cp-pt2 pc) ",\"p13\":" (cp-pt2 p1)
+                       ",\"p14\":" (cp-pt2 p2) "}") gf)
+                     (setq geomCount (1+ geomCount)))
                     ((= btyp "INSERT")
                      (setq subName (cp-dxf 2 bd)
                            subPt (cp-dxf 10 bd)
@@ -380,6 +428,11 @@
               countsByType (cp-inc typ countsByType)
               countsByLayer (cp-inc layer countsByLayer))
         (cond
+          ((= typ "SOLID")
+           (setq otherCount (1+ otherCount))
+           (if (and gf (not skipGeom)
+                    (cp-write-solid2 gf qh qLayer d 0.0 0.0 0.0 0.0 1.0 1.0 1.0 0.0 ""))
+               (setq geomCount (1+ geomCount))))
           ((= typ "LINE")
            (setq lineCount (1+ lineCount))
            (if (and gf (not skipGeom))

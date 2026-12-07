@@ -191,6 +191,15 @@ export function validateOperations(operations) {
         if (op.symbolId === undefined) { requireField(op,'family'); requireField(op,'type'); }
         point(op.point || op);
         if(op.placementMode!==undefined&&(op.placementMode!=='legacyPoint'||op.hostElementId!==undefined))throw new Error('legacyPoint cannot be combined with a host and is the only supported explicit placementMode.');
+        if(op.fixedStructuralRole!==undefined&&(!['column','beam'].includes(op.fixedStructuralRole)||op.placementMode!==undefined||op.hostElementId!==undefined))
+          throw new Error('Fixed structural point placement requires an explicit role and no host or alternate placement mode.');
+        if(op.steelSeatNormal!==undefined){
+          const v=op.steelSeatNormal;
+          if(!v||typeof v!=='object'||Object.keys(v).length!==3||![v.x,v.y,v.z].every(Number.isFinite)||
+             Math.abs(v.x*v.x+v.y*v.y+v.z*v.z-1)>1e-8||op.hostElementId===undefined||
+             op.placementMode!==undefined||op.fixedStructuralRole!==undefined||op.rotationDegrees!==undefined)
+            throw new Error('Steel seat mode requires an explicit structural host and a unit normal without other placement modes.');
+        }
         break;
       case 'create_level': number(op,'elevationMm'); requireField(op,'name'); break;
       case 'create_grid':

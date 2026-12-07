@@ -197,6 +197,21 @@ internal static class PlanRules
                     Point(JsonDefaults.Has(op, "point") ? JsonDefaults.Get(op, "point") : op);
                     if (JsonDefaults.Has(op, "placementMode") && (JsonDefaults.String(op, "placementMode") != "legacyPoint" || JsonDefaults.Has(op, "hostElementId")))
                         throw new BridgeException("invalid_placement", "legacyPoint is the only supported explicit placementMode and cannot be combined with a hostElementId.");
+                    if (JsonDefaults.Has(op, "fixedStructuralRole") && (JsonDefaults.String(op, "fixedStructuralRole") is not ("column" or "beam")
+                        || JsonDefaults.Has(op, "placementMode") || JsonDefaults.Has(op, "hostElementId")))
+                        throw new BridgeException("invalid_placement", "Fixed structural placement requires an explicit column or beam role with no host or alternate placement mode.");
+                    if (op.TryGetProperty("steelSeatNormal", out var seatNormal))
+                    {
+                        if (seatNormal.ValueKind != JsonValueKind.Object || seatNormal.EnumerateObject().Count() != 3 ||
+                            !JsonDefaults.Has(op, "hostElementId") || JsonDefaults.Has(op, "placementMode") ||
+                            JsonDefaults.Has(op, "fixedStructuralRole") || JsonDefaults.Has(op, "rotationDegrees"))
+                            throw new BridgeException("invalid_placement", "Steel seat mode requires a host and an exact three-component normal, without alternative modes or rotation.");
+                        var x = Number(seatNormal, "x");
+                        var y = Number(seatNormal, "y");
+                        var z = Number(seatNormal, "z");
+                        if (Math.Abs(x*x + y*y + z*z - 1) > 1e-8)
+                            throw new BridgeException("invalid_placement", "Steel seat normal must be a finite unit vector.");
+                    }
                     break;
                 case "create_level": Number(op, "elevationMm"); Require(op, "name"); break;
                 case "create_structural_column": ArchitectureRules.StructuralColumn(op); break;

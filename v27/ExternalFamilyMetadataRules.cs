@@ -6,7 +6,8 @@ namespace RevitAutoV27;
 
 internal sealed record ExternalFamilyAsset(string AssetKey, string RelativePath, string Sha256, string Kind);
 internal sealed record ExternalFamilyMetadataInput(string Mode, string RequestId, string[] AssetKeys,
-    string? DocumentIdentity, long? ExpectedRevision, string? ExpectedCatalogSha256);
+    string? DocumentIdentity, long? ExpectedRevision, string? ExpectedCatalogSha256, bool ProbeTypeCatalog = false,
+    bool IncludeFamilyGeometry = false);
 internal sealed record TemplateFileReferenceSummary(int StoredCount, int InspectedCount, int UnknownKindCount, string[] Kinds);
 
 // Pure, bounded contract; deliberately independent of Revit and the loading catalog.
@@ -49,7 +50,7 @@ internal static class ExternalFamilyMetadataRules
     }
     internal static ExternalFamilyMetadataInput Parse(JsonElement value)
     {
-        Fields(value, "mode", "requestId", "assetKeys", "documentIdentity", "expectedRevision", "expectedCatalogSha256");
+        Fields(value, "mode", "requestId", "assetKeys", "documentIdentity", "expectedRevision", "expectedCatalogSha256", "probeTypeCatalog", "includeFamilyGeometry");
         var mode = value.TryGetProperty("mode", out _) ? Text(value, "mode", 10) : "run";
         if (mode is not ("run" or "status")) throw Invalid("mode must be run or status.");
         var id = Text(value, "requestId", 36);
@@ -73,7 +74,13 @@ internal static class ExternalFamilyMetadataRules
         if (parsed.Distinct(StringComparer.Ordinal).Count() != parsed.Count) throw Invalid("Duplicate assetKeys are not allowed.");
         var hash = value.TryGetProperty("expectedCatalogSha256", out _) ? Text(value, "expectedCatalogSha256", 64) : null;
         if (hash is not null) Hash(hash);
-        return new(mode, guid.ToString("D"), parsed.ToArray(), identity, r, hash?.ToLowerInvariant());
+        if (value.TryGetProperty("probeTypeCatalog", out var flag) && flag.ValueKind != JsonValueKind.True)
+            throw Invalid("probeTypeCatalog must be true when provided.");
+        if (value.TryGetProperty("includeFamilyGeometry", out var geometry) &&
+            (geometry.ValueKind != JsonValueKind.True || flag.ValueKind == JsonValueKind.True))
+            throw Invalid("includeFamilyGeometry must be true and used separately from a type catalog probe.");
+        return new(mode, guid.ToString("D"), parsed.ToArray(), identity, r, hash?.ToLowerInvariant(),
+            flag.ValueKind == JsonValueKind.True, geometry.ValueKind == JsonValueKind.True);
     }
     internal static List<ExternalFamilyAsset> Catalog(JsonElement value)
     {

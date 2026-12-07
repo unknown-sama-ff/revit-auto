@@ -389,6 +389,58 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
             });
         return (nearest.Reference, nearest.Projection!.XYZPoint);
     }
+    private static XYZ SteelSeatNormal(JsonElement op)
+    {
+        var n = JsonDefaults.Get(op, "steelSeatNormal");
+        return new XYZ(PlanRules.Number(n, "x"),PlanRules.Number(n, "y"),PlanRules.Number(n, "z"));
+    }
+    private static (Reference Reference, XYZ Normal) ResolveSteelBoltSeat(FamilyInstance host, FamilySymbol symbol, JsonElement op, XYZ point)
+    {
+        if (host.Category?.Id.Value is not ((long)BuiltInCategory.OST_StructuralColumns or (long)BuiltInCategory.OST_StructuralFraming) ||
+            symbol.Category?.Id.Value != (long)BuiltInCategory.OST_GenericModel ||
+            symbol.Family.FamilyPlacementType != FamilyPlacementType.WorkPlaneBased)
+            throw Invalid("A steel seat requires a structural column/frame host and a verified work-plane-based Generic Model symbol.");
+        var normal = SteelSeatNormal(op);
+        var doc = host.Document;
+        var candidates = new Dictionary<string, Reference>(StringComparer.Ordinal);
+        var seen = 0;
+        using var options = new Options { ComputeReferences = true, DetailLevel = ViewDetailLevel.Fine };
+        using var geometry = host.get_Geometry(options);
+        if (geometry is null) throw Invalid("Steel host native geometry is unavailable.");
+        void Walk(GeometryElement geometry, Transform tr, int depth)
+        {
+            if (depth > 12) throw Invalid("Steel seat reference recursion budget exceeded.");
+            foreach (var g in geometry)
+            {
+                if (++seen > 3000) throw Invalid("Steel seat geometry budget exceeded.");
+                if (g is GeometryInstance instance)
+                {
+                    using var nested = instance.GetSymbolGeometry();
+                    if (nested is not null) Walk(nested, tr.Multiply(instance.Transform), depth+1);
+                    continue;
+                }
+                if (g is not Solid solid || solid.Faces.Size == 0 || solid.Volume <= 0) continue;
+                foreach (Face f in solid.Faces)
+                {
+                    if (++seen > 3000) throw Invalid("Steel seat geometry budget exceeded.");
+                    if (f is not PlanarFace face || face.Reference is not { } reference ||
+                        reference.ElementId != host.Id || !tr.OfVector(face.FaceNormal).Normalize().IsAlmostEqualTo(normal,1e-8) ||
+                        Math.Abs((point-tr.OfPoint(face.Origin)).DotProduct(normal)) > Mm(0.1))
+                        continue;
+                    var local = tr.Inverse.OfPoint(point)-face.Origin;
+                    var uv = face.GetBoundingBox();
+                    var u = local.DotProduct(face.XVector); var v = local.DotProduct(face.YVector);
+                    // Holes are intentional seat locations, so use the exact outer-face UV bounds, not Face.IsInside.
+                    if (u < uv.Min.U-Mm(.1)||u > uv.Max.U+Mm(.1)||v < uv.Min.V-Mm(.1)||v > uv.Max.V+Mm(.1))continue;
+                    var key = reference.ConvertToStableRepresentation(doc);
+                    if (!string.IsNullOrWhiteSpace(key)) candidates.TryAdd(key,reference);
+                }
+            }
+        }
+        Walk(geometry,Transform.Identity,0);
+        if (candidates.Count != 1) throw Invalid($"Steel seat requires exactly one exact native face reference; found {candidates.Count}.");
+        return (candidates.Values.Single(),normal);
+    }
     internal FamilyHostGeometryPreflight ValidateFamilyHostGeometryPlan(IReadOnlyList<JsonElement> operations)
     {
         return FamilyHostGeometryRules.Preflight(operations, operation =>
@@ -397,6 +449,13 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
             if (symbol is null) return new("deferred", "family-type-not-materialized");
             if (symbol.Family.FamilyPlacementType != FamilyPlacementType.WorkPlaneBased)
                 return new("unavailable", "family-placement-not-work-plane-based");
+            if (JsonDefaults.Has(operation,"steelSeatNormal") && Check<Element>(operation, "hostElementId") is FamilyInstance steelHost)
+            {
+                var point = Point(operation);
+                var resolved = ResolveSteelBoltSeat(steelHost, symbol, operation,point);
+                var q = new FamilyHostGeometryPoint(JsonDefaults.InternalToMm(point.X), JsonDefaults.InternalToMm(point.Y), JsonDefaults.InternalToMm(point.Z));
+                return new("available",null,new(q,q,0,resolved.Reference.ConvertToStableRepresentation(Doc),null));
+            }
             if (Check<Element>(operation, "hostElementId") is not Wall wall)
                 return new("unavailable", "host-is-not-wall");
             var placement = ResolveWallFacePlacement(wall, operation, Point(operation), "preflight-current-host-geometry");
@@ -506,13 +565,17 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                 if (symbol is not null)
                 {
                     var placement = symbol.Family.FamilyPlacementType;
+                    if (JsonDefaults.String(op, "fixedStructuralRole") is { } fixedRole) FixedPointRole(symbol, fixedRole);
                     if (placement is not (FamilyPlacementType.OneLevelBased or FamilyPlacementType.OneLevelBasedHosted or FamilyPlacementType.WorkPlaneBased))
                         throw Invalid($"Family placement {placement} is not supported by point placement.");
                     if (placement is FamilyPlacementType.OneLevelBasedHosted or FamilyPlacementType.WorkPlaneBased)
                     {
                         var legacyPoint = placement == FamilyPlacementType.WorkPlaneBased && JsonDefaults.String(op, "placementMode") == "legacyPoint";
                         if (!JsonDefaults.Has(op, "hostElementId") && !legacyPoint) throw Invalid("Hosted/work-plane family requires hostElementId, or an explicit placementMode=legacyPoint for the preserved point-only workflow.");
-                        if (placement == FamilyPlacementType.WorkPlaneBased && host is not null && host is not Wall) throw Invalid("Face-based placement currently requires a wall host.");
+                        if (placement == FamilyPlacementType.WorkPlaneBased && JsonDefaults.Has(op,"steelSeatNormal") && host is FamilyInstance steel)
+                            _ = ResolveSteelBoltSeat(steel,symbol,op,Point(op));
+                        else if (JsonDefaults.Has(op,"steelSeatNormal") || placement == FamilyPlacementType.WorkPlaneBased && host is not null && host is not Wall)
+                            throw Invalid("Face-based placement requires a wall or an explicitly reviewed structural plate.");
                     }
                 }
                 break;
@@ -854,6 +917,20 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                     if (created.Location is not LocationPoint legacyLocation || legacyLocation.Point.DistanceTo(point) > Mm(1))
                         throw Invalid("The legacy fixture placement did not preserve the reviewed XYZ coordinate within 1 mm. The whole plan will roll back.");
                 }
+                else if (placement == FamilyPlacementType.WorkPlaneBased && JsonDefaults.Has(op,"steelSeatNormal"))
+                {
+                    var host = Required<FamilyInstance>(op,"hostElementId");
+                    var seat = ResolveSteelBoltSeat(host,symbol,op,point);
+                    var guide = Math.Abs(seat.Normal.Z)<.9 ? XYZ.BasisZ : XYZ.BasisX;
+                    var direction = (guide-seat.Normal*guide.DotProduct(seat.Normal)).Normalize();
+                    var bolt = Doc.Create.NewFamilyInstance(seat.Reference,point,direction,symbol) ?? throw Invalid("Native steel seat did not place the family.");
+                    Doc.Regenerate();
+                    if (bolt.Location is not LocationPoint boltLocation || boltLocation.Point.DistanceTo(point)>Mm(.1) ||
+                        bolt.Symbol.Id!=symbol.Id || bolt.Host?.Id!=host.Id ||
+                        !bolt.GetTransform().BasisZ.Normalize().IsAlmostEqualTo(seat.Normal,1e-8))
+                        throw Invalid("Exact steel seat point, host, symbol or oriented shaft axis failed native readback; roll back.");
+                    created=bolt;
+                }
                 else if (placement == FamilyPlacementType.WorkPlaneBased)
                 {
                     var host = Required<Wall>(op, "hostElementId");
@@ -862,6 +939,32 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                 }
                 else if (placement == FamilyPlacementType.OneLevelBasedHosted)
                     created = Doc.Create.NewFamilyInstance(point, symbol, Required<Element>(op, "hostElementId"), level, StructuralType.NonStructural);
+                else if (JsonDefaults.String(op, "fixedStructuralRole") is { } fixedRole)
+                {
+                    var role = FixedPointRole(symbol, fixedRole);
+                    var instance = Doc.Create.NewFamilyInstance(point, symbol, level, role) ?? throw Invalid("The fixed structural family did not place.");
+                    Doc.Regenerate();
+                    if (instance.Location is not LocationPoint initial || !MatchesFixedNativeRole(instance, role))
+                        throw Invalid($"The fixed structural family returned {instance.StructuralType} / {instance.Location?.GetType().Name} rather than {role} / LocationPoint.");
+                    var correction = point - initial.Point;
+                    if (correction.GetLength() > Mm(0.001))
+                    {
+                        if (Math.Abs(correction.X) > Mm(0.1) || Math.Abs(correction.Y) > Mm(0.1))
+                            throw Invalid("Native fixed structural XY changed at creation; roll back.");
+                        ElementTransformUtils.MoveElement(Doc, instance.Id, correction);
+                        Doc.Regenerate();
+                    }
+                    var targetRotation = (JsonDefaults.Double(op, "rotationDegrees") ?? 0) * Math.PI / 180;
+                    var deltaAngle = targetRotation - initial.Rotation;
+                    if (Math.Abs(deltaAngle) > 1e-10)
+                        ElementTransformUtils.RotateElement(Doc, instance.Id, Autodesk.Revit.DB.Line.CreateBound(point, point + XYZ.BasisZ), deltaAngle);
+                    Doc.Regenerate();
+                    if (instance.Location is not LocationPoint result || result.Point.DistanceTo(point) > Mm(0.1) ||
+                        Math.Abs(Math.Atan2(Math.Sin(result.Rotation - targetRotation), Math.Cos(result.Rotation - targetRotation))) > 1e-8 ||
+                        instance.Symbol.Id != symbol.Id || !MatchesFixedNativeRole(instance, role) || instance.LevelId != level.Id)
+                        throw Invalid($"Fixed family native point, role, symbol, level or rotation differs; roll back. Actual point={((instance.Location as LocationPoint)?.Point)}, rotation={((instance.Location as LocationPoint)?.Rotation)}, symbol={instance.Symbol.Id.Value}, level={instance.LevelId.Value}, role={instance.StructuralType}; expected point={point}, rotation={targetRotation}, symbol={symbol.Id.Value}, level={level.Id.Value}, role={role}.");
+                    created = instance;
+                }
                 else created = Doc.Create.NewFamilyInstance(point, symbol, level, StructuralType.NonStructural);
                 if (ArchitecturePrimaryReadbackService.IsHostedArchitecture(symbol))
                 {
@@ -872,7 +975,7 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                     hostedExpected = new(symbol.Id.Value, Id(op,"hostElementId").Value, level.Id.Value, symbol.Category!.Id.Value,
                         new(JsonDefaults.InternalToMm(point.X), JsonDefaults.InternalToMm(point.Y), JsonDefaults.InternalToMm(point.Z), familyExpectedRotationRadians.Value));
                 }
-                if (JsonDefaults.Double(op, "rotationDegrees") is double rotation && rotation != 0)
+                if (!JsonDefaults.Has(op, "fixedStructuralRole") && JsonDefaults.Double(op, "rotationDegrees") is double rotation && rotation != 0)
                     ElementTransformUtils.RotateElement(Doc, created.Id, Autodesk.Revit.DB.Line.CreateBound(point, point + XYZ.BasisZ), rotation * Math.PI / 180);
                 break;
             case "duplicate_type": created = Required<ElementType>(op, "sourceTypeId").Duplicate(JsonDefaults.String(op, "name")!); break;
@@ -1180,6 +1283,22 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
         if (multiportFittingExpected is { } expectedMultiport) return multiportFittingCreations.Remember(Doc, expectedMultiport);
         return OperationReceipt.New(created.Id.Value);
     }
+    private static StructuralType FixedPointRole(FamilySymbol symbol, string role)
+    {
+        var category = role == "column" ? BuiltInCategory.OST_StructuralColumns : BuiltInCategory.OST_StructuralFraming;
+        if (role is not ("column" or "beam") || symbol.Family.FamilyPlacementType != FamilyPlacementType.OneLevelBased ||
+            symbol.Category?.Id.Value != (long)category)
+            throw Invalid("Fixed point placement requires a verified OneLevelBased family in the exact structural role category.");
+        return role == "column" ? StructuralType.Column : StructuralType.Beam;
+    }
+    // Revit classifies a point-based framing assembly as NonStructural even when the
+    // overload receives Beam. It is a framing-category geometric instance, not an
+    // analytical or curve-driven beam. Never apply the exception to columns.
+    private static bool MatchesFixedNativeRole(FamilyInstance instance, StructuralType requested) =>
+        instance.StructuralType == requested || (requested == StructuralType.Beam &&
+            instance.StructuralType == StructuralType.NonStructural &&
+            instance.Category?.Id.Value == (long)BuiltInCategory.OST_StructuralFraming &&
+            instance.Symbol.Family.FamilyPlacementType == FamilyPlacementType.OneLevelBased);
     private void ValidateOpening(JsonElement op)=>OpeningService.Validate(Doc,op);
     private Opening CreateOpening(JsonElement op, out OpeningHostSurfaceBinding? hostSurface)
     {

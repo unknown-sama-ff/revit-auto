@@ -62,7 +62,11 @@ internal static class RevitQueryService
         var doc = app.ActiveUIDocument?.Document ?? throw new BridgeException("no_active_document", "Open a project first.");
         var boundsInput = ElementBoundsRules.Parse(p);
         var boundsView = boundsInput.IncludeBounds ? ElementBoundsService.ResolveView(doc, boundsInput) : null;
-        return new { items = JsonDefaults.Array(p, "elementIds").Take(100).Select(id =>
+        var includeCylinders = p.TryGetProperty("includeInstanceCylinders", out var geometry);
+        var ids = JsonDefaults.Array(p, "elementIds").Take(100).ToArray();
+        if (includeCylinders && (geometry.ValueKind != JsonValueKind.True || ids.Length is < 1 or > 4))
+            throw new BridgeException("invalid_cylinder_scope", "Specify true and at most four explicit elements for analytic cylinder readback.");
+        return new { items = ids.Select(id =>
         {
             if (id.ValueKind != JsonValueKind.Number || !id.TryGetInt64(out var n)) throw new BridgeException("invalid_id", "elementIds must be integer ids.");
             var e = doc.GetElement(new ElementId(n));
@@ -96,6 +100,8 @@ internal static class RevitQueryService
                 drawing = DrawingRelations(e),
                 structuralRole = e is FamilyInstance framing && e.Category?.Id.Value == (long)BuiltInCategory.OST_StructuralFraming ? framing.StructuralType.ToString() : null,
                 shapeVertices = boundsInput.IncludeBounds ? ReadShapeVertices(e, 128) : null,
+                instanceCylinders = includeCylinders && e is FamilyInstance ?
+                    ExternalFamilyMetadataService.ReadInstanceCylinders(e, static () => { }) : null,
                 bounds = boundsInput.IncludeBounds ? ElementBoundsService.Snapshot(e, boundsView) : null
             };
         }).ToList() };
