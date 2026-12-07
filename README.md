@@ -60,7 +60,7 @@ Only cropped, metadata-stripped view images are shown. Private project inputs, m
 
 ### 1. Modeling Mode Selection (Instant Panel Toggle + Chat Kickoff)
 
-- **Instant in-panel toggle:** Click **Fast (`快速出模`, default)** or **Precision (`精细建模`)** inside the `Revit-Auto` status panel to save and sync immediately—no secondary confirm button inside the panel.
+- **In-panel toggle with Confirm / Cancel:** Select **Fast (`快速出模`, default)** or **Precision (`精细建模`)** inside the `Revit-Auto` status panel and click **Confirm (`确认`)** to save and sync; clicking the top-right `✕` or pressing `Esc` closes without saving.
 - **Chat kickoff confirmation:** Before each independent modeling task, the agent reads the active document, revision, and `modelingMode` via `revit_context_get`, asks you in chat whether to keep or switch the mode, and records a scoped kickoff token. Kickoff confirmation never bypasses exact plan approval or lowers the `0.1 / 1 mm` geometric and clash acceptance gates.
   - **Fast mode (default):** Explicit drawing annotations take precedence over raw CAD measurements; minor omissions use documented standard construction; batch expansion proceeds after pilot verification while logging an assumptions list. Real hard clashes, floating/unseated member ends, and drawn secondary components still must be fixed.
   - **Precision mode:** Stops with evidence and proposals on every text/geometry conflict, family deviation, missing parameter, and pilot milestone for explicit written confirmation.

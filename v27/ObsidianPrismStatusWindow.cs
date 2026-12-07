@@ -74,6 +74,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
     private TextBlock? activityText;
     private TextBlock? undoText;
     private TextBlock? locateMessage;
+    private Func<bool>? savePreferences;
     internal event Action? LocateRequested;
     private DispatcherTimer? copyResetTimer;
 
@@ -286,32 +287,26 @@ internal sealed class ObsidianPrismStatusWindow : Window
         };
         stack.Children.Add(error);
 
-        var updating = false;
+        var selectedMode = ModelingModeLocal.Session.Mode;
+        var modeDirty = false;
         void UpdateDisplay()
         {
-            updating = true;
-            try
-            {
-                var state = ModelingModeLocal.Session;
-                fast.IsChecked = state.Mode == "fast";
-                precise.IsChecked = state.Mode == "precision";
-                policy.Text = $"当前：{ModelingKickoff.Label(state.Mode)} · {ModelingKickoff.Summary(state.Mode)}";
-            }
-            finally { updating = false; }
+            fast.IsChecked = selectedMode == "fast";
+            precise.IsChecked = selectedMode == "precision";
+            policy.Text = $"当前：{ModelingKickoff.Label(selectedMode)} · {ModelingKickoff.Summary(selectedMode)}";
         }
-        void Choose(string mode)
-        {
-            if (updating) return;
-            var ok = ModelingModeLocal.Session.Choose(mode);
-            error.Text = ok ? "" : "未能保存本地建模模式。";
-            error.Visibility = ok ? Visibility.Collapsed : Visibility.Visible;
-            UpdateDisplay();
-        }
-        fast.Click += (_, _) => Choose("fast");
-        precise.Click += (_, _) => Choose("precision");
+        fast.Click += (_, _) => { selectedMode = "fast"; modeDirty = true; error.Visibility = Visibility.Collapsed; UpdateDisplay(); };
+        precise.Click += (_, _) => { selectedMode = "precision"; modeDirty = true; error.Visibility = Visibility.Collapsed; UpdateDisplay(); };
         var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300) };
-        timer.Tick += (_, _) => UpdateDisplay();
-        Loaded += (_, _) => { UpdateDisplay(); timer.Start(); };
+        timer.Tick += (_, _) =>
+        {
+            if (modeDirty) return;
+            var latest = ModelingModeLocal.Session.Mode;
+            if (latest == selectedMode) return;
+            selectedMode = latest;
+            UpdateDisplay();
+        };
+        Loaded += (_, _) => { if (!modeDirty) selectedMode = ModelingModeLocal.Session.Mode; UpdateDisplay(); timer.Start(); };
         Closed += (_, _) => timer.Stop();
         UpdateDisplay();
 
@@ -324,11 +319,23 @@ internal sealed class ObsidianPrismStatusWindow : Window
         });
 
         // 2. Hot-reload toggle row
-        stack.Children.Add(BuildHotReloadRow());
+        var (hotReloadRow, saveHotReload) = BuildHotReloadRow();
+        stack.Children.Add(hotReloadRow);
+
+        savePreferences = () =>
+        {
+            var modeOk = !modeDirty || ModelingModeLocal.Session.Choose(selectedMode);
+            error.Text = modeOk ? "" : "未能保存本地建模模式。";
+            error.Visibility = modeOk ? Visibility.Collapsed : Visibility.Visible;
+            if (modeOk) modeDirty = false;
+            var hotReloadOk = saveHotReload();
+            return modeOk && hotReloadOk;
+        };
+
         return card;
     }
 
-    private static UIElement BuildHotReloadRow()
+    private static (UIElement Row, Func<bool> Save) BuildHotReloadRow()
     {
         var stack = new StackPanel();
         var row = new Grid();
@@ -444,26 +451,23 @@ internal sealed class ObsidianPrismStatusWindow : Window
             Visibility = available ? Visibility.Collapsed : Visibility.Visible,
             Text = available ? "" : "当前使用标准宿主；热重载需要安装热开发宿主。"
         };
-        var restoring = false;
-        void PersistSelection(object sender, RoutedEventArgs args)
+        var hotReloadDirty = false;
+        toggle.Checked += (_, _) => { hotReloadDirty = true; UpdateStateLabel(); };
+        toggle.Unchecked += (_, _) => { hotReloadDirty = true; UpdateStateLabel(); };
+        stack.Children.Add(message);
+
+        bool SaveHotReload()
         {
-            if (restoring || !available) return;
+            if (!available || !hotReloadDirty) return true;
             var saved = HotReloadPreference.Write(RuntimeFiles.DirectoryPath, toggle.IsChecked == true);
             message.Text = saved ? "" : "未能保存本地热重载设置。";
             message.Foreground = saved ? TextMuted : CoralBrush;
             message.Visibility = saved ? Visibility.Collapsed : Visibility.Visible;
-            if (!saved)
-            {
-                restoring = true;
-                try { toggle.IsChecked = HotReloadPreference.Read(RuntimeFiles.DirectoryPath); }
-                finally { restoring = false; }
-            }
-            UpdateStateLabel();
+            if (saved) hotReloadDirty = false;
+            return saved;
         }
-        toggle.Checked += PersistSelection;
-        toggle.Unchecked += PersistSelection;
-        stack.Children.Add(message);
-        return stack;
+
+        return (stack, SaveHotReload);
     }
 
     private UIElement BuildHeader()
@@ -739,14 +743,18 @@ internal sealed class ObsidianPrismStatusWindow : Window
 
         Grid.SetColumn(leftActions, 0);
 
-        var closeBtn = CreateActionButton("关闭", primary: true);
-        closeBtn.IsDefault = true;
-        closeBtn.MinWidth = 96;
-        closeBtn.Click += (_, _) => Close();
-        Grid.SetColumn(closeBtn, 1);
+        var confirmBtn = CreateActionButton("确认", primary: true);
+        confirmBtn.IsDefault = true;
+        confirmBtn.MinWidth = 96;
+        confirmBtn.Click += (_, _) =>
+        {
+            if (savePreferences is null || savePreferences())
+                Close();
+        };
+        Grid.SetColumn(confirmBtn, 1);
 
         grid.Children.Add(leftActions);
-        grid.Children.Add(closeBtn);
+        grid.Children.Add(confirmBtn);
         return grid;
     }
 
@@ -903,7 +911,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
             BorderThickness = new Thickness(0),
             Cursor = Cursors.Hand,
             VerticalAlignment = VerticalAlignment.Top,
-            ToolTip = CreatePrismToolTip(null, "关闭 (Esc)")
+            ToolTip = CreatePrismToolTip(null, "关闭且不保存 (Esc)")
         };
         ToolTipService.SetInitialShowDelay(btn, 0);
         btn.Template = CloseButtonTemplate.Value;

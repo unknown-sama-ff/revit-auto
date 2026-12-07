@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "kind": "reusable-agent-source",
-  "generatedAtUtc": "2026-12-07T16:18:45.774Z",
+  "generatedAtUtc": "2026-12-07T16:27:55.508Z",
   "publicationPerformed": false,
   "counts": {
     "files": 484,
@@ -1175,14 +1175,14 @@
     {
       "path": "README.md",
       "source": "README.md",
-      "bytes": 11879,
-      "sha256": "f21dc5eed560b978598ba014cadffdcc5d70bd2fd758f0e85e82207b617ab57b"
+      "bytes": 11938,
+      "sha256": "6b67b8be0963445b8d3f06b2be15a1306e20d6e2f3d9349c738379fe7edff274"
     },
     {
       "path": "README.zh-CN.md",
       "source": "README.zh-CN.md",
-      "bytes": 12228,
-      "sha256": "bfb3f9477c225c63e122f9f343f4791800b6fdcc69df2745e3ead597b3bdb9e9"
+      "bytes": 12290,
+      "sha256": "7ac555df0bc9c152c08837412158c8f93e6a0f4496679b9118ad96f3e05accac"
     },
     {
       "path": "scripts/install-revit2027.ps1",
@@ -2423,8 +2423,8 @@
     {
       "path": "v27/ObsidianPrismStatusWindow.cs",
       "source": "v27/ObsidianPrismStatusWindow.cs",
-      "bytes": 48098,
-      "sha256": "0bca3b360c8f845e5848412df2a97ebf839a8cf1c61203f6d38bdaa563b387d7"
+      "bytes": 48677,
+      "sha256": "69b709825d953e77054e29ee327e0f9c6b6193451156770b32feca768b446a77"
     },
     {
       "path": "v27/OpeningHostSurfaceReadbackService.cs",
