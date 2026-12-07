@@ -314,7 +314,7 @@ internal sealed class AnnotationCreationService
             view.ViewType is ViewType.ThreeD or ViewType.Schedule or ViewType.PanelSchedule or ViewType.ColumnSchedule
                 or ViewType.ProjectBrowser or ViewType.SystemBrowser or ViewType.Legend or ViewType.Internal
                 or ViewType.Undefined or ViewType.Rendering or ViewType.Walkthrough or ViewType.Report
-                or ViewType.CostReport or ViewType.LoadsReport or ViewType.PressureLossReport or ViewType.SystemsAnalysisReport)
+                or ViewType.CostReport or ViewType.LoadsReport or ViewType.SystemsAnalysisReport || view.ViewType.ToString() == "PressureLossReport")
             throw Invalid($"View type '{view.ViewType}' does not support controlled 2D annotations.");
         return view;
     }

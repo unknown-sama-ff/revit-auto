@@ -1,8 +1,11 @@
-﻿param(
+param(
   [switch]$RegisterCodex,
   [switch]$RegisterClaudeDesktop,
   [switch]$DisableLegacyClaudeRevit,
   [switch]$CheckOnly,
+  [ValidateSet('2025','2026','2027')][string]$RevitYear='2027',
+  [switch]$HotReload,
+  [string]$RevitInstallDir,
   [string]$AssemblyPath,
   [ValidateSet('Ask','ExactPlanChat','AgentReview')][string]$ModelApprovalMode='Ask',
   [string[]]$AuthorizedDocumentPath=@(),
@@ -11,7 +14,25 @@
 $ErrorActionPreference='Stop'
 $root=$PSScriptRoot
 . (Join-Path $root 'v27\deployment.ps1')
-if([string]::IsNullOrWhiteSpace($AssemblyPath)){$AssemblyPath=Get-V27DefaultDll $root}
+if($HotReload){
+  if($RevitYear -ne '2027'){throw 'The optional hot-reload host currently requires Revit 2027.'}
+  if($AssemblyPath){throw 'Do not combine -HotReload with -AssemblyPath.'}
+  $AssemblyPath=Join-Path $root 'v27-hotload\bin\Release\host\RevitAutoV27.dll'
+  if(-not (Test-Path -LiteralPath (Join-Path $root 'v27\bin\Release\hot-dev\RevitAutoV27.dll') -PathType Leaf)){
+    throw 'Build the core with dev-hot-reload.ps1 -NoTrigger first.'
+  }
+}
+if([string]::IsNullOrWhiteSpace($AssemblyPath)){$AssemblyPath=Get-V27DefaultDll $root $RevitYear}
+if($RevitInstallDir){$null=Resolve-V27RevitDirectory $RevitInstallDir $RevitYear}
+$resolvedAssembly=Resolve-V27PackagePath $root $AssemblyPath
+if($RevitYear -ne '2027' -and $resolvedAssembly -ne (Get-V27DefaultDll $root $RevitYear)){
+  throw "Use the default Revit $RevitYear output to prevent registering a binary for a different year."
+}
+foreach($otherYear in @('2025','2026','2027')){
+  if($RevitYear -ne $otherYear -and $resolvedAssembly -eq (Get-V27DefaultDll $root $otherYear)){
+    throw "A Revit $otherYear binary cannot be registered for Revit $RevitYear."
+  }
+}
 $dll=Assert-V27Dll $root $AssemblyPath
 $template=Join-Path $root 'v27\RevitAutoV27.addin.example'
 [xml]$addin=Get-Content -LiteralPath $template -Raw
@@ -144,11 +165,10 @@ foreach($file in $privateFiles){
     Assert-V27PrivateAccessRule (Get-Acl -LiteralPath $file) $allowedSids ([IO.Path]::GetFileName($file)) -IncludeInherited
   }
 }
-$manifest=Join-Path $root 'v27\RevitAutoV27.addin'
+$manifest=Join-Path $root "runtime\RevitAutoV27-$RevitYear.addin"
 $addin.Save($manifest)
-$targetDir=Join-Path $env:APPDATA 'Autodesk\Revit\Addins\2027'
-New-Item -ItemType Directory -Path $targetDir -Force | Out-Null
-$target=Join-Path $targetDir 'RevitAutoV27.addin'
+$target=Get-V27RegistrationPath $env:APPDATA $RevitYear
+New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force | Out-Null
 if(Test-Path -LiteralPath $target -PathType Leaf){
   Copy-Item -LiteralPath $target -Destination ($target+'.backup-'+[Guid]::NewGuid().ToString('N'))
 }
@@ -184,5 +204,5 @@ if($RegisterClaudeDesktop){
   $data.mcpServers|Add-Member -NotePropertyName 'revit-custom' -NotePropertyValue ([pscustomobject]@{command=$node;args=@($script)}) -Force
   $data|ConvertTo-Json -Depth 30|Set-Content -LiteralPath $file -Encoding UTF8
 }
-Write-Output 'RevitAutoV27 manifest and private bridge settings installed. Existing 2025 files are unchanged.'
+Write-Output "RevitAutoV27 manifest installed for Revit $RevitYear. Other year registrations are unchanged."
 Write-Output 'Load the add-in on the next manual Revit start. Reload the MCP connection when its Node code or tools change; restarting the agent application is only needed if its tool list remains cached.'

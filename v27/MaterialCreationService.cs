@@ -8,8 +8,13 @@ namespace RevitAutoV27;
 // b44ee0b8032f0603f8e52656bc05ab43aa599263 (Apache-2.0). The existing plan owns the transaction.
 internal sealed class MaterialCreationService
 {
+    private static readonly System.Reflection.PropertyInfo? EmbodiedCarbonProperty =
+        typeof(Material).GetProperty("EmbodiedCarbonAssetId");
+    private static long? ReadEmbodiedCarbonAssetId(Material material) =>
+        EmbodiedCarbonProperty?.GetValue(material) is ElementId id ? id.Value : null;
+
     private sealed record Snapshot(long ElementId, string UniqueId, string Name, MaterialGraphics Graphics,
-        long AppearanceAssetId, long StructuralAssetId, long ThermalAssetId, long EmbodiedCarbonAssetId,
+        long AppearanceAssetId, long StructuralAssetId, long ThermalAssetId, long? EmbodiedCarbonAssetId,
         long SurfaceForegroundPatternId, long SurfaceBackgroundPatternId, long CutForegroundPatternId, long CutBackgroundPatternId,
         MaterialRgb? SurfaceForegroundPatternColor, MaterialRgb? SurfaceBackgroundPatternColor,
         MaterialRgb? CutForegroundPatternColor, MaterialRgb? CutBackgroundPatternColor);
@@ -395,7 +400,7 @@ internal sealed class MaterialCreationService
             Rgb(material.Color) ?? throw MaterialCreationRules.Invalid("Native material graphics color is unavailable."),
             material.Transparency, material.Shininess, material.Smoothness, material.UseRenderAppearanceForShading);
         return new(material.Id.Value, material.UniqueId, material.Name, graphics,
-            material.AppearanceAssetId.Value, material.StructuralAssetId.Value, material.ThermalAssetId.Value, material.EmbodiedCarbonAssetId.Value,
+            material.AppearanceAssetId.Value, material.StructuralAssetId.Value, material.ThermalAssetId.Value, ReadEmbodiedCarbonAssetId(material),
             material.SurfaceForegroundPatternId.Value, material.SurfaceBackgroundPatternId.Value,
             material.CutForegroundPatternId.Value, material.CutBackgroundPatternId.Value,
             Rgb(material.SurfaceForegroundPatternColor), Rgb(material.SurfaceBackgroundPatternColor),

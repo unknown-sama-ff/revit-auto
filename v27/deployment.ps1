@@ -1,5 +1,8 @@
 # Shared deployment paths. Relative arguments are anchored to the repository, never the caller's cwd.
-function Get-V27DefaultDll([string]$Root) {
+function Get-V27DefaultDll([string]$Root,[ValidateSet('2025','2026','2027')][string]$RevitYear='2027') {
+  if($RevitYear -ne '2027'){
+    return Resolve-V27PackagePath $Root "v27\bin\Release\net8.0-windows-revit$RevitYear\RevitAutoV27.dll"
+  }
   [xml]$project=Get-Content -LiteralPath (Join-Path $Root 'v27\RevitAutoV27.csproj') -Raw
   $nodes=$project.SelectNodes('/Project/PropertyGroup[not(@Condition)]/OutputPath[not(@Condition)]')
   if($nodes.Count -ne 1 -or [string]::IsNullOrWhiteSpace($nodes[0].InnerText)){
@@ -17,32 +20,33 @@ function Resolve-V27PackagePath([string]$Root,[string]$Path) {
   }
   return $resolved
 }
-function Resolve-V27RevitDirectory([string]$Path) {
-  if([string]::IsNullOrWhiteSpace($Path)){$Path=$env:REVIT_2027_INSTALL_DIR}
-  if([string]::IsNullOrWhiteSpace($Path)){$Path=Join-Path $env:ProgramFiles 'Autodesk\Revit 2027'}
+function Resolve-V27RevitDirectory([string]$Path,[ValidateSet('2025','2026','2027')][string]$RevitYear='2027') {
+  $expectedMajor=[int]$RevitYear-2000
+  if([string]::IsNullOrWhiteSpace($Path)){$Path=[Environment]::GetEnvironmentVariable("REVIT_${RevitYear}_INSTALL_DIR")}
+  if([string]::IsNullOrWhiteSpace($Path)){$Path=Join-Path $env:ProgramFiles "Autodesk\Revit $RevitYear"}
   $directory=[IO.Path]::GetFullPath($Path)
   $pairedFileVersion=$null
   $pairedAssemblyVersion=$null
   foreach($name in @('RevitAPI.dll','RevitAPIUI.dll')){
     $file=Join-Path $directory $name
     if(-not(Test-Path -LiteralPath $file -PathType Leaf)){
-      throw "Missing $name. Specify -RevitInstallDir or REVIT_2027_INSTALL_DIR pointing to Revit 2027.3 (27.3.x)."
+      throw "Missing $name. Specify -RevitInstallDir or REVIT_${RevitYear}_INSTALL_DIR pointing to Revit $RevitYear."
     }
     try{
       $version=[Diagnostics.FileVersionInfo]::GetVersionInfo($file)
-      if([string]::IsNullOrWhiteSpace($version.FileVersion) -or $version.FileMajorPart -ne 27 -or $version.FileMinorPart -ne 3){
-        throw "Unsupported $name version $($version.FileVersion). Only Revit 2027.3 (27.3.x) is supported."
+      if([string]::IsNullOrWhiteSpace($version.FileVersion) -or $version.FileMajorPart -ne $expectedMajor){
+        throw "Unsupported $name version $($version.FileVersion). Expected Revit API major $expectedMajor."
       }
       $identity=[Reflection.AssemblyName]::GetAssemblyName($file)
-      if($identity.Name -ne [IO.Path]::GetFileNameWithoutExtension($name) -or $null -eq $identity.Version -or $identity.Version.Major -ne 27 -or $identity.Version.Minor -ne 3){
-        throw "Unsupported $name assembly identity. Expected $([IO.Path]::GetFileNameWithoutExtension($name)) 27.3.x."
+      if($identity.Name -ne [IO.Path]::GetFileNameWithoutExtension($name) -or $null -eq $identity.Version -or $identity.Version.Major -ne $expectedMajor){
+        throw "Unsupported $name assembly identity. Expected $([IO.Path]::GetFileNameWithoutExtension($name)) major $expectedMajor."
       }
     }catch{
-      throw "Cannot validate $name for Revit 2027.3: $($_.Exception.Message)"
+      throw "Cannot validate $name for Revit ${RevitYear}: $($_.Exception.Message)"
     }
     $fileVersion=[version]::new($version.FileMajorPart,$version.FileMinorPart,$version.FileBuildPart,$version.FilePrivatePart)
     if($null -ne $pairedFileVersion -and ($fileVersion -ne $pairedFileVersion -or $identity.Version -ne $pairedAssemblyVersion)){
-      throw 'RevitAPI.dll and RevitAPIUI.dll must have matching file and assembly versions from one Revit 2027.3 installation.'
+      throw 'RevitAPI.dll and RevitAPIUI.dll must have matching file and assembly versions from one Revit installation.'
     }
     $pairedFileVersion=$fileVersion
     $pairedAssemblyVersion=$identity.Version
@@ -114,4 +118,9 @@ function Assert-V27PrivateAccessRule($AccessControl,[string[]]$AllowedSids,[stri
       throw "Unexpected access rule on $Label. Review its Windows permissions before installing."
     }
   }
+}
+
+function Get-V27RegistrationPath([string]$ProfileRoot,[ValidateSet('2025','2026','2027')][string]$RevitYear='2027') {
+  if([string]::IsNullOrWhiteSpace($ProfileRoot)){throw 'A Windows per-user profile is required.'}
+  return Join-Path $ProfileRoot "Autodesk\Revit\Addins\$RevitYear\RevitAutoV27.addin"
 }

@@ -2,7 +2,7 @@
 
 [English](README.md) | **简体中文**
 
-面向 Autodesk Revit 2027 的本地自动化工具集，用于将 CAD 图纸证据转化为原生 BIM 模型、执行模型质量检查，以及交付视图与工程量数据。项目由 Node.js MCP 服务端与原生 Revit 插件组成。**请务必先在可丢弃的模型副本上使用。**
+面向 Autodesk Revit 2025 / 2026 / 2027 的本地自动化工具集，用于将 CAD 图纸证据转化为原生 BIM 模型、执行模型质量检查，以及交付视图与工程量数据。项目由 Node.js MCP 服务端与原生 Revit 插件组成。**请务必先在可丢弃的模型副本上使用。**
 
 > **演示视频（46 秒）：** 下方直接播放 · [在 Bilibili 观看（`BV1zsC5zeE7M`）](https://www.bilibili.com/video/BV1zsC5zeE7M/) · [下载 1080p 原片 MP4（`v0.1.0` Release）](https://github.com/unknown-sama-ff/revit-auto/releases/download/v0.1.0/revi-revit-auto-promo-16x9.mp4)
 
@@ -12,7 +12,7 @@ https://github.com/user-attachments/assets/369477d2-0e4a-42d6-b061-7daf27a187bb
 flowchart LR
   A["CAD / MCP 客户端"] --> B["预检与语义候选提取"]
   B --> C["精确方案预览与审批"]
-  C --> D["本地桥接与 Revit 2027 插件"]
+  C --> D["本地桥接与 Revit 2025–2027 插件"]
   D --> E["原生 Revit 事务执行"]
   E --> F["回读、审计、视图与工程量"]
 ```
@@ -28,7 +28,7 @@ flowchart LR
 | 给排水（Plumbing） | Snowdon 官方样例原生管道与管件基准测试，包含压力管与重力排水路由校验。 |
 | 电气（Electrical） | Snowdon 官方样例原生桥架、线管及回路相关工作流基准测试。 |
 | 碰撞与链接模型 | Snowdon 实测：检出旋转并平移后的链接模型原生实体相交；另单独针对 300 mm 净距要求量测出 155.7 mm，并在审批通过后平移连通管段复核达到 305.7 mm。未加载链接、不支持的实体几何及被截断的扫描不视为无碰撞。 |
-| Revit 面板与撤销 | 实测实时批量进度展示、最近创建构件一键定位，以及单次原生撤销（`Ctrl+Z`）完整撤回测试批次全部 3 个构件。若当前视图无法显示目标构件，Revit 可能会提示是否切换到其他视图。 |
+| Revit 面板与撤销 | 硬件加速无卡顿状态面板（单 Ribbon 图标）；内置「快速出模 / 精细建模」即时切换与「热重载」开关；实测实时批量进度展示、最近创建构件一键定位，以及单次原生撤销（`Ctrl+Z`）完整撤回测试批次全部 3 个构件。若当前视图无法显示目标构件，Revit 可能会提示是否切换到其他视图。 |
 | 视图与交付 | 已验证原生视图与受审计的导出产物；下方展示均为视图截图，并非正式施工图交付件。 |
 | 工程量（BOQ） | 支持提取原生构件工程量；本地定额计价表与计量单位需另行核对。 |
 
@@ -48,21 +48,44 @@ flowchart LR
 
 ![建筑轴测视图](docs/showcase/building-axonometric.png)
 
+## 版本支持矩阵
+
+| Revit 版本 | 目标框架 | 编译/安装参数 | 当前验证状态 |
+| --- | --- | --- | --- |
+| **Revit 2027（全部 `2027.x`）** | `.NET 10` (`net10.0-windows`) | `-RevitYear 2027`（默认） | 全量实机联机验证（含热重载宿主） |
+| **Revit 2025（全部 `2025.x`）** | `.NET 8` (`net8.0-windows`) | `-RevitYear 2025` | 本机真实 Revit 2025 API DLL 编译 0 警告/0 错误 |
+| **Revit 2026（全部 `2026.x`）** | `.NET 8` (`net8.0-windows`) | `-RevitYear 2026` | 已完成版本配对与部署路径测试；尚待真机编译反馈 |
+
+## 双建模模式与热重载协作
+
+### 1. 开工前选择建模模式（面板即时切换 + 聊天开工确认）
+
+- **面板即时生效**：在 `Revit-Auto` 状态面板中点选「快速出模」或「精细建模」立即保存并同步至 MCP，无需在面板二次点击确认。
+- **聊天开工确认**：每次独立建模任务开始前，Agent 会通过 `revit_context_get` 读取当前文档与 `modelingMode`，并在聊天中向你确认本次沿用当前模式还是切换模式；确认后生成绑定文档与范围的开工凭证。开工确认不替代具体写入计划审批，也绝不降低 `0.1 / 1 mm` 几何与碰撞门禁。
+  - **快速出模（默认）**：明确尺寸标注优先于 CAD 图元量测，次要缺省按有依据的常规构造推进，样板通过后批量推进，并逐项记录假设清单；真实硬碰撞、悬空脱节与图纸明确核心次构件漏项仍须自主修复。
+  - **精细建模**：遇到文字/图元冲突、原族偏差、缺省参数及样板完成节点时，逐项提交证据与方案，经书面确认后再继续。
+
+### 2. 热重载：AI Agent 边建模边改善插件
+
+- 面板内已集成「热重载」开关及 `ⓘ` 即时悬停说明（`agent在建模的时候自动改善插件，建议顺手帮忙提交fork，谢谢！`）。
+- 启用热重载宿主（`v27-hotload` + `dev-hot-reload.ps1`，面向 Revit 2027）且面板开关为开启状态时，AI Agent 在实际建模过程中若发现插件边界或新需求，可在**不重启 Revit** 的情况下编译最新核心并热重载生效；关闭开关后，宿主与脚本均不会触发重载。
+- 如果你的 Agent 在建模过程中顺手优化了插件能力或修复了问题，非常欢迎 **Fork 本仓库并提交 PR**，与大家一起让它越来越好用！
+
 ## 快速开始
 
 ### AI Agent 一键部署（推荐）
 
 直接把下面这句话发给你的 AI 编程助手（Claude Code、Codex、Cursor、Antigravity、Windsurf、Cline 等）：
 
-> 请阅读 `https://github.com/unknown-sama-ff/revit-auto` 的 README，帮我一键部署到本地 Revit 2027 上并配置好 MCP。
+> 请阅读 `https://github.com/unknown-sama-ff/revit-auto` 的 README，帮我一键部署到本地 Revit 上并配置好 MCP。
 
 #### AI Agent 自动部署执行清单
 
 当用户要求在本地安装或部署 `revit-auto` 时，AI Agent 请按以下顺序自动执行：
 
 1. **环境预检（仅限 Windows）**
-   - 检查是否已安装 `.NET 10 SDK`（`dotnet --version`）与 `Node.js 20+`（`node --version`、`npm --version`）。
-   - 自动探测本地 Autodesk Revit 2027 安装目录（默认位于 `$env:ProgramW6432\Autodesk\Revit 2027`；若安装在其他路径，可查询注册表 `HKLM:\SOFTWARE\Autodesk\Revit\2027` 或向用户确认路径）。
+   - 检查是否已安装对应 `.NET SDK`（Revit 2027 需 `.NET 10 SDK`，Revit 2025/2026 需 `.NET 8+ SDK`；通过 `dotnet --version` 核验）与 `Node.js 20+`（`node --version`、`npm --version`）。
+   - 自动探测本地 Autodesk Revit 安装目录（支持 `2025` / `2026` / `2027`，默认位于 `$env:ProgramW6432\Autodesk\Revit <年份>`；若安装在其他路径，可查询注册表 `HKLM:\SOFTWARE\Autodesk\Revit\<年份>` 或向用户确认路径）。
    - 检查 Revit 是否正在运行（`Get-Process -Name Revit -ErrorAction SilentlyContinue`）。**严禁自动强杀或关闭 Revit**；若正在运行，先请用户手动保存并关闭 Revit 后再继续。
 2. **克隆到固定本地目录**
    - 将仓库克隆到一个长期保留的本地目录，**安装完成后请勿移动或删除该目录**（Revit `.addin` 清单与 MCP 入口均指向此目录）：
@@ -70,13 +93,15 @@ flowchart LR
      git clone https://github.com/unknown-sama-ff/revit-auto.git
      cd revit-auto
      ```
-3. **一键编译、测试并注册当前用户级 Revit 2027 插件**
+3. **一键编译、测试并注册当前用户级 Revit 插件**
    ```powershell
+   # 默认安装到 Revit 2027（如需 2025 / 2026，追加 -RevitYear 2025 或 -RevitYear 2026）
    .\scripts\install-revit2027.ps1 -WhatIf
    .\scripts\install-revit2027.ps1
    ```
-   - 若 Revit 2027 安装在非默认目录，请追加参数 `-RevitInstallDir "<REVIT_2027_DIR>"`。
-   - 脚本会自动还原 `mcp` 依赖（`npm ci --ignore-scripts`）、编译 `RevitAutoV27.dll`、运行全部 C# CoreTests 与 Node MCP 测试、生成当前用户私有的本地桥接凭据（`runtime/bridge.json`），并写入 `%APPDATA%\Autodesk\Revit\Addins\2027\RevitAutoV27.addin`。脚本不会覆盖已有注册。
+   - 若 Revit 安装在非默认目录，请追加参数 `-RevitInstallDir "<REVIT_INSTALL_DIR>"`（例如 `-RevitYear 2025 -RevitInstallDir "D:\Autodesk\Revit 2025"`）。
+   - 脚本会自动还原 `mcp` 依赖（`npm ci --ignore-scripts`）、编译 `RevitAutoV27.dll`、运行全部 C# CoreTests 与 Node MCP 测试、生成当前用户私有的本地桥接凭据（`runtime/bridge.json`），并写入 `%APPDATA%\Autodesk\Revit\Addins\<年份>\RevitAutoV27.addin`。脚本不会覆盖已有注册。
+   - *（可选 · 热重载模式）* 如希望 AI Agent 在建模时免重启自动改善插件，可另行编译 `v27-hotload\RevitAutoV27.HotHost.csproj` 并将 `.addin` 指向热重载宿主，随后直接在 Revit 内 `Revit-Auto` 面板中随时开关「热重载」。
 4. **在用户的 AI 客户端中注册 `revit-custom` MCP（及可选建模技能）**
    - 修改客户端配置前请先备份原配置，然后注册 `revit-custom` 指向 `<ABSOLUTE_CHECKOUT_DIRECTORY>/mcp/revit-custom.mjs`：
      - **Claude Code：**
@@ -90,7 +115,7 @@ flowchart LR
      - **Claude Desktop / Cursor / Windsurf / Antigravity / 其他 MCP 客户端：** 参考 [scripts/revit2027-mcp.example.json](scripts/revit2027-mcp.example.json)，将 `<ABSOLUTE_CHECKOUT_DIRECTORY>` 替换为实际仓库绝对路径后合并进客户端 MCP 配置文件。
    - *（可选）* 将仓库自带的 [skills/revit-cad-auto-modeling/SKILL.md](skills/revit-cad-auto-modeling/SKILL.md) 安装到你的 Agent 技能目录，以便在 CAD 转 BIM 时自动启用 4 步前置预检闸门。
 5. **联机验证**
-   - 提示用户**手动启动 Revit 2027**，在插件加载提示框中选择 **“始终加载（Always Load）”** 或 **“加载一次（Load Once）”**，并打开一份**可丢弃的 `.rvt` 模型副本**。
+   - 提示用户**手动启动 Revit**，在插件加载提示框中选择 **“始终加载（Always Load）”** 或 **“加载一次（Load Once）”**，并打开一份**可丢弃的 `.rvt` 模型副本**。
    - 在 AI 客户端中重载/连接 `revit-custom` MCP，先调用 `revit_context_get` 确认本地桥接连通后再执行任何写入操作。
 6. **安装完成提示语（AI Agent 必须执行）**
    - 全部安装与配置完成后，请对用户说出这句话：
@@ -99,6 +124,7 @@ flowchart LR
 ### 卸载
 
 ```powershell
+# 默认卸载 Revit 2027（如需 2025 / 2026，追加 -RevitYear 2025 或 -RevitYear 2026）
 .\scripts\uninstall-revit2027.ps1 -WhatIf
 .\scripts\uninstall-revit2027.ps1
 ```

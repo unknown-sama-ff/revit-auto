@@ -21,7 +21,7 @@ internal static class MepDisconnectsService
                 view.ViewType is ViewType.Schedule or ViewType.PanelSchedule or ViewType.ColumnSchedule
                     or ViewType.DrawingSheet or ViewType.ProjectBrowser or ViewType.SystemBrowser
                     or ViewType.Report or ViewType.CostReport or ViewType.LoadsReport
-                    or ViewType.PressureLossReport or ViewType.SystemsAnalysisReport or ViewType.Internal or ViewType.Undefined)
+                    or ViewType.SystemsAnalysisReport or ViewType.Internal or ViewType.Undefined || view.ViewType.ToString() == "PressureLossReport")
                 throw MepDisconnectsRules.Invalid($"View type '{view.ViewType}' is not a graphical model view for MEP disconnect scanning.");
             scopeView = view;
         }

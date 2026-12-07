@@ -5,17 +5,22 @@ namespace RevitAutoV27;
 
 internal static class PluginIconLoader
 {
-    public static BitmapImage? LoadEmbeddedIcon(string fileName)
+    private static readonly Lazy<BitmapImage?> Icon128 = new(() => Decode("revit-auto-icon-128.png", PluginIconAssets.Icon128Base64));
+    private static readonly Lazy<BitmapImage?> Icon32 = new(() => Decode("revit-auto-icon-32.png", PluginIconAssets.Icon32Base64));
+    private static readonly Lazy<BitmapImage?> Icon16 = new(() => Decode("revit-auto-icon-16.png", PluginIconAssets.Icon16Base64));
+
+    public static BitmapImage? LoadEmbeddedIcon(string fileName) => fileName switch
+    {
+        "revit-auto-icon-128.png" => Icon128.Value,
+        "revit-auto-icon-32.png" => Icon32.Value,
+        "revit-auto-icon-16.png" => Icon16.Value,
+        _ => null
+    };
+
+    private static BitmapImage? Decode(string fileName, string base64)
     {
         try
         {
-            var base64 = fileName switch
-            {
-                "revit-auto-icon-128.png" => PluginIconAssets.Icon128Base64,
-                "revit-auto-icon-32.png" => PluginIconAssets.Icon32Base64,
-                "revit-auto-icon-16.png" => PluginIconAssets.Icon16Base64,
-                _ => null
-            };
             if (string.IsNullOrEmpty(base64)) return null;
 
             var bytes = Convert.FromBase64String(base64);

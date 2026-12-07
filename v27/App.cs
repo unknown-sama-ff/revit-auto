@@ -95,7 +95,12 @@ public sealed class App : IExternalApplication
         DocumentLifecycleService.ConsumeSupervisorStopOnIdle();
         handler?.Wake();
     }
-    public void HotStart() => Initialize(null, null!);
+    public void HotStart()
+    {
+        HotReloadPreference.HostAvailable = true;
+        Initialize(null, null!);
+    }
+    public bool HotIsReady() => CurrentEngineState == EngineState.Running;
     public void HotStop()
     {
         ConnectionStatus.Shutdown();
@@ -117,7 +122,28 @@ public sealed class App : IExternalApplication
     public void HotDocumentClosing(object? sender, DocumentClosingEventArgs e) => DocumentLifecycleEvents.OnClosing(sender, e);
     public void HotDialogBoxShowing(object? sender, DialogBoxShowingEventArgs e) => DocumentLifecycleEvents.OnDialog(sender, e);
     public void HotApplicationClosing(object? sender, ApplicationClosingEventArgs e) => DocumentLifecycleEvents.OnApplicationClosing(sender, e);
-    public void HotIdling(object? sender, IdlingEventArgs e) => Idling(sender, e);
+    private bool legacyHotRibbonChecked;
+
+    public void HotIdling(object? sender, IdlingEventArgs e)
+    {
+        // A previous hot host may still own the old button in this running session.
+        // Do not re-register it; hide that exact legacy item without restarting Revit.
+        if (!legacyHotRibbonChecked && sender is UIApplication ui)
+        {
+            legacyHotRibbonChecked = true;
+            try
+            {
+                foreach (var panel in ui.GetRibbonPanels().Where(panel => panel.Name == "Revit-Auto"))
+                foreach (var item in panel.GetItems().Where(item => item.Name == "RevitAutoHotReload"))
+                {
+                    item.Visible = false;
+                    Log.Write("[StatusPanel] Hidden legacy hot-reload Ribbon button.");
+                }
+            }
+            catch (Exception ex) { Log.Write("[StatusPanel] Could not hide legacy Ribbon button: " + ex.Message); }
+        }
+        Idling(sender, e);
+    }
     public Result HotExecuteStatus(ExternalCommandData commandData, ref string message, ElementSet elements) =>
         new ConnectionStatus().Execute(commandData, ref message, elements);
     public static object? HotLoadRibbonIcon(string name) => PluginIconLoader.LoadEmbeddedIcon(name);

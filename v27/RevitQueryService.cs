@@ -14,11 +14,13 @@ internal static class RevitQueryService
     public static object Context(UIApplication app)
     {
         var modelingMode = ModelingModeLocal.Session.Mode;
+        var hotReloadAvailable = HotReloadPreference.HostAvailable;
+        var hotReloadEnabled = hotReloadAvailable && HotReloadPreference.Read(RuntimeFiles.DirectoryPath);
         var modelingPolicy = new { label = ModelingKickoff.Label(modelingMode), summary = ModelingKickoff.Summary(modelingMode), requiresKickoffConfirmation = true };
-        if (app.ActiveUIDocument?.Document is not { } doc) return new { active = false, modelingMode, modelingPolicy, message = "Open a project in Revit first." };
+        if (app.ActiveUIDocument?.Document is not { } doc) return new { active = false, modelingMode, modelingPolicy, hotReloadAvailable, hotReloadEnabled, message = "Open a project in Revit first." };
         return new
         {
-            active = true, modelingMode, modelingPolicy, revitVersion = app.Application.VersionNumber, revitBuild = app.Application.VersionBuild,
+            active = true, modelingMode, modelingPolicy, hotReloadAvailable, hotReloadEnabled, revitVersion = app.Application.VersionNumber, revitBuild = app.Application.VersionBuild,
             document = new { title = doc.Title, path = doc.PathName, identity = RevitCommandRouter.Identity(doc), revision = RevitCommandRouter.Revision(doc), isWorkshared = doc.IsWorkshared, isReadOnly = doc.IsReadOnly, isModified = doc.IsModified, isFamilyDocument = doc.IsFamilyDocument },
             // Document title and OwnerFamily.Name are distinct evidence; never guess one from the other.
             familyDocumentScope = doc.IsFamilyDocument ? FamilyTextService.Scope(doc) : null,
@@ -254,8 +256,10 @@ internal static class RevitQueryService
             labelOffsetCoordinateFrame=ViewportLabelService.OffsetFrame, labelOffsetZIgnoredByRevit=true,
             projectionSupported=read.ProjectionSupported, projectionError=read.ProjectionError,
             projectionOrigin=read.Projection?.Origin, projectionBasisX=read.Projection?.BasisX, projectionBasisY=read.Projection?.BasisY, projectionBasisZ=read.Projection?.BasisZ,
-            anchor=viewport.get_Parameter(BuiltInParameter.VIEW_ANCHOR)?.AsInteger(), positionX=viewport.get_Parameter(BuiltInParameter.VIEW_POSITION_X)?.AsDouble(), positionY=viewport.get_Parameter(BuiltInParameter.VIEW_POSITION_Y)?.AsDouble() };
+            anchor=OptionalViewportParameter(viewport, "VIEW_ANCHOR")?.AsInteger(), positionX=OptionalViewportParameter(viewport, "VIEW_POSITION_X")?.AsDouble(), positionY=OptionalViewportParameter(viewport, "VIEW_POSITION_Y")?.AsDouble() };
     }
+    private static Parameter? OptionalViewportParameter(Viewport viewport, string name) =>
+        Enum.TryParse<BuiltInParameter>(name, out var parameter) ? viewport.get_Parameter(parameter) : null;
     internal static object Counts(Document doc) => CountCategories.ToDictionary(c => c.ToString(), c => new FilteredElementCollector(doc).OfCategory(c).WhereElementIsNotElementType().GetElementCount());
     private static string Name(Element e) { try { return e.Name; } catch { return e.GetType().Name; } }
     private static object Summary(Element e) => new { id = e.Id.Value, uniqueId = e.UniqueId, name = Name(e), category = e.Category?.Name, categoryId = e.Category?.Id.Value, className = e.GetType().Name, mark = e.get_Parameter(BuiltInParameter.ALL_MODEL_MARK)?.AsString(), number = e is Autodesk.Revit.DB.Architecture.Room r ? r.Number : null, ductShape = e is DuctType ductType ? ductType.Shape.ToString() : null, wallKind = e is WallType wallType ? wallType.Kind.ToString() : null, viewFamily = e is ViewFamilyType vft ? vft.ViewFamily.ToString() : null, placement = e is FamilySymbol symbol ? symbol.Family.FamilyPlacementType.ToString() : null, levelId = e is ViewPlan levelView ? levelView.GenLevel?.Id.Value ?? e.LevelId.Value : e.LevelId.Value, typeId = e.GetTypeId().Value, ownerViewId = e.OwnerViewId.Value, hostId = e is FamilyInstance hosted ? (long?)hosted.Host?.Id.Value : null, sheetNumber = e is ViewSheet sheet ? sheet.SheetNumber : null, viewType = e is View drawingView ? drawingView.ViewType.ToString() : null, isViewTemplate = e is View templateView ? (bool?)templateView.IsTemplate : null, viewScale = e is ViewPlan planView ? (int?)planView.Scale : null, family = e is FamilyInstance f ? f.Symbol.FamilyName : e is FamilySymbol s ? s.FamilyName : null, type = e is FamilyInstance fi ? fi.Symbol.Name : null, location = Location(e) };

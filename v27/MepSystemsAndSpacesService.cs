@@ -89,6 +89,30 @@ internal static class MepSystemsAndSpacesService
             if (!spaceIds.Add(id)) throw Invalid("Zone spaceIds must resolve to distinct spaces.");
         }
 
+#if REVIT2025
+        var name = JsonDefaults.String(op, "name") ?? $"HVAC Zone {spaceIds.Min(id => id.Value)}";
+        var phase = doc.GetElement(expectedPhase!) as Phase ?? throw Invalid("Zone phase no longer resolves.");
+        var spaces = new SpaceSet();
+        foreach (var id in spaceIds)
+        {
+            var space = (Space)doc.GetElement(id);
+            if (space.Zone is { IsDefaultZone: false })
+                throw Invalid("Legacy Revit will not move a space out of an existing explicitly assigned zone.");
+            spaces.Insert(space);
+        }
+        var zone = doc.Create.NewZone(level, phase) ?? throw Invalid("Revit returned no HVAC zone.");
+        zone.Name = name;
+        if (!zone.AddSpaces(spaces)) throw Invalid("Revit was unable to add the reviewed spaces.");
+        doc.Regenerate();
+        if (zone.Name != name || zone.LevelId != level.Id || !spaceIds.SetEquals(zone.Spaces.Cast<Space>().Select(space => space.Id)))
+            throw Invalid("Native Legacy Revit HVAC zone readback did not match the requested name, level and spaces.");
+        return new([zone.Id.Value], [])
+        {
+            Evidence = new { zoneId = zone.Id.Value, name = zone.Name, typeId = zone.GetTypeId().Value, createdType = false,
+                addedSpaces = spaceIds.Count, spaceIds = spaceIds.Select(id => id.Value).Order().ToArray(),
+                levelId = level.Id.Value, phaseId = phase.Id.Value, nativeReadbackVerified = true }
+        };
+#else
         const string typeName = "RevitAuto Space-Based HVAC Zone";
         var type = new FilteredElementCollector(doc).OfClass(typeof(SystemZoneElementType))
             .Cast<SystemZoneElementType>().SingleOrDefault(t => t.Name == typeName);
@@ -109,6 +133,7 @@ internal static class MepSystemsAndSpacesService
                 addedSpaces = spaceIds.Count, spaceIds = spaceIds.Select(id => id.Value).Order().ToArray(),
                 levelId = level.Id.Value, phaseId = expectedPhase!.Value, nativeReadbackVerified = true }
         };
+#endif
     }
 
     private static OperationReceipt ExecuteCreateSystem(Document doc, JsonElement op, Func<JsonElement, ElementId> resolveId)

@@ -9,6 +9,24 @@ string RoomJson(string? name = "\"办公室\"", string? number = "\"101\"") =>
     "{\"operationType\":\"create_room\",\"levelId\":311,\"xMm\":10,\"yMm\":10" +
     (name is null ? "" : ",\"name\":" + name) +
     (number is null ? "" : ",\"number\":" + number) + "}";
+Test("hot reload settings persist atomically and fail closed on malformed data", () =>
+{
+    var directory = Path.Combine(Path.GetTempPath(), "hot-reload-tests-" + Guid.NewGuid().ToString("N"));
+    try
+    {
+        if (!HotReloadPreference.Read(directory)) throw new Exception("Opt-in development host default must remain enabled.");
+        if (!HotReloadPreference.Write(directory, false) || HotReloadPreference.Read(directory))
+            throw new Exception("Disabled preference did not round-trip.");
+        if (!HotReloadPreference.Write(directory, true) || !HotReloadPreference.Read(directory))
+            throw new Exception("Enabled preference did not round-trip.");
+        var file = Path.Combine(directory, HotReloadPreference.FileName);
+        File.WriteAllText(file, "unexpected");
+        if (HotReloadPreference.Read(directory)) throw new Exception("Invalid preference enabled reload.");
+        if (Directory.GetFileSystemEntries(directory).Length != 1) throw new Exception("Temporary file leaked.");
+        if (HotReloadPreference.Write(file, true)) throw new Exception("Unwritable preference reported success.");
+    }
+    finally { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
+});
 ModelingKickoffTests.Run(Test);
 ModelPreflightTests.Run(Test);
 Test("explicit generic and structural connection collision categories leave defaults unchanged", () =>

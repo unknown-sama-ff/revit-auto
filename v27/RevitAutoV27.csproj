@@ -1,8 +1,16 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <RevitInstallDir Condition="'$(RevitInstallDir)' == ''">$(REVIT_2027_INSTALL_DIR)</RevitInstallDir>
-    <RevitInstallDir Condition="'$(RevitInstallDir)' == ''">$(ProgramW6432)\Autodesk\Revit 2027</RevitInstallDir>
-    <TargetFramework>net10.0-windows</TargetFramework>
+    <RevitYear Condition="'$(RevitYear)' == ''">2027</RevitYear>
+    <RevitApiMajor Condition="'$(RevitYear)' == '2027'">27</RevitApiMajor>
+    <RevitApiMajor Condition="'$(RevitYear)' == '2025'">25</RevitApiMajor>
+    <RevitApiMajor Condition="'$(RevitYear)' == '2026'">26</RevitApiMajor>
+    <RevitInstallDir Condition="'$(RevitInstallDir)' == '' And '$(RevitYear)' == '2027'">$(REVIT_2027_INSTALL_DIR)</RevitInstallDir>
+    <RevitInstallDir Condition="'$(RevitInstallDir)' == '' And '$(RevitYear)' == '2025'">$(REVIT_2025_INSTALL_DIR)</RevitInstallDir>
+    <RevitInstallDir Condition="'$(RevitInstallDir)' == '' And '$(RevitYear)' == '2026'">$(REVIT_2026_INSTALL_DIR)</RevitInstallDir>
+    <RevitInstallDir Condition="'$(RevitInstallDir)' == ''">$(ProgramW6432)\Autodesk\Revit $(RevitYear)</RevitInstallDir>
+    <TargetFramework Condition="'$(RevitYear)' == '2027' Or '$(RevitApiMajor)' == ''">net10.0-windows</TargetFramework>
+    <TargetFramework Condition="'$(RevitYear)' == '2025' Or '$(RevitYear)' == '2026'">net8.0-windows</TargetFramework>
+    <DefineConstants>$(DefineConstants);REVIT$(RevitYear)</DefineConstants>
     <UseWPF>true</UseWPF>
     <EnableDefaultPageItems>false</EnableDefaultPageItems>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
@@ -22,6 +30,8 @@
     <OutputPath>bin\Release\net10.0-windows-v27-family-snapshot-0400\</OutputPath>
     <IntermediateOutputPath>obj\Release\net10.0-windows-v27\</IntermediateOutputPath>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <OutputPath Condition="'$(RevitYear)' != '2027'">bin\Release\net8.0-windows-revit$(RevitYear)\</OutputPath>
+    <IntermediateOutputPath Condition="'$(RevitYear)' != '2027'">obj\Release\net8.0-windows-revit$(RevitYear)\</IntermediateOutputPath>
   </PropertyGroup>
   <ItemGroup>
     <Reference Include="RevitAPI">
@@ -41,6 +51,7 @@
              AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
     <ParameterGroup>
       <RevitInstallDir ParameterType="System.String" Required="true" />
+      <RevitApiMajor ParameterType="System.Int32" Required="true" />
     </ParameterGroup>
     <Task>
       <Code Type="Fragment" Language="cs"><![CDATA[
@@ -52,21 +63,21 @@
           try
           {
             var version = System.Diagnostics.FileVersionInfo.GetVersionInfo(file);
-            if (string.IsNullOrWhiteSpace(version.FileVersion) || version.FileMajorPart != 27 || version.FileMinorPart != 3)
+            if (string.IsNullOrWhiteSpace(version.FileVersion) || version.FileMajorPart != RevitApiMajor)
             {
-              Log.LogError("Unsupported {0} version {1}. Only Revit 2027.3 (27.3.x) is supported.", name, version.FileVersion);
+              Log.LogError("Unsupported {0} version {1}. Expected Revit API major {2}.", name, version.FileVersion, RevitApiMajor);
               return false;
             }
             var identity = System.Reflection.AssemblyName.GetAssemblyName(file);
-            if (identity.Name != System.IO.Path.GetFileNameWithoutExtension(name) || identity.Version == null || identity.Version.Major != 27 || identity.Version.Minor != 3)
+            if (identity.Name != System.IO.Path.GetFileNameWithoutExtension(name) || identity.Version == null || identity.Version.Major != RevitApiMajor)
             {
-              Log.LogError("Unsupported {0} assembly identity. Expected {1} 27.3.x.", name, System.IO.Path.GetFileNameWithoutExtension(name));
+              Log.LogError("Unsupported {0} assembly identity. Expected {1} major {2}.", name, System.IO.Path.GetFileNameWithoutExtension(name), RevitApiMajor);
               return false;
             }
             var fileVersion = new System.Version(version.FileMajorPart, version.FileMinorPart, version.FileBuildPart, version.FilePrivatePart);
             if (pairedFileVersion != null && (fileVersion != pairedFileVersion || identity.Version != pairedAssemblyVersion))
             {
-              Log.LogError("RevitAPI.dll and RevitAPIUI.dll must have matching file and assembly versions from one Revit 2027.3 installation.");
+              Log.LogError("RevitAPI.dll and RevitAPIUI.dll must have matching file and assembly versions from one Revit installation.");
               return false;
             }
             pairedFileVersion = fileVersion;
@@ -74,7 +85,7 @@
           }
           catch (System.Exception error)
           {
-            Log.LogError("Cannot validate {0} for Revit 2027.3: {1}", name, error.Message);
+            Log.LogError("Cannot validate {0}: {1}", name, error.Message);
             return false;
           }
         }
@@ -82,8 +93,9 @@
     </Task>
   </UsingTask>
   <Target Name="ValidateRevitApiDirectory" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="'$(RevitApiMajor)' == ''" Text="Unsupported RevitYear. Use 2025, 2026 or 2027." />
     <Error Condition="!Exists('$(RevitInstallDir)\RevitAPI.dll') Or !Exists('$(RevitInstallDir)\RevitAPIUI.dll')"
-           Text="Revit API DLLs are missing. Use build-v27.ps1 -RevitInstallDir or set REVIT_2027_INSTALL_DIR. Autodesk API DLLs are not distributed with this project." />
-    <ValidateRevitApiVersion RevitInstallDir="$(RevitInstallDir)" />
+           Text="Revit API DLLs are missing. Use build-v27.ps1 -RevitInstallDir or set REVIT_$(RevitYear)_INSTALL_DIR. Autodesk API DLLs are not distributed with this project." />
+    <ValidateRevitApiVersion RevitInstallDir="$(RevitInstallDir)" RevitApiMajor="$(RevitApiMajor)" />
   </Target>
 </Project>

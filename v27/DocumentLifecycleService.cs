@@ -335,10 +335,18 @@ internal static class DocumentLifecycleService
     private static Document Active(UIApplication app, string path)
     {
         var doc = app.ActiveUIDocument?.Document ?? throw new BridgeException("no_active_document", "Open the registered local test copy.");
-        if (!doc.IsValidObject || !string.Equals(System.IO.Path.GetFullPath(doc.PathName), System.IO.Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase) || doc.IsLinked || doc.IsFamilyDocument || doc.IsWorkshared || doc.IsModelInCloud || doc.IsDetached || doc.IsReadOnly || doc.IsReadOnlyFile || doc.IsModifiable || doc.IsInEditMode()) throw new BridgeException("lifecycle_document_ineligible", "The registered test document is not in an eligible stable local state.");
+        if (!doc.IsValidObject || !string.Equals(System.IO.Path.GetFullPath(doc.PathName), System.IO.Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase) || doc.IsLinked || doc.IsFamilyDocument || doc.IsWorkshared || doc.IsModelInCloud || doc.IsDetached || doc.IsReadOnly || doc.IsReadOnlyFile || doc.IsModifiable || IsEditModeOrUnverifiable(doc)) throw new BridgeException("lifecycle_document_ineligible", "The registered test document is not in an eligible stable local state.");
         foreach (Document open in app.Application.Documents) if (!open.IsLinked && !open.Equals(doc)) throw new BridgeException("lifecycle_other_document", "Another primary project or family document is open.");
         return doc;
     }
+    private static bool IsEditModeOrUnverifiable(Document doc)
+    {
+        // Revit builds without the exact native edit-mode probe cannot safely use the
+        // supervised save/reopen workflow. Leave ordinary modeling and reads available.
+        var probe = typeof(Document).GetMethod("IsInEditMode", Type.EmptyTypes);
+        return probe?.Invoke(doc, null) is not false;
+    }
+
     private static Document RequirePin(UIApplication app, JsonElement pin, JsonElement process, JsonElement config, bool allowSaved)
     {
         var doc = Active(app, pin.GetProperty("path").GetString()!); var actual = DocPin(doc);
@@ -362,7 +370,15 @@ internal static class DocumentLifecycleService
     {
         using var process = Process.GetCurrentProcess(); var exe = process.MainModule?.FileName ?? throw new BridgeException("lifecycle_process_unknown", "The Revit executable identity is unavailable.");
         var version = FileVersionInfo.GetVersionInfo(exe).FileVersion ?? "";
-        if (!version.StartsWith("27.3.", StringComparison.Ordinal)) throw new BridgeException("lifecycle_version_unsupported", "Only Revit 2027.3 is eligible.");
+        #if REVIT2025
+        const int expectedMajor = 25;
+#elif REVIT2026
+        const int expectedMajor = 26;
+#else
+        const int expectedMajor = 27;
+#endif
+        if (!Version.TryParse(version, out var parsedVersion) || parsedVersion.Major != expectedMajor)
+            throw new BridgeException("lifecycle_version_unsupported", $"Expected Revit executable major {expectedMajor}.");
         return Freeze(new { pid = process.Id, startTimeUtc = process.StartTime.ToUniversalTime().ToString("O", System.Globalization.CultureInfo.InvariantCulture), exePath = exe, exeSha256 = Hash(exe), version,
             moduleVersionId = typeof(App).Module.ModuleVersionId.ToString(), userSid = WindowsIdentity.GetCurrent().User?.Value ?? throw new BridgeException("lifecycle_user_unknown", "The interactive Windows user is unavailable."), sessionId = process.SessionId });
     }

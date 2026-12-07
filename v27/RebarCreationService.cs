@@ -89,6 +89,12 @@ internal sealed class RebarCreationService
         Rebar rebar;
         if (source is null)
         {
+#if REVIT2025
+            using var line = Line.CreateBound(Native(input.Start!), Native(input.End!));
+            rebar = Rebar.CreateFromCurves(doc, RebarStyle.Standard, type, null, null, host, Native(input.Normal!), [line],
+                RebarHookOrientation.Left, RebarHookOrientation.Right, true, input.AllowNewShape)
+                ?? throw Invalid("No compatible straight rebar shape was available under the reviewed allowNewShape policy.");
+#else
             using var terms = new BarTerminationsData(doc);
             // Explicitly preserve the controlled no-hook/no-crank/no-treatment intent.
             terms.HookTypeIdAtStart = ElementId.InvalidElementId; terms.HookTypeIdAtEnd = ElementId.InvalidElementId;
@@ -100,6 +106,7 @@ internal sealed class RebarCreationService
             // captured by the executor's native change receipt.
             rebar = Rebar.CreateFromCurves(doc, RebarStyle.Standard, type, host, Native(input.Normal!), [line], terms,
                 useExistingShapeIfPossible: true, createNewShape: input.AllowNewShape) ?? throw Invalid("No compatible straight rebar shape was available under the reviewed allowNewShape policy.");
+#endif
         }
         else
         {
@@ -264,12 +271,19 @@ internal sealed class RebarCreationService
         if (shape.RebarStyle != RebarStyle.StirrupTie || !shape.GetAllowed(type)) throw Invalid("Stirrup requires an existing allowed StirrupTie shape for the exact bar type.");
         using var multiplanar = shape.GetMultiplanarDefinition();
         if (multiplanar is not null) throw Invalid("Multiplanar shape placement cannot yet prove the requested origin/X/Y and is refused.");
+#if REVIT2025
+        if (shape.HasEndTreatment())
+            throw Invalid("This controlled stirrup input does not permit end treatments.");
+        var startHookAngle = shape.GetDefaultHookAngle(0);
+        var endHookAngle = shape.GetDefaultHookAngle(1);
+#else
         using var terminations = shape.GetTerminationsData();
         if (terminations.HasCrankAtStart || terminations.HasCrankAtEnd ||
             terminations.EndTreatmentTypeIdAtStart != ElementId.InvalidElementId || terminations.EndTreatmentTypeIdAtEnd != ElementId.InvalidElementId || shape.HasEndTreatment())
             throw Invalid("This controlled stirrup input does not permit cranks or end treatments; shapes with cranks or end treatments are refused.");
         var startHookAngle = terminations.HookAngleAtStart;
         var endHookAngle = terminations.HookAngleAtEnd;
+#endif
         using var definition = shape.GetRebarShapeDefinition();
         if (definition is not RebarShapeDefinitionBySegments segments || segments.NumberOfSegments < 3 || segments.NumberOfSegments > 32)
             throw Invalid("Currently supported stirrups require a planar closed segmented shape with 3 through 32 straight driving segments; driving arcs/spirals are not yet adapted.");
@@ -293,10 +307,18 @@ internal sealed class RebarCreationService
         }
         return new(shape.Id.Value, shape.UniqueId, shape.RebarStyle.ToString(), segments.NumberOfSegments, startHookAngle, endHookAngle, polygon, parameters, browser);
     }
+    private static bool HasCrank(Rebar rebar, int end)
+    {
+#if REVIT2025
+        return false; // Crank terminations are not present in the Revit 2025 API.
+#else
+        return rebar.GetCrankTypeId(end) != ElementId.InvalidElementId;
+#endif
+    }
     private static void RequireNoTerminations(Rebar rebar)
     {
         for (var end = 0; end < 2; end++)
-            if (rebar.GetHookTypeId(end) != ElementId.InvalidElementId || rebar.GetCrankTypeId(end) != ElementId.InvalidElementId || rebar.GetEndTreatmentTypeId(end) != ElementId.InvalidElementId)
+            if (rebar.GetHookTypeId(end) != ElementId.InvalidElementId || HasCrank(rebar, end) || rebar.GetEndTreatmentTypeId(end) != ElementId.InvalidElementId)
                 throw Invalid("Native rebar acquired an unreviewed hook, crank or end treatment.");
     }
     private static void RequireStirrupTerminations(Rebar rebar, ShapeSource source)
@@ -304,7 +326,7 @@ internal sealed class RebarCreationService
         var doc = rebar.Document;
         for (var end = 0; end < 2; end++)
         {
-            if (rebar.GetCrankTypeId(end) != ElementId.InvalidElementId || rebar.GetEndTreatmentTypeId(end) != ElementId.InvalidElementId)
+            if (HasCrank(rebar, end) || rebar.GetEndTreatmentTypeId(end) != ElementId.InvalidElementId)
                 throw Invalid("Native stirrup acquired an unreviewed crank or end treatment.");
             var hookId = rebar.GetHookTypeId(end);
             var hookAngle = hookId != ElementId.InvalidElementId ? (doc.GetElement(hookId) as RebarHookType)?.HookAngle : null;

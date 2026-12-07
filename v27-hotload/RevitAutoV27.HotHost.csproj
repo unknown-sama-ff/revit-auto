@@ -1,0 +1,89 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RevitInstallDir Condition="'$(RevitInstallDir)' == ''">$(REVIT_2027_INSTALL_DIR)</RevitInstallDir>
+    <RevitInstallDir Condition="'$(RevitInstallDir)' == ''">$(ProgramW6432)\Autodesk\Revit 2027</RevitInstallDir>
+    <RevitYear>2027</RevitYear>
+    <RevitApiMajor>27</RevitApiMajor>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <EnableDefaultPageItems>false</EnableDefaultPageItems>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>RevitAutoV27</AssemblyName>
+    <Version>0.4.0</Version>
+    <RootNamespace>RevitAutoV27</RootNamespace>
+    <LangVersion>latest</LangVersion>
+    <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
+    <OutputPath>bin\Release\host\</OutputPath>
+    <IntermediateOutputPath>obj\Release\host\</IntermediateOutputPath>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+  </PropertyGroup>
+  <ItemGroup>
+    <Using Include="System.IO" />
+    <Compile Include="..\v27\HotReloadPreference.cs" Link="HotReloadPreference.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <Reference Include="RevitAPI">
+      <HintPath>$(RevitInstallDir)\RevitAPI.dll</HintPath>
+      <Private>false</Private>
+      <ExternallyResolved>true</ExternallyResolved>
+    </Reference>
+    <Reference Include="RevitAPIUI">
+      <HintPath>$(RevitInstallDir)\RevitAPIUI.dll</HintPath>
+      <Private>false</Private>
+      <ExternallyResolved>true</ExternallyResolved>
+    </Reference>
+  </ItemGroup>
+  <UsingTask TaskName="ValidateRevitApiVersion" TaskFactory="RoslynCodeTaskFactory"
+             AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <RevitInstallDir ParameterType="System.String" Required="true" />
+      <RevitApiMajor ParameterType="System.Int32" Required="true" />
+    </ParameterGroup>
+    <Task>
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        System.Version pairedFileVersion = null;
+        System.Version pairedAssemblyVersion = null;
+        foreach (var name in new[] { "RevitAPI.dll", "RevitAPIUI.dll" })
+        {
+          var file = System.IO.Path.Combine(RevitInstallDir, name);
+          try
+          {
+            var version = System.Diagnostics.FileVersionInfo.GetVersionInfo(file);
+            if (string.IsNullOrWhiteSpace(version.FileVersion) || version.FileMajorPart != RevitApiMajor)
+            {
+              Log.LogError("Unsupported {0} version {1}. Expected Revit API major {2}.", name, version.FileVersion, RevitApiMajor);
+              return false;
+            }
+            var identity = System.Reflection.AssemblyName.GetAssemblyName(file);
+            if (identity.Name != System.IO.Path.GetFileNameWithoutExtension(name) || identity.Version == null || identity.Version.Major != RevitApiMajor)
+            {
+              Log.LogError("Unsupported {0} assembly identity. Expected {1} major {2}.", name, System.IO.Path.GetFileNameWithoutExtension(name), RevitApiMajor);
+              return false;
+            }
+            var fileVersion = new System.Version(version.FileMajorPart, version.FileMinorPart, version.FileBuildPart, version.FilePrivatePart);
+            if (pairedFileVersion != null && (fileVersion != pairedFileVersion || identity.Version != pairedAssemblyVersion))
+            {
+              Log.LogError("RevitAPI.dll and RevitAPIUI.dll must have matching file and assembly versions from one Revit installation.");
+              return false;
+            }
+            pairedFileVersion = fileVersion;
+            pairedAssemblyVersion = identity.Version;
+          }
+          catch (System.Exception error)
+          {
+            Log.LogError("Cannot validate {0}: {1}", name, error.Message);
+            return false;
+          }
+        }
+      ]]></Code>
+    </Task>
+  </UsingTask>
+  <Target Name="ValidateRevitApiDirectory" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="'$(RevitApiMajor)' == ''" Text="Unsupported RevitYear. Use 2025 or 2027." />
+    <Error Condition="!Exists('$(RevitInstallDir)\RevitAPI.dll') Or !Exists('$(RevitInstallDir)\RevitAPIUI.dll')"
+           Text="Revit API DLLs are missing. Use build-v27.ps1 -RevitInstallDir or set REVIT_$(RevitYear)_INSTALL_DIR. Autodesk API DLLs are not distributed with this project." />
+    <ValidateRevitApiVersion RevitInstallDir="$(RevitInstallDir)" RevitApiMajor="$(RevitApiMajor)" />
+  </Target>
+</Project>

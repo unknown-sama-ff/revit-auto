@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
   "kind": "reusable-agent-source",
-  "generatedAtUtc": "2026-12-07T15:54:18.084Z",
+  "generatedAtUtc": "2026-12-07T16:18:45.774Z",
   "publicationPerformed": false,
   "counts": {
-    "files": 480,
+    "files": 484,
     "productionModules": 92,
     "auxiliaryModules": 5,
     "includedModules": 155,
-    "nativeSources": 268,
+    "nativeSources": 269,
     "portableTestFiles": 58
   },
   "externalPackages": [
@@ -46,8 +46,14 @@
     {
       "path": "build-v27.ps1",
       "source": "build-v27.ps1",
-      "bytes": 2011,
-      "sha256": "258d93e3077eefd8d81103cee590c78130c90673e0f00904dd644529fb91b559"
+      "bytes": 2130,
+      "sha256": "82fa790b6a62432ab1c8a257a29538fc8dd2bb6355c1c08067bb614a8109f45a"
+    },
+    {
+      "path": "dev-hot-reload.ps1",
+      "source": "dev-hot-reload.ps1",
+      "bytes": 1883,
+      "sha256": "73ddbc742189e69682439b034ffdd24b0c49f580f9ada9f22a08f71706374032"
     },
     {
       "path": "docs/agent-modeling-guide.md",
@@ -190,8 +196,8 @@
     {
       "path": "install-v27.ps1",
       "source": "install-v27.ps1",
-      "bytes": 11754,
-      "sha256": "f8d2cdc4bc4403af504e2878593d1a3b83fc3045d866ecbab309afbbc7828b59"
+      "bytes": 12898,
+      "sha256": "6066b2df25f877483fb249d1aaa324d5be36683181b6c4d2e6f27ef5fd8d4d3d"
     },
     {
       "path": "LICENSE",
@@ -701,8 +707,8 @@
     {
       "path": "mcp/revit-custom.mjs",
       "source": "mcp/revit-custom.mjs",
-      "bytes": 90506,
-      "sha256": "16ee92fe0e2853cef8ea6fbd395ac75685c9c7cba20c450b09f68c13eb4288be"
+      "bytes": 90542,
+      "sha256": "d2ef75b8a2da3be0106fbf80cc8b2812ca28b2adfc42ab9104d6fd44324eb084"
     },
     {
       "path": "mcp/roof-creation.mjs",
@@ -1169,20 +1175,20 @@
     {
       "path": "README.md",
       "source": "README.md",
-      "bytes": 11574,
-      "sha256": "b4d2fe91eb92e0e133779eb5b662abe72e90186deffcf1ed6f3747c31b66ef15"
+      "bytes": 11879,
+      "sha256": "f21dc5eed560b978598ba014cadffdcc5d70bd2fd758f0e85e82207b617ab57b"
     },
     {
       "path": "README.zh-CN.md",
       "source": "README.zh-CN.md",
-      "bytes": 8980,
-      "sha256": "f2f143dd79173f8e26aec6fa7a162f5b1117ec0104f80083fb0cf0539d90dcf5"
+      "bytes": 12228,
+      "sha256": "bfb3f9477c225c63e122f9f343f4791800b6fdcc69df2745e3ead597b3bdb9e9"
     },
     {
       "path": "scripts/install-revit2027.ps1",
       "source": "scripts/install-revit2027.ps1",
-      "bytes": 1062,
-      "sha256": "d07c2fa02c5fd69585d52fa4aec0ee442e6c4975a43423bcf64cd0f4ffba2a02"
+      "bytes": 1195,
+      "sha256": "16f03f0b5d3eda213e8350c5caa5d8bc572141891b708c226036f3bacd031104"
     },
     {
       "path": "scripts/revit2027-mcp.example.json",
@@ -1193,14 +1199,14 @@
     {
       "path": "scripts/revit2027-registration.ps1",
       "source": "scripts/revit2027-registration.ps1",
-      "bytes": 785,
-      "sha256": "5997dc9aeeb0f8d157f82dca820128320f7108f80233985e2ab723cda677d26f"
+      "bytes": 856,
+      "sha256": "c068b90d1bc4f7d08fea2cb12385147cfca2b62a06e8de00e4bb70c59c22b0e8"
     },
     {
       "path": "scripts/uninstall-revit2027.ps1",
       "source": "scripts/uninstall-revit2027.ps1",
-      "bytes": 1435,
-      "sha256": "a006e215aad1c45316ca2fd13da9813061b3478e2dd5218ffcef81dc116ca1e1"
+      "bytes": 1662,
+      "sha256": "ad4831f2d94b79e48a62e1bf36e05fcece3b6d8ddabadddbc95e6f6d564582eb"
     },
     {
       "path": "skills/revit-cad-auto-modeling/SKILL.md",
@@ -1289,8 +1295,8 @@
     {
       "path": "tests/CoreTests/CoreTests.csproj",
       "source": "tests/CoreTests/CoreTests.csproj",
-      "bytes": 10694,
-      "sha256": "5547619d6108483771d8403a3a5f3b5390297401a57be71d18e97d71337489ca"
+      "bytes": 10805,
+      "sha256": "88714f6e35fc9b5085cfbf3ed8722dca9dbb0c2d87c89c51ebefe7daf54e7b62"
     },
     {
       "path": "tests/CoreTests/CreationSourceProtectionTests.cs",
@@ -1523,8 +1529,8 @@
     {
       "path": "tests/CoreTests/Program.cs",
       "source": "tests/CoreTests/Program.cs",
-      "bytes": 97071,
-      "sha256": "14f5680859378975ecc44c4ba1b8058c84c47f63630c4c0d54016e895a0e6ee4"
+      "bytes": 98333,
+      "sha256": "2bc2e0cd8c9db77d2cc5d41c130e0866d214f22592ed95efd5ed4de1b0504c08"
     },
     {
       "path": "tests/CoreTests/RebarCreationRulesTests.cs",
@@ -1677,6 +1683,18 @@
       "sha256": "5d3ba4da1e97aced382cc8d4f1f15e1772b5d9a5b02dd7bcffc357d7e272bddc"
     },
     {
+      "path": "v27-hotload/HotHostApp.cs",
+      "source": "v27-hotload/HotHostApp.cs",
+      "bytes": 14669,
+      "sha256": "1a7c4810d2fae8771270583ef7d945600dc649dfcb210759667faa5e87be8bd6"
+    },
+    {
+      "path": "v27-hotload/RevitAutoV27.HotHost.csproj",
+      "source": "v27-hotload/RevitAutoV27.HotHost.csproj",
+      "bytes": 4639,
+      "sha256": "2c17b4d1217f65b6fc424fbdf0b3fad96a682d74cf2ffd8d8f80bdd6e7b82c77"
+    },
+    {
       "path": "v27/AnnotationCreationRules.cs",
       "source": "v27/AnnotationCreationRules.cs",
       "bytes": 11933,
@@ -1685,8 +1703,8 @@
     {
       "path": "v27/AnnotationCreationService.cs",
       "source": "v27/AnnotationCreationService.cs",
-      "bytes": 17747,
-      "sha256": "91eca082e83e6aaddd4f7fbcfc3f795c2346f2df877a6b133585627d896df7d4"
+      "bytes": 17768,
+      "sha256": "6d14eef0b329a8f3a0858368d1565fccb9d66e9bf8c9393129662253f8ab9aee"
     },
     {
       "path": "v27/AnnotationInputRules.cs",
@@ -1697,8 +1715,8 @@
     {
       "path": "v27/App.cs",
       "source": "v27/App.cs",
-      "bytes": 8341,
-      "sha256": "bf22b8ded47c3abcbdbcec4276040ddb6e233a5aedc087e2713903ed79a4119a"
+      "bytes": 9404,
+      "sha256": "f0d13b876c5015bfdf76a186de79a5188dc4faf27246eb4ac40e3e566a21cd53"
     },
     {
       "path": "v27/ArchitecturalGeometryAuditRules.cs",
@@ -1889,8 +1907,8 @@
     {
       "path": "v27/deployment.ps1",
       "source": "v27/deployment.ps1",
-      "bytes": 6614,
-      "sha256": "7509addac8fd1b5417d4b351160914b8aed4ade323d536af4b3ffa272c98cf32"
+      "bytes": 7250,
+      "sha256": "7e6c7eb01c63e4cf8ae4d9b9a8ba44abe5a26357935444cd89c5e6070aa94c26"
     },
     {
       "path": "v27/DimensionCreationReadbackRules.cs",
@@ -1961,8 +1979,8 @@
     {
       "path": "v27/DocumentLifecycleService.cs",
       "source": "v27/DocumentLifecycleService.cs",
-      "bytes": 44140,
-      "sha256": "360a3c0603e6025126a101b86c19612689117eaf8d840cdfe091edd94f411df1"
+      "bytes": 44785,
+      "sha256": "13378cb7e607fb16ea1b611f303623bb3de94312fcb09c5d1af28920c5b8018c"
     },
     {
       "path": "v27/DocumentLifecycleStore.cs",
@@ -2205,6 +2223,12 @@
       "sha256": "8bd8e1ab24043f5d0241604d532856b78acdb79532d2d4f66792ad0ecb1729b9"
     },
     {
+      "path": "v27/HotReloadPreference.cs",
+      "source": "v27/HotReloadPreference.cs",
+      "bytes": 1497,
+      "sha256": "307bdbbab011bdd7ff4dde550a5050095c7b2be5ebd86e37d095feba4cdba61c"
+    },
+    {
       "path": "v27/HouseGenerationService.cs",
       "source": "v27/HouseGenerationService.cs",
       "bytes": 4561,
@@ -2267,8 +2291,8 @@
     {
       "path": "v27/MaterialCreationService.cs",
       "source": "v27/MaterialCreationService.cs",
-      "bytes": 22524,
-      "sha256": "153bbdd52d6d3d64ee4249339822c4be91bf237f87276a7f7c9e53859cf3ac40"
+      "bytes": 22837,
+      "sha256": "2c024d25fecbc87de2e1f7672bee3fb9051dadbd32cee718d87ea1440cae3cb0"
     },
     {
       "path": "v27/MaterialQuantitiesService.cs",
@@ -2309,8 +2333,8 @@
     {
       "path": "v27/MepDisconnectsService.cs",
       "source": "v27/MepDisconnectsService.cs",
-      "bytes": 8746,
-      "sha256": "e64f48516cac0bca7e35c31c1aa707a762c25adb3a864bca1a36f61513370ac3"
+      "bytes": 8767,
+      "sha256": "6bcd70d0f4bd195abce4d7d9c672dbef46b9968f70df5faf146649117fc56719"
     },
     {
       "path": "v27/MepSystemsAndSpacesRules.cs",
@@ -2321,8 +2345,8 @@
     {
       "path": "v27/MepSystemsAndSpacesService.cs",
       "source": "v27/MepSystemsAndSpacesService.cs",
-      "bytes": 12023,
-      "sha256": "3a785f4ccb1eca896d64340446b80476e60d1d4ee9ff8cb94b9b74b2748831c7"
+      "bytes": 13539,
+      "sha256": "1f033a2f45f8c0bbb0e48a76858fe4c157315505e7121717fba00c23cccd47d8"
     },
     {
       "path": "v27/ModelExecutor.cs",
@@ -2399,8 +2423,8 @@
     {
       "path": "v27/ObsidianPrismStatusWindow.cs",
       "source": "v27/ObsidianPrismStatusWindow.cs",
-      "bytes": 30783,
-      "sha256": "f740549662e34e4ef079d62cc16022de4b07f45ece7e933a8f5e230c7b055fda"
+      "bytes": 48098,
+      "sha256": "0bca3b360c8f845e5848412df2a97ebf839a8cf1c61203f6d38bdaa563b387d7"
     },
     {
       "path": "v27/OpeningHostSurfaceReadbackService.cs",
@@ -2501,8 +2525,8 @@
     {
       "path": "v27/PluginIconLoader.cs",
       "source": "v27/PluginIconLoader.cs",
-      "bytes": 1169,
-      "sha256": "554577a47c5b1d295ffa29d7590211e76ea7cdf46d8b1ac60cdd64198be26bc0"
+      "bytes": 1525,
+      "sha256": "c9c593c1afab7b6a2a266583abd4a6f014e7063737c42bbe4289a8c89de98396"
     },
     {
       "path": "v27/ProjectCoordinationAndPurgeRules.cs",
@@ -2537,8 +2561,8 @@
     {
       "path": "v27/RebarCreationService.cs",
       "source": "v27/RebarCreationService.cs",
-      "bytes": 29683,
-      "sha256": "df25035f91f51b0cf3ed559ddbd08f7cad576e0a718f10d2885708adf8cca729"
+      "bytes": 30621,
+      "sha256": "b364c140074d7c89844f635fd92df8e523d9a7e3e5b8c84b32cac801612e775b"
     },
     {
       "path": "v27/registration-switch.ps1",
@@ -2555,20 +2579,20 @@
     {
       "path": "v27/RevitAutoV27.csproj",
       "source": "v27/RevitAutoV27.csproj",
-      "bytes": 4569,
-      "sha256": "e85b50f7053f3f4be187cd4b5f552cf40bcc578630b87acc17f517ab1d72304c"
+      "bytes": 5856,
+      "sha256": "d6071ef5f8e999e8bc2875d855806ad51b217602c0d3912b75d15e6be57bb728"
     },
     {
       "path": "v27/RevitCommandRouter.cs",
       "source": "v27/RevitCommandRouter.cs",
-      "bytes": 54788,
-      "sha256": "6f76fbbd1d9fe19d8cddfd647d2f2864d0bff594623f7c4449616eee22ed1a7d"
+      "bytes": 54930,
+      "sha256": "ca760b3236f4bbe53460542e2e9c56a3fe10098cca77e93578026a714d5acc02"
     },
     {
       "path": "v27/RevitQueryService.cs",
       "source": "v27/RevitQueryService.cs",
-      "bytes": 40373,
-      "sha256": "c16f4e49baae2779235250239e50e404f1b425422256f8908df7ad80b01e3a10"
+      "bytes": 40822,
+      "sha256": "f78164555b9d7418401d40939f609e07bc97bd8dff92c991ddd0098c9be13ae4"
     },
     {
       "path": "v27/RibbonIconEnhancer.cs",
