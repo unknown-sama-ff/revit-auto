@@ -15,17 +15,19 @@ $ErrorActionPreference='Stop'
 $root=$PSScriptRoot
 . (Join-Path $root 'v27\deployment.ps1')
 if($HotReload){
-  if($RevitYear -ne '2027'){throw 'The optional hot-reload host currently requires Revit 2027.'}
   if($AssemblyPath){throw 'Do not combine -HotReload with -AssemblyPath.'}
-  $AssemblyPath=Join-Path $root 'v27-hotload\bin\Release\host\RevitAutoV27.dll'
-  if(-not (Test-Path -LiteralPath (Join-Path $root 'v27\bin\Release\hot-dev\RevitAutoV27.dll') -PathType Leaf)){
-    throw 'Build the core with dev-hot-reload.ps1 -NoTrigger first.'
+  $hostFolder = if($RevitYear -eq '2027'){'host'}else{"host-revit$RevitYear"}
+  $hotFolder = if($RevitYear -eq '2027'){'hot-dev'}else{"hot-dev-revit$RevitYear"}
+  $AssemblyPath=Join-Path $root "v27-hotload\bin\Release\$hostFolder\RevitAutoV27.dll"
+  if(-not (Test-Path -LiteralPath (Join-Path $root "v27\bin\Release\$hotFolder\RevitAutoV27.dll") -PathType Leaf)){
+    throw "Build the core with dev-hot-reload.ps1 -RevitYear $RevitYear -NoTrigger first."
   }
 }
 if([string]::IsNullOrWhiteSpace($AssemblyPath)){$AssemblyPath=Get-V27DefaultDll $root $RevitYear}
 if($RevitInstallDir){$null=Resolve-V27RevitDirectory $RevitInstallDir $RevitYear}
 $resolvedAssembly=Resolve-V27PackagePath $root $AssemblyPath
-if($RevitYear -ne '2027' -and $resolvedAssembly -ne (Get-V27DefaultDll $root $RevitYear)){
+$expectedHostAssembly = Join-Path $root ("v27-hotload\bin\Release\" + $(if($RevitYear -eq '2027'){'host'}else{"host-revit$RevitYear"}) + "\RevitAutoV27.dll")
+if($RevitYear -ne '2027' -and $resolvedAssembly -ne (Get-V27DefaultDll $root $RevitYear) -and $resolvedAssembly -ne $expectedHostAssembly){
   throw "Use the default Revit $RevitYear output to prevent registering a binary for a different year."
 }
 foreach($otherYear in @('2025','2026','2027')){

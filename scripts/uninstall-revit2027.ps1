@@ -22,7 +22,8 @@ if ($entries.Count -ne 1 -or $entries[0].AddInId -ne '6E95F8A9-7A3D-4B4A-9C4F-93
 $expected = [IO.Path]::GetFullPath((Get-V27DefaultDll $root $RevitYear))
 $configured = [string]$entries[0].Assembly
 $ownBuilds = @($expected)
-if($RevitYear -eq '2027'){ $ownBuilds += Join-Path $root 'v27-hotload\bin\Release\host\RevitAutoV27.dll' }
+$hostFolder = if($RevitYear -eq '2027'){'host'}else{"host-revit$RevitYear"}
+$ownBuilds += Join-Path $root "v27-hotload\bin\Release\$hostFolder\RevitAutoV27.dll"
 if (-not [IO.Path]::IsPathRooted($configured) -or [IO.Path]::GetFullPath($configured) -notin $ownBuilds) {
     throw 'Registration belongs to a different build or checkout; nothing was removed.'
 }

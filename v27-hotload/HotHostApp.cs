@@ -85,8 +85,11 @@ public sealed class App : IExternalApplication
     {
         packageRoot = LocatePackageRoot();
         Environment.SetEnvironmentVariable("REVIT_AUTO_PACKAGE_ROOT", packageRoot);
-        coreDllPath = Path.Combine(packageRoot, "v27", "bin", "Release", "hot-dev", "RevitAutoV27.dll");
-        triggerFilePath = Path.Combine(packageRoot, "runtime", "hot-reload.trigger");
+        var revitYear = application.ControlledApplication.VersionNumber?.Trim() ?? "2027";
+        var isDefault2027 = string.Equals(revitYear, "2027", StringComparison.Ordinal);
+        var coreFolder = isDefault2027 ? "hot-dev" : $"hot-dev-revit{revitYear}";
+        coreDllPath = Path.Combine(packageRoot, "v27", "bin", "Release", coreFolder, "RevitAutoV27.dll");
+        triggerFilePath = Path.Combine(packageRoot, "runtime", isDefault2027 ? "hot-reload.trigger" : $"hot-reload-{revitYear}.trigger");
         if (File.Exists(triggerFilePath))
             lastTriggerWriteUtc = File.GetLastWriteTimeUtc(triggerFilePath);
 

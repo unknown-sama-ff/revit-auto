@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "kind": "reusable-agent-source",
-  "generatedAtUtc": "2026-12-07T17:05:32.814Z",
+  "generatedAtUtc": "2026-12-07T17:19:38.632Z",
   "publicationPerformed": false,
   "counts": {
     "files": 502,
@@ -52,8 +52,8 @@
     {
       "path": "dev-hot-reload.ps1",
       "source": "dev-hot-reload.ps1",
-      "bytes": 1883,
-      "sha256": "73ddbc742189e69682439b034ffdd24b0c49f580f9ada9f22a08f71706374032"
+      "bytes": 2268,
+      "sha256": "c3787051cfb3dd9f1696022658684b4e699240703dc5107613e16d72d95e080e"
     },
     {
       "path": "docs/agent-modeling-guide.md",
@@ -196,8 +196,8 @@
     {
       "path": "install-v27.ps1",
       "source": "install-v27.ps1",
-      "bytes": 12898,
-      "sha256": "6066b2df25f877483fb249d1aaa324d5be36683181b6c4d2e6f27ef5fd8d4d3d"
+      "bytes": 13203,
+      "sha256": "d27c3a0fe5f4cc89ba4d779310e3e89e3c3db3a23d6149d76c8e6f87a551a6d0"
     },
     {
       "path": "LICENSE",
@@ -1193,20 +1193,20 @@
     {
       "path": "README.md",
       "source": "README.md",
-      "bytes": 12645,
-      "sha256": "121cd6617e7840df50d61c443a2c45d07cf5d3bf70f5d0cd1d473762d2ff416c"
+      "bytes": 13638,
+      "sha256": "eb4dae3e950d447f0d9a4d4f77af14e604f5d90b61db3d1b08aaebdfc1044d70"
     },
     {
       "path": "README.zh-CN.md",
       "source": "README.zh-CN.md",
-      "bytes": 12985,
-      "sha256": "bef359d999a33fce1b85e07d076adeb39704bec35eb9f03acc87f646fb2a57a0"
+      "bytes": 14019,
+      "sha256": "a25465182f15ef0e818f4ffd87ee39154cbb7dadc04e5ffdbe69b17eb238d943"
     },
     {
       "path": "scripts/install-revit2027.ps1",
       "source": "scripts/install-revit2027.ps1",
-      "bytes": 1195,
-      "sha256": "16f03f0b5d3eda213e8350c5caa5d8bc572141891b708c226036f3bacd031104"
+      "bytes": 1451,
+      "sha256": "d4ab4cf9febc2350dcd528721066ec6e3951881b76673bb0886a5e932f9cee9c"
     },
     {
       "path": "scripts/revit2027-mcp.example.json",
@@ -1223,8 +1223,8 @@
     {
       "path": "scripts/uninstall-revit2027.ps1",
       "source": "scripts/uninstall-revit2027.ps1",
-      "bytes": 1662,
-      "sha256": "ad4831f2d94b79e48a62e1bf36e05fcece3b6d8ddabadddbc95e6f6d564582eb"
+      "bytes": 1717,
+      "sha256": "5afc5be6501ce89b4d2caf54f76aadd3c99dc7abd2442db520512224a3ed53b0"
     },
     {
       "path": "skills/revit-cad-auto-modeling/SKILL.md",
@@ -1733,14 +1733,14 @@
     {
       "path": "v27-hotload/HotHostApp.cs",
       "source": "v27-hotload/HotHostApp.cs",
-      "bytes": 14669,
-      "sha256": "1a7c4810d2fae8771270583ef7d945600dc649dfcb210759667faa5e87be8bd6"
+      "bytes": 14986,
+      "sha256": "2c0afbe8bbb0158f4c74fbe755a2f54296627b06834de58108e3efe3a7b9e54e"
     },
     {
       "path": "v27-hotload/RevitAutoV27.HotHost.csproj",
       "source": "v27-hotload/RevitAutoV27.HotHost.csproj",
-      "bytes": 4639,
-      "sha256": "2c17b4d1217f65b6fc424fbdf0b3fad96a682d74cf2ffd8d8f80bdd6e7b82c77"
+      "bytes": 5664,
+      "sha256": "e0940a0717a7e58df2c41b03b4f3811708a3e88e06f22347f22c2c50f13b25b6"
     },
     {
       "path": "v27/AnnotationCreationRules.cs",

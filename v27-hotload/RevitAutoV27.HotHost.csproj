@@ -1,10 +1,16 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <RevitInstallDir Condition="'$(RevitInstallDir)' == ''">$(REVIT_2027_INSTALL_DIR)</RevitInstallDir>
-    <RevitInstallDir Condition="'$(RevitInstallDir)' == ''">$(ProgramW6432)\Autodesk\Revit 2027</RevitInstallDir>
-    <RevitYear>2027</RevitYear>
-    <RevitApiMajor>27</RevitApiMajor>
-    <TargetFramework>net10.0-windows</TargetFramework>
+    <RevitYear Condition="'$(RevitYear)' == ''">2027</RevitYear>
+    <RevitApiMajor Condition="'$(RevitYear)' == '2027'">27</RevitApiMajor>
+    <RevitApiMajor Condition="'$(RevitYear)' == '2025'">25</RevitApiMajor>
+    <RevitApiMajor Condition="'$(RevitYear)' == '2026'">26</RevitApiMajor>
+    <RevitInstallDir Condition="'$(RevitInstallDir)' == '' And '$(RevitYear)' == '2027'">$(REVIT_2027_INSTALL_DIR)</RevitInstallDir>
+    <RevitInstallDir Condition="'$(RevitInstallDir)' == '' And '$(RevitYear)' == '2025'">$(REVIT_2025_INSTALL_DIR)</RevitInstallDir>
+    <RevitInstallDir Condition="'$(RevitInstallDir)' == '' And '$(RevitYear)' == '2026'">$(REVIT_2026_INSTALL_DIR)</RevitInstallDir>
+    <RevitInstallDir Condition="'$(RevitInstallDir)' == ''">$(ProgramW6432)\Autodesk\Revit $(RevitYear)</RevitInstallDir>
+    <TargetFramework Condition="'$(RevitYear)' == '2027' Or '$(RevitApiMajor)' == ''">net10.0-windows</TargetFramework>
+    <TargetFramework Condition="'$(RevitYear)' == '2025' Or '$(RevitYear)' == '2026'">net8.0-windows</TargetFramework>
+    <DefineConstants>$(DefineConstants);REVIT$(RevitYear)</DefineConstants>
     <UseWPF>true</UseWPF>
     <EnableDefaultPageItems>false</EnableDefaultPageItems>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
@@ -17,6 +23,8 @@
     <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
     <OutputPath>bin\Release\host\</OutputPath>
     <IntermediateOutputPath>obj\Release\host\</IntermediateOutputPath>
+    <OutputPath Condition="'$(RevitYear)' != '2027'">bin\Release\host-revit$(RevitYear)\</OutputPath>
+    <IntermediateOutputPath Condition="'$(RevitYear)' != '2027'">obj\Release\host-revit$(RevitYear)\</IntermediateOutputPath>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
   </PropertyGroup>
   <ItemGroup>
@@ -81,7 +89,7 @@
     </Task>
   </UsingTask>
   <Target Name="ValidateRevitApiDirectory" BeforeTargets="ResolveAssemblyReferences">
-    <Error Condition="'$(RevitApiMajor)' == ''" Text="Unsupported RevitYear. Use 2025 or 2027." />
+    <Error Condition="'$(RevitApiMajor)' == ''" Text="Unsupported RevitYear. Use 2025, 2026 or 2027." />
     <Error Condition="!Exists('$(RevitInstallDir)\RevitAPI.dll') Or !Exists('$(RevitInstallDir)\RevitAPIUI.dll')"
            Text="Revit API DLLs are missing. Use build-v27.ps1 -RevitInstallDir or set REVIT_$(RevitYear)_INSTALL_DIR. Autodesk API DLLs are not distributed with this project." />
     <ValidateRevitApiVersion RevitInstallDir="$(RevitInstallDir)" RevitApiMajor="$(RevitApiMajor)" />

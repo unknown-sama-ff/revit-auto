@@ -1,5 +1,5 @@
 [CmdletBinding(SupportsShouldProcess)]
-param([string]$RevitInstallDir,[ValidateSet('2025','2026','2027')][string]$RevitYear='2027')
+param([string]$RevitInstallDir,[ValidateSet('2025','2026','2027')][string]$RevitYear='2027',[switch]$HotReload)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'revit2027-registration.ps1')
 $root = Split-Path -Parent $PSScriptRoot
@@ -11,7 +11,12 @@ $npm = Get-Command npm.cmd -ErrorAction Stop
 & $npm.Source --prefix (Join-Path $root 'mcp') ci --ignore-scripts
 if ($LASTEXITCODE -ne 0) { throw 'MCP dependency restore failed; installation was not attempted.' }
 & (Join-Path $root 'build-v27.ps1') -RevitInstallDir $RevitInstallDir -RevitYear $RevitYear
+if ($HotReload) {
+    & (Join-Path $root 'dev-hot-reload.ps1') -RevitInstallDir $RevitInstallDir -RevitYear $RevitYear -BuildHost -NoTrigger
+}
 Assert-RevitClosed
 $target = Get-LocalRevitRegistration $RevitYear
 if (Test-Path -LiteralPath $target) { throw 'A RevitAutoV27 registration appeared during build. Nothing was overwritten.' }
-& (Join-Path $root 'install-v27.ps1') -RevitYear $RevitYear -ModelApprovalMode ExactPlanChat
+$installArgs = @{ RevitYear = $RevitYear; ModelApprovalMode = 'ExactPlanChat' }
+if ($HotReload) { $installArgs.HotReload = $true }
+& (Join-Path $root 'install-v27.ps1') @installArgs
