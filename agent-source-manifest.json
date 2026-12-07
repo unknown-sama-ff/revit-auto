@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "kind": "reusable-agent-source",
-  "generatedAtUtc": "2026-12-06T22:18:03.837Z",
+  "generatedAtUtc": "2026-12-07T00:09:53.680Z",
   "publicationPerformed": false,
   "counts": {
     "files": 468,
@@ -1151,14 +1151,14 @@
     {
       "path": "README.md",
       "source": "README.md",
-      "bytes": 5806,
-      "sha256": "c4e3fdaf947160319646ca75c0ee2a5773537417ae6ad950bf0701453f92243c"
+      "bytes": 8521,
+      "sha256": "1d675dcd6ac1cea2457fac5c4f71d884d2bf9b3699fbcf3b7cdc794bed2dda08"
     },
     {
       "path": "README.zh-CN.md",
       "source": "README.zh-CN.md",
-      "bytes": 6082,
-      "sha256": "969c45b4befa20aded40c8ec1a28683743dbe469e63a3bec994321e67b2fe1d4"
+      "bytes": 8980,
+      "sha256": "f2f143dd79173f8e26aec6fa7a162f5b1117ec0104f80083fb0cf0539d90dcf5"
     },
     {
       "path": "scripts/install-revit2027.ps1",
