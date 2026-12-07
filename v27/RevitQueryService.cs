@@ -62,6 +62,10 @@ internal static class RevitQueryService
         var doc = app.ActiveUIDocument?.Document ?? throw new BridgeException("no_active_document", "Open a project first.");
         var boundsInput = ElementBoundsRules.Parse(p);
         var boundsView = boundsInput.IncludeBounds ? ElementBoundsService.ResolveView(doc, boundsInput) : null;
+        if (p.TryGetProperty("roundMemberEndSeats", out var seatRequest))
+            return RoundMemberEndSeatsService.Read(doc, p, seatRequest);
+        if (p.TryGetProperty("solidLineProbes", out var lineRequest))
+            return RoundMemberEndSeatsService.ReadLines(doc, p, lineRequest);
         var includeCylinders = p.TryGetProperty("includeInstanceCylinders", out var geometry);
         var ids = JsonDefaults.Array(p, "elementIds").Take(100).ToArray();
         if (includeCylinders && (geometry.ValueKind != JsonValueKind.True || ids.Length is < 1 or > 4))
@@ -360,5 +364,151 @@ internal static class RevitQueryService
     private static long? TryConnectorId(Connector connector)
     {
         try { return connector.Id; } catch { return null; }
+    }
+}
+
+
+// Bounded model-space evidence for seating a straight circular member against explicit hosts.
+// Radial stations report their individual intervals; these are not a solid collision verdict.
+internal static class RoundMemberEndSeatsService
+{
+    private const double Mm = 304.8;
+    public static object Read(Document doc, JsonElement request, JsonElement probes)
+    {
+        if (JsonDefaults.String(request, "documentIdentity") != RevitCommandRouter.Identity(doc) ||
+            JsonDefaults.Int64(request, "expectedRevision") != RevitCommandRouter.Revision(doc))
+            throw new BridgeException("round_member_seat_pin_required", "Use the current document identity and revision.");
+        if (probes.ValueKind != JsonValueKind.Array || probes.GetArrayLength() is < 1 or > 4)
+            throw new BridgeException("invalid_round_member_seat_scope", "Query one to four round members and two explicit host IDs each.");
+        return new { evidence = "cylindrical-face, planar-cap, native host solid line intervals",
+            items = probes.EnumerateArray().Select(row => {
+                long Id(string key) => JsonDefaults.Int64(row, key) is long id && id > 0 ? id :
+                    throw new BridgeException("invalid_round_member_seat_id", "Supply positive element IDs.");
+                var memberId = Id("memberId"); var startId = Id("startHostId"); var endId = Id("endHostId");
+                if (memberId == startId || memberId == endId) throw new BridgeException("invalid_round_member_seat_id", "Member and host IDs must differ.");
+                return ReadOne(doc, memberId, startId, endId);
+            }).ToArray() };
+    }
+    public static object ReadLines(Document doc, JsonElement request, JsonElement probes)
+    {
+        if (JsonDefaults.String(request, "documentIdentity") != RevitCommandRouter.Identity(doc) ||
+            JsonDefaults.Int64(request, "expectedRevision") != RevitCommandRouter.Revision(doc))
+            throw new BridgeException("solid_line_pin_required", "Use the current document identity and revision.");
+        if (probes.ValueKind != JsonValueKind.Array || probes.GetArrayLength() is < 1 or > 8)
+            throw new BridgeException("invalid_solid_line_scope", "Query one to eight finite lines against explicit element IDs.");
+        static XYZ ReadPoint(JsonElement obj, string key)
+        {
+            if (!obj.TryGetProperty(key, out var point) || point.ValueKind != JsonValueKind.Object)
+                throw new BridgeException("invalid_solid_line_point", "Supply start/end XYZ in project internal millimeters.");
+            double Coordinate(string axis)
+            {
+                if (JsonDefaults.Double(point, axis) is not double value || !double.IsFinite(value) || Math.Abs(value) > 100_000_000)
+                    throw new BridgeException("invalid_solid_line_point", "Each project coordinate must be finite and bounded.");
+                return value / Mm;
+            }
+            return new XYZ(Coordinate("xMm"), Coordinate("yMm"), Coordinate("zMm"));
+        }
+        return new {
+            evidence = "native solid intersection segments bounded by input line; a clipped endpoint is not a surface witness",
+            coordinates = "project-internal-mm",
+            items = probes.EnumerateArray().Select((row, index) => {
+                if (row.ValueKind != JsonValueKind.Object || JsonDefaults.Int64(row, "elementId") is not long id || id <= 0)
+                    throw new BridgeException("invalid_solid_line_id", "Supply an explicit positive elementId per probe.");
+                var start = ReadPoint(row, "start"); var end = ReadPoint(row, "end");
+                var lengthMm = start.DistanceTo(end) * Mm;
+                if (lengthMm is < 2 or > 20000)
+                    throw new BridgeException("invalid_solid_line_length", "Probe length must be 2 to 20000 mm.");
+                var e = doc.GetElement(new ElementId(id));
+                if (e is null) return (object)new { index, elementId = id, status = "element-not-found" };
+                using var line = Line.CreateBound(start, end);
+                using var options = new SolidCurveIntersectionOptions();
+                var hits = new List<(double Begin, double End, object Segment)>();
+                int solids = 0;
+                WithSolids(e, solid => {
+                    solids++;
+                    using var hit = solid.IntersectWithCurve(line, options);
+                    for (var i = 0; i < hit.SegmentCount; i++)
+                    {
+                        if (hits.Count >= 128) throw new BridgeException("solid_line_geometry_budget", "Probe has more than 128 native solid intervals.");
+                        using var segment = hit.GetCurveSegment(i);
+                        var a = segment.GetEndPoint(0); var b = segment.GetEndPoint(1);
+                        if ((a - start).DotProduct(line.Direction) > (b - start).DotProduct(line.Direction)) (a,b) = (b,a);
+                        var p = (a - start).DotProduct(line.Direction) * Mm;
+                        var q = (b - start).DotProduct(line.Direction) * Mm;
+                        hits.Add((p,q,new { entry = Point(a), exit = Point(b), entryDistanceMm = p, exitDistanceMm = q,
+                            entryClipped = Math.Abs(p) < .001, exitClipped = Math.Abs(q-lengthMm) < .001 }));
+                    }
+                });
+                return new { index, elementId = id, status = solids == 0 ? "no-native-solid" : hits.Count == 0 ? "no-hit" : "hit",
+                    solidCount = solids, intersections = hits.OrderBy(x => x.Begin).ThenBy(x => x.End).Select(x => x.Segment).ToArray() };
+            }).ToArray()
+        };
+    }
+    private static object ReadOne(Document doc, long id, long startId, long endId)
+    {
+        var e = doc.GetElement(new ElementId(id)); var h0 = doc.GetElement(new ElementId(startId)); var h1 = doc.GetElement(new ElementId(endId));
+        if (e?.Location is not LocationCurve lc || lc.Curve is not Line line || h0 is null || h1 is null)
+            return new { id, status = "missing-member-or-host" };
+        var u = line.Direction.Normalize();
+        double outer = 0, inner = 0, low = 0, high = 0; XYZ? origin = null;
+        WithSolids(e, solid => {
+            var cylinders = solid.Faces.OfType<CylindricalFace>().Where(f => Math.Abs(f.Axis.Normalize().DotProduct(u)) >= 1 - 1e-10).ToArray();
+            var cylinder = cylinders.OrderByDescending(c => c.get_Radius(0).GetLength()).FirstOrDefault();
+            if (cylinder is null) return;
+            var radius = cylinder.get_Radius(0).GetLength();
+            if (radius <= outer) return;
+            var caps = solid.Faces.OfType<PlanarFace>().Where(f => Math.Abs(f.FaceNormal.DotProduct(u)) >= 1 - 1e-10)
+                .Select(f => (f.Origin - cylinder.Origin).DotProduct(u)).OrderBy(t => t).ToArray();
+            if (caps.Length < 2 || caps[^1] - caps[0] < 1.0 / Mm) return;
+            outer = radius; inner = cylinders.Select(c => c.get_Radius(0).GetLength()).Where(r => r > 0 && r < radius - 1e-7).DefaultIfEmpty(0).Max();
+            origin = cylinder.Origin; low = caps[0]; high = caps[^1];
+        });
+        if (origin is not { } axisOrigin || outer <= 0) return new { id, status = "no-verified-round-solid-caps" };
+        var v = u.CrossProduct(Math.Abs(u.Z) < .9 ? XYZ.BasisZ : XYZ.BasisX).Normalize(); var w = u.CrossProduct(v).Normalize();
+        var ring = (outer + inner) / 2;
+        var offsets = Enumerable.Range(0, 16).Select(i => v.Multiply(ring * Math.Cos(i * Math.PI / 8)) +
+            w.Multiply(ring * Math.Sin(i * Math.PI / 8))).Prepend(XYZ.Zero).ToArray();
+        object Probe(Element host, double where)
+        {
+            var ranges = offsets.Select(_ => new List<double[]>()).ToArray();
+            WithSolids(host, s => {
+                for (int i = 0; i < offsets.Length; i++)
+                {
+                    var at = axisOrigin + u.Multiply(where) + offsets[i];
+                    using var ray = Line.CreateBound(at - u.Multiply(450 / Mm), at + u.Multiply(450 / Mm));
+                    using var o = new SolidCurveIntersectionOptions();
+                    using var hit = s.IntersectWithCurve(ray, o);
+                    for (int j=0; j<hit.SegmentCount; j++)
+                    {
+                        using var segment = hit.GetCurveSegment(j);
+                        var a = (segment.GetEndPoint(0) - at).DotProduct(u) * Mm; var b = (segment.GetEndPoint(1) - at).DotProduct(u) * Mm;
+                        if (double.IsFinite(a) && double.IsFinite(b)) ranges[i].Add([Math.Min(a,b), Math.Max(a,b)]);
+                    }
+                }
+            });
+            return new { hostId = host.Id.Value, endpoint = Point(axisOrigin + u.Multiply(where)),
+                radialProbeOffsetMm = ring * Mm, signedHostSolidIntervalsMm = ranges };
+        }
+        return new { id, status = "available", outerRadiusMm = outer * Mm, innerRadiusMm = inner * Mm,
+            axis = new { u.X, u.Y, u.Z }, start = Probe(h0, low), end = Probe(h1, high) };
+    }
+    private static object Point(XYZ p) => new { xMm = p.X * Mm, yMm = p.Y * Mm, zMm = p.Z * Mm };
+    private static void WithSolids(Element e, Action<Solid> read)
+    {
+        using var options = new Options { DetailLevel = ViewDetailLevel.Fine };
+        using var geometry = e.get_Geometry(options); int count = 0;
+        void Visit(GeometryElement g)
+        {
+            foreach (var obj in g)
+            {
+                if (++count > 1024) throw new BridgeException("round_member_seat_geometry_budget", "Explicit element native geometry exceeds 1024 objects.");
+                if (obj is Solid s && s.Faces.Size > 0 && s.Volume > 0) read(s);
+                else if (obj is GeometryInstance instance)
+                {
+                    using var nested = instance.GetInstanceGeometry(); if (nested is not null) Visit(nested);
+                }
+            }
+        }
+        if (geometry is not null) Visit(geometry);
     }
 }

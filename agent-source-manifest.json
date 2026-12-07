@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "kind": "reusable-agent-source",
-  "generatedAtUtc": "2026-12-07T13:20:22.444Z",
+  "generatedAtUtc": "2026-12-07T15:02:03.029Z",
   "publicationPerformed": false,
   "counts": {
     "files": 468,
@@ -2507,8 +2507,8 @@
     {
       "path": "v27/RevitQueryService.cs",
       "source": "v27/RevitQueryService.cs",
-      "bytes": 29539,
-      "sha256": "389fd74b7d47ce467085c08688da7a04b1ef38814c1432e2b0fd49ffba6a9c85"
+      "bytes": 40011,
+      "sha256": "d92e5dbf67779068c734b15bfee986a3de709a807ded9feca88771acf112bca9"
     },
     {
       "path": "v27/RibbonIconEnhancer.cs",
