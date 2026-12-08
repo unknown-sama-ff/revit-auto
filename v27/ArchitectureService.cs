@@ -21,6 +21,14 @@ internal static class ArchitectureService
         var bottom = Existing<Level>(doc, op, "baseLevelId"); var top = Existing<Level>(doc, op, "topLevelId");
         ArchitectureRules.RequireVerticalExtent(JsonDefaults.InternalToMm(bottom.Elevation), JsonDefaults.InternalToMm(top.Elevation),
             PlanRules.Number(op, "baseOffsetMm"), PlanRules.Number(op, "topOffsetMm"));
+        if (!StructuralElementRules.AllowOverlap(op))
+        {
+            var point = JsonDefaults.Get(op, "point");
+            var x = Mm(PlanRules.Number(point, "xMm")); var y = Mm(PlanRules.Number(point, "yMm"));
+            var low = new XYZ(x,y,bottom.ProjectElevation + Mm(PlanRules.Number(op, "baseOffsetMm")));
+            var high = new XYZ(x,y,top.ProjectElevation + Mm(PlanRules.Number(op, "topOffsetMm")));
+            StructuralElementService.RequireNoCoincidentMember(doc, BuiltInCategory.OST_StructuralColumns, low, high);
+        }
     }
 
     public static FamilyInstance CreateColumn(Document doc, JsonElement op)
@@ -54,7 +62,7 @@ internal static class ArchitectureService
             topLevelId = top.Id.Value, topLevelName = top.Name, topElevationMm = JsonDefaults.InternalToMm(top.Elevation), topOffsetMm = topOffset,
             baseZMm = baseZ, topZMm = topZ, heightMm = topZ - baseZ,
             position = new { xMm = PlanRules.Number(point, "xMm"), yMm = PlanRules.Number(point, "yMm"), zMm = baseZ },
-            rotationDegrees = JsonDefaults.Double(op, "rotationDegrees") ?? 0, symbolIsActive = symbol.IsActive, activationRequired = !symbol.IsActive,
+            allowOverlap = StructuralElementRules.AllowOverlap(op), rotationDegrees = JsonDefaults.Double(op, "rotationDegrees") ?? 0, symbolIsActive = symbol.IsActive, activationRequired = !symbol.IsActive,
             activationScope = new { symbolId = symbol.Id.Value, familyId = symbol.Family.Id.Value }, typeMutationRequested = false, engineeringComplianceVerified = false };
     }
 

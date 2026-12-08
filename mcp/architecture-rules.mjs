@@ -12,9 +12,10 @@ const object = (value) => value !== null && typeof value === 'object' && !Array.
 
 export function validateStructuralColumn(op) {
   const required = ['symbolId', 'baseLevelId', 'topLevelId', 'baseOffsetMm', 'topOffsetMm', 'point'];
-  const allowed = [...metadata, ...required, 'rotationDegrees'];
+  const allowed = [...metadata, ...required, 'rotationDegrees', 'allowOverlap'];
   if (!object(op) || Object.keys(op).some(key => !allowed.includes(key)) || required.some(key => !Object.hasOwn(op, key)))
     throw new Error('Structural columns require explicit symbolId, base/top level IDs, both offsets and point; unknown or guessed fields are rejected.');
+  if (Object.hasOwn(op,'allowOverlap') && typeof op.allowOverlap !== 'boolean') throw new Error('allowOverlap must be a boolean.');
   nativeId(op.symbolId, 'symbolId', true);
   for (const field of ['baseLevelId', 'topLevelId']) nativeId(op[field], field);
   if (op.baseLevelId === op.topLevelId) throw new Error('Column base and top levels must be different.');

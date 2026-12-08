@@ -188,7 +188,7 @@ internal static class RevitQueryService
             bimHealth = JsonDefaults.Bool(parameters, "includeBimHealth")
                 ? BimGovernanceAudit.Build(doc, (int)Math.Clamp(JsonDefaults.Int64(parameters, "bimHealthTopN") ?? 20, 1, 100))
                 : null,
-            architectureGeometryAudit = ArchitecturalGeometryAuditService.Run(doc)
+            architectureGeometryAudit = ArchitecturalGeometryAuditService.Run(doc, JsonDefaults.Bool(parameters, "deepSteelGeometry") == true)
         });
     }
     private static MechanicalPortAuditState MechanicalPortState(object row)

@@ -26,6 +26,33 @@ internal static class StructuralElementRulesTests
 
     public static void Run(Action<string, Action> test)
     {
+        test("beam end controls require finite inputs and exact reviewed native evidence", () =>
+        {
+            var op = Set(Beam, "startJoinCutbackMm", "0");
+            var actual = BeamNative with { BeamEndControls = new Dictionary<string, double> { ["startJoinCutbackMm"] = 0 } };
+            StructuralElementRules.Require(op, actual, BeamNative.UniqueId, -10);
+            Reject(() => StructuralElementRules.Require(op, BeamNative, BeamNative.UniqueId, -10));
+            Reject(() => StructuralElementRules.Require(op, actual with { BeamEndControls = new Dictionary<string, double>
+              { ["startJoinCutbackMm"] = 12.7 } }, BeamNative.UniqueId, -10));
+            Reject(() => StructuralElementRules.Validate(Set(Beam, "endJoinCutbackMm", "-2")));
+            Reject(() => StructuralElementRules.Validate(Set(Beam, "allowOverlap", "1")));
+            Reject(() => StructuralElementRules.Validate(Set(Beam, "zJustification", "\"right\"")));
+            if (StructuralElementRules.BeamEndControls(Set(Beam, "zJustification", "\"top\""))["zJustification"] != 0)
+                throw new Exception("Unexpected native top justification mapping.");
+        });
+        test("3D coincident overlap catches reversed sloping beams but excludes roof crossings, stacked members and seated endpoints", () =>
+        {
+            StructuralPointReadback a = new(0,0,0), b = new(4000,0,400), c = new(3000,0,300), d = new(1000,0,100);
+            if (Math.Abs(StructuralElementRules.CoincidentOverlapMm(a,b,c,d)-Math.Sqrt(4_040_000)) > 0.001)
+                throw new Exception("Expected full shared sloped length.");
+            foreach (var other in new[] { (new StructuralPointReadback(4000,0,400), new StructuralPointReadback(5000,0,500)),
+              (new StructuralPointReadback(0,0,20), new StructuralPointReadback(4000,0,420)),
+              (new StructuralPointReadback(0,0,400), new StructuralPointReadback(4000,0,0)) })
+                if (StructuralElementRules.CoincidentOverlapMm(a,b,other.Item1,other.Item2) != 0)
+                    throw new Exception("Distinct 3D beams were misclassified.");
+            if (StructuralElementRules.CoincidentOverlapMm(new(0,0,0),new(0,0,3000),new(0.5,0,1500),new(0.5,0,4000)) != 1500)
+                throw new Exception("Coincident columns not detected.");
+        });
         test("dimension-bound foundation rejects reversed, missing or drifting native plan sizes", () =>
         {
             var op = Set(Footing, "expectedPlanSize", """{"widthMm":1400,"depthMm":3500}""");

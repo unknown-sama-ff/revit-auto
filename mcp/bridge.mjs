@@ -108,6 +108,9 @@ export async function callRevit(method,params = {},signal,{requiredFeatures=[],i
     if(params.operations?.some(op=>op.operationType==='duplicate_architecture_type'))required.push('architecture-type-copy');
     if(params.operations?.some(op=>op.operationType==='create_structural_column'))required.push('controlled-structural-columns');
     if(params.operations?.some(op=>['create_structural_beam','create_isolated_foundation'].includes(op.operationType)))required.push('controlled-structural-elements');
+    if(params.operations?.some(op =>
+      (op.operationType==='create_structural_beam'&&['startJoinCutbackMm','endJoinCutbackMm','startExtensionMm','endExtensionMm','yJustification','zJustification','allowOverlap'].some(key=>Object.hasOwn(op,key)))
+      || (op.operationType==='create_structural_column'&&Object.hasOwn(op,'allowOverlap'))))required.push('steel-creation-end-controls-v1');
     if(params.operations?.some(op=>op.operationType==='create_isolated_foundation'&&Object.hasOwn(op,'expectedPlanSize')))required.push('foundation-plan-size-readback');
     if(params.operations?.some(op=>op.operationType==='create_isolated_foundation'&&Object.hasOwn(op,'expectedVerticalExtent')))required.push('foundation-vertical-extent-readback');
     if(params.operations?.some(op=>op.operationType==='generate_parametric_family'&&['round_pile','rectangular_cap','polygon_cap'].includes(op.geometryKind)))required.push('controlled-structural-foundation-family-generation');

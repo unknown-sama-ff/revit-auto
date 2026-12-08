@@ -10,7 +10,8 @@ internal static class ArchitectureRules
     public static void StructuralColumn(JsonElement op)
     {
         string[] required = ["symbolId", "baseLevelId", "topLevelId", "baseOffsetMm", "topOffsetMm", "point"];
-        Shape(op, ["operationType", "id", "dependencies", .. required, "rotationDegrees"], ColumnInvalid);
+        Shape(op, ["operationType", "id", "dependencies", .. required, "rotationDegrees", "allowOverlap"], ColumnInvalid);
+        if (op.TryGetProperty("allowOverlap", out var overlap) && overlap.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) throw ColumnInvalid("allowOverlap must be a boolean.");
         foreach (var key in required) if (!JsonDefaults.Has(op, key)) throw ColumnInvalid($"Explicit {key} is required; no column type, level or height is inferred.");
         NativeId(op, "symbolId", allowCopiedType: true);
         foreach (var key in new[] { "baseLevelId", "topLevelId" }) NativeId(op, key);

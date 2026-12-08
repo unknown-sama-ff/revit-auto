@@ -5,7 +5,18 @@ export const structuralSectionRequestsKey = Symbol('structuralSectionRequests');
 
 const groundBeamTitle = /基础梁|地梁|(?:GROUND|GRADE|FOUNDATION)[\s_-]*BEAMS?/iu;
 const genericBasementTitle = /地下室|BASEMENT/iu;
-const defaultBeamLayer = /BEAM|结构梁|框架梁|基础梁|地梁/i;
+export function classifySteelMemberCode(value) {
+  const m = /^(KFZ|GJL|GZ|GL|WJ|LT|QL|XG|SC|YC|ZC|Z)(?:-?\d+[A-Z]?)?(?=$|[\s(（:：])/i.exec(String(value ?? '').trim());
+  const code = m?.[1].toUpperCase() ?? null;
+  const memberRole = !code ? null : code === 'KFZ' ? 'wind_column'
+    : ['GZ','Z'].includes(code) ? 'column'
+    : ['GL','GJL','WJ'].includes(code) ? 'beam'
+    : ({ LT: 'purlin', QL: 'girt', XG: 'tie', SC: 'brace', YC: 'brace', ZC: 'brace' })[code];
+  return { memberRole, steelCode: m?.[0].toUpperCase() ?? null };
+}
+
+const nonMemberLayer = /TEXT|DIM|(?:^|[_\s-])(?:DETAIL|AUX|STIFFENER)(?:$|[_\s-])|详图|大样|辅助|加劲/i;
+const defaultBeamLayer = /(?:^|[_ -])(?:GJL|GL|WJ)(?:-?\d+[A-Z]?)?(?:$|[_ -])|BEAM|结构梁|框架梁|基础梁|地梁/i;
 
 const pileLayer = /(?:^|[-_ ])PILE(?:$|[-_ ])|桩/i;
 const capLayer = /^BASE(?:[-_](?:DE|DASH))?$|承台|独基|基础|foundation|footing|pile[-_ ]cap/i;
@@ -140,13 +151,23 @@ export function parseStructuralBeamCallout(rawText) {
     }
   }
 
+  const classification = classifySteelMemberCode(text);
+  const tapered = /\bH\s*[(（]\s*(\d+(?:\.\d+)?)\s*[~～]\s*(\d+(?:\.\d+)?)\s*[)）]\s*[xX×*]\s*(\d+(?:\.\d+)?)\s*[xX×*]\s*(\d+(?:\.\d+)?)\s*[xX×*]\s*(\d+(?:\.\d+)?)/i.exec(text);
+  if (tapered) {
+    const [depthAmm, depthBmm, widthMm, webThicknessMm, flangeThicknessMm] = tapered.slice(1).map(Number);
+    return { ...classification, code: classification.steelCode ?? 'H', prefix: 'H', widthMm,
+      depthMm: null, sectionProfile: { kind: 'tapered_h', depthAmm, depthBmm, widthMm, webThicknessMm, flangeThicknessMm },
+      materialHint: 'steel', isSloped, topOffsetMm, absoluteTopElevationMm, rawText: text };
+  }
   // 1) Steel H/I-beam: H 350X200X6X12, HN400x200x8x13, HW300x300x10x15
   const steelMatch = /\b(H[NWML]?|I)\s*(\d{2,4})\s*[xX×*]\s*(\d{2,4})(?:\s*[xX×*]\s*(\d+(?:\.\d+)?)\s*[xX×*]\s*(\d+(?:\.\d+)?))?/i.exec(text);
   if (steelMatch && Number(steelMatch[2]) >= 100 && Number(steelMatch[3]) >= 50) {
     const depthMm = Number(steelMatch[2]);
     const widthMm = Number(steelMatch[3]);
     return {
-      code: `${steelMatch[1].toUpperCase()}${depthMm}x${widthMm}`,
+      ...classification,
+      code: classification.steelCode ?? `${steelMatch[1].toUpperCase()}${depthMm}x${widthMm}`,
+      sectionProfile: { kind: 'constant_h', depthMm, widthMm, webThicknessMm: Number(steelMatch[4]) || null, flangeThicknessMm: Number(steelMatch[5]) || null },
       prefix: steelMatch[1].toUpperCase(),
       spanCount: null,
       widthMm,
@@ -157,6 +178,11 @@ export function parseStructuralBeamCallout(rawText) {
       isSloped,
       rawText: text
     };
+  }
+
+  if (classification.memberRole && !/^GL-?\d/i.test(classification.steelCode)) {
+    return { ...classification, code: classification.steelCode, prefix: classification.steelCode.replace(/-?\d.*$/, ''),
+      widthMm: null, depthMm: null, materialHint: 'steel', isSloped, topOffsetMm, absoluteTopElevationMm, rawText: text };
   }
 
   // 2) Full Chinese flat-method or English tagged beam: KL1(2) 300×600, WKL3A(4) 350x750, L12(1A) 200x450, JL1 500x1050, B1 300x600
@@ -247,10 +273,12 @@ export function parseStructuralColumnCallout(rawText) {
     }
   }
 
-  const codeMatch = /\b(KZ|GZ|AZ|TZ|DZ|XZ|YBZ|GBZ|C)-?(\d+[A-Za-z]{0,3}\*?)/i.exec(text);
+  const classification = classifySteelMemberCode(text);
+  const steel = (classification.memberRole === 'wind_column' || (classification.memberRole === 'column' && /\bH[NWML]?\s*[(\d]/i.test(text))) ? parseStructuralBeamCallout(text) : null;
+  const codeMatch = /\b(KFZ|KZ|GZ|AZ|TZ|DZ|XZ|YBZ|GBZ|Z|C)-?(\d+[A-Za-z]{0,3}\*?)/i.exec(text);
   const sizeMatch = /\b(\d{3,4})\s*[xX×*]\s*(\d{3,4})\b/.exec(text);
 
-  if (!codeMatch && !sizeMatch && topElevationMm === null) return null;
+  if (!steel && !codeMatch && !sizeMatch && topElevationMm === null) return null;
   if (codeMatch && codeMatch[1].toUpperCase() === 'C' && !sizeMatch) return null; // avoid matching window codes C1821
 
   let widthMm = null, depthMm = null;
@@ -263,6 +291,8 @@ export function parseStructuralColumnCallout(rawText) {
   }
 
   return {
+    sectionProfile: steel?.sectionProfile ?? null,
+    memberRole: steel?.memberRole ?? null,
     code: codeMatch ? `${codeMatch[1].toUpperCase()}${codeMatch[2].toUpperCase()}` : null,
     prefix: codeMatch ? codeMatch[1].toUpperCase() : null,
     widthMm,
@@ -564,7 +594,7 @@ export function detectStructuralFrames(records, options = {}) {
     }
 
     if ((t === 'LINE' && axisLayerRe.test(l)) ||
-        (t === 'LINE' && beamLayerRe.test(l) && !/TEXT|DIM|STEEL/i.test(l)) ||
+        (t === 'LINE' && beamLayerRe.test(l) && !nonMemberLayer.test(l)) ||
         ((t === 'LWPOLYLINE' || t === 'POLYLINE') && colLayerRe.test(l)) ||
         (includeFoundation && ((t === 'INSERT' && axisLayerRe.test(l)) ||
           ((t === 'LWPOLYLINE' || t === 'POLYLINE') && capLayer.test(l))))) {
@@ -672,7 +702,7 @@ export function detectStructuralFrames(records, options = {}) {
 
       const t = getType(r);
       const l = normalizeLayer(r);
-      if (t === 'LINE' && beamLayerRe.test(l) && !/TEXT|DIM|STEEL/i.test(l)) beamLineCount++;
+      if (t === 'LINE' && beamLayerRe.test(l) && !nonMemberLayer.test(l)) beamLineCount++;
       if ((t === 'LWPOLYLINE' || t === 'POLYLINE') && colLayerRe.test(l)) colPolyCount++;
       if (t === 'TEXT' || t === 'MTEXT') {
         const txt = cleanStructCadText(r.v ?? r.text);
@@ -1040,7 +1070,7 @@ export function matchStructuralFrameToFloors(frame, archLevels = []) {
  */
 export function extractStructuralBeams(frameRecords, options = {}) {
   const beamLayerRe = options.beamLayerRegex || defaultBeamLayer;
-  const excludeLayerRe = options.excludeBeamLayerRegex || /TEXT|DIM|STEEL/i;
+  const excludeLayerRe = options.excludeBeamLayerRegex || nonMemberLayer;
   const minWidthMm = options.minWidthMm ?? 120;
   const maxWidthMm = options.maxWidthMm ?? 1200;
   const minSpanMm = options.minSpanMm ?? 300;
@@ -1070,13 +1100,16 @@ export function extractStructuralBeams(frameRecords, options = {}) {
     }
 
     if (!beamLayerRe.test(l) || excludeLayerRe.test(l)) continue;
+    const layerRole = l.split(/[_\s]+/).map(token => classifySteelMemberCode(token).memberRole).find(Boolean);
+    if (layerRole && layerRole !== 'beam') continue;
+    const steelLayer = layerRole === 'beam' || /STEEL/i.test(l);
 
     if (t === 'LINE') {
       const ep = getLineEndpoints(r);
       if (!ep) continue;
       const len = Math.hypot(ep[2] - ep[0], ep[3] - ep[1]) * scale;
       if (len >= minSpanMm) {
-        rawSegs.push({ x1: ep[0], y1: ep[1], x2: ep[2], y2: ep[3], len });
+        rawSegs.push({ x1: ep[0], y1: ep[1], x2: ep[2], y2: ep[3], len, steelLayer });
       }
     } else if (t === 'LWPOLYLINE' || t === 'POLYLINE') {
       const pts = getPolylinePoints(r);
@@ -1086,7 +1119,7 @@ export function extractStructuralBeams(frameRecords, options = {}) {
         const a = pts[i], b = pts[(i + 1) % pts.length];
         const len = Math.hypot(b[0] - a[0], b[1] - a[1]) * scale;
         if (len >= minSpanMm) {
-          rawSegs.push({ x1: a[0], y1: a[1], x2: b[0], y2: b[1], len });
+          rawSegs.push({ x1: a[0], y1: a[1], x2: b[0], y2: b[1], len, steelLayer });
         }
       }
     }
@@ -1110,6 +1143,7 @@ export function extractStructuralBeams(frameRecords, options = {}) {
       tMin: Math.min(t1, t2),
       tMax: Math.max(t1, t2),
       pCoord,
+      steelLayer: s.steelLayer,
       len: rawLen * scale
     };
   });
@@ -1129,6 +1163,7 @@ export function extractStructuralBeams(frameRecords, options = {}) {
     for (const j of order) {
       if (j === i || used.has(j)) continue;
       const b = segs[j];
+      if (a.steelLayer !== b.steelLayer) continue;
       const dot = Math.abs(a.ux * b.ux + a.uy * b.uy);
       if (dot < 0.996) continue; // within ~5 degrees
       const gapMm = Math.abs(a.pCoord - b.pCoord) * scale;
@@ -1163,6 +1198,7 @@ export function extractStructuralBeams(frameRecords, options = {}) {
           tMin: tStart, tMax: tEnd, pCoord: pMid,
           geometricWidthMm: widthMm,
           spanMm: round2(spanMm),
+          steelLayer: a.steelLayer,
           sourceKind: 'double_line'
         });
       }
@@ -1172,7 +1208,7 @@ export function extractStructuralBeams(frameRecords, options = {}) {
   // Fallback for single-centerline CADs: if very few double-line pairs formed (< 25% of raw segs), keep unpaired lines too
   if (centerlines.length * 2 < segs.length * 0.3) {
     for (const s of segs) {
-      if (used.has(s.idx)) continue;
+      if (used.has(s.idx) || s.steelLayer) continue;
       centerlines.push({
         x1: s.ux * s.tMin + s.nx * s.pCoord,
         y1: s.uy * s.tMin + s.ny * s.pCoord,
@@ -1264,8 +1300,11 @@ export function extractStructuralBeams(frameRecords, options = {}) {
       beam.depthMm = bestCallout.depthMm ?? null;
       beam.topOffsetMm = bestCallout.topOffsetMm ?? null;
       beam.absoluteTopElevationMm = bestCallout.absoluteTopElevationMm ?? null;
-      beam.materialHint = bestCallout.materialHint;
+      beam.materialHint = beam.steelLayer ? 'steel' : bestCallout.materialHint;
       beam.isSloped = bestCallout.isSloped;
+      beam.memberRole = bestCallout.memberRole;
+      beam.sectionProfile = bestCallout.sectionProfile;
+      beam.sectionEvidence = bestCallout.rawText;
       boundCalloutCount++;
     } else {
       beam.callout = null;
@@ -1274,7 +1313,7 @@ export function extractStructuralBeams(frameRecords, options = {}) {
       beam.depthMm = null;
       beam.topOffsetMm = null;
       beam.absoluteTopElevationMm = null;
-      beam.materialHint = 'concrete';
+      beam.materialHint = beam.steelLayer ? 'steel' : 'concrete';
       beam.isSloped = false;
     }
   }
@@ -1408,6 +1447,8 @@ export function extractStructuralColumns(frameRecords, options = {}) {
       col.calloutDepthMm = best.depthMm ?? (best.code && columnCodeSizeMap[best.code]?.depthMm) ?? null;
       col.topElevationMm = best.topElevationMm;
       col.elevRangeMm = best.elevRangeMm;
+      col.sectionProfile = best.sectionProfile;
+      col.memberRole = best.memberRole;
       boundCalloutCount++;
     }
   }
@@ -1605,34 +1646,62 @@ function beamAxis(beam) {
   return { x: delta.x / length, y: delta.y / length, length };
 }
 
-function deduplicateBeams(beams) {
-  const ranked = beams.map(beam => ({ beam, axis: beamAxis(beam) }));
-  ranked.sort((a, b) => b.axis.length - a.axis.length);
-  const kept = new Set();
-  const primaries = [];
-  for (const { beam, axis } of ranked) {
-    if (axis.length < 200) continue;
-    const duplicate = primaries.some(({ beam: primary, axis: dir }) => {
-      if (beam.levelId !== primary.levelId || Math.abs(beam.start.zMm - primary.start.zMm) > 50) return false;
-      if (Math.abs(crossXY(dir, axis)) > beamParallelSin) return false;
+const beamSectionWidth = Symbol('beamSectionWidth');
+const legacyConcreteBeam = Symbol('legacyConcreteBeam');
+const delta3 = (a, b) => [a.xMm-b.xMm, a.yMm-b.yMm, a.zMm-b.zMm];
+const dot3 = (a, b) => a.reduce((sum, v, i) => sum + v*b[i], 0);
+const pointAt = (p, d, t) => ({ xMm: p.xMm+d[0]*t, yMm: p.yMm+d[1]*t, zMm: p.zMm+d[2]*t });
+const axis3 = beam => {
+  const delta = delta3(beam.end, beam.start);
+  const length = Math.hypot(...delta);
+  return { length, direction: delta.map(v => v / length) };
+};
 
-      const start = xyDelta(beam.start, primary.start);
-      const end = xyDelta(beam.end, primary.start);
-      const a = dotXY(start, dir), b = dotXY(end, dir);
-      const lo = Math.max(0, Math.min(a, b)), hi = Math.min(dir.length, Math.max(a, b));
-      if (hi - lo < 0.8 * Math.min(dir.length, Math.abs(b - a))) return false;
-      const lateralAt = t => crossXY(dir, start) + (t - a) * crossXY(dir, axis) / dotXY(dir, axis);
-      return Math.max(Math.abs(lateralAt(lo)), Math.abs(lateralAt(hi))) <= 60;
-    });
-    if (!duplicate) {
-      kept.add(beam);
-      primaries.push({ beam, axis });
+export function deduplicateBeams(beams) {
+  const kept = [];
+  for (const beam of [...beams].sort((a, b) => axis3(b).length-axis3(a).length)) {
+    const { direction, length } = axis3(beam);
+    if (!(length >= 200)) continue;
+    let duplicate = false;
+    for (const primary of kept) {
+      if (beam.levelId !== primary.levelId || beam.symbolId !== primary.symbolId) continue;
+      const { direction: axis, length: primaryLength } = axis3(primary);
+      const alignment = dot3(axis, direction);
+      if (Math.abs(alignment) < Math.cos(3*Math.PI/180)) continue;
+      const endpoints = [beam.start, beam.end].map(p => {
+        const delta = delta3(p, primary.start);
+        const t = dot3(delta, axis);
+        return { p, t, distance: Math.hypot(...delta3(p, pointAt(primary.start,axis,t))) };
+      }).sort((a,b) => a.t-b.t);
+      const [a,b] = endpoints;
+      const overlap = Math.min(primaryLength,b.t)-Math.max(0,a.t);
+      if (overlap <= 1) continue;
+      const legacy = beam[legacyConcreteBeam] === true && primary[legacyConcreteBeam] === true;
+      if (legacy && overlap < .8*Math.min(primaryLength,b.t-a.t)) continue;
+      // Section width hints bound a duplicate candidate; vertical axes are still
+      // checked independently so members at different elevations never collapse.
+      const width = Math.min(beam[beamSectionWidth] ?? 240, primary[beamSectionWidth] ?? 240);
+      const lateralTolerance = Math.max(1, Math.min(60, width*0.25));
+      if (endpoints.some(({p,t,distance}) => Math.hypot(p.xMm-pointAt(primary.start,axis,t).xMm,p.yMm-pointAt(primary.start,axis,t).yMm) > lateralTolerance
+        || Math.abs(p.zMm-pointAt(primary.start,axis,t).zMm)>(legacy ? 50 : 1))) continue;
+      if (a.t < -1 || b.t > primaryLength+1) {
+        // Never invent extension for parallel offset representations.
+        if (a.distance>1 || b.distance>1) {
+          if (overlap < .8*Math.min(primaryLength,b.t-a.t)) continue;
+        } else if (!legacy) {
+          if (b.t > primaryLength+1) primary.end = pointAt(primary.start,axis,b.t);
+          if (a.t < -1) primary.start = pointAt(primary.start,axis,a.t);
+        }
+      }
+      duplicate = true;
+      break;
     }
+    if (!duplicate) kept.push(beam);
   }
-  return beams.filter(beam => kept.has(beam));
+  return beams.filter(beam => kept.includes(beam));
 }
 
-function snapBeamEndpoints(beams, columns, maxSnapMm) {
+export function snapBeamEndpoints(beams, columns, maxSnapMm) {
   const entries = beams.map(beam => ({ beam, originalAxis: beamAxis(beam), supported: new Set() }));
   const ray = (axis, key) => key === 'end' ? axis : { x: -axis.x, y: -axis.y };
   const canMove = (entry, key, point) => {
@@ -1664,6 +1733,9 @@ function snapBeamEndpoints(beams, columns, maxSnapMm) {
       for (const { column, along, lateral } of candidates) {
         const center = { ...point, xMm: column.xMm, yMm: column.yMm };
         const target = lateral <= 120 && canMove(entry, key, center) ? center : moveXY(point, outward, along);
+        const slope = (beam.end.zMm-beam.start.zMm)/originalAxis.length;
+        target.zMm = point.zMm+slope*dotXY(xyDelta(target,point),originalAxis);
+        if (Number.isFinite(column.topElevationMm) && Math.abs(column.topElevationMm-target.zMm)>1) continue;
         if (!canMove(entry, key, target)) continue;
         beam[key] = target;
         supported.add(key);
@@ -1686,7 +1758,11 @@ function snapBeamEndpoints(beams, columns, maxSnapMm) {
       const onSupport = crossXY(delta, outward) / crossing;
       if (along < 0 || along > maxSnapMm || along >= distance || onSupport < -100 || onSupport > axis.length + 100) continue;
       const target = moveXY(point, outward, along);
-      if (!canMove(entry, key, target)) continue;
+      const ownAxis = beamAxis(entry.beam);
+      const slope = (entry.beam.end.zMm - entry.beam.start.zMm) / ownAxis.length;
+      target.zMm = point.zMm + slope * along * (key === 'end' ? 1 : -1);
+      const supportZ = start.zMm + (beam.end.zMm - start.zMm) * onSupport / axis.length;
+      if (Math.abs(target.zMm - supportZ) > 1 || !canMove(entry, key, target)) continue;
       best = target;
       distance = along;
     }
@@ -1710,8 +1786,15 @@ function snapBeamEndpoints(beams, columns, maxSnapMm) {
       if ([a, b].some(end => Math.abs(dotXY(delta, end.outward)) > 300
         || Math.abs(crossXY(delta, end.outward)) > 60)) continue;
       const distance = Math.hypot(delta.x, delta.y);
-      if (distance > 2 * maxSnapMm || Math.abs(p.zMm - q.zMm) > 50) continue;
+      if (distance > 2 * maxSnapMm) continue;
       const midpoint = moveXY(p, delta, 0.5);
+      const extrapolateZ = ({entry,key}) => {
+        const member = entry.beam, axis = beamAxis(member), endpoint = member[key];
+        return endpoint.zMm + (member.end.zMm-member.start.zMm) / axis.length * dotXY(xyDelta(midpoint,endpoint),axis);
+      };
+      const za = extrapolateZ(a), zb = extrapolateZ(b);
+      if (Math.abs(za-zb) > 1) continue;
+      midpoint.zMm = (za+zb)/2;
       joints.push({ a, b, midpoint, distance });
     }
   }
@@ -1719,7 +1802,7 @@ function snapBeamEndpoints(beams, columns, maxSnapMm) {
   for (const { a, b, midpoint } of joints) {
     if ([a, b].some(({ entry, key }) => entry.supported.has(key) || !canMove(entry, key, midpoint))) continue;
     for (const { entry, key } of [a, b]) {
-      entry.beam[key] = { ...midpoint, zMm: entry.beam[key].zMm };
+      entry.beam[key] = { ...midpoint };
       entry.supported.add(key);
     }
   }
@@ -1888,12 +1971,24 @@ export async function alignAndSolveStructuralCad(input = {}) {
               start: { xMm: sx, yMm: sy, zMm },
               end: { xMm: ex, yMm: ey, zMm },
               materialHint: b.materialHint,
-              isSloped: b.isSloped
+              isSloped: b.isSloped,
+              memberRole: b.memberRole ?? null,
+              sectionProfile: b.sectionProfile ?? null,
+              sectionEvidence: b.sectionEvidence ?? null
             };
             bucket.beams.push(beamRecord);
 
             if (levelInfo && Number.isSafeInteger(levelInfo.levelId) && levelInfo.levelId > 0) {
-              const sym = resolveSectionSymbol(b.widthMm, b.depthMm, beamSymbolMap, defaultBeamSymbolId);
+              if (b.sectionProfile?.kind === 'tapered_h' || (b.memberRole && b.memberRole !== 'beam') || (b.isSloped && b.materialHint === 'steel')) {
+                bucket.unmappedBeamSizes.add(b.sectionEvidence ?? b.code ?? 'unresolved steel member');
+                continue;
+              }
+              const steel = b.materialHint === 'steel';
+              const key = b.sectionProfile?.webThicknessMm && b.sectionProfile?.flangeThicknessMm
+                ? `H${b.depthMm}x${b.widthMm}x${b.sectionProfile.webThicknessMm}x${b.sectionProfile.flangeThicknessMm}` : null;
+              const sym = steel
+                ? (key && Number.isSafeInteger(beamSymbolMap?.[key]) && beamSymbolMap[key] > 0 ? { symbolId: beamSymbolMap[key] } : null)
+                : resolveSectionSymbol(b.widthMm, b.depthMm, beamSymbolMap, defaultBeamSymbolId);
               if (sym) {
                 const op = {
                   id: `struct_beam_${fk.toLowerCase()}_${bucket.beams.length}`,
@@ -1904,6 +1999,8 @@ export async function alignAndSolveStructuralCad(input = {}) {
                   end: beamRecord.end,
                   ...(input.beamDisallowJoin !== false ? { disallowJoin: true } : {})
                 };
+                Object.defineProperty(op, beamSectionWidth, { value: b.widthMm });
+                Object.defineProperty(op, legacyConcreteBeam, { value: !steel });
                 bucket.operations.push(op);
                 operationSources.set(op, emitted);
                 if (sym.fallback && Number.isSafeInteger(b.widthMm) && Number.isSafeInteger(b.depthMm) && b.widthMm > 0 && b.depthMm > 0 && !/steel|型钢|钢梁/i.test(b.materialHint ?? '')) {
@@ -1926,7 +2023,9 @@ export async function alignAndSolveStructuralCad(input = {}) {
             widthMm: col.calloutWidthMm ?? col.widthMm,
             depthMm: col.calloutDepthMm ?? col.depthMm,
             rotationDegrees: col.rotationDegrees,
-            topElevationMm: col.topElevationMm ?? null
+            topElevationMm: col.topElevationMm ?? null,
+            sectionProfile: col.sectionProfile ?? null,
+            memberRole: col.memberRole ?? null
           };
           bucket.columns.push({ spec: colRec, primary: frame.planKind === 'column_plan', emitted });
         }
@@ -1998,7 +2097,16 @@ export async function alignAndSolveStructuralCad(input = {}) {
     for (const [i, { spec, emitted }] of bucket.columns.entries()) {
       if (!specs.some(other => sameCenter(other, spec))) specs.push(spec);
       if (!canEmitColumn || emittedColumns.some(other => sameCenter(other, spec))) continue;
-      const sym = resolveSectionSymbol(spec.widthMm, spec.depthMm, columnSymbolMap, defaultColumnSymbolId);
+      const profile = spec.sectionProfile;
+      const steelColumn = Boolean(spec.memberRole) || profile !== null;
+      const steelKey = profile?.kind === 'constant_h' && profile.webThicknessMm && profile.flangeThicknessMm
+        ? 'H' + profile.depthMm + 'x' + profile.widthMm + 'x' + profile.webThicknessMm + 'x' + profile.flangeThicknessMm : null;
+      const exactId = steelKey ? columnSymbolMap?.[steelKey] : null;
+      const sym = steelColumn
+        ? (Number.isSafeInteger(exactId) && exactId > 0 && (spec.memberRole !== 'wind_column' ||
+          (Number.isFinite(spec.topElevationMm) && Number.isFinite(level.topElevationMm)))
+          ? { symbolId: exactId, rotated90: false } : null)
+        : resolveSectionSymbol(spec.widthMm, spec.depthMm, columnSymbolMap, defaultColumnSymbolId);
       if (!sym) {
         bucket.unmappedColumnSizes.add(`${spec.widthMm}x${spec.depthMm}`);
         continue;
@@ -2010,7 +2118,7 @@ export async function alignAndSolveStructuralCad(input = {}) {
         baseLevelId: level.levelId,
         topLevelId: level.topLevelId,
         baseOffsetMm: 0,
-        topOffsetMm: 0,
+        topOffsetMm: steelColumn && Number.isFinite(spec.topElevationMm) && Number.isFinite(level.topElevationMm) ? round2(spec.topElevationMm - level.topElevationMm) : 0,
         point: { xMm: spec.xMm, yMm: spec.yMm }
       };
       const rotation = (spec.rotationDegrees + (sym.rotated90 ? 90 : 0)) % 360;

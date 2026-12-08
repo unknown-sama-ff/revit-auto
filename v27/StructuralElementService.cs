@@ -15,6 +15,7 @@ internal sealed class StructuralElementService
     private Document? capturedDocument;
     private static BridgeException Invalid(string message) => StructuralElementRules.Invalid(message);
     private static double Mm(double value) => UnitUtils.ConvertToInternalUnits(value, UnitTypeId.Millimeters);
+    internal static StructuralPointReadback NativePoint(XYZ value) => new(JsonDefaults.InternalToMm(value.X), JsonDefaults.InternalToMm(value.Y), JsonDefaults.InternalToMm(value.Z));
     private static XYZ Point(StructuralPointReadback point) => new(Mm(point.XMm), Mm(point.YMm), Mm(point.ZMm));
     private static T Existing<T>(Document doc, JsonElement op, string key) where T : Element =>
         doc.GetElement(new ElementId(StructuralElementRules.Id(op, key))) as T ?? throw Invalid($"{key} is not an existing {typeof(T).Name} in this document.");
@@ -34,7 +35,20 @@ internal sealed class StructuralElementService
             var start = Point(StructuralElementRules.Point(op, "start")); var end = Point(StructuralElementRules.Point(op, "end"));
             if (!double.IsFinite(start.DistanceTo(end)) || start.DistanceTo(end) <= doc.Application.ShortCurveTolerance)
                 throw Invalid("Beam length must exceed the current Revit native short-curve tolerance.");
+            if (!StructuralElementRules.AllowOverlap(op))
+                RequireNoCoincidentMember(doc, BuiltInCategory.OST_StructuralFraming, start, end);
         }
+        else RequireNoCoincidentFoundation(doc, symbol, Point(StructuralElementRules.Point(op, "point")));
+    }
+
+    private static void RequireNoCoincidentFoundation(Document doc, FamilySymbol symbol, XYZ point)
+    {
+        using var candidates = new FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_StructuralFoundation)
+            .OfClass(typeof(FamilyInstance)).WhereElementIsNotElementType();
+        foreach (var foundation in candidates.Cast<FamilyInstance>())
+            if (foundation.GetTypeId() == symbol.Id && foundation.Location is LocationPoint existing &&
+                existing.Point.DistanceTo(point) <= Mm(StructuralElementRules.PositionToleranceMm))
+                throw Invalid($"Isolated foundation has an existing same-type placement at elementId {foundation.Id.Value}; separation {JsonDefaults.InternalToMm(existing.Point.DistanceTo(point)):F3} mm.");
     }
 
     private static void RequireSymbol(FamilySymbol symbol, bool beam)
@@ -55,6 +69,8 @@ internal sealed class StructuralElementService
             levelName = level.Name, projectLevelElevationMm = JsonDefaults.InternalToMm(level.ProjectElevation),
             start = beam ? StructuralElementRules.Point(op, "start") : null, end = beam ? StructuralElementRules.Point(op, "end") : null,
             point = beam ? null : StructuralElementRules.Point(op, "point"), rotationDegrees = StructuralElementRules.Rotation(op) * 180 / Math.PI,
+            beamEndControls = beam ? StructuralElementRules.BeamEndControls(op) : null,
+            allowOverlap = beam && StructuralElementRules.AllowOverlap(op),
             expectedPlanSize = beam ? null : StructuralElementRules.ExpectedPlanSize(op),
             expectedVerticalExtent = beam ? null : StructuralElementRules.ExpectedVerticalExtent(op),
             rotationPolicy = beam ? "native-cross-section-rotation" : "absolute-location-point-rotation-about-project-Z",
@@ -79,6 +95,7 @@ internal sealed class StructuralElementService
             if (disallowEnd) StructuralFramingUtils.DisallowJoinAtEnd(instance, 1);
             doc.Regenerate();
             SetAngle(instance, StructuralElementRules.Rotation(op));
+            SetBeamEndControls(instance, op);
         }
         else
         {
@@ -126,6 +143,8 @@ internal sealed class StructuralElementService
         var strictVertical = StructuralElementRules.ExpectedVerticalExtent(binding.Reviewed) is not null;
         var strictPlan = strictVertical && StructuralElementRules.ExpectedPlanSize(binding.Reviewed) is not null;
         var actual = Read(instance, strictVertical, strictPlan);
+        if (StructuralElementRules.IsBeam(binding.Reviewed))
+            actual = actual with { BeamEndControls = ReadBeamEndControls(instance, binding.Reviewed) };
         StructuralElementRules.Require(binding.Reviewed, actual, binding.UniqueId,
             (long)(StructuralElementRules.IsBeam(binding.Reviewed) ? BuiltInCategory.OST_StructuralFraming : BuiltInCategory.OST_StructuralFoundation));
         return new { elementId = binding.ElementId, reviewedOperation = binding.Reviewed, native = actual, nativeReadbackVerified = true,
@@ -159,7 +178,6 @@ internal sealed class StructuralElementService
         if (level.Value <= 0 || instance.Document.GetElement(level) is not Level ||
             (beam ? (instance.LevelId != ElementId.InvalidElementId && instance.LevelId != level) : instance.LevelId != level))
             throw Invalid("Native structural level identity is unknown or disagrees with its level parameter.");
-        StructuralPointReadback NativePoint(XYZ value) => new(JsonDefaults.InternalToMm(value.X), JsonDefaults.InternalToMm(value.Y), JsonDefaults.InternalToMm(value.Z));
         StructuralPointReadback? start = null, end = null, point = null; double angle;
         if (beam)
         {
@@ -336,6 +354,90 @@ internal sealed class StructuralElementService
         var depth = Read(element, ParameterTypeId.StructuralFoundationLength) ?? Read(symbol, ParameterTypeId.StructuralFoundationLength);
         return width is double w && depth is double d ? new(w, d) : null;
     }
+    internal static void RequireNoCoincidentMember(Document doc, BuiltInCategory category, XYZ start, XYZ end)
+    {
+        var margin = Mm(1);
+        var min = new XYZ(Math.Min(start.X, end.X)-margin, Math.Min(start.Y, end.Y)-margin, Math.Min(start.Z, end.Z)-margin);
+        var max = new XYZ(Math.Max(start.X, end.X)+margin, Math.Max(start.Y, end.Y)+margin, Math.Max(start.Z, end.Z)+margin);
+        using var candidates = new FilteredElementCollector(doc).OfCategory(category).OfClass(typeof(FamilyInstance)).WhereElementIsNotElementType();
+        // Physical bounding boxes can be offset from a framing LocationCurve by justification;
+        // only use them for unsupported native location representations.
+        foreach (var member in candidates.Cast<FamilyInstance>())
+        {
+            XYZ? a = null, b = null;
+            if (member.Location is LocationCurve { Curve: Line { IsBound: true } line })
+            {
+                a = line.GetEndPoint(0); b = line.GetEndPoint(1);
+            }
+            else if (category == BuiltInCategory.OST_StructuralColumns && member.Location is LocationPoint lp &&
+                member.get_Parameter(BuiltInParameter.FAMILY_BASE_LEVEL_PARAM)?.AsElementId() is { } baseId &&
+                member.get_Parameter(BuiltInParameter.FAMILY_TOP_LEVEL_PARAM)?.AsElementId() is { } topId &&
+                doc.GetElement(baseId) is Level baseLevel && doc.GetElement(topId) is Level topLevel &&
+                member.get_Parameter(BuiltInParameter.FAMILY_BASE_LEVEL_OFFSET_PARAM) is { HasValue: true } baseOffset &&
+                member.get_Parameter(BuiltInParameter.FAMILY_TOP_LEVEL_OFFSET_PARAM) is { HasValue: true } topOffset)
+            {
+                a = new XYZ(lp.Point.X,lp.Point.Y,baseLevel.ProjectElevation+baseOffset.AsDouble());
+                b = new XYZ(lp.Point.X,lp.Point.Y,topLevel.ProjectElevation+topOffset.AsDouble());
+            }
+            if (a is null || b is null || a.DistanceTo(b) <= Mm(StructuralElementRules.PositionToleranceMm))
+            {
+                var box = member.get_BoundingBox(null);
+                if (box is not null && box.Min.X <= max.X && box.Max.X >= min.X &&
+                    box.Min.Y <= max.Y && box.Max.Y >= min.Y && box.Min.Z <= max.Z && box.Max.Z >= min.Z)
+                    throw Invalid($"Cannot verify coincident {category} placement near elementId {member.Id.Value}: native straight axis unavailable.");
+                continue;
+            }
+            var overlap = StructuralElementRules.CoincidentOverlapMm(NativePoint(start), NativePoint(end), NativePoint(a), NativePoint(b));
+            if (overlap > StructuralElementRules.PositionToleranceMm)
+                throw Invalid($"Coincident {category} placement conflicts with elementId {member.Id.Value}: overlap {overlap:F3} mm.");
+        }
+    }
+
+    private static IEnumerable<(string Key, BuiltInParameter Parameter, StorageType Storage, double Expected)> BeamControls(FamilyInstance instance, JsonElement op)
+    {
+        if (StructuralElementRules.BeamEndControls(op) is not { Count: > 0 } controls) yield break;
+        if (instance.Location is not LocationCurve { Curve: Line { IsBound: true } line })
+            throw Invalid("Cannot bind reviewed end controls: native framing line unavailable.");
+        if ((controls.ContainsKey("yJustification") || controls.ContainsKey("zJustification")) &&
+            ReadParameter(instance, BuiltInParameter.YZ_JUSTIFICATION, StorageType.Integer).AsInteger() != (int)YZJustificationOption.Uniform)
+            throw Invalid("Uniform y/z justification was requested, but the native framing instance uses independent end justification.");
+        var start = Point(StructuralElementRules.Point(op, "start"));
+        var reversed = start.DistanceTo(line.GetEndPoint(1)) < start.DistanceTo(line.GetEndPoint(0));
+        foreach (var (key, expected) in controls)
+        {
+            var parameter = key switch
+            {
+                "startJoinCutbackMm" => reversed ? BuiltInParameter.END_JOIN_CUTBACK : BuiltInParameter.START_JOIN_CUTBACK,
+                "endJoinCutbackMm" => reversed ? BuiltInParameter.START_JOIN_CUTBACK : BuiltInParameter.END_JOIN_CUTBACK,
+                "startExtensionMm" => reversed ? BuiltInParameter.END_EXTENSION : BuiltInParameter.START_EXTENSION,
+                "endExtensionMm" => reversed ? BuiltInParameter.START_EXTENSION : BuiltInParameter.END_EXTENSION,
+                "yJustification" => BuiltInParameter.Y_JUSTIFICATION,
+                "zJustification" => BuiltInParameter.Z_JUSTIFICATION,
+                _ => throw Invalid($"Unknown reviewed end control '{key}'.")
+            };
+            yield return (key, parameter, key.EndsWith("Mm", StringComparison.Ordinal) ? StorageType.Double : StorageType.Integer, expected);
+        }
+    }
+
+    private static void SetBeamEndControls(FamilyInstance instance, JsonElement op)
+    {
+        foreach (var (key, builtIn, storage, expected) in BeamControls(instance, op))
+        {
+            var parameter = ReadParameter(instance, builtIn, storage);
+            if (storage == StorageType.Double && Math.Abs(parameter.AsDouble() - Mm(expected)) <= Mm(StructuralElementRules.PositionToleranceMm)) continue;
+            if (storage == StorageType.Integer && parameter.AsInteger() == (int)expected) continue;
+            if (parameter.IsReadOnly || !(storage == StorageType.Double ? parameter.Set(Mm(expected)) : parameter.Set((int)expected)))
+                throw Invalid($"Revit refused the reviewed beam control {key}.");
+        }
+    }
+
+    private static IReadOnlyDictionary<string, double> ReadBeamEndControls(FamilyInstance instance, JsonElement op) =>
+        BeamControls(instance, op).ToDictionary(control => control.Key, control =>
+        {
+            var parameter = ReadParameter(instance, control.Parameter, control.Storage);
+            return control.Storage == StorageType.Double ? JsonDefaults.InternalToMm(parameter.AsDouble()) : parameter.AsInteger();
+        }, StringComparer.Ordinal);
+
     private static Parameter ReadParameter(Element element, BuiltInParameter key, StorageType storage)
     {
         var parameter = element.get_Parameter(key);

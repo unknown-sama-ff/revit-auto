@@ -524,3 +524,29 @@ test('foundation RFA and strict placement requests traverse real MCP as separate
   assert.deepEqual(calls.map(c=>[c.method,c.params.operations]),[['revit.plan.create',[generation]],['revit.plan.create',[placement]]]);
  }finally{await client.close();await f.close();}
 });
+
+test('explicit steel end controls or overlap policy cannot preview on older native plugins',async()=>{
+ const feature='steel-creation-end-controls-v1';
+ const fixtures=[
+   {operationType:'create_structural_beam',startJoinCutbackMm:0,endExtensionMm:-6,zJustification:'top'},
+   {operationType:'create_structural_beam',allowOverlap:false},
+   {operationType:'create_structural_column',allowOverlap:true}
+ ];
+ for(const capable of [false,true]){
+  const requests=[];
+  const features=['controlled-structural-elements','controlled-structural-columns',...(capable?[feature]:[])];
+  const f=await fixture((request,socket)=>{requests.push(request.params.operations);send(socket,{status:'pending'});},{features});
+  const old=process.env.REVIT_AI_CONFIG;process.env.REVIT_AI_CONFIG=f.config;
+  try{
+   for(const operation of fixtures){
+    const args={operations:[operation]};
+    if(capable)assert.equal((await callRevit('revit.plan.create',args)).status,'pending');
+    else await assert.rejects(callRevit('revit.plan.create',args), e=>e.code==='feature_not_loaded'&&e.details.requiredFeatures.includes(feature));
+   }
+   assert.deepEqual(requests,capable?fixtures.map(op=>[op]):[]);
+  }finally{
+   if(old===undefined)delete process.env.REVIT_AI_CONFIG;else process.env.REVIT_AI_CONFIG=old;
+   await f.close();
+  }
+ }
+});

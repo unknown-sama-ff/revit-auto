@@ -73,3 +73,13 @@ test('strict foundation vertical extent is complete, coherent, and forwarded unc
   assert.throws(()=>validateStructuralElement({...footing(),expectedVerticalExtent:invalid}),/expectedVerticalExtent/);
  assert.throws(()=>validateStructuralElement({...beam(),expectedVerticalExtent:extent}),/unknown fields/);
 });
+
+test('reviewed beam end controls and explicit overlap exception pass both validators',()=>{
+ const op={...beam(),startJoinCutbackMm:0,endJoinCutbackMm:0,startExtensionMm:1,endExtensionMm:-1,yJustification:'center',zJustification:'top',allowOverlap:true};
+ assert.deepEqual(validateOperations([op])[0],op);
+ for(const bad of [{startJoinCutbackMm:-1},{endExtensionMm:'0'},{yJustification:'top'},{zJustification:'left'},{allowOverlap:1}])
+  assert.throws(()=>validateStructuralElement({...beam(),...bad}));
+ const col={operationType:'create_structural_column',symbolId:1,baseLevelId:2,topLevelId:3,baseOffsetMm:0,topOffsetMm:0,point:{xMm:0,yMm:0},allowOverlap:true};
+ assert.equal(validateOperations([col])[0].allowOverlap,true);
+ assert.throws(()=>validateOperations([{...col,allowOverlap:'true'}]),/allowOverlap/);
+});

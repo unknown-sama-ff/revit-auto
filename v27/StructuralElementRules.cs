@@ -8,7 +8,7 @@ internal sealed record FoundationVerticalExtent(double TopMm, double BottomMm, d
 internal sealed record StructuralElementReadback(long ElementId, string UniqueId, long SymbolId, long LevelId,
     long CategoryId, string CategoryKind, string StructuralType, string PlacementType, bool SymbolIsActive,
     StructuralPointReadback? Start, StructuralPointReadback? End, StructuralPointReadback? Point, double RotationRadians,
-    FoundationPlanSize? PlanSize = null, FoundationVerticalExtent? VerticalExtent = null);
+    FoundationPlanSize? PlanSize = null, FoundationVerticalExtent? VerticalExtent = null, IReadOnlyDictionary<string, double>? BeamEndControls = null);
 
 // Pure validation and comparison; no Revit API references, inference, or deferred IDs.
 internal static class StructuralElementRules
@@ -24,7 +24,7 @@ internal static class StructuralElementRules
         var kind = JsonDefaults.String(op, "operationType");
         if (kind is not ("create_structural_beam" or "create_isolated_foundation")) throw Invalid("Unsupported structural operationType.");
         var beam = IsBeam(op);
-        Shape(op, beam ? ["operationType", "id", "dependencies", "symbolId", "levelId", "start", "end", "rotationDegrees", "disallowJoin", "disallowJoinStart", "disallowJoinEnd", "topologyPriority"] :
+        Shape(op, beam ? ["operationType", "id", "dependencies", "symbolId", "levelId", "start", "end", "rotationDegrees", "disallowJoin", "disallowJoinStart", "disallowJoinEnd", "topologyPriority", "allowOverlap", "startJoinCutbackMm", "endJoinCutbackMm", "startExtensionMm", "endExtensionMm", "yJustification", "zJustification"] :
             ["operationType", "id", "dependencies", "symbolId", "levelId", "point", "rotationDegrees", "expectedPlanSize", "expectedVerticalExtent"]);
         Id(op, "symbolId"); Id(op, "levelId");
         if (beam)
@@ -34,10 +34,11 @@ internal static class StructuralElementRules
             var projection = Math.Sqrt(dx * dx + dy * dy);
             if (!double.IsFinite(projection) || !double.IsFinite(dz) || !double.IsFinite(dx * dx + dy * dy + dz * dz) || projection < 1)
                 throw Invalid("Beam endpoints require a finite horizontal projection of at least 1 mm; vertical beams are unsupported.");
-            foreach (var joinField in new[] { "disallowJoin", "disallowJoinStart", "disallowJoinEnd" })
+            foreach (var joinField in new[] { "disallowJoin", "disallowJoinStart", "disallowJoinEnd", "allowOverlap" })
                 if (op.TryGetProperty(joinField, out var dj) && dj.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
                     throw Invalid($"{joinField} must be a boolean.");
             if (op.TryGetProperty("topologyPriority", out _)) Number(op, "topologyPriority");
+            _ = BeamEndControls(op);
         }
         else
         {
@@ -47,6 +48,57 @@ internal static class StructuralElementRules
         }
         if (op.TryGetProperty("rotationDegrees", out _) && Math.Abs(Number(op, "rotationDegrees")) > 360)
             throw Invalid("rotationDegrees must be a finite number in [-360,360].");
+    }
+
+    internal static IReadOnlyDictionary<string, double> BeamEndControls(JsonElement op)
+    {
+        var controls = new Dictionary<string, double>(StringComparer.Ordinal);
+        foreach (var key in new[] { "startJoinCutbackMm", "endJoinCutbackMm", "startExtensionMm", "endExtensionMm" })
+        {
+            if (!op.TryGetProperty(key, out _)) continue;
+            var value = Number(op, key);
+            if (key.EndsWith("JoinCutbackMm", StringComparison.Ordinal) && value < 0)
+                throw Invalid($"{key} must be non-negative.");
+            controls.Add(key, value);
+        }
+        // Autodesk Revit API Structure.YJustification/ZJustification integer values.
+        foreach (var (key, choices) in new[] { ("yJustification", new[] { "left", "center", "origin", "right" }),
+            ("zJustification", new[] { "top", "center", "origin", "bottom" }) })
+        {
+            if (!op.TryGetProperty(key, out var input)) continue;
+            var value = input.ValueKind == JsonValueKind.String ? Array.IndexOf(choices, input.GetString()) : -1;
+            if (value < 0) throw Invalid($"{key} must be one of {string.Join(", ", choices)}.");
+            controls.Add(key, value);
+        }
+        return controls;
+    }
+
+    internal static bool AllowOverlap(JsonElement op) =>
+        op.TryGetProperty("allowOverlap", out var value) && value.ValueKind == JsonValueKind.True;
+
+    // Compare only the shared longitudinal interval, so end-to-end joins and intersecting axes are not duplicates.
+    internal static double CoincidentOverlapMm(StructuralPointReadback a, StructuralPointReadback b,
+        StructuralPointReadback c, StructuralPointReadback d)
+    {
+        static (double X, double Y, double Z) Sub(StructuralPointReadback l, StructuralPointReadback r) =>
+            (l.XMm-r.XMm, l.YMm-r.YMm, l.ZMm-r.ZMm);
+        static double Dot((double X,double Y,double Z) l, (double X,double Y,double Z) r) => l.X*r.X+l.Y*r.Y+l.Z*r.Z;
+        var u = Sub(b,a); var v = Sub(d,c);
+        var ul = Math.Sqrt(Dot(u,u)); var vl = Math.Sqrt(Dot(v,v));
+        if (!double.IsFinite(ul) || !double.IsFinite(vl) || ul <= PositionToleranceMm || vl <= PositionToleranceMm) return 0;
+        var uv = Dot(u,v)/(ul*vl);
+        if (Math.Abs(uv) < Math.Cos(Math.PI/1800)) return 0;
+        var p = Sub(c,a); var q = Sub(d,a);
+        var s = Dot(p,u)/ul; var t = Dot(q,u)/ul;
+        var lo = Math.Max(0,Math.Min(s,t)); var hi = Math.Min(ul,Math.Max(s,t));
+        if (hi-lo <= PositionToleranceMm) return 0;
+        double Offset(double x)
+        {
+            var f=(x-s)/(t-s);
+            var w=(p.X+f*v.X-x*u.X/ul,p.Y+f*v.Y-x*u.Y/ul,p.Z+f*v.Z-x*u.Z/ul);
+            return Math.Sqrt(Dot(w,w));
+        }
+        return Math.Max(Offset(lo),Offset(hi)) <= 1 ? hi-lo : 0;
     }
 
     internal static long Id(JsonElement op, string field)
@@ -147,12 +199,19 @@ internal static class StructuralElementRules
         if (beam)
         {
             var start = Point(op, "start"); var end = Point(op, "end");
-            if (actual.Point is not null || !((Matches(start, actual.Start) && Matches(end, actual.End)) ||
-                (Matches(start, actual.End) && Matches(end, actual.Start))))
+            var direct = Matches(start, actual.Start) && Matches(end, actual.End);
+            var reversed = Matches(start, actual.End) && Matches(end, actual.Start);
+            if (actual.Point is not null || !(direct || reversed))
             {
                 var actualStart = actual.Start is null ? "null" : $"({actual.Start.XMm:F2},{actual.Start.YMm:F2},{actual.Start.ZMm:F2})";
                 var actualEnd = actual.End is null ? "null" : $"({actual.End.XMm:F2},{actual.End.YMm:F2},{actual.End.ZMm:F2})";
                 throw Invalid($"Native beam complete XYZ endpoints differ from the reviewed input; only endpoint order may reverse. Expected ({start.XMm:F2},{start.YMm:F2},{start.ZMm:F2})->({end.XMm:F2},{end.YMm:F2},{end.ZMm:F2}) mm, actual {actualStart}->{actualEnd} mm.");
+            }
+            foreach (var (key, expected) in BeamEndControls(op))
+            {
+                if (actual.BeamEndControls is null || !actual.BeamEndControls.TryGetValue(key, out var observed) ||
+                    !double.IsFinite(observed) || Math.Abs(observed - expected) > (key.EndsWith("Mm", StringComparison.Ordinal) ? PositionToleranceMm : 0))
+                    throw Invalid($"Native beam {key} differs from reviewed value {expected:R} (elementId={actual.ElementId}).");
             }
         }
         else if (actual.Start is not null || actual.End is not null || !Matches(Point(op, "point"), actual.Point))

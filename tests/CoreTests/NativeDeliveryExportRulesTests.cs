@@ -6,6 +6,8 @@ internal static class NativeDeliveryExportRulesTests
     public static void Run(Action<string, Action> test)
     {
         static JsonElement Parse(string json) => JsonDocument.Parse(json).RootElement.Clone();
+        var validOutputDir = Path.Combine(Path.GetTempPath(), "revit-auto-exports", "run1");
+        var validOutputDirJson = JsonSerializer.Serialize(Path.Combine(Path.GetTempPath(), "revit-auto-exports"));
 
         test("NativeDeliveryExportRules parses valid PDF, DWG, and NWC export requests", () =>
         {
@@ -13,7 +15,7 @@ internal static class NativeDeliveryExportRulesTests
             {
                 documentIdentity = "doc-1",
                 expectedRevision = 4,
-                outputDirectory = @"C:\exports\run1",
+                outputDirectory = validOutputDir,
                 viewIds = new long[] { 101, 102, 101 },
                 fileName = "sheets_set.pdf",
                 combine = true,
@@ -29,7 +31,7 @@ internal static class NativeDeliveryExportRulesTests
             {
                 documentIdentity = "doc-1",
                 expectedRevision = 4,
-                outputDirectory = @"C:\exports\run1",
+                outputDirectory = validOutputDir,
                 viewIds = new long[] { 201 },
                 fileNamePrefix = "arch_plan",
                 acadVersion = "R2018",
@@ -44,7 +46,7 @@ internal static class NativeDeliveryExportRulesTests
             {
                 documentIdentity = "doc-1",
                 expectedRevision = 4,
-                outputDirectory = @"C:\exports\run1",
+                outputDirectory = validOutputDir,
                 fileName = "coordination.nwc",
                 viewId = 301L,
                 coordinates = "Shared",
@@ -59,11 +61,11 @@ internal static class NativeDeliveryExportRulesTests
         {
             foreach (var badPdf in new[]
             {
-                """{"documentIdentity":"doc","expectedRevision":0,"outputDirectory":"C:\\exports","viewIds":[]}""",
-                """{"documentIdentity":"doc","expectedRevision":0,"outputDirectory":"C:\\exports","viewIds":[101],"fileName":"../escape.pdf"}""",
-                """{"documentIdentity":"doc","expectedRevision":0,"outputDirectory":"C:\\exports","viewIds":[101],"fileName":"bad.dwg"}""",
-                """{"documentIdentity":"doc","expectedRevision":0,"outputDirectory":"C:\\exports","viewIds":[101],"paperFormat":"A99"}""",
-                """{"documentIdentity":"doc","expectedRevision":0,"outputDirectory":"C:\\exports","viewIds":[101],"unknownField":true}"""
+                $$"""{"documentIdentity":"doc","expectedRevision":0,"outputDirectory":{{validOutputDirJson}},"viewIds":[]}""",
+                $$"""{"documentIdentity":"doc","expectedRevision":0,"outputDirectory":{{validOutputDirJson}},"viewIds":[101],"fileName":"../escape.pdf"}""",
+                $$"""{"documentIdentity":"doc","expectedRevision":0,"outputDirectory":{{validOutputDirJson}},"viewIds":[101],"fileName":"bad.dwg"}""",
+                $$"""{"documentIdentity":"doc","expectedRevision":0,"outputDirectory":{{validOutputDirJson}},"viewIds":[101],"paperFormat":"A99"}""",
+                $$"""{"documentIdentity":"doc","expectedRevision":0,"outputDirectory":{{validOutputDirJson}},"viewIds":[101],"unknownField":true}"""
             })
             {
                 try { NativeDeliveryExportRules.ParsePdf(Parse(badPdf)); throw new Exception("Expected PDF rejection: " + badPdf); }
@@ -72,9 +74,9 @@ internal static class NativeDeliveryExportRulesTests
 
             foreach (var badDwg in new[]
             {
-                """{"documentIdentity":"doc","expectedRevision":0,"outputDirectory":"C:\\exports","viewIds":[0]}""",
-                """{"documentIdentity":"doc","expectedRevision":0,"outputDirectory":"C:\\exports","viewIds":[101],"fileNamePrefix":"a/b"}""",
-                """{"documentIdentity":"doc","expectedRevision":0,"outputDirectory":"C:\\exports","viewIds":[101],"acadVersion":"R2000"}"""
+                $$"""{"documentIdentity":"doc","expectedRevision":0,"outputDirectory":{{validOutputDirJson}},"viewIds":[0]}""",
+                $$"""{"documentIdentity":"doc","expectedRevision":0,"outputDirectory":{{validOutputDirJson}},"viewIds":[101],"fileNamePrefix":"a/b"}""",
+                $$"""{"documentIdentity":"doc","expectedRevision":0,"outputDirectory":{{validOutputDirJson}},"viewIds":[101],"acadVersion":"R2000"}"""
             })
             {
                 try { NativeDeliveryExportRules.ParseDwg(Parse(badDwg)); throw new Exception("Expected DWG rejection: " + badDwg); }
@@ -83,9 +85,9 @@ internal static class NativeDeliveryExportRulesTests
 
             foreach (var badNwc in new[]
             {
-                """{"documentIdentity":"doc","expectedRevision":0,"outputDirectory":"C:\\exports","fileName":"bad.ifc"}""",
-                """{"documentIdentity":"doc","expectedRevision":0,"outputDirectory":"C:\\exports","fileName":"..\\evil.nwc"}""",
-                """{"documentIdentity":"doc","expectedRevision":0,"outputDirectory":"C:\\exports","coordinates":"World"}"""
+                $$"""{"documentIdentity":"doc","expectedRevision":0,"outputDirectory":{{validOutputDirJson}},"fileName":"bad.ifc"}""",
+                $$"""{"documentIdentity":"doc","expectedRevision":0,"outputDirectory":{{validOutputDirJson}},"fileName":"..\\evil.nwc"}""",
+                $$"""{"documentIdentity":"doc","expectedRevision":0,"outputDirectory":{{validOutputDirJson}},"coordinates":"World"}"""
             })
             {
                 try { NativeDeliveryExportRules.ParseNwc(Parse(badNwc)); throw new Exception("Expected NWC rejection: " + badNwc); }

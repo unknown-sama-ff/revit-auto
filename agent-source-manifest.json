@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "kind": "reusable-agent-source",
-  "generatedAtUtc": "2026-12-07T17:19:38.632Z",
+  "generatedAtUtc": "2026-12-08T11:26:50.124Z",
   "publicationPerformed": false,
   "counts": {
     "files": 502,
@@ -232,8 +232,8 @@
     {
       "path": "mcp/architecture-rules.mjs",
       "source": "mcp/architecture-rules.mjs",
-      "bytes": 3236,
-      "sha256": "dcccb96757b37e6f57e4ce5fade4ac6709a1ca3f17158aef10390c819c791f7f"
+      "bytes": 3385,
+      "sha256": "d263a4fede0db66551f1dc64e90206b0a7ee28f76d6180affa2fe7ee245e42bb"
     },
     {
       "path": "mcp/architecture-type-copy.mjs",
@@ -262,8 +262,8 @@
     {
       "path": "mcp/bridge.mjs",
       "source": "mcp/bridge.mjs",
-      "bytes": 30162,
-      "sha256": "1369cf0b7440a7ab7d0f118f3fb571e44b19c9f856ffd45ad5d9f2dde269281c"
+      "bytes": 30556,
+      "sha256": "d3b27ff4e3605337464c711a31ec41dd12d67b470694137b2b3db71120e22713"
     },
     {
       "path": "mcp/cad-build-cli.mjs",
@@ -400,8 +400,8 @@
     {
       "path": "mcp/cad-structural-solver.mjs",
       "source": "mcp/cad-structural-solver.mjs",
-      "bytes": 90212,
-      "sha256": "6ba77a733a5aa3bb163a3a6a5b41c3fc84946dee9f402ca2efc674ec457b9fce"
+      "bytes": 97802,
+      "sha256": "5fd0b1171a6da0527d524f1951cce5b1998605d7bbc0d8b5fbb57bfe8c356932"
     },
     {
       "path": "mcp/cad-topology-solver.mjs",
@@ -713,8 +713,8 @@
     {
       "path": "mcp/revit-custom.mjs",
       "source": "mcp/revit-custom.mjs",
-      "bytes": 92898,
-      "sha256": "906e2fd89089fbab5845783a64fb3ecfea524e151d9be103e2b27ad61ca0be79"
+      "bytes": 93125,
+      "sha256": "b17ccb682a7f48715ff6677de0409d653bb5075f5391ff919d30a9e5ac00279f"
     },
     {
       "path": "mcp/roof-creation.mjs",
@@ -779,8 +779,8 @@
     {
       "path": "mcp/structural-elements.mjs",
       "source": "mcp/structural-elements.mjs",
-      "bytes": 4361,
-      "sha256": "6c57fd76794c5f007909eadcd96650f9e3a66aa6c84fc3e8da84cf8568fe44f3"
+      "bytes": 5031,
+      "sha256": "bdeee010989bdf145ff36f7e5f9c0f46763c5acdf47f70d5bfcee7c954d71ee7"
     },
     {
       "path": "mcp/tests/annotation-creation.test.mjs",
@@ -815,8 +815,8 @@
     {
       "path": "mcp/tests/bridge.test.mjs",
       "source": "mcp/tests/bridge.test.mjs",
-      "bytes": 45251,
-      "sha256": "ffea27b815d7b5803d2ade611452ca9933cc243d39bfc88afdabcd76c732ba66"
+      "bytes": 46595,
+      "sha256": "d6f0ef28cdaa9f9546267812d60b4ffbf61fb95fa7972aea883f2f6ace98efc4"
     },
     {
       "path": "mcp/tests/cad-build-pipeline.test.mjs",
@@ -1115,8 +1115,8 @@
     {
       "path": "mcp/tests/structural-elements.test.mjs",
       "source": "mcp/tests/structural-elements.test.mjs",
-      "bytes": 6604,
-      "sha256": "c66b265e4ac404d799f8a70bd1e56f53f4a21710c409393ec44be395d73e8c8c"
+      "bytes": 7433,
+      "sha256": "ccc315ca1de45f3e2e3c326b9f54135c45f6cdb3147feed54b9ddbf934adcafe"
     },
     {
       "path": "mcp/tests/structural-endpoint.test.mjs",
@@ -1313,8 +1313,8 @@
     {
       "path": "tests/CoreTests/CadAndJoinUpgradeTests.cs",
       "source": "tests/CoreTests/CadAndJoinUpgradeTests.cs",
-      "bytes": 23817,
-      "sha256": "56063b8eb1d601d51a4a9f55d115e9f92380759f45d92c8730539434ff038fde"
+      "bytes": 26249,
+      "sha256": "ae74e86a440b240949091077052c5e00260fa645a5e59b86ee42d97835b476bb"
     },
     {
       "path": "tests/CoreTests/CadSafeBatchTests.cs",
@@ -1529,8 +1529,8 @@
     {
       "path": "tests/CoreTests/NativeDeliveryExportRulesTests.cs",
       "source": "tests/CoreTests/NativeDeliveryExportRulesTests.cs",
-      "bytes": 5130,
-      "sha256": "61b3e5a8e12ae7854895b387b9ba4deff2dd07ff927b54b784a2317ad5dba4fa"
+      "bytes": 5449,
+      "sha256": "c7d526ecb8954ab107ce398752c90c706426e743cbabd1154341a6ddbe4647bb"
     },
     {
       "path": "tests/CoreTests/OpeningCreationReadbackRulesTests.cs",
@@ -1631,8 +1631,8 @@
     {
       "path": "tests/CoreTests/StructuralElementRulesTests.cs",
       "source": "tests/CoreTests/StructuralElementRulesTests.cs",
-      "bytes": 10986,
-      "sha256": "c53d6ccc20ab69f8b10660943c1b8ab4a0b16a42978de4e7354ee23614d827c7"
+      "bytes": 13349,
+      "sha256": "18ee3c7c15c565709511db16c5d540b71f2dcec1eb991b1bb3f750169a322c82"
     },
     {
       "path": "tests/CoreTests/TitleBlockChangeRulesTests.cs",
@@ -1769,14 +1769,14 @@
     {
       "path": "v27/ArchitecturalGeometryAuditRules.cs",
       "source": "v27/ArchitecturalGeometryAuditRules.cs",
-      "bytes": 104002,
-      "sha256": "30528a162457c99929cd33e69046245f0d4a7cba27201278ddac1e605594d0ca"
+      "bytes": 108044,
+      "sha256": "e938aafa3f98a4d3a80149ccf2c8158fb26ac0b7a623f8c717d07433c581b9ec"
     },
     {
       "path": "v27/ArchitecturalGeometryAuditService.cs",
       "source": "v27/ArchitecturalGeometryAuditService.cs",
-      "bytes": 29694,
-      "sha256": "f773ba0012de04b8b2f63598db1dbdff1be7907a9863fb50571b662b29ae204f"
+      "bytes": 48153,
+      "sha256": "1474b781357d712535191cd1734660bdb6067bbbf2358848dab4ba90d7ffc063"
     },
     {
       "path": "v27/ArchitecturePlacementReadbackRules.cs",
@@ -1799,14 +1799,14 @@
     {
       "path": "v27/ArchitectureRules.cs",
       "source": "v27/ArchitectureRules.cs",
-      "bytes": 6378,
-      "sha256": "48ae300df0fb643ab3a04d5687544c8a4eefac023ab8bb9c128b5b17873698ac"
+      "bytes": 6587,
+      "sha256": "fe5ddafad6faaa7f9ed2a4a5f40a425fc60e54667b0bb789933066d56f9227c1"
     },
     {
       "path": "v27/ArchitectureService.cs",
       "source": "v27/ArchitectureService.cs",
-      "bytes": 14835,
-      "sha256": "e4b0b62dda27850d22ee02b975c903fa95f4140cbeaa743782165944635c02ff"
+      "bytes": 15450,
+      "sha256": "b2cf57ef4bd0ede48473d64c0fbdc4f97cd49140cd7d8dcf22162a3845ba76c5"
     },
     {
       "path": "v27/ArchitectureTypeCopyRules.cs",
@@ -2693,14 +2693,14 @@
     {
       "path": "v27/RevitCommandRouter.cs",
       "source": "v27/RevitCommandRouter.cs",
-      "bytes": 60738,
-      "sha256": "6c06505db8ac70f0b8196077a3edf995d1a8dabadb7a2c163cb0c1cfa9f04a23"
+      "bytes": 60799,
+      "sha256": "164b9fa54ed2a8cc4287ed720e6bf1fd590f11cee50fa5470e836fd8d5916b9f"
     },
     {
       "path": "v27/RevitQueryService.cs",
       "source": "v27/RevitQueryService.cs",
-      "bytes": 41247,
-      "sha256": "f72b9e8cd5aa628e7cf9e8fcfa7d6ba666d9f3227b1f290d264d831f1c20f09e"
+      "bytes": 41307,
+      "sha256": "61cc45f29a3cb82cb0d23d3024dc3eb9c5c24c2ab8e7d60b7bfce6e1fd791343"
     },
     {
       "path": "v27/RibbonIconEnhancer.cs",
@@ -2855,14 +2855,14 @@
     {
       "path": "v27/StructuralElementRules.cs",
       "source": "v27/StructuralElementRules.cs",
-      "bytes": 12098,
-      "sha256": "a598397f960f9baaa15aa1f5dc45268527b8b0248c8d6b3186618d6aa743971b"
+      "bytes": 15747,
+      "sha256": "82c6773fb3655d0ccf35e054194102bf7e88d89c6dce8c5d202de57af3e0834a"
     },
     {
       "path": "v27/StructuralElementService.cs",
       "source": "v27/StructuralElementService.cs",
-      "bytes": 25197,
-      "sha256": "cf05d6328e8264370535ab370ec22f0d9b4e84933a4aba18a635ac1246b09584"
+      "bytes": 32790,
+      "sha256": "6dc792621c35b18fc2d1e8f87f999987af7e64013a45f5a9b5ea4736928001ba"
     },
     {
       "path": "v27/StructuralEndpointRules.cs",

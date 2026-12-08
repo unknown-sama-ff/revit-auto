@@ -7,6 +7,37 @@ internal static class CadAndJoinUpgradeTests
 
     public static void Run(Action<string, Action> test)
     {
+        test("Steel overlap uses 3D projection and does not collapse slope, level or end-to-end joints", () =>
+        {
+            var zero = new SteelPoint(0,0,0);
+            var end = new SteelPoint(1000,0,100);
+            var (offset, length) = ArchitecturalGeometryAuditRules.SteelAxisOverlap(zero,end,
+                new SteelPoint(1500,0,150),new SteelPoint(500,0,50));
+            if (offset > 0.0001 || Math.Abs(length - Math.Sqrt(252500)) > 0.001)
+                throw new Exception($"Expected reverse partial overlap, got {offset}/{length}.");
+            var samePlanDifferentHeight = ArchitecturalGeometryAuditRules.SteelAxisOverlap(zero,end,
+                new SteelPoint(0,0,100), new SteelPoint(1000,0,200));
+            if (samePlanDifferentHeight.OffsetMm < 99) throw new Exception("Different Z collapsed.");
+            if (ArchitecturalGeometryAuditRules.SteelAxisOverlap(zero,end,end,new SteelPoint(2000,0,200)).OverlapMm > 1)
+                throw new Exception("End-to-end joint was reported as overlap.");
+            if (ArchitecturalGeometryAuditRules.SteelAxisOverlap(zero,end,zero,new SteelPoint(1000,0,-100)).OverlapMm != 0)
+                throw new Exception("Opposite roof slope was treated as parallel.");
+            if (ArchitecturalGeometryAuditRules.IsSteelEndpointGap(2.0) ||
+                !ArchitecturalGeometryAuditRules.IsSteelEndpointGap(2.01) ||
+                ArchitecturalGeometryAuditRules.IsSteelEndpointGap(double.NaN))
+                throw new Exception("Strict steel gap threshold is wrong.");
+        });
+        test("Live steel evidence never substitutes planar guesses and exposes unresolved coverage", () =>
+        {
+            var steel = new SteelGeometryAudit([], [], [], [], [new(7, "MemberAxis", "point family")], [], true);
+            var report = ArchitecturalGeometryAuditRules.Analyze([], [], [], [], 0, 0,
+                beams: [new(7,0,0,1000,0,0,"a"),new(8,1015,0,2000,0,0,"b")], steelGeometry: steel);
+            if (report.SteelGeometry != steel || report.BeamEndpointGapTotalCount != 0 || !report.HasIssues ||
+                !report.EnvelopeAndSiteWarnings.Contains("steel_geometry_unknown (count=1)") ||
+                !report.EnvelopeAndSiteWarnings.Contains("steel_geometry_truncated"))
+                throw new Exception("Native unresolved evidence was silently replaced or treated as a pass.");
+        });
+
         test("GeometryJoinRules validates join/unjoin/switch_order and rejects same or unknown targets", () =>
         {
             var g1 = GeometryJoinRules.Validate(Parse("""{"operationType":"join_geometry","firstElementId":10,"secondElementId":20}"""));

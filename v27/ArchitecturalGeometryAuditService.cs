@@ -10,7 +10,7 @@ internal static class ArchitecturalGeometryAuditService
 {
     private static double Mm(double internalFeet) => JsonDefaults.InternalToMm(internalFeet);
 
-    public static ArchitecturalGeometryAuditReport Run(Document doc)
+    public static ArchitecturalGeometryAuditReport Run(Document doc, bool deepSteelGeometry = false)
     {
         var walls = new List<AuditWallGeometry>();
         var facadeOrCurbWalls = new List<(Wall Wall, AuditWallGeometry Geom)>();
@@ -264,7 +264,296 @@ internal static class ArchitecturalGeometryAuditService
         return ArchitecturalGeometryAuditRules.Analyze(
             walls, surfaces, columns, stairsAndRailings, doors.Count, windowCount,
             doors, hasNativeTopography, structuralMembers, openings, stairRuns, beams,
-            foundationCount, roomCount, activeMaterials, curtainWalls, wallRoofPairs);
+            foundationCount, roomCount, activeMaterials, curtainWalls, wallRoofPairs, ReadSteelGeometry(doc, deepSteelGeometry));
+    }
+
+    private sealed record SteelNative(Element Element, string Category, XYZ? Start, XYZ? End,
+        List<Solid> Solids, List<XYZ> Points, XYZ? Min, XYZ? Max);
+
+    private static SteelGeometryAudit ReadSteelGeometry(Document doc, bool deep)
+    {
+        const int maxMembers = 2000, maxPairs = 350_000, maxBooleanChecks = 4000;
+        // Deep evidence is opt-in because native Fine geometry runs on the Revit UI thread.
+        var collectSeconds = deep ? 45d : 10d;
+        var totalSeconds = deep ? 65d : 15d;
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var unknown = new List<SteelAuditUnknown>();
+        var profiles = new List<SteelMemberProfile>();
+        var members = new List<SteelNative>();
+        var beams = new List<SteelDuplicateFinding>();
+        var columns = new List<SteelDuplicateFinding>();
+        var duplicateEnvelopes = new List<SteelDuplicateFinding>();
+        var fragments = new List<SteelFragmentFinding>();
+        var gaps = new List<BeamEndpointGapFinding>();
+        var truncated = false;
+        var options = new Options { DetailLevel = ViewDetailLevel.Fine, IncludeNonVisibleObjects = false };
+        double Ft(double mm) => UnitUtils.ConvertToInternalUnits(mm, UnitTypeId.Millimeters);
+        SteelPoint Point(XYZ p) => new(Mm(p.X), Mm(p.Y), Mm(p.Z));
+        SteelPoint Basis(XYZ p) => new(p.X,p.Y,p.Z);
+        void Unk(Element element, string check, string reason) => unknown.Add(new(element.Id.Value, check, reason));
+        foreach (var (category, label) in new[]
+        {
+            (BuiltInCategory.OST_StructuralFraming, "Framing"),
+            (BuiltInCategory.OST_StructuralColumns, "Column"),
+            (BuiltInCategory.OST_StructuralFoundation, "Foundation"),
+            (BuiltInCategory.OST_CurtainWallPanels, "Panel"),
+            (BuiltInCategory.OST_StructConnections, "Connection"),
+            (BuiltInCategory.OST_GenericModel, "GenericModel"),
+            (BuiltInCategory.OST_Roofs, "Roof"),
+            (BuiltInCategory.OST_Walls, "Wall"),
+            (BuiltInCategory.OST_Floors, "Floor")
+        })
+        {
+            var scanned = new FilteredElementCollector(doc).OfCategory(category).WhereElementIsNotElementType();
+            foreach (var element in scanned)
+            {
+                if (members.Count >= maxMembers || watch.Elapsed.TotalSeconds > collectSeconds) { truncated = true; break; }
+                var instance = element as FamilyInstance;
+                var sym = instance?.Symbol;
+                var role = instance?.StructuralType.ToString() ?? "unknown";
+                var material = instance?.StructuralMaterialType.ToString() ?? "unknown";
+                var type = sym?.Name ?? doc.GetElement(element.GetTypeId())?.Name ?? "";
+                var transform = instance?.GetTransform();
+                var solids = new List<Solid>();
+                var points = new List<XYZ>();
+                XYZ? min = null, max = null;
+                void Collect(GeometryElement? geometry)
+                {
+                    if (geometry is null) return;
+                    foreach (var obj in geometry)
+                    {
+                        if (obj is GeometryInstance gi) Collect(gi.GetInstanceGeometry());
+                        if (obj is not Solid solid || solid.Faces.Size == 0 || solid.Volume <= 0) continue;
+                        solids.Add(solid);
+                        foreach (Edge edge in solid.Edges) points.AddRange(edge.Tessellate());
+                    }
+                }
+                try { Collect(element.get_Geometry(options)); }
+                catch { solids.Clear(); points.Clear(); }
+                if (points.Count > 0)
+                {
+                    min = new XYZ(points.Min(p=>p.X), points.Min(p=>p.Y), points.Min(p=>p.Z));
+                    max = new XYZ(points.Max(p=>p.X), points.Max(p=>p.Y), points.Max(p=>p.Z));
+                }
+                else Unk(element, "FineSolid", "No usable visible Fine solid geometry.");
+                XYZ? start = null, end = null;
+                if (element.Location is LocationCurve loc && loc.Curve is Line axis && axis.IsBound)
+                {
+                    start = axis.GetEndPoint(0);
+                    end = axis.GetEndPoint(1);
+                }
+                else if (label == "Column" && min is not null && max is not null && element.Location is LocationPoint placement &&
+                    instance?.IsSlantedColumn == false)
+                {
+                    start = new XYZ(placement.Point.X, placement.Point.Y, min.Z);
+                    end = new XYZ(placement.Point.X, placement.Point.Y, max.Z);
+                }
+                if (label is "Column" or "Framing" && (start is null || end is null))
+                    Unk(element, "MemberAxis", "No supported straight 3D member axis.");
+                var materialId = element.get_Parameter(BuiltInParameter.STRUCTURAL_MATERIAL_PARAM)?.AsElementId();
+                var materialElement = materialId is null ? null : doc.GetElement(materialId) as Material;
+                double? Cutback(BuiltInParameter parameter)
+                {
+                    var p = element.get_Parameter(parameter);
+                    return p is { StorageType: StorageType.Double, HasValue: true } ? Mm(p.AsDouble()) : null;
+                }
+                int? Integer(BuiltInParameter parameter)
+                {
+                    var p = element.get_Parameter(parameter);
+                    return p is { StorageType: StorageType.Integer, HasValue: true } ? p.AsInteger() : null;
+                }
+                var bend = element.get_Parameter(BuiltInParameter.STRUCTURAL_BEND_DIR_ANGLE);
+                double? rotation = bend is { StorageType: StorageType.Double, HasValue: true }
+                    ? bend.AsDouble() * (180d / Math.PI) : null;
+                profiles.Add(new(element.Id.Value, element.GetTypeId().Value, label, role, material,
+                    sym?.FamilyName ?? "", type, min is null ? null : Mm(min.Z), max is null ? null : Mm(max.Z),
+                    transform is null ? null : Basis(transform.BasisX), transform is null ? null : Basis(transform.BasisY),
+                    transform is null ? null : Basis(transform.BasisZ), materialElement?.Id.Value, materialElement?.Name,
+                    Cutback(BuiltInParameter.START_JOIN_CUTBACK), Cutback(BuiltInParameter.END_JOIN_CUTBACK),
+                    start is null ? null : Point(start), end is null ? null : Point(end),
+                    rotation, Integer(BuiltInParameter.Y_JUSTIFICATION), Integer(BuiltInParameter.Z_JUSTIFICATION),
+                    instance?.Mirrored, solids.Count));
+                members.Add(new(element,label,start,end,solids,points,min,max));
+            }
+        }
+
+        bool Contains(SteelNative m, XYZ p, double pad) => m.Min is not null && m.Max is not null &&
+            p.X >= m.Min.X-pad && p.X <= m.Max.X+pad &&
+            p.Y >= m.Min.Y-pad && p.Y <= m.Max.Y+pad && p.Z >= m.Min.Z-pad && p.Z <= m.Max.Z+pad;
+        bool BoundsIntersect(SteelNative a, SteelNative b) =>
+            a.Min is not null && a.Max is not null && b.Min is not null && b.Max is not null &&
+            a.Min.X <= b.Max.X && b.Min.X <= a.Max.X && a.Min.Y <= b.Max.Y && b.Min.Y <= a.Max.Y &&
+            a.Min.Z <= b.Max.Z && b.Min.Z <= a.Max.Z;
+        var structural = members.Where(m => m.Category is "Column" or "Framing").ToArray();
+        int pairs = 0, booleans = 0, projections = 0;
+        for (var i = 0; i < structural.Length; i++)
+        {
+            var a = structural[i];
+            if (watch.Elapsed.TotalSeconds > totalSeconds || pairs >= maxPairs) { truncated = true; break; }
+            var hasAxis = a.Start is not null && a.End is not null && a.Start.DistanceTo(a.End) > Ft(1);
+            for (var j = i+1; j < structural.Length; j++)
+            {
+                if (++pairs >= maxPairs || watch.Elapsed.TotalSeconds > totalSeconds) { truncated = true; break; }
+                var b = structural[j];
+                var wider = BoundsIntersect(a,b);
+                if (a.Category != b.Category) continue;
+                var hasBothAxes = hasAxis && b.Start is not null && b.End is not null;
+                var (offset, length) = hasBothAxes
+                    ? ArchitecturalGeometryAuditRules.SteelAxisOverlap(Point(a.Start!), Point(a.End!), Point(b.Start!), Point(b.End!))
+                    : (double.PositiveInfinity, 0d);
+                var equivalentEnvelope = !hasBothAxes && wider && a.Element.GetTypeId() == b.Element.GetTypeId() &&
+                    a.Min!.DistanceTo(b.Min!) <= Ft(1) && a.Max!.DistanceTo(b.Max!) <= Ft(1);
+                if (length <= 1 && !equivalentEnvelope) continue;
+                if (!wider && offset > 1) continue;
+                var booleanUnknown = false;
+                var crosses = false;
+                foreach (var sa in a.Solids)
+                {
+                    foreach (var sb in b.Solids)
+                    {
+                        if (++booleans > maxBooleanChecks || watch.Elapsed.TotalSeconds > totalSeconds)
+                        { truncated = true; booleanUnknown = true; break; }
+                        try
+                        {
+                            using var intersection = BooleanOperationsUtils.ExecuteBooleanOperation(sa,sb,BooleanOperationsType.Intersect);
+                            if (intersection.Volume > Ft(0.1)*Ft(0.1)*Ft(0.1)) { crosses = true; break; }
+                        }
+                        catch { booleanUnknown = true; }
+                    }
+                    if (crosses || truncated) break;
+                }
+                if (crosses || offset <= 1)
+                {
+                    var evidence = !hasBothAxes ? "MatchingTypeAndSolidEnvelopeWithPositiveIntersection"
+                        : crosses ? "AlignedAxisAndPositiveSolidIntersection" : "CoaxialOverlapCandidate";
+                    var shorterLength = hasBothAxes ? Math.Min(a.Start!.DistanceTo(a.End!),b.Start!.DistanceTo(b.End!)) : 0;
+                    (a.Category == "Column" ? columns : beams).Add(new(a.Element.Id.Value,b.Element.Id.Value,
+                        hasBothAxes ? offset : null,hasBothAxes ? length : null,evidence,
+                        shorterLength > Ft(1) ? Math.Min(1d,length/Mm(shorterLength)) : null));
+                }
+                if (!crosses && booleanUnknown) Unk(a.Element,"PairSolid", $"Solid intersection unknown with {b.Element.Id.Value}.");
+            }
+
+            if (a.Start is null || a.End is null || !hasAxis) continue;
+            if (a.Category == "Framing" && Mm(a.Start.DistanceTo(a.End)) < 300)
+                fragments.Add(new(a.Element.Id.Value,"AxisShorterThan300Mm; review intentional detail",Mm(a.Start.DistanceTo(a.End))));
+            if (a.Points.Count == 0) continue;
+            var endpointsWithoutSupport = 0;
+            var axisDirection = (a.End-a.Start).Normalize();
+            foreach (var isStart in new[] { true,false })
+            {
+                var nominal = isStart ? a.Start : a.End;
+                var side = isStart ? -1 : 1;
+                var extremum = a.Points.Max(p=>side*(p-nominal).DotProduct(axisDirection));
+                var tipSamples = a.Points.Where(p=>extremum-side*(p-nominal).DotProduct(axisDirection) <= Ft(1))
+                    .GroupBy(p=>(p.X,p.Y,p.Z)).Select(g=>g.First()).Take(17).ToArray();
+                var endpointName = a.Category == "Column"
+                    ? ((a.Start.Z <= a.End.Z) == isStart ? "bottom" : "top")
+                    : (isStart ? "start" : "end");
+                if (tipSamples.Length > 16) { Unk(a.Element,"Endpoint", $"{endpointName}: Too many tip vertices for bounded sampling."); continue; }
+                var anyCandidate = false;
+                var best = double.PositiveInfinity;
+                double? bestMax = null;
+                SteelNative? nearest = null;
+                foreach (var target in members)
+                {
+                    if (watch.Elapsed.TotalSeconds > totalSeconds) { truncated = true; break; }
+                    if (target.Element.Id == a.Element.Id || target.Category == "Panel" || target.Solids.Count == 0) continue;
+                    if (!Contains(target,nominal,Ft(50)) && !tipSamples.Any(p=>Contains(target,p,Ft(50)))) continue;
+                    anyCandidate = true;
+                    var perPoint = new List<double>();
+                    foreach (var sample in tipSamples)
+                    {
+                        var localDistance = double.PositiveInfinity;
+                        foreach (var solid in target.Solids)
+                        foreach (Face face in solid.Faces)
+                        {
+                            if (++projections > 250_000 || watch.Elapsed.TotalSeconds > totalSeconds)
+                            { truncated = true; break; }
+                            try
+                            {
+                                var hit = face.Project(sample);
+                                if (hit is not null && hit.Distance < localDistance) localDistance = hit.Distance;
+                            }
+                            catch { }
+                        }
+                        if (truncated) break;
+                        if (double.IsFinite(localDistance)) perPoint.Add(localDistance);
+                    }
+                    if (truncated) break;
+                    if (perPoint.Count == 0 || perPoint.Min() >= best) continue;
+                    best = perPoint.Min();
+                    bestMax = perPoint.Count == tipSamples.Length ? perPoint.Max() : null;
+                    nearest = target;
+                }
+                if (truncated) break;
+                if (!anyCandidate)
+                {
+                    endpointsWithoutSupport++;
+                    Unk(a.Element,"Endpoint",$"{endpointName}: No nearby support in scanned categories; intended free end or missing support not resolved.");
+                }
+                else if (nearest is null) Unk(a.Element,"Endpoint", $"{endpointName}: Nearby geometry was found but no usable face projection.");
+                else if (ArchitecturalGeometryAuditRules.IsSteelEndpointGap(Mm(best)))
+                    gaps.Add(new(a.Element.Id.Value,endpointName,nearest.Category,nearest.Element.Id.Value,Mm(best),
+                        "FineSolidTipVertexToFaceSample",bestMax is { } mx ? Mm(mx) : null));
+                else if (bestMax is { } spread && ArchitecturalGeometryAuditRules.IsSteelEndpointGap(Mm(spread)))
+                    gaps.Add(new(a.Element.Id.Value,endpointName,nearest.Category,nearest.Element.Id.Value,Mm(best),
+                        "UnevenFaceContactCandidate",Mm(spread)));
+                else if (bestMax is null || Mm(best) > 100)
+                    Unk(a.Element,"Endpoint",$"{endpointName}: Partial or out-of-range face projection; exact contact not established.");
+            }
+            if (!truncated && endpointsWithoutSupport == 2 && a.Category == "Framing")
+            {
+                if (Mm(a.Start.DistanceTo(a.End)) >= 300)
+                    fragments.Add(new(a.Element.Id.Value,"BothEndsWithoutNearbySupportCandidate",Mm(a.Start.DistanceTo(a.End))));
+                Unk(a.Element,"OrphanCandidate","No endpoint support in scanned categories within search bounds; verify intended joints and connected detail.");
+            }
+        }
+
+        // Same-category, near-identical native solid envelopes are only candidates.
+        // A shared envelope alone must not classify adjacent, hollow, or layered parts as duplicates.
+        var envelopeScope = members.Where(m => m.Category is not ("Framing" or "Column") &&
+            m.Min is not null && m.Max is not null).GroupBy(m => m.Category);
+        foreach (var group in envelopeScope)
+        {
+            var ordered = group.OrderBy(m => m.Min!.X).ToArray();
+            for (var i = 0; i < ordered.Length && !truncated; i++)
+            {
+                var a = ordered[i];
+                for (var j = i + 1; j < ordered.Length && ordered[j].Min!.X - a.Min!.X <= Ft(1); j++)
+                {
+                    if (++pairs > maxPairs || watch.Elapsed.TotalSeconds > totalSeconds) { truncated = true; break; }
+                    var b = ordered[j];
+                    if (!BoundsIntersect(a,b) || a.Min!.DistanceTo(b.Min!) > Ft(1) ||
+                        a.Max!.DistanceTo(b.Max!) > Ft(1)) continue;
+                    var overlaps = false;
+                    var failed = false;
+                    foreach (var sa in a.Solids)
+                    {
+                        foreach (var sb in b.Solids)
+                        {
+                            if (++booleans > maxBooleanChecks || watch.Elapsed.TotalSeconds > totalSeconds)
+                            { truncated = true; failed = true; break; }
+                            try
+                            {
+                                using var intersection = BooleanOperationsUtils.ExecuteBooleanOperation(sa,sb,BooleanOperationsType.Intersect);
+                                if (intersection.Volume > Ft(0.1)*Ft(0.1)*Ft(0.1)) { overlaps = true; break; }
+                            }
+                            catch { failed = true; }
+                        }
+                        if (overlaps || truncated) break;
+                    }
+                    if (overlaps)
+                        duplicateEnvelopes.Add(new(a.Element.Id.Value,b.Element.Id.Value,null,null,
+                            "SameCategoryCoincidentEnvelopeAndPositiveSolidIntersection:" + group.Key));
+                    else if (failed)
+                        Unk(a.Element,"EnvelopePairSolid",$"Solid intersection unknown with {b.Element.Id.Value}.");
+                    if (truncated) break;
+                }
+            }
+            if (truncated) break;
+        }
+        return new(beams.ToArray(),columns.ToArray(),fragments.ToArray(),gaps.ToArray(),unknown.ToArray(),profiles.ToArray(),truncated,duplicateEnvelopes.ToArray());
     }
 
     private static (double NormalX, double NormalY)[]? ReadPaintedColumnFaceNormals(

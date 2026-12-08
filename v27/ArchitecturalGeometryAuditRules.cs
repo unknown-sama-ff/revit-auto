@@ -131,7 +131,36 @@ internal readonly record struct WallToWallEndpointGapFinding(
     long WallId, string Endpoint, long NearestWallId, double ClearGapMm);
 
 internal readonly record struct BeamEndpointGapFinding(
-    long BeamId, string Endpoint, string NearestTargetKind, long NearestTargetId, double ClearGapMm);
+    long BeamId, string Endpoint, string NearestTargetKind, long NearestTargetId, double ClearGapMm,
+    string Evidence = "legacy_2d", double? SampledMaximumMm = null);
+
+internal readonly record struct SteelPoint(double X, double Y, double Z)
+{
+    public static SteelPoint operator +(SteelPoint a, SteelPoint b) => new(a.X+b.X, a.Y+b.Y, a.Z+b.Z);
+    public static SteelPoint operator -(SteelPoint a, SteelPoint b) => new(a.X-b.X, a.Y-b.Y, a.Z-b.Z);
+    public static SteelPoint operator *(SteelPoint a, double k) => new(a.X*k, a.Y*k, a.Z*k);
+    public double Dot(SteelPoint b) => X*b.X + Y*b.Y + Z*b.Z;
+    public double Length => Math.Sqrt(Dot(this));
+}
+internal readonly record struct SteelDuplicateFinding(long ElementId, long OtherElementId,
+    double? AxisOffsetMm, double? OverlapMm, string Evidence, double? AxisOverlapFraction = null);
+internal readonly record struct SteelFragmentFinding(long ElementId, string Reason, double LengthMm);
+internal readonly record struct SteelAuditUnknown(long ElementId, string Check, string Reason);
+internal readonly record struct SteelMemberProfile(long ElementId, long TypeId, string Category,
+    string Role, string Material, string Family, string TypeName, double? BottomZMm, double? TopZMm,
+    SteelPoint? LocalX, SteelPoint? LocalY, SteelPoint? LocalZ,
+    long? StructuralMaterialId, string? StructuralMaterialName,
+    double? StartCutbackMm, double? EndCutbackMm, SteelPoint? StartMm, SteelPoint? EndMm,
+    double? CrossSectionRotationDegrees = null, int? NativeYJustification = null,
+    int? NativeZJustification = null, bool? Mirrored = null, int FineSolidCount = 0);
+internal sealed record SteelGeometryAudit(
+    SteelDuplicateFinding[] DuplicateOrOverlappingBeams,
+    SteelDuplicateFinding[] DuplicateOrOverlappingColumns,
+    SteelFragmentFinding[] OrphanOrFragmentStructuralMembers,
+    BeamEndpointGapFinding[] StructuralBeamEndpointGaps,
+    SteelAuditUnknown[] Unknown,
+    SteelMemberProfile[] Members,
+    bool Truncated, SteelDuplicateFinding[]? DuplicateEnvelopeCandidates = null);
 
 internal sealed record ArchitecturalGeometryAuditReport(
     int ScannedWallCount,
@@ -198,11 +227,33 @@ internal sealed record ArchitecturalGeometryAuditReport(
     RailingCurbMismatchFinding[]? RailingCurbMismatches = null,
     int RailingCurbMismatchTotalCount = 0,
     UnjoinedWallRoofOverlapFinding[]? UnjoinedWallRoofOverlaps = null,
-    int UnjoinedWallRoofOverlapTotalCount = 0);
+    int UnjoinedWallRoofOverlapTotalCount = 0,
+    SteelGeometryAudit? SteelGeometry = null);
 
 // Pure geometric self-audit rules (zero Revit API dependencies; unit-tested in CoreTests).
 internal static class ArchitecturalGeometryAuditRules
 {
+    internal static (double OffsetMm, double OverlapMm) SteelAxisOverlap(
+        SteelPoint a0, SteelPoint a1, SteelPoint b0, SteelPoint b1)
+    {
+        var a = a1-a0;
+        var b = b1-b0;
+        if (!double.IsFinite(a.Length) || !double.IsFinite(b.Length) || a.Length <= 1 || b.Length <= 1)
+            return (double.PositiveInfinity, 0);
+        var u = a*(1/a.Length);
+        if (Math.Abs(u.Dot(b)*(1/b.Length)) < 0.9999) return (double.PositiveInfinity, 0);
+        var p = b0-a0;
+        var q = b1-a0;
+        var pAlong = p.Dot(u); var qAlong = q.Dot(u);
+        var lo = Math.Max(0, Math.Min(pAlong, qAlong));
+        var hi = Math.Min(a.Length, Math.Max(pAlong, qAlong));
+        if (hi <= lo) return (double.PositiveInfinity, 0);
+        var startOffset = (p + b*((lo-pAlong)/(qAlong-pAlong)) - u*lo).Length;
+        var endOffset = (p + b*((hi-pAlong)/(qAlong-pAlong)) - u*hi).Length;
+        return (Math.Max(startOffset, endOffset), hi-lo);
+    }
+
+    internal static bool IsSteelEndpointGap(double mm) => double.IsFinite(mm) && mm > 2.0 && mm <= 100;
     public const double MinReportedVerticalGapMm = 10.0;
     public const double MaxReportedVerticalGapMm = 1000.0;
     public const double MinRoofProtrusionMm = 50.0;
@@ -231,7 +282,8 @@ internal static class ArchitecturalGeometryAuditRules
         int roomCount = -1,
         IReadOnlyList<AuditMaterialAppearance>? activeMaterials = null,
         IReadOnlyList<AuditCurtainWall>? curtainWalls = null,
-        IReadOnlyList<AuditWallRoofPair>? wallRoofPairs = null)
+        IReadOnlyList<AuditWallRoofPair>? wallRoofPairs = null,
+        SteelGeometryAudit? steelGeometry = null)
     {
         var roofs = floorsAndRoofs.Where(s => string.Equals(s.Kind, "Roof", StringComparison.OrdinalIgnoreCase)).ToArray();
         var floors = floorsAndRoofs.Where(s => string.Equals(s.Kind, "Floor", StringComparison.OrdinalIgnoreCase)).ToArray();
@@ -381,13 +433,13 @@ internal static class ArchitecturalGeometryAuditRules
             return BuildReport(walls, floors, roofs, floorsAndRoofs, columns, stairsAndRailings, doorCount, windowCount,
                 verticalGaps, roofProtrusions, wallColumnGaps, roofsMissingParapets,
                 groundFloorExteriorDoorCount, hasSiteGround, envelopeAndSiteWarnings, structuralMembers, openings, stairRuns, beams,
-                doors, foundationCount, roomCount, activeMaterials, curtainWalls, wallRoofPairs);
+                doors, foundationCount, roomCount, activeMaterials, curtainWalls, wallRoofPairs, steelGeometry);
         }
 
         return BuildReport(walls, floors, roofs, floorsAndRoofs, columns, stairsAndRailings, doorCount, windowCount,
             verticalGaps, roofProtrusions, wallColumnGaps, roofsMissingParapets,
             groundFloorExteriorDoorCount, hasNativeTopography, envelopeAndSiteWarnings, structuralMembers, openings, stairRuns, beams,
-            doors, foundationCount, roomCount, activeMaterials, curtainWalls, wallRoofPairs);
+            doors, foundationCount, roomCount, activeMaterials, curtainWalls, wallRoofPairs, steelGeometry);
     }
 
     private static ArchitecturalGeometryAuditReport BuildReport(
@@ -415,7 +467,8 @@ internal static class ArchitecturalGeometryAuditRules
         int roomCount,
         IReadOnlyList<AuditMaterialAppearance>? activeMaterials,
         IReadOnlyList<AuditCurtainWall>? curtainWalls,
-        IReadOnlyList<AuditWallRoofPair>? wallRoofPairs)
+        IReadOnlyList<AuditWallRoofPair>? wallRoofPairs,
+        SteelGeometryAudit? steelGeometry)
     {
         var openingWarnings = new List<string>();
         if (walls.Count >= 20 && doorCount == 0)
@@ -429,7 +482,7 @@ internal static class ArchitecturalGeometryAuditRules
         var wallToWallGaps = CheckWallToWallEndpointGaps(walls, columns);
         var undersizedStairs = CheckStairRunMetrics(stairRuns);
         var uncoveredBeams = CheckUncoveredStructuralBeams(beams, floorsAndRoofs);
-        var beamEndpointGaps = CheckBeamEndpointGaps(beams, columns);
+        var beamEndpointGaps = steelGeometry?.StructuralBeamEndpointGaps.ToList() ?? CheckBeamEndpointGaps(beams, columns);
         var uncappedRooftopEnclosures = CheckUncappedRooftopEnclosures(walls, floorsAndRoofs, roofs);
         var exteriorInteriorWalls = CheckExteriorInteriorPartitionWalls(walls, roofs);
         var nonStructuralMainFloors = CheckNonStructuralMainFloors(floors, walls);
@@ -463,6 +516,18 @@ internal static class ArchitecturalGeometryAuditRules
             envelopeAndSiteWarnings.Add($"uncovered_structural_beams_missing_slab_or_roof (count={uncoveredBeams.Count})");
         if (beamEndpointGaps.Count > 0)
             envelopeAndSiteWarnings.Add($"structural_beam_endpoint_gaps (count={beamEndpointGaps.Count})");
+        if (steelGeometry is not null)
+        {
+            void Add(string rule, int count)
+            {
+                if (count > 0) envelopeAndSiteWarnings.Add($"{rule} (count={count})");
+            }
+            Add("duplicate_or_overlapping_beams", steelGeometry.DuplicateOrOverlappingBeams.Length);
+            Add("duplicate_or_overlapping_columns", steelGeometry.DuplicateOrOverlappingColumns.Length);
+            Add("orphan_or_fragment_structural_members", steelGeometry.OrphanOrFragmentStructuralMembers.Length);
+            Add("steel_geometry_unknown", steelGeometry.Unknown.Length);
+            if (steelGeometry.Truncated) envelopeAndSiteWarnings.Add("steel_geometry_truncated");
+        }
         if (uncappedRooftopEnclosures.Count > 0)
             envelopeAndSiteWarnings.Add($"uncapped_rooftop_enclosures_or_shafts (count={uncappedRooftopEnclosures.Count})");
         if (exteriorInteriorWalls.Count > 0)
@@ -606,7 +671,7 @@ internal static class ArchitecturalGeometryAuditRules
             railingCurbMismatches.Take(MaxFindingsPerKind).ToArray(),
             railingCurbMismatches.Count,
             unjoinedWallRoofOverlaps.Take(MaxFindingsPerKind).ToArray(),
-            unjoinedWallRoofOverlaps.Count);
+            unjoinedWallRoofOverlaps.Count, steelGeometry);
     }
 
     private static List<WallToWallEndpointGapFinding> CheckWallToWallEndpointGaps(
