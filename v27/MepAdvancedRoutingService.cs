@@ -87,18 +87,71 @@ internal static class MepAdvancedRoutingService
             ?? throw Invalid($"elementId {elId.Value} is not a Pipe or Duct.");
         var pt = ResolvePointOnCurve(curveEl, op, "breakPoint", "fraction");
 
-        ElementId newCurveId = curveEl switch
+        var split = BreakAndVerify(doc, curveEl, pt);
+        return new([split.Second.Id.Value], [split.First.Id.Value])
         {
-            Pipe => PlumbingUtils.BreakCurve(doc, elId, pt),
-            Duct => MechanicalUtils.BreakCurve(doc, elId, pt),
-            _ => throw Invalid($"break_mep_curve only supports Pipe or Duct (got {curveEl.GetType().Name}).")
-        };
-
-        return new([newCurveId.Value], [elId.Value])
-        {
-            Evidence = new { originalId = elId.Value, newSegmentId = newCurveId.Value }
+            Evidence = new
+            {
+                originalId = split.First.Id.Value,
+                newSegmentId = split.Second.Id.Value,
+                cutPortIds = new[] { split.FirstPortId, split.SecondPortId },
+                verifiedOpenEnds = 2
+            }
         };
     }
+
+    private static (MEPCurve First, MEPCurve Second, int FirstPortId, int SecondPortId) BreakAndVerify(
+        Document doc, MEPCurve curve, XYZ point)
+    {
+        var originalId = curve.Id;
+        var domain = curve is Pipe ? Domain.DomainPiping : Domain.DomainHvac;
+        if (curve is not (Pipe or Duct))
+            throw Invalid("Only a Pipe or Duct can be split.");
+        var ports = SplitEndPorts(curve, domain);
+        if (ports.Length != 2)
+            throw new BridgeException("mep_break_unverified", "The original curve does not have exactly two physical end ports.");
+        var outer = ports.Select(c => (c.Origin, Peers: PhysicalPeerOwners(c))).ToArray();
+        var newId = curve is Pipe
+            ? PlumbingUtils.BreakCurve(doc, originalId, point)
+            : MechanicalUtils.BreakCurve(doc, originalId, point);
+        MepAdvancedRoutingRules.RequireSplitIds(originalId.Value, newId.Value);
+        doc.Regenerate();
+        if (doc.GetElement(originalId) is not MEPCurve first ||
+            doc.GetElement(newId) is not MEPCurve second ||
+            first.GetType() != curve.GetType() || second.GetType() != curve.GetType())
+            throw new BridgeException("mep_break_unverified", "The native split did not produce two live curves of the original kind.");
+
+        var firstEnds = SplitEndPorts(first, domain);
+        var secondEnds = SplitEndPorts(second, domain);
+        var tolerance = Mm(0.1);
+        var firstCut = firstEnds.Where(c => c.Origin.DistanceTo(point) <= tolerance).ToArray();
+        var secondCut = secondEnds.Where(c => c.Origin.DistanceTo(point) <= tolerance).ToArray();
+        if (firstEnds.Length != 2 || secondEnds.Length != 2 ||
+            firstCut.Length != 1 || secondCut.Length != 1 ||
+            firstCut[0].IsConnected || secondCut[0].IsConnected ||
+            firstCut[0].Origin.DistanceTo(secondCut[0].Origin) > tolerance ||
+            firstCut[0].CoordinateSystem.BasisZ.DotProduct(secondCut[0].CoordinateSystem.BasisZ) > -0.999999)
+            throw new BridgeException("mep_break_unverified", "The split did not yield two opposed, open physical end ports at the requested point.");
+
+        var firstOuter = firstEnds.Single(c => c.Id != firstCut[0].Id);
+        var secondOuter = secondEnds.Single(c => c.Id != secondCut[0].Id);
+        bool SameOuter(Connector c, int i) => c.Origin.DistanceTo(outer[i].Origin) <= tolerance &&
+            PhysicalPeerOwners(c).SequenceEqual(outer[i].Peers);
+        if (!(SameOuter(firstOuter, 0) && SameOuter(secondOuter, 1)) &&
+            !(SameOuter(firstOuter, 1) && SameOuter(secondOuter, 0)))
+            throw new BridgeException("mep_break_unverified", "The split changed an original endpoint or its physical connections.");
+
+        return (first, second, firstCut[0].Id, secondCut[0].Id);
+    }
+
+    private static Connector[] SplitEndPorts(MEPCurve curve, Domain domain) =>
+        curve.ConnectorManager.Connectors.Cast<Connector>()
+            .Where(c => c.ConnectorType == ConnectorType.End && c.Domain == domain).ToArray();
+
+    private static long[] PhysicalPeerOwners(Connector port) => port.AllRefs.Cast<Connector>()
+        .Where(peer => peer.Owner.Id != port.Owner.Id && peer.Domain == port.Domain &&
+            (peer.ConnectorType is ConnectorType.End or ConnectorType.Curve or ConnectorType.Physical))
+        .Select(peer => peer.Owner.Id.Value).OrderBy(value => value).ToArray();
 
     private static OperationReceipt ExecuteInsertInlineAccessory(Document doc, JsonElement op, Func<JsonElement, ElementId> resolveId)
     {
@@ -121,12 +174,8 @@ internal static class MepAdvancedRoutingService
             doc.Regenerate();
         }
 
-        ElementId secondCurveId = curveEl switch
-        {
-            Pipe => PlumbingUtils.BreakCurve(doc, curveId, pt),
-            Duct => MechanicalUtils.BreakCurve(doc, curveId, pt),
-            _ => throw Invalid($"insert_inline_accessory only supports Pipe or Duct.")
-        };
+        var split = BreakAndVerify(doc, curveEl, pt);
+        var secondCurveId = split.Second.Id;
 
         var instance = doc.Create.NewFamilyInstance(
             new XYZ(pt.X, pt.Y, pt.Z - level.ProjectElevation), symbol, level, StructuralType.NonStructural);

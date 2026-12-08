@@ -199,6 +199,14 @@ Test("linked collision scope keys include the link instance and reject duplicate
         """[{"linkInstanceId":1,"linkedElementId":7},{"linkInstanceId":1,"linkedElementId":7}]"""
     }) Throws("invalid_collision_request", () => CollisionCheckRules.Parse(Json("{\"documentIdentity\":\"d\",\"targetElementIds\":[7],\"linkedCandidates\":" + rows + "}")));
 });
+Test("native split must yield a distinct persistent segment ID", () =>
+{
+    MepAdvancedRoutingRules.RequireSplitIds(41, 42);
+    MepAdvancedRoutingRules.RequireSplitIds(3_000_000_001L, 3_000_000_002L);
+    foreach (long result in new long[] { -1, 0, 41 })
+        Throws("mep_break_invalid_segment", () => MepAdvancedRoutingRules.RequireSplitIds(41, result));
+    Throws("mep_break_invalid_segment", () => MepAdvancedRoutingRules.RequireSplitIds(-1, 42));
+});
 Test("inline fitting accepts only two viable host remnants around the insert", () =>
 {
     MepAdvancedRoutingRules.RequireInlineFit(2000,2000,47.625,47.625,0.8);
@@ -258,6 +266,8 @@ FamilyTextRulesTests.Run(Test);
 FamilyReplacementReceiptRulesTests.Run(Test);
 ExternalFamilyMetadataRulesTests.Run(Test);
 FamilyHostGeometryRulesTests.Run(Test);
+MepElbowPreflightRulesTests.Run(Test);
+MepMixedJunctionRulesTests.Run(Test);
 ElementStorageSchemaRulesTests.Run(Test);
 SheetLayoutRulesTests.Run(Test);
 ViewportLabelRulesTests.Run(Test);

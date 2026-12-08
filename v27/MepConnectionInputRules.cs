@@ -14,6 +14,7 @@ internal static class MepConnectionInputRules
     }
     internal static string[] Validate(JsonElement op)
     {
+        MepMixedJunctionRules.Validate(op);
         var active = Prefixes(op);
         foreach (var side in All.Except(active)) foreach (var suffix in new[] { "ElementId", "ConnectorId", "Connector" })
             if (op.TryGetProperty(side + suffix, out _)) throw Invalid("Unused endpoint fields are not part of this connection or fitting.");

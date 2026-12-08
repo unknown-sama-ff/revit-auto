@@ -22,6 +22,23 @@ internal sealed record FamilyHostGeometryPreflight(FamilyHostGeometryPreflightEn
 internal static class FamilyHostGeometryRules
 {
     internal const int MaxPreflightEntries = 128;
+    internal const double LinkedFloorToleranceMm = 1;
+    internal const double LinkedFloorReadbackToleranceMm = 0.1;
+    internal static (long LinkInstanceId, long FloorElementId, double ExpectedBottomZMmm) ParseLinkedFloor(JsonElement operation)
+    {
+        const string field = "linkedFloorUnderside";
+        var input = JsonDefaults.Get(operation, field);
+        var p = JsonDefaults.Get(operation, "point");
+        if (input.ValueKind != JsonValueKind.Object || input.EnumerateObject().Count() != 3 ||
+            JsonDefaults.Int64(input, "linkInstanceId") is not long link || link <= 0 || link > 9007199254740991 ||
+            JsonDefaults.Int64(input, "floorElementId") is not long floor || floor <= 0 || floor > 9007199254740991 ||
+            JsonDefaults.Double(input, "expectedBottomZMm") is not double z || !double.IsFinite(z) || Math.Abs(z) > 10000000 ||
+            p.ValueKind != JsonValueKind.Object || JsonDefaults.Double(p, "zMm") is not double pz || !double.IsFinite(pz) ||
+            Math.Abs(z-pz) > LinkedFloorToleranceMm ||
+            new[]{"hostElementId","hostSide","hostToleranceMm","steelSeatNormal","placementMode","fixedStructuralRole","rotationDegrees","clearanceMm"}.Any(key => JsonDefaults.Has(operation,key)))
+            throw new BridgeException("invalid_linked_floor_underside", "Specify one linked floor, exact candidate bottom Z and explicit host XYZ; no other hosting/rotation/clearance overrides.");
+        return (link,floor,z);
+    }
     internal const int MaxStableReferenceLength = 2048;
     internal static string EffectiveHostSide(JsonElement operation) =>
         JsonDefaults.StringOr(operation, "hostSide", "interior") == "exterior" ? "exterior" : "interior";
@@ -39,9 +56,11 @@ internal static class FamilyHostGeometryRules
         {
             var operation = operations[index];
             if (JsonDefaults.String(operation, "operationType") == "create_family_instance" &&
-                JsonDefaults.String(operation, "placementMode") != "legacyPoint" && JsonDefaults.Has(operation, "hostElementId"))
+                JsonDefaults.String(operation, "placementMode") != "legacyPoint" && (JsonDefaults.Has(operation, "hostElementId") || JsonDefaults.Has(operation, "linkedFloorUnderside")))
             {
-                var host = JsonDefaults.Get(operation, "hostElementId");
+                var linked = JsonDefaults.Has(operation, "linkedFloorUnderside");
+                var host = linked ? JsonDefaults.Get(JsonDefaults.Get(operation, "linkedFloorUnderside"), "linkInstanceId")
+                    : JsonDefaults.Get(operation, "hostElementId");
                 var probe = host.ValueKind == JsonValueKind.String && host.GetString()!.StartsWith('@')
                     ? new FamilyHostGeometryProbe("deferred", "host-not-materialized")
                     : !currentHostGeometryUnchanged
@@ -55,8 +74,8 @@ internal static class FamilyHostGeometryRules
                     var stable = p?.StableFaceReference;
                     var stableReason = p?.StableFaceReferenceUnavailableReason;
                     if (stable?.Length > MaxStableReferenceLength) { stable = null; stableReason = "stable-reference-exceeds-output-bound"; }
-                    entries.Add(new(index + 1, JsonDefaults.String(operation, "id"), host.Clone(), EffectiveHostSide(operation),
-                        HostToleranceMm(operation), probe.Status, probe.Reason, p?.RequestedPoint, p?.ProjectedPoint,
+                    entries.Add(new(index + 1, JsonDefaults.String(operation, "id"), host.Clone(), linked ? "linked-floor-underside" : EffectiveHostSide(operation),
+                        linked ? LinkedFloorToleranceMm : HostToleranceMm(operation), probe.Status, probe.Reason, p?.RequestedPoint, p?.ProjectedPoint,
                         p?.ProjectionDistanceMm, stable, stableReason));
                 }
             }

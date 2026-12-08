@@ -197,6 +197,16 @@ export function validateOperations(operations) {
         if(op.placementMode!==undefined&&(op.placementMode!=='legacyPoint'||op.hostElementId!==undefined))throw new Error('legacyPoint cannot be combined with a host and is the only supported explicit placementMode.');
         if(op.fixedStructuralRole!==undefined&&(!['column','beam'].includes(op.fixedStructuralRole)||op.placementMode!==undefined||op.hostElementId!==undefined))
           throw new Error('Fixed structural point placement requires an explicit role and no host or alternate placement mode.');
+        if (op.linkedFloorUnderside !== undefined) {
+          const h = op.linkedFloorUnderside;
+          const positiveId = id => Number.isSafeInteger(id) && id > 0;
+          if (!h || typeof h !== 'object' || Array.isArray(h) || Object.keys(h).length !== 3 ||
+              !positiveId(h.linkInstanceId) || !positiveId(h.floorElementId) ||
+              !Number.isFinite(h.expectedBottomZMm) || Math.abs(h.expectedBottomZMm) > 10000000 ||
+              !Number.isFinite(op.point?.zMm) || Math.abs(op.point.zMm - h.expectedBottomZMm) > 1 ||
+              ['hostElementId','hostSide','hostToleranceMm','steelSeatNormal','placementMode','fixedStructuralRole','rotationDegrees','clearanceMm'].some(key => key in op))
+            throw new Error('Specify one linked floor underside and its expected Z; exclude other hosting/rotation/clearance overrides.');
+        }
         if(op.steelSeatNormal!==undefined){
           const v=op.steelSeatNormal;
           if(!v||typeof v!=='object'||Object.keys(v).length!==3||![v.x,v.y,v.z].every(Number.isFinite)||
@@ -491,6 +501,20 @@ export function validateOperations(operations) {
         point(op.start); point(op.end);
         if (op.operationType === 'create_pipe') { requireField(op,'pipeTypeId'); requireField(op,'systemTypeId'); number(op,'diameterMm',true); }
         if (op.operationType === 'create_duct') { requireField(op,'ductTypeId'); requireField(op,'systemTypeId'); validateDuctDimensions(op); }
+        if (op.elbowTakeoutPreflight !== undefined) {
+          const proof = op.elbowTakeoutPreflight;
+          if (op.operationType !== 'create_pipe' || !proof || typeof proof !== 'object' ||
+              Object.keys(proof).length !== 2 || !['start','end'].every(side => {
+                const e = proof[side], d = e?.outsideDirection;
+                return e && typeof e === 'object' && Object.keys(e).length === 3 &&
+                    Number.isSafeInteger(e.fittingId) && e.fittingId > 0 &&
+                    Number.isInteger(e.segmentSideConnectorId) && e.segmentSideConnectorId >= 0 &&
+                    e.segmentSideConnectorId <= 2147483647 &&
+                    d && typeof d === 'object' && Object.keys(d).length === 3 &&
+                    [d.x,d.y,d.z].every(Number.isFinite) && Math.hypot(d.x,d.y,d.z) > 1e-9;
+              }))
+            throw new Error('elbowTakeoutPreflight requires two exact native elbow witnesses on create_pipe.');
+        }
         break;
       case 'create_floor':
         if (!Array.isArray(op.boundary) || op.boundary.length < 3) throw new Error('Floor needs at least three boundary points.');

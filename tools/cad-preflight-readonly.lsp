@@ -334,7 +334,7 @@
             (setq be (entnext be))))))))
 (defun cp-main (/ out geomOut gf geomCount before started budgetStr budgetMs f
                   lay layCount laySep layouts layName layQuotes qLayer qh
-                  ss ssn n e d typ h layer skipGeom
+                  ss ssn n e d typ h layer skipGeom winStart winLimit winEnd winPrev winTail
                   countsByType countsByLayer proxyCount lineCount polyCount
                   circleCount arcCount textCount dimCount blockCount otherCount
                   texts dims blocks textCap dimCap blockCap
@@ -400,18 +400,34 @@
   (princ (strcat "],\"layerCount\":" (itoa layCount)
                  ",\"layersTruncated\":" (if lay "true" "false") ",") f)
   (setq ss (ssget "_X" '((410 . "Model"))) ssn (if ss (sslength ss) 0))
-  (cp-need (<= ssn 200000) "excessive-Model-graphical-selection")
-  (setq n 0 countsByType nil countsByLayer nil proxyCount 0
+  (setq winLimit (atoi (if (getenv "CAD_PREFLIGHT_WINDOW_LIMIT") (getenv "CAD_PREFLIGHT_WINDOW_LIMIT") "0"))
+        winStart (atoi (if (getenv "CAD_PREFLIGHT_WINDOW_START") (getenv "CAD_PREFLIGHT_WINDOW_START") "0"))
+        winEnd (if (> winLimit 0) (min ssn (+ winStart winLimit)) ssn)
+        winPrev (if (and (> winStart 0) (< winStart ssn))
+                  (cp-dxf 5 (entget (ssname ss (float (1- winStart))))) "")
+        winTail (if (> winEnd winStart)
+                  (cp-dxf 5 (entget (ssname ss (float (1- winEnd))))) ""))
+  (if (> winLimit 0)
+    (progn
+      (cp-need (and (>= winStart 0) (< winStart ssn)) "window-start-outside-selection")
+      (if (> winStart 0)
+        (cp-need (= winPrev (getenv "CAD_PREFLIGHT_WINDOW_PREV")) "window-boundary-handle-changed"))
+      (princ (strcat "\"modelWindow\":{\"start\":" (itoa winStart)
+        ",\"endExclusive\":" (itoa winEnd) ",\"selectedTotal\":" (itoa ssn)
+        ",\"previousHandle\":" (cp-quote winPrev)
+        ",\"lastHandle\":" (cp-quote winTail) "},") f))
+    (cp-need (<= ssn 200000) "excessive-Model-graphical-selection"))
+  (setq n winStart countsByType nil countsByLayer nil proxyCount 0
         lineCount 0 polyCount 0 circleCount 0 arcCount 0
         textCount 0 dimCount 0 blockCount 0 otherCount 0)
   (setq texts nil dims nil blocks nil
         textCap 2000 dimCap 1500 blockCap 1500
         textTrunc nil dimTrunc nil blockTrunc nil)
-  (while (< n ssn)
+  (while (< n winEnd)
     (if (= (logand n 255) 0)
       (cp-need (< (- (getvar "MILLISECS") started) budgetMs)
                "internal-time-budget-exceeded"))
-    (setq e (ssname ss n) d (if e (entget e) nil))
+    (setq e (ssname ss (float n)) d (if e (entget e) nil))
     (if (not d)
       (setq proxyCount (1+ proxyCount)
             countsByType (cp-inc "UNREADABLE_ENTITY" countsByType))
@@ -585,7 +601,7 @@
     (setq psIdx (1+ psIdx)))
   (cp-need (= before (getvar "DBMOD")) "drawing-modified-during-extraction")
   (princ (strcat "\"dbmodAfter\":" (itoa (getvar "DBMOD"))
-                 ",\"modelSpaceEntityCount\":" (itoa ssn)
+                 ",\"modelSpaceEntityCount\":" (itoa (- winEnd winStart))
                  ",\"paperSpaceEntityCount\":" (itoa psN)
                  ",\"proxyEntityCount\":" (itoa proxyCount)
                  ",\"geometryJsonlCount\":" (itoa geomCount) ",") f)

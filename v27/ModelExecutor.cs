@@ -53,7 +53,58 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
     private readonly List<(TitleBlockChangeService.ReadbackBinding Binding, bool WritePerformed)> documentationTitleBlocks = new();
     private readonly DocumentationCreationReadbackService documentationCreations = new();
     private readonly FittingConnectionReadbackService fittingCreations = new();
+    private readonly List<MepElbowPreflightService.LengthResult> elbowPreflightResults = [];
+    internal object? ElbowPreflightPreview => elbowPreflightResults.Count == 0 ? null : elbowPreflightResults.ToArray();
+    private sealed record OffsetBinding(XYZ Start, XYZ End, MepElbowPreflightService.LengthResult Result)
+    {
+        public ElementId? StartElbow { get; set; }
+        public ElementId? EndElbow { get; set; }
+    }
+    private readonly Dictionary<ElementId, OffsetBinding> offsets = [];
+    private void BindOffsetElbow(Connector port, ElementId ownerId, string kind, FamilyInstance fitting, XYZ originalEnd)
+    {
+        if (!offsets.TryGetValue(ownerId, out var offset)) return;
+        if (kind != "elbow") throw Invalid("A preflighted offset endpoint requires a native elbow.");
+        var atStart = originalEnd.DistanceTo(offset.Start) <= Mm(0.1);
+        var atEnd = originalEnd.DistanceTo(offset.End) <= Mm(0.1);
+        if (atStart == atEnd) throw Invalid("An offset elbow could not be mapped to its reviewed endpoint.");
+        VerifyOffsetPort(fitting, port, offset, atStart);
+        if (atStart) offset.StartElbow = fitting.Id;
+        else offset.EndElbow = fitting.Id;
+    }
+
+    private static void VerifyOffsetPort(FamilyInstance fitting, Connector port, OffsetBinding offset, bool start)
+    {
+        var axis = (offset.End - offset.Start).Normalize();
+        MepElbowPreflightService.VerifyInstalledElbow(fitting, port, start ? offset.Start : offset.End,
+            start ? axis : axis.Negate(), start ? offset.Result.StartTakeoutMm : offset.Result.EndTakeoutMm,
+            start ? offset.Result.StartSymbolId : offset.Result.EndSymbolId);
+    }
+
+    internal void VerifyOffsetElbows()
+    {
+        foreach (var (id, offset) in offsets)
+        {
+            if (Doc.GetElement(id) is not Pipe pipe ||
+                offset.StartElbow is null || offset.EndElbow is null || offset.StartElbow == offset.EndElbow)
+                throw new BridgeException("elbow_preflight_incomplete", $"Offset segment '{offset.Result.Segment}' requires its two reviewed elbows in this plan.");
+            void Verify(ElementId elbowId, bool start)
+            {
+                if (Doc.GetElement(elbowId) is not FamilyInstance fitting)
+                    throw Invalid("The reviewed offset elbow no longer exists.");
+                var ports = pipe.ConnectorManager.Connectors.Cast<Connector>().Where(c =>
+                    c.ConnectorType == ConnectorType.End && c.AllRefs.Cast<Connector>().Any(p =>
+                        p.Owner.Id == elbowId && p.ConnectorType == ConnectorType.End && c.IsConnectedTo(p))).ToArray();
+                if (ports.Length != 1) throw Invalid("The reviewed offset elbow port is no longer uniquely connected.");
+                VerifyOffsetPort(fitting, ports[0], offset, start);
+            }
+            Verify(offset.StartElbow, true);
+            Verify(offset.EndElbow, false);
+        }
+    }
     private readonly MultiportFittingReadbackService multiportFittingCreations = new();
+    private readonly List<Action> mixedJunctionVerifiers = [];
+    internal void VerifyMixedJunctions() { foreach (var verify in mixedJunctionVerifiers) verify(); }
     private readonly UnassignedEquipmentConnectionService unassignedConnections = new();
     private readonly LightingMoveService lightingMoves = new();
     private readonly StructuralEndpointService endpointAdjuster = new();
@@ -467,6 +518,56 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
         if (candidates.Count != 1) throw Invalid($"Steel seat requires exactly one exact native face reference; found {candidates.Count}.");
         return (candidates.Values.Single(),normal);
     }
+    private (Reference HostReference, XYZ Point, XYZ Direction, string StableReference, string StableLinkedFace, ElementId LinkId, ElementId FloorId)
+        ResolveLinkedFloorUnderside(JsonElement operation, FamilySymbol symbol, XYZ requested)
+    {
+        if (symbol.Family.FamilyPlacementType != FamilyPlacementType.WorkPlaneBased ||
+            symbol.Category?.Id.Value != (long)BuiltInCategory.OST_FireAlarmDevices)
+            throw Invalid("Linked floor underside currently supports verified work-plane fire alarm devices only.");
+        var (linkId,floorId,z) = FamilyHostGeometryRules.ParseLinkedFloor(operation);
+        if (Doc.GetElement(new ElementId(linkId)) is not RevitLinkInstance link ||
+            link.GetLinkDocument() is not Document linkDoc || !linkDoc.IsValidObject ||
+            linkDoc.GetElement(new ElementId(floorId)) is not Floor floor ||
+            floor.Category?.Id.Value != (long)BuiltInCategory.OST_Floors)
+            throw Invalid("Linked floor underside requires an explicit loaded Revit link and an existing native floor in that link.");
+        var transform = link.GetTotalTransform();
+        var local = transform.Inverse.OfPoint(requested);
+        var bottoms = HostObjectUtils.GetBottomFaces(floor);
+        if (bottoms.Count == 0 || bottoms.Count > 128)
+            throw Invalid("Linked floor bottom reference count is outside the supported 1..128 range.");
+        var options = new List<(Reference, XYZ, string, string)>();
+        foreach (var bottom in bottoms)
+        {
+            if (bottom.ElementId != floor.Id || floor.GetGeometryObjectFromReference(bottom) is not PlanarFace face)
+                continue;
+            var normal = transform.OfVector(face.FaceNormal).Normalize();
+            if (!normal.IsAlmostEqualTo(-XYZ.BasisZ, 1e-8)) continue;
+            // Project to the plane before testing its exact trim. This rejects a hole or outside point
+            // rather than accepting the nearest boundary returned by projection on a bounded face.
+            var onPlane = local - face.FaceNormal * ((local - face.Origin).DotProduct(face.FaceNormal));
+            var projection = face.Project(onPlane);
+            if (projection is null || !face.IsInside(projection.UVPoint) ||
+                projection.XYZPoint.DistanceTo(onPlane) > Mm(0.01)) continue;
+            // Exclude ambiguous trim edges and their vertices with the same strict 0.1 mm band.
+            if (face.GetEdgesAsCurveLoops().SelectMany(loop => loop).Any(edge => edge.Distance(onPlane) <= Mm(0.1))) continue;
+            var hostPoint = transform.OfPoint(projection.XYZPoint);
+            if (hostPoint.DistanceTo(requested) > Mm(FamilyHostGeometryRules.LinkedFloorToleranceMm) ||
+                Math.Abs(hostPoint.Z - Mm(z)) > Mm(FamilyHostGeometryRules.LinkedFloorToleranceMm)) continue;
+            var linkedReference = bottom.CreateLinkReference(link);
+            var stable = linkedReference.ConvertToStableRepresentation(Doc);
+            if (linkedReference.ElementId == link.Id && linkedReference.LinkedElementId == floor.Id &&
+                !string.IsNullOrWhiteSpace(stable))
+            {
+                var sourceStable = bottom.ConvertToStableRepresentation(linkDoc);
+                if (!string.IsNullOrWhiteSpace(sourceStable)) options.Add((linkedReference,hostPoint,stable,sourceStable));
+            }
+        }
+        var unique = options.DistinctBy(candidate => candidate.Item3).ToArray();
+        if (unique.Length != 1) throw Invalid($"Linked floor underside needs exactly one matching horizontal, downward native face; found {unique.Length}.");
+        var chosen = unique[0];
+        return (chosen.Item1, chosen.Item2, XYZ.BasisX, chosen.Item3, chosen.Item4, link.Id, floor.Id);
+    }
+
     internal FamilyHostGeometryPreflight ValidateFamilyHostGeometryPlan(IReadOnlyList<JsonElement> operations)
     {
         return FamilyHostGeometryRules.Preflight(operations, operation =>
@@ -475,6 +576,14 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
             if (symbol is null) return new("deferred", "family-type-not-materialized");
             if (symbol.Family.FamilyPlacementType != FamilyPlacementType.WorkPlaneBased)
                 return new("unavailable", "family-placement-not-work-plane-based");
+            if (JsonDefaults.Has(operation, "linkedFloorUnderside"))
+            {
+                var reviewedPoint = Point(operation);
+                var seat = ResolveLinkedFloorUnderside(operation, symbol, reviewedPoint);
+                FamilyHostGeometryPoint Snapshot(XYZ p) => new(JsonDefaults.InternalToMm(p.X), JsonDefaults.InternalToMm(p.Y), JsonDefaults.InternalToMm(p.Z));
+                return new("available", null, new(Snapshot(reviewedPoint), Snapshot(seat.Point),
+                    JsonDefaults.InternalToMm(reviewedPoint.DistanceTo(seat.Point)), seat.StableReference, null));
+            }
             if (JsonDefaults.Has(operation,"steelSeatNormal") && Check<Element>(operation, "hostElementId") is FamilyInstance steelHost)
             {
                 var point = Point(operation);
@@ -586,6 +695,11 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
             case "create_family_instance":
                 var symbol = Symbol(op); Level(op); var host = Check<Element>(op, "hostElementId", false);
                 if (symbol is not null) ValidateFamilyTypeReference(op, symbol);
+                if (JsonDefaults.Has(op, "linkedFloorUnderside"))
+                {
+                    if (symbol is null) throw Invalid("Linked floor underside requires an already loaded fire alarm family symbol.");
+                    _ = ResolveLinkedFloorUnderside(op, symbol, Point(op));
+                }
                 if (JsonDefaults.String(op, "mark") is { } proposedMark && new FilteredElementCollector(Doc).OfClass(typeof(FamilyInstance)).Cast<FamilyInstance>().Any(f => f.get_Parameter(BuiltInParameter.ALL_MODEL_MARK)?.AsString() == proposedMark)) throw Invalid($"Mark {proposedMark} already exists; choose a distinct mark or modify the existing element.");
                 if (JsonDefaults.Has(op, "clearanceMm") && PlanRules.Number(op, "clearanceMm") < 0) throw Invalid("clearanceMm cannot be negative.");
                 if (JsonDefaults.String(op, "placementMode") == "legacyPoint" && symbol is not null &&
@@ -600,7 +714,7 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                     if (placement is FamilyPlacementType.OneLevelBasedHosted or FamilyPlacementType.WorkPlaneBased)
                     {
                         var legacyPoint = placement == FamilyPlacementType.WorkPlaneBased && JsonDefaults.String(op, "placementMode") == "legacyPoint";
-                        if (!JsonDefaults.Has(op, "hostElementId") && !legacyPoint) throw Invalid("Hosted/work-plane family requires hostElementId, or an explicit placementMode=legacyPoint for the preserved point-only workflow.");
+                        if (!JsonDefaults.Has(op, "hostElementId") && !legacyPoint && !JsonDefaults.Has(op, "linkedFloorUnderside")) throw Invalid("Hosted/work-plane family requires hostElementId, or an explicit placementMode=legacyPoint for the preserved point-only workflow.");
                         if (placement == FamilyPlacementType.WorkPlaneBased && JsonDefaults.Has(op,"steelSeatNormal") && host is FamilyInstance steel)
                             _ = ResolveSteelBoltSeat(steel,symbol,op,Point(op));
                         else if (JsonDefaults.Has(op,"steelSeatNormal") || placement == FamilyPlacementType.WorkPlaneBased && host is not null && host is not Wall)
@@ -694,7 +808,17 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
             case "move_drawing_placement": DrawingPlacementService.Validate(Doc, op); break;
             case "move_viewport_label": ViewportLabelService.Validate(Doc, op); break;
             case "change_titleblock_type": TitleBlockChangeService.Validate(Doc, op); break;
-            case "create_pipe": Check<PipeType>(op, "pipeTypeId"); Check<PipingSystemType>(op, "systemTypeId"); Level(op); Line(op); break;
+            case "create_pipe":
+                var pipePreviewType = Check<PipeType>(op, "pipeTypeId");
+                Check<PipingSystemType>(op, "systemTypeId"); Level(op);
+                var pipePreviewLine = Line(op);
+                if (JsonDefaults.Has(op, "elbowTakeoutPreflight"))
+                {
+                    if (pipePreviewType is null) throw Invalid("Measured elbow preflight needs a loaded pipe type.");
+                    if (MepElbowPreflightService.CheckPipeOperation(Doc, op, pipePreviewLine, pipePreviewType) is { } proof)
+                        elbowPreflightResults.Add(proof);
+                }
+                break;
             case "create_duct": if (Check<DuctType>(op, "ductTypeId") is { } ductPreviewType) MepAdvancedRoutingRules.RequireDuctShape(ductPreviewType.Shape.ToString(), JsonDefaults.Has(op, "diameterMm")); Check<MechanicalSystemType>(op, "systemTypeId"); Level(op); Line(op);
                 if (!JsonDefaults.Has(op, "diameterMm") && (!JsonDefaults.Has(op, "widthMm") || !JsonDefaults.Has(op, "heightMm"))) throw Invalid("Duct requires diameterMm or widthMm + heightMm."); break;
             case "connect_elements": case "create_fitting":
@@ -717,6 +841,14 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                     if(connectionSides.Length>2)
                     {
                         var owners=connectionSides.Select(side=>Check<Element>(op,side+"ElementId")).ToArray();
+                        if (MepMixedJunctionRules.Validate(op) is double setback)
+                        {
+                            if (owners.Any(owner => owner is not null && owner is not Pipe))
+                                throw Invalid("Mixed junction only supports native straight pipes.");
+                            if (owners.All(owner => owner is not null))
+                                MepMixedJunctionService.ValidatePorts(Doc,
+                                    connectionSides.Select((side,i) => SelectConnector(owners[i]!,op,side)).ToArray(), setback);
+                        }
                         if(owners.All(owner=>owner is not null))MultiportFittingReadbackService.ValidateInput(fittingKind,owners);
                         else foreach(var owner in owners.Where(owner=>owner is not null))
                             if(owner is not (Pipe or FlexPipe or Duct or FlexDuct or CableTray or Conduit))throw Invalid("Multiport fittings require explicit pipe, duct, cable-tray, or conduit curve owners.");
@@ -941,7 +1073,37 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                 AllowArchitecturePlacementActivation(op, symbol);
                 if (!symbol.IsActive) { symbol.Activate(); Doc.Regenerate(); }
                 var placement = symbol.Family.FamilyPlacementType;
-                if (placement == FamilyPlacementType.WorkPlaneBased && JsonDefaults.String(op, "placementMode") == "legacyPoint")
+                if (JsonDefaults.Has(op, "linkedFloorUnderside"))
+                {
+                    var seat = ResolveLinkedFloorUnderside(op, symbol, point);
+                    var instance = Doc.Create.NewFamilyInstance(seat.HostReference, seat.Point, seat.Direction, symbol)
+                        ?? throw Invalid("Native linked underside creation did not place the family.");
+                    Doc.Regenerate();
+                    var readFace = instance.HostFace;
+                    var readPoint = instance.Location as LocationPoint;
+                    var readDistance = readPoint is null ? double.PositiveInfinity : JsonDefaults.InternalToMm(readPoint.Point.DistanceTo(seat.Point));
+                    var readStable = readFace?.ConvertToStableRepresentation(Doc);
+                    // Revit serializes the same host reference differently after placement.
+                    // Compare the native face token in the linked document, not gateway text.
+                    var sourceDocument = (Doc.GetElement(seat.LinkId) as RevitLinkInstance)?.GetLinkDocument();
+                    var sourceFace = readFace is not null && readFace.ElementId == seat.LinkId &&
+                        readFace.LinkedElementId == seat.FloorId && sourceDocument is not null
+                        ? readFace.CreateReferenceInLink() : null;
+                    var sameNativeFace = sourceFace is not null && sourceFace.ElementId == seat.FloorId &&
+                        sourceFace.ConvertToStableRepresentation(sourceDocument!) == seat.StableLinkedFace;
+                    var axis = instance.GetTransform().BasisZ.Normalize();
+                    if (readDistance > FamilyHostGeometryRules.LinkedFloorReadbackToleranceMm ||
+                        instance.Symbol.Id != symbol.Id || readFace is null || readFace.ElementId != seat.LinkId ||
+                        readFace.LinkedElementId != seat.FloorId || !sameNativeFace ||
+                        !axis.IsAlmostEqualTo(-XYZ.BasisZ,1e-8))
+                        throw Invalid($"Linked underside native readback mismatch (rolled back): offsetMm={readDistance:G8}, symbol={instance.Symbol.Id.Value}, link={readFace?.ElementId.Value}, floor={readFace?.LinkedElementId.Value}, refMatches={sameNativeFace}, basisZ={axis}, faceRef={readStable}, canonicalFaceRef={sourceFace?.ConvertToStableRepresentation(sourceDocument!)}, expectedCanonicalFaceRef={seat.StableLinkedFace}.");
+                    if (Doc.GetElement(seat.LinkId) is not RevitLinkInstance activeLink ||
+                        sourceDocument?.GetElement(seat.FloorId) is not Floor activeFloor)
+                        throw Invalid("The native linked floor disappeared during placement; roll back.");
+                    CollisionCheckService.RequireNoLinkedHostPenetration(instance, activeLink, activeFloor);
+                    created = instance;
+                }
+                else if (placement == FamilyPlacementType.WorkPlaneBased && JsonDefaults.String(op, "placementMode") == "legacyPoint")
                 {
                     // Preserve place-lighting.csx exactly: this overload intentionally does not attach a level or host.
                     created = Doc.Create.NewFamilyInstance(point, symbol, StructuralType.NonStructural);
@@ -1211,8 +1373,13 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                 if (created is Viewport placedViewport) { Doc.Regenerate(); placedViewport.SetBoxCenter(position); }
                 break;
             case "create_pipe":
-                var line = Line(op); var pipe = Pipe.Create(Doc, Id(op, "systemTypeId"), Id(op, "pipeTypeId"), Level(op)!.Id, line.GetEndPoint(0), line.GetEndPoint(1));
-                SetBuiltIn(pipe, BuiltInParameter.RBS_PIPE_DIAMETER_PARAM, Mm(PlanRules.Number(op, "diameterMm"))); created = pipe; break;
+                var line = Line(op); var pipeType = Required<PipeType>(op, "pipeTypeId");
+                var offsetPreflight = MepElbowPreflightService.CheckPipeOperation(Doc, op, line, pipeType);
+                var pipe = Pipe.Create(Doc, Id(op, "systemTypeId"), pipeType.Id, Level(op)!.Id, line.GetEndPoint(0), line.GetEndPoint(1));
+                SetBuiltIn(pipe, BuiltInParameter.RBS_PIPE_DIAMETER_PARAM, Mm(PlanRules.Number(op, "diameterMm")));
+                if (offsetPreflight is not null)
+                    offsets.Add(pipe.Id, new OffsetBinding(line.GetEndPoint(0), line.GetEndPoint(1), offsetPreflight));
+                created = pipe; break;
             case "create_duct":
                 MepAdvancedRoutingRules.RequireDuctShape(Required<DuctType>(op, "ductTypeId").Shape.ToString(), JsonDefaults.Has(op, "diameterMm")); var ductLine = Line(op); var duct = Duct.Create(Doc, Id(op, "systemTypeId"), Id(op, "ductTypeId"), Level(op)!.Id, ductLine.GetEndPoint(0), ductLine.GetEndPoint(1));
                 if (JsonDefaults.Double(op, "diameterMm") is double diameter) SetBuiltIn(duct, BuiltInParameter.RBS_CURVE_DIAMETER_PARAM, Mm(diameter));
@@ -1248,6 +1415,12 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                     var ports=sides.Select(side=>SelectConnector(Required<Element>(op,side+"ElementId"),op,side)).ToArray();
                     if(ports.Any(port=>port.Domain!=a.Domain||port.IsConnected))throw Invalid("All multiport fitting endpoints must be unused and share one physical domain.");
                     if(a.Domain==Domain.DomainPiping)for(var index=1;index<ports.Length;index++)PipingCompatibilityRules.RequireCompatible(EvidenceForSelection(ports[0],op,sides[0]),EvidenceForSelection(ports[index],op,sides[index]));
+                    if (MepMixedJunctionRules.Validate(op) is double setback)
+                    {
+                        var receipt = MepMixedJunctionService.Execute(Doc, fittingKind, ports, setback);
+                        if (receipt.VerifyBimReadback is { } verifier) mixedJunctionVerifiers.Add(verifier);
+                        return receipt;
+                    }
                     var multiInput=MultiportFittingReadbackService.CaptureInput(Doc,fittingKind,ports);
                     created=fittingKind=="tee"?Doc.Create.NewTeeFitting(ports[0],ports[1],ports[2]):Doc.Create.NewCrossFitting(ports[0],ports[1],ports[2],ports[3]);
                     if(created is not FamilyInstance multiFitting)throw Invalid("Revit did not return the requested native multiport fitting.");
@@ -1257,6 +1430,8 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                 }
                 if(a.Domain==Domain.DomainPiping)PipingCompatibilityRules.RequireCompatible(EvidenceForSelection(a,op,"first"),EvidenceForSelection(b,op,"second"));
                 if(a.IsConnected || b.IsConnected)throw Invalid("A fitting endpoint is already occupied.");
+                var aOwnerId = a.Owner.Id; var aPortId = a.Id; var aKnee = a.Origin;
+                var bOwnerId = b.Owner.Id; var bPortId = b.Id; var bKnee = b.Origin;
                 var fittingInput = FittingConnectionReadbackService.CaptureInput(Doc, JsonDefaults.StringOr(op, "fittingType", "elbow"), a, b);
                 created = JsonDefaults.StringOr(op, "fittingType", "elbow") switch
                 {
@@ -1266,6 +1441,15 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                 if (a.Owner is CableTray or Conduit) electricalRuns.MarkConnectedByFitting(a.Owner.Id.Value);
                 if (b.Owner is CableTray or Conduit) electricalRuns.MarkConnectedByFitting(b.Owner.Id.Value);
                 fittingExpected = FittingConnectionReadbackService.Bind(Doc, nativeFitting, fittingInput);
+                void BindOffset(ElementId owner, int portId, XYZ knee)
+                {
+                    if (!offsets.ContainsKey(owner)) return;
+                    var port = (Doc.GetElement(owner) as Pipe)?.ConnectorManager.Lookup(portId)
+                        ?? throw Invalid("A preflighted pipe connector no longer exists.");
+                    BindOffsetElbow(port, owner, fittingKind, nativeFitting, knee);
+                }
+                BindOffset(aOwnerId, aPortId, aKnee);
+                BindOffset(bOwnerId, bPortId, bKnee);
                 break;
             }
             default: throw Invalid($"Unsupported operation '{kind}'.");

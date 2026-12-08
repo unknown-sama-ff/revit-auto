@@ -8,6 +8,12 @@ export function connectionPrefixes(op){
 }
 export function validateConnectionTopology(op){
  const active=connectionPrefixes(op);
+ if(Object.hasOwn(op,'reducerSetbackMm')){
+  const v=op.reducerSetbackMm;
+  if(op.operationType!=='create_fitting'||!['tee','cross'].includes(op.fittingType)||!Number.isFinite(v)||v<=0||v>10000)
+   throw new Error('reducerSetbackMm must be in (0, 10000] and is supported only for tee/cross pipe fittings.');
+  if(Object.hasOwn(op,'parameters'))throw new Error('Mixed-junction creation does not support parameters; use a separate reviewed operation.');
+ }
  for(const side of prefixes.filter(side=>!active.includes(side)))for(const suffix of ['ElementId','ConnectorId','Connector'])
   if(Object.hasOwn(op,side+suffix))throw new Error('Unused endpoint '+side+' is not part of this connection or fitting kind.');
  const owners=active.map(side=>op[side+'ElementId']);

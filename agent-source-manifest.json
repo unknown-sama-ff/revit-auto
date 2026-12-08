@@ -1,15 +1,15 @@
 {
   "schemaVersion": 1,
   "kind": "reusable-agent-source",
-  "generatedAtUtc": "2026-12-08T12:12:17.109Z",
+  "generatedAtUtc": "2026-12-08T16:00:39.162Z",
   "publicationPerformed": false,
   "counts": {
-    "files": 503,
-    "productionModules": 93,
+    "files": 516,
+    "productionModules": 95,
     "auxiliaryModules": 5,
-    "includedModules": 158,
-    "nativeSources": 285,
-    "portableTestFiles": 60
+    "includedModules": 164,
+    "nativeSources": 292,
+    "portableTestFiles": 64
   },
   "externalPackages": [
     "@modelcontextprotocol/sdk",
@@ -70,8 +70,8 @@
     {
       "path": "docs/cad-safe-batch.md",
       "source": "public-docs/cad-safe-batch.md",
-      "bytes": 1942,
-      "sha256": "203abb339be5f4e993ee753e55fe92de6bf186b191ac3b3fa7baf19e2dd5e9fe"
+      "bytes": 2521,
+      "sha256": "116c806f4e4fe27dea9a1deddd04157cb55c45915de9957b9504a231dd07b7a5"
     },
     {
       "path": "docs/capability-status.md",
@@ -112,8 +112,8 @@
     {
       "path": "docs/mep-disconnects.md",
       "source": "public-docs/mep-disconnects.md",
-      "bytes": 1129,
-      "sha256": "550278c35f071915856e528753fe7a03fe6a7d09d23119c7c3dfe43bbf96a23f"
+      "bytes": 2085,
+      "sha256": "435d7fe5081526bea48450115e2fd4631fea3d64ce9f6ac51b9107f34dfe9076"
     },
     {
       "path": "docs/native-dwg-export.md",
@@ -262,8 +262,8 @@
     {
       "path": "mcp/bridge.mjs",
       "source": "mcp/bridge.mjs",
-      "bytes": 30556,
-      "sha256": "d3b27ff4e3605337464c711a31ec41dd12d67b470694137b2b3db71120e22713"
+      "bytes": 31517,
+      "sha256": "b0a39958066541eeeb2dfc5320226c4c1b4c94167184b6955e9a0fda4a3a7dd2"
     },
     {
       "path": "mcp/cad-build-cli.mjs",
@@ -356,10 +356,16 @@
       "sha256": "16be1a8ef31946805757a17676a7e19c4a977f66ecbec102c3cf15a5da9383d2"
     },
     {
+      "path": "mcp/cad-preflight-window.mjs",
+      "source": "mcp/cad-preflight-window.mjs",
+      "bytes": 4933,
+      "sha256": "d1de3a0549fd189fbd2aba74f69f0182ecdec3638b761f75cf3dccf40f781182"
+    },
+    {
       "path": "mcp/cad-preflight.mjs",
       "source": "mcp/cad-preflight.mjs",
-      "bytes": 61641,
-      "sha256": "1db5f72493f2577c6d0687a2532ed0a17339a5fb6cb3a9bc4f8afa2a212a180f"
+      "bytes": 62051,
+      "sha256": "1d82dc0622f48581c68ef42b1eb4363552b09e1ca7aecf26ea52d71b0f199bc7"
     },
     {
       "path": "mcp/cad-r19-extensions.mjs",
@@ -622,8 +628,8 @@
     {
       "path": "mcp/mep-connection-contracts.mjs",
       "source": "mcp/mep-connection-contracts.mjs",
-      "bytes": 1725,
-      "sha256": "fa857b70575950476686788521e05440f3c715de01b7cc33b11962f03e1c5e37"
+      "bytes": 2186,
+      "sha256": "b0456caf2f0de34a5b8e294256b6e844f6d174a9ed860a4e4a0598ad3ad28aae"
     },
     {
       "path": "mcp/mep-disconnects.mjs",
@@ -642,6 +648,12 @@
       "source": "mcp/mep-reroute-planner.mjs",
       "bytes": 7980,
       "sha256": "17550fd2c64ac74308bdd480cfa09b6ec70745b469c509d6b1e05be9f540d9b1"
+    },
+    {
+      "path": "mcp/mep-scope-connectivity.mjs",
+      "source": "mcp/mep-scope-connectivity.mjs",
+      "bytes": 9512,
+      "sha256": "184fab017df0ca86ebfa7427a4d97b55c8c3e2e96588756fb3b7e10d8d0d720e"
     },
     {
       "path": "mcp/model-audit.mjs",
@@ -713,8 +725,8 @@
     {
       "path": "mcp/revit-custom.mjs",
       "source": "mcp/revit-custom.mjs",
-      "bytes": 93125,
-      "sha256": "b17ccb682a7f48715ff6677de0409d653bb5075f5391ff919d30a9e5ac00279f"
+      "bytes": 94967,
+      "sha256": "335f387de0d9315c61022b0752d4204b6e8f1286481a2a017342666f83844c3d"
     },
     {
       "path": "mcp/roof-creation.mjs",
@@ -885,6 +897,12 @@
       "sha256": "f95e1c5940bf5c33a9cf2157c71f6380b9b7bf5b5bde0e3804565835d7118250"
     },
     {
+      "path": "mcp/tests/cad-preflight-window.test.mjs",
+      "source": "mcp/tests/cad-preflight-window.test.mjs",
+      "bytes": 2072,
+      "sha256": "62759090370b4d7398dde3f55c71724dccce30577866f6e668326bd59f2420c4"
+    },
+    {
       "path": "mcp/tests/cad-preflight.test.mjs",
       "source": "mcp/tests/cad-preflight.test.mjs",
       "bytes": 18785,
@@ -1035,16 +1053,34 @@
       "sha256": "da2f71e57681f6787699355ab718fea0cd7614e8996242155db2a8d2b30b31b4"
     },
     {
+      "path": "mcp/tests/mep-mixed-junction.test.mjs",
+      "source": "mcp/tests/mep-mixed-junction.test.mjs",
+      "bytes": 1344,
+      "sha256": "083ff4e7394202998f0ed9e834969d7d7f98908fcb0e365042890b943f9319f3"
+    },
+    {
       "path": "mcp/tests/mep-native-integration.test.mjs",
       "source": "mcp/tests/mep-native-integration.test.mjs",
       "bytes": 2045,
       "sha256": "245d026341af125095d8090e58af75226845ef51c9fe03b97032b27827fb9f8d"
     },
     {
+      "path": "mcp/tests/mep-p0-native-routes.test.mjs",
+      "source": "mcp/tests/mep-p0-native-routes.test.mjs",
+      "bytes": 1974,
+      "sha256": "ee750e0c99b6a15bc558c677ea266bf600236a86208e124c30e5a528ba7c3ba7"
+    },
+    {
       "path": "mcp/tests/mep-reroute-planner.test.mjs",
       "source": "mcp/tests/mep-reroute-planner.test.mjs",
       "bytes": 3729,
       "sha256": "59a7d1fa0093fc39d71a9ef1969522c5f728e5fcc7dc9e58b30468a8834488f4"
+    },
+    {
+      "path": "mcp/tests/mep-scope-connectivity.test.mjs",
+      "source": "mcp/tests/mep-scope-connectivity.test.mjs",
+      "bytes": 4109,
+      "sha256": "fc2f06740bc8bf943521336f255d0b94f221c84be4f7b6371fd744739cb4497a"
     },
     {
       "path": "mcp/tests/native-dwg-export-adapter.test.mjs",
@@ -1175,8 +1211,8 @@
     {
       "path": "mcp/workflows.mjs",
       "source": "mcp/workflows.mjs",
-      "bytes": 56333,
-      "sha256": "024b95c83085ddab0c3d151b7f4cba203b75b153c4f21d6033b8dcc4e42d511f"
+      "bytes": 58199,
+      "sha256": "c3afbb5346bb85bf408814cd80e0b3b0e7c110bd994a69b285b570fe300fd778"
     },
     {
       "path": "mcp/xlsx-writer.mjs",
@@ -1343,8 +1379,8 @@
     {
       "path": "tests/CoreTests/CoreTests.csproj",
       "source": "tests/CoreTests/CoreTests.csproj",
-      "bytes": 11336,
-      "sha256": "3ee90d107ba374a016e8cf3dd64c6dfe08f6dbc8e4ce6faf7cff81b03f6b9e66"
+      "bytes": 11539,
+      "sha256": "f896ce80efa20fcce179a33ec81ad6b7f04a48f9110027b06d195eef19d00fef"
     },
     {
       "path": "tests/CoreTests/CreationSourceProtectionTests.cs",
@@ -1433,8 +1469,8 @@
     {
       "path": "tests/CoreTests/FamilyHostGeometryRulesTests.cs",
       "source": "tests/CoreTests/FamilyHostGeometryRulesTests.cs",
-      "bytes": 11300,
-      "sha256": "302f37a95174e41db792ccc750d2514f65a370a3e5a2d541e57c3a7b199bd6e0"
+      "bytes": 12861,
+      "sha256": "b722b68e3524c23aecaf2a5dc59abc004d5267161d90b03c3553b5df1333eccd"
     },
     {
       "path": "tests/CoreTests/FamilyReplacementReceiptRulesTests.cs",
@@ -1501,6 +1537,18 @@
       "source": "tests/CoreTests/MepDisconnectsRulesTests.cs",
       "bytes": 4023,
       "sha256": "7278a7ef3f5f494f505f4f9dae33d4624681598ac167b8f84007ea54078533a5"
+    },
+    {
+      "path": "tests/CoreTests/MepElbowPreflightRulesTests.cs",
+      "source": "tests/CoreTests/MepElbowPreflightRulesTests.cs",
+      "bytes": 1260,
+      "sha256": "befe34efc86d00bc6f95735387966c830923ca7d58ae58342a8331a663a4cd22"
+    },
+    {
+      "path": "tests/CoreTests/MepMixedJunctionRulesTests.cs",
+      "source": "tests/CoreTests/MepMixedJunctionRulesTests.cs",
+      "bytes": 1904,
+      "sha256": "5cada6acd2830bee290a5f48c83cf8b7b264881e9d817255898d7c3004558f4d"
     },
     {
       "path": "tests/CoreTests/ModelingKickoffTests.cs",
@@ -1577,8 +1625,8 @@
     {
       "path": "tests/CoreTests/Program.cs",
       "source": "tests/CoreTests/Program.cs",
-      "bytes": 102314,
-      "sha256": "40a8c94f269201f149ce254bdd9213589d8548bb7a1dc221af68268c455d603c"
+      "bytes": 102862,
+      "sha256": "26e98e675b12e599db6b35c9cf043ac7ac732d80900872b735a784607e074da3"
     },
     {
       "path": "tests/CoreTests/RebarCreationRulesTests.cs",
@@ -1703,8 +1751,8 @@
     {
       "path": "tools/cad-preflight-readonly.lsp",
       "source": "tools/cad-preflight-readonly.lsp",
-      "bytes": 30567,
-      "sha256": "fd8ab8edf568713c8756d21b62465f88262a9c3c4f2848ec714776781aad3a56"
+      "bytes": 31694,
+      "sha256": "22408058780c3ed0aa4b28d46bcdff155597355a899171ca57c169c312981c7c"
     },
     {
       "path": "tools/export-dwg-native.ps1",
@@ -1715,8 +1763,8 @@
     {
       "path": "tools/inspect-cad-preflight.ps1",
       "source": "tools/inspect-cad-preflight.ps1",
-      "bytes": 21207,
-      "sha256": "3d69cd68561428a1f421eb65a5cb72d10f45f70843dadb4f8a4e5c55b20333cd"
+      "bytes": 24878,
+      "sha256": "172d883f2ee3914a884e118fa0f0b2e12e20858d3158872e60cf00906c7ccbca"
     },
     {
       "path": "tools/native-dwg-readonly.lsp",
@@ -1955,8 +2003,8 @@
     {
       "path": "v27/CollisionCheckService.cs",
       "source": "v27/CollisionCheckService.cs",
-      "bytes": 46397,
-      "sha256": "fae361efd61facd1279da5466cd94c98cfa4ebbf5d8fc14f757706182a594935"
+      "bytes": 52175,
+      "sha256": "22b8084708fba1f03c2c614d74434a56b803a4f6a53b50ba77583c9daec5882c"
     },
     {
       "path": "v27/ConnectionPortReservationRules.cs",
@@ -2243,8 +2291,8 @@
     {
       "path": "v27/FamilyHostGeometryRules.cs",
       "source": "v27/FamilyHostGeometryRules.cs",
-      "bytes": 5046,
-      "sha256": "b165a7a44c082ddca9c5b30cba63e849549d81c2558ee4962b80ac42cca2cd29"
+      "bytes": 6879,
+      "sha256": "ba3386f159cecca3643df99da3bf6de55774f2867a6ce8af05aab513b31acbb8"
     },
     {
       "path": "v27/FamilyLibraryRules.cs",
@@ -2423,20 +2471,20 @@
     {
       "path": "v27/MepAdvancedRoutingRules.cs",
       "source": "v27/MepAdvancedRoutingRules.cs",
-      "bytes": 8127,
-      "sha256": "179c785b82480fa5ca61fc3567a6c62c33a5dc7afbc801338defea2157d33af4"
+      "bytes": 8510,
+      "sha256": "ecfc78568b8d34afd2222b4c8d3f5ae907364912777e57a8632d97953b72b4c7"
     },
     {
       "path": "v27/MepAdvancedRoutingService.cs",
       "source": "v27/MepAdvancedRoutingService.cs",
-      "bytes": 17474,
-      "sha256": "ad971f6178c1fd8324d723dd374e7870494c3bd45b5859c6a1cbf4264a028e61"
+      "bytes": 20717,
+      "sha256": "4aa9617d15217032dee4f92f922dd780cd4e56d8e2f99445d73f26c139c24482"
     },
     {
       "path": "v27/MepConnectionInputRules.cs",
       "source": "v27/MepConnectionInputRules.cs",
-      "bytes": 2622,
-      "sha256": "9b743ae04d2d9274c54b77854b6de22422355f85f8f48290a0018470b2872452"
+      "bytes": 2667,
+      "sha256": "c97956ac9cf6f66d703f581db372f0660d5570561651344a0c501f6241c6bdba"
     },
     {
       "path": "v27/MepDisconnectsRules.cs",
@@ -2449,6 +2497,30 @@
       "source": "v27/MepDisconnectsService.cs",
       "bytes": 8767,
       "sha256": "6bcd70d0f4bd195abce4d7d9c672dbef46b9968f70df5faf146649117fc56719"
+    },
+    {
+      "path": "v27/MepElbowPreflightRules.cs",
+      "source": "v27/MepElbowPreflightRules.cs",
+      "bytes": 985,
+      "sha256": "92df9bde1ace33f362dad83d187624fd519e13229e25e899921353641a48d3cc"
+    },
+    {
+      "path": "v27/MepElbowPreflightService.cs",
+      "source": "v27/MepElbowPreflightService.cs",
+      "bytes": 7753,
+      "sha256": "cd1d11f09a00422b04e1c822abe985e054eeef6dae199f8d0cf9cdd21536a052"
+    },
+    {
+      "path": "v27/MepMixedJunctionRules.cs",
+      "source": "v27/MepMixedJunctionRules.cs",
+      "bytes": 1602,
+      "sha256": "ef9d990b646598180add6c9c9a93c43cfd5a398e469176025f7659651093c490"
+    },
+    {
+      "path": "v27/MepMixedJunctionService.cs",
+      "source": "v27/MepMixedJunctionService.cs",
+      "bytes": 11769,
+      "sha256": "cd99d188ab0c9e5ab609b185fe807d90704d085a032f457b4bd102b788c02eff"
     },
     {
       "path": "v27/MepSystemsAndSpacesRules.cs",
@@ -2465,8 +2537,8 @@
     {
       "path": "v27/ModelExecutor.cs",
       "source": "v27/ModelExecutor.cs",
-      "bytes": 117723,
-      "sha256": "1fcf7c8ee0123788798948f0020f97f337ffa5adc02cc8aa7963cf6f5ea82dee"
+      "bytes": 131231,
+      "sha256": "d6c1d2f8384a20ad2c57f06b71fd566cbf44345b8838c211e71b6d2ea19c62f5"
     },
     {
       "path": "v27/ModelingKickoff.cs",
@@ -2657,8 +2729,8 @@
     {
       "path": "v27/ProtocolTypes.cs",
       "source": "v27/ProtocolTypes.cs",
-      "bytes": 34339,
-      "sha256": "746df17940210e8132c05d30c6ee67478874ab236c44f8eda66bdc7e6ccf3d57"
+      "bytes": 34543,
+      "sha256": "2c0aacc3e44243069b94c048ef3def7fb0b06ed6090120777899b350c090cbcf"
     },
     {
       "path": "v27/RailingCreationRules.cs",
@@ -2699,8 +2771,8 @@
     {
       "path": "v27/RevitCommandRouter.cs",
       "source": "v27/RevitCommandRouter.cs",
-      "bytes": 60799,
-      "sha256": "164b9fa54ed2a8cc4287ed720e6bf1fd590f11cee50fa5470e836fd8d5916b9f"
+      "bytes": 61611,
+      "sha256": "447f435037b61e5b5480cb595848849e8ec7c3b89664d7ea3358849ca978abce"
     },
     {
       "path": "v27/RevitQueryService.cs",
@@ -2881,6 +2953,12 @@
       "source": "v27/StructuralEndpointService.cs",
       "bytes": 10096,
       "sha256": "652e6a1f5dc1b86e4f047f9692e57db16ace5b8e7dd7363a2e81c23c85ab97b7"
+    },
+    {
+      "path": "v27/SurfaceAlarmFamilyGeneratorService.cs",
+      "source": "v27/SurfaceAlarmFamilyGeneratorService.cs",
+      "bytes": 37961,
+      "sha256": "bb3e94685f6c6fe3fd0a114c204f6528df914a26216b37ba210a4f69d5e05419"
     },
     {
       "path": "v27/SurfaceAndShapeRules.cs",

@@ -327,6 +327,8 @@ function uniqueSample(items, limit = 20) {
 }
 
 function normalizePreflightInput(raw) {
+  if (raw?.modelWindow !== undefined)
+    fail('cad_window_not_full_geometry', 'A DXF/DWG selection window is not certified full preflight or build input.');
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     fail('invalid_cad_preflight_data', 'CAD preflight data must be a JSON object.');
   }
@@ -895,7 +897,7 @@ function nextActionForPreflightStall(stallReason, manifestPath) {
 // The PowerShell CLI owns its Core Console PID, start-time verification and cleanup.
 // Never kill the PowerShell supervisor from Node on abort, which would orphan accoreconsole.exe;
 // instead serialize invocations and wait for the CLI's bounded watchdog/cleanup to finish.
-function runPreflightScript({ sourcePath, consolePath, outputDirectory, timeoutSeconds, stallTimeoutSeconds = 30, skipGeometryJsonl = false, signal }) {
+export function runPreflightScript({ sourcePath, consolePath, outputDirectory, timeoutSeconds, stallTimeoutSeconds = 30, skipGeometryJsonl = false, modelWindowLimit, resumeManifestPath, signal }) {
   return enqueuePreflightTask(() => new Promise((resolve, reject) => {
     if (signal?.aborted) {
       reject(Object.assign(new Error('CAD preflight cancelled before launch.'), { code: 'cancelled' }));
@@ -904,7 +906,7 @@ function runPreflightScript({ sourcePath, consolePath, outputDirectory, timeoutS
     const psExe = process.platform === 'win32' ? 'powershell.exe' : 'pwsh';
     // Pass paths via a UTF-16 environment block JSON payload rather than CLI argv
     // so Chinese/Unicode DWG paths are never garbled by Windows console code-page mismatches.
-    const command = "$ErrorActionPreference='Stop'; try { [Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); $p=ConvertFrom-Json $env:REVIT_AI_CAD_PREFLIGHT_ARGS; $params=@{SourcePath=$p.sourcePath;ConsolePath=$p.consolePath;OutputDirectory=$p.outputDirectory;TimeoutSeconds=[int]$p.timeoutSeconds;StallTimeoutSeconds=[int]$p.stallTimeoutSeconds}; if($p.skipGeometryJsonl){$params['SkipGeometryJsonl']=$true}; & $p.script @params; if($LASTEXITCODE){exit $LASTEXITCODE} } catch { Write-Error $_ -ErrorAction Continue; exit 1 }";
+    const command = "$ErrorActionPreference='Stop'; try { [Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); $p=ConvertFrom-Json $env:REVIT_AI_CAD_PREFLIGHT_ARGS; $params=@{SourcePath=$p.sourcePath;ConsolePath=$p.consolePath;OutputDirectory=$p.outputDirectory;TimeoutSeconds=[int]$p.timeoutSeconds;StallTimeoutSeconds=[int]$p.stallTimeoutSeconds}; if($p.skipGeometryJsonl){$params['SkipGeometryJsonl']=$true}; if($p.modelWindowLimit){$params['ModelWindowLimit']=[int]$p.modelWindowLimit}; if($p.resumeManifestPath){$params['ResumeManifestPath']=[string]$p.resumeManifestPath}; & $p.script @params; if($LASTEXITCODE){exit $LASTEXITCODE} } catch { Write-Error $_ -ErrorAction Continue; exit 1 }";
     const args = [
       '-NoProfile',
       '-NonInteractive',
@@ -924,7 +926,7 @@ function runPreflightScript({ sourcePath, consolePath, outputDirectory, timeoutS
           outputDirectory,
           timeoutSeconds,
           stallTimeoutSeconds,
-          skipGeometryJsonl: Boolean(skipGeometryJsonl)
+          skipGeometryJsonl: Boolean(skipGeometryJsonl), modelWindowLimit, resumeManifestPath
         })
       }
     });

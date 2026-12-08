@@ -11,6 +11,24 @@ internal static class FamilyHostGeometryRulesTests
         new("available", null, new(new(x, y, z), new(x, targetY, z), Math.Abs(y - targetY), "wall-face-reference", null));
     internal static void Run(Action<string, Action> test)
     {
+        test("linked underside requires bounded native IDs and explicit bottom Z", () =>
+        {
+            const string valid = ""","point":{"xMm":10,"yMm":-20,"zMm":-1950},"linkedFloorUnderside":{"linkInstanceId":7,"floorElementId":8,"expectedBottomZMm":-1950}""";
+            var op = Operation("create_family_instance", valid);
+            var linked = FamilyHostGeometryRules.ParseLinkedFloor(op);
+            if (linked != (7L,8L,-1950d)) throw new Exception("Linked host pins were not kept.");
+            var probe = FamilyHostGeometryRules.Preflight([op], _ => Projected(z: -1950)).Entries.Single();
+            if (probe.HostElementId.GetInt64()!=7 || probe.HostSide!="linked-floor-underside" || probe.HostToleranceMm!=1 || probe.FinalPlacementVerified)
+                throw new Exception("Linked floor probe published misleading evidence.");
+            foreach(var invalid in new[]{valid.Replace("Id\":7","Id\":0"),valid.Replace("Id\":8","Id\":9007199254740992"),
+                valid.Replace("\"expectedBottomZMm\":-1950","\"expectedBottomZMm\":-1948"),valid.Replace(",\"zMm\":-1950",""),
+                valid+",\"hostElementId\":9",valid+",\"rotationDegrees\":0",valid.Replace("\"floorElementId\":8","\"linkInstanceId\":8")})
+            {
+                try { _ = FamilyHostGeometryRules.ParseLinkedFloor(Operation("create_family_instance", invalid)); }
+                catch (BridgeException) { continue; }
+                throw new Exception("Invalid linked host operation passed: "+invalid);
+            }
+        });
         test("host geometry preflight permits view and paper-only prefixes", () =>
         {
             foreach (var kind in new[] { "create_view_plan", "configure_view", "create_schedule", "create_panel_schedule",

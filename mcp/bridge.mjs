@@ -14,7 +14,7 @@ const READONLY_NATIVE_METHODS = new Set([
   'revit.audit.run', 'revit.changes.get', 'revit.collision.check', 'revit.connector.resolve',
   'revit.context.get', 'revit.electrical.audit', 'revit.element.dependencies', 'revit.element.storage_schemas', 'revit.document.version_diff',
   'revit.family.library.get', 'revit.family.text_notes', 'revit.flow.diagnose', 'revit.inspect', 'revit.room.get', 'revit.material.quantities', 'revit.cad.facade_catalog',
-  'revit.links.list', 'revit.links.elements', 'revit.links.cad_geometry', 'revit.schedule.data', 'revit.mep.disconnects',
+  'revit.links.list', 'revit.links.elements', 'revit.links.vertical_probe', 'revit.links.cad_geometry', 'revit.schedule.data', 'revit.mep.disconnects',
   'revit.structural.analytical_audit', 'revit.mep.system_balance', 'revit.cad.trace_index', 'revit.boq.extract',
   'revit.saved.verify', 'revit.search', 'revit.sheet.layout', 'revit.stairs.connections', 'revit.type.resolve', 'revit.view.get'
 ]);
@@ -36,6 +36,14 @@ export async function callRevit(method,params = {},signal,{requiredFeatures=[],i
     throw Object.assign(new Error('Invalid internal requiredFeatures.'),{code:'invalid_required_features'});
   if(method==='revit.inspect'&&params.includeBounds===true)
     requiredFeatures=[...new Set([...requiredFeatures,'element-bounds-snapshot'])];
+  if(method==='revit.plan.create' && params.operations?.some(op => op.operationType === 'create_family_instance' && op.linkedFloorUnderside !== undefined))
+    requiredFeatures=[...new Set([...requiredFeatures,'linked-floor-underside-fire-alarm-v1'])];
+  if(method==='revit.plan.create' && params.operations?.some(op => ['break_mep_curve','insert_inline_accessory'].includes(op?.operationType)))
+    requiredFeatures=[...new Set([...requiredFeatures,'mep-split-verified-v1'])];
+  if(method==='revit.plan.create' && params.operations?.some(op => op?.elbowTakeoutPreflight !== undefined))
+    requiredFeatures=[...new Set([...requiredFeatures,'elbow-takeout-preflight-v1'])];
+  if(method==='revit.plan.create' && params.operations?.some(op => op?.reducerSetbackMm !== undefined))
+    requiredFeatures=[...new Set([...requiredFeatures,'mixed-pipe-junction-v1'])];
   if(method==='revit.cad.facade_catalog')
     requiredFeatures=[...new Set([...requiredFeatures,'readonly-facade-catalog'])];
   if(method==='revit.material.quantities')
@@ -85,7 +93,7 @@ export async function callRevit(method,params = {},signal,{requiredFeatures=[],i
   }
   if (info.protocol !== 'revit-auto-2027-v2') throw new Error('An old or incompatible Revit add-in is still running. Save your project and restart Revit. Writes are blocked before sending any model operation.');
   requireFeatures(info,requiredFeatures);
-  const requiredFeature = {'revit.changes.get':'document-change-history','revit.room.get':'room-boundaries','revit.type.resolve':'native-type-resolver','revit.view.export_image':'view-image-export','revit.view.export_images':'batch-view-image-export','revit.view.get':'view-settings','revit.connector.resolve':'connector-resolution','revit.audit.run':'mechanical-port-audit-tristate','revit.electrical.audit':'electrical-circuit-audit','revit.collision.check':'collision-check','revit.flow.diagnose':'flow-direction-diagnostic','revit.external_asset.metadata':'external-family-metadata-audit','revit.family.library.get':'controlled-family-loading','revit.family.text_notes':'family-text-notes','revit.element.dependencies':'bounded-element-dependencies','revit.stairs.connections':'native-stair-connections','revit.element.storage_schemas':'element-storage-schema-audit','revit.document.version_diff':'document-version-diff','revit.sheet.layout':'sheet-layout-diagnostics',...Object.fromEntries(['prepare','get','verify_scope','save_once','post_exit_once','open_saved_copy_once','stop'].map(action=>['revit.lifecycle.'+action,'local-test-copy-lifecycle']))}[method];
+  const requiredFeature = {'revit.links.vertical_probe':'linked-vertical-solid-probe-v1','revit.changes.get':'document-change-history','revit.room.get':'room-boundaries','revit.type.resolve':'native-type-resolver','revit.view.export_image':'view-image-export','revit.view.export_images':'batch-view-image-export','revit.view.get':'view-settings','revit.connector.resolve':'connector-resolution','revit.audit.run':'mechanical-port-audit-tristate','revit.electrical.audit':'electrical-circuit-audit','revit.collision.check':'collision-check','revit.flow.diagnose':'flow-direction-diagnostic','revit.external_asset.metadata':'external-family-metadata-audit','revit.family.library.get':'controlled-family-loading','revit.family.text_notes':'family-text-notes','revit.element.dependencies':'bounded-element-dependencies','revit.stairs.connections':'native-stair-connections','revit.element.storage_schemas':'element-storage-schema-audit','revit.document.version_diff':'document-version-diff','revit.sheet.layout':'sheet-layout-diagnostics',...Object.fromEntries(['prepare','get','verify_scope','save_once','post_exit_once','open_saved_copy_once','stop'].map(action=>['revit.lifecycle.'+action,'local-test-copy-lifecycle']))}[method];
   if (requiredFeature && !info.features?.includes(requiredFeature)) {
     const error=new Error(method==='revit.stairs.connections' ? 'The loaded Revit plugin lacks native-stair-connections. Load the separately approved stair-query build before using this read-only tool. No model write was requested.' : 'The running Revit plugin does not yet expose '+method+'. Save your work and restart Revit to load v0.4.0. No model write was requested.');
     error.code='feature_not_loaded';error.details={requiredFeatures:[requiredFeature],loadedVersion:info.version};throw error;

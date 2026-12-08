@@ -11,6 +11,13 @@ internal static class MepAdvancedRoutingRules
 
     private static BridgeException Invalid(string message) => new("invalid_operation", message);
 
+    internal static void RequireSplitIds(long originalId, long newId)
+    {
+        if (originalId <= 0 || newId <= 0 || originalId == newId)
+            throw new BridgeException("mep_break_invalid_segment", "Native BreakCurve did not return a valid, distinct second segment.",
+                new { originalSegmentId = originalId, nativeReturnedSegmentId = newId });
+    }
+
     internal static void RequireDuctShape(string shape, bool hasDiameter)
     {
         if (shape is not ("Round" or "Rectangular" or "Oval") || (shape == "Round") != hasDiameter)

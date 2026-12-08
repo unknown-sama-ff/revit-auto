@@ -86,6 +86,7 @@ internal sealed class ModelPlan
     public string Source { get; init; } = "assistant";
     public required List<JsonElement> Operations { get; init; }
     public FamilyHostGeometryPreflight? FamilyHostGeometryPreflight { get; init; }
+    public object? ElbowPreflight { get; init; }
     public bool DiagnosticPreviewOnly { get; init; }
     public JsonElement[]? BimOperationPreviews { get; init; }
     public List<string> Warnings { get; } = [];
@@ -98,7 +99,7 @@ internal sealed class ModelPlan
     {
         planId = PlanId, documentIdentity = DocumentIdentity, documentRevision = DocumentRevision,
         source = Source, summary = Summary, operations = Operations,
-        familyHostGeometryPreflight = FamilyHostGeometryPreflight,
+        familyHostGeometryPreflight = FamilyHostGeometryPreflight, elbowPreflight = ElbowPreflight,
         affectedCategories = Operations.Select(o => JsonDefaults.String(o, "category") ?? JsonDefaults.String(o, "operationType")).Distinct(),
         diagnosticPreviewOnly = DiagnosticPreviewOnly, bimOperationPreviews = BimOperationPreviews, requiresExactBimApproval = BimOperationPreviews is not null,
         warnings = Warnings, requiresConfirmation = true, confirmation = "User approval in chat",
@@ -207,6 +208,7 @@ internal static class PlanRules
                     if (JsonDefaults.Has(op, "fixedStructuralRole") && (JsonDefaults.String(op, "fixedStructuralRole") is not ("column" or "beam")
                         || JsonDefaults.Has(op, "placementMode") || JsonDefaults.Has(op, "hostElementId")))
                         throw new BridgeException("invalid_placement", "Fixed structural placement requires an explicit column or beam role with no host or alternate placement mode.");
+                    if (JsonDefaults.Has(op, "linkedFloorUnderside")) _ = FamilyHostGeometryRules.ParseLinkedFloor(op);
                     if (op.TryGetProperty("steelSeatNormal", out var seatNormal))
                     {
                         if (seatNormal.ValueKind != JsonValueKind.Object || seatNormal.EnumerateObject().Count() != 3 ||

@@ -46,6 +46,88 @@ internal static class CollisionCheckService
         public (long Link, long Element) Key => (LinkInstanceId ?? 0, Candidate.Id.Value);
     }
 
+    internal static void RequireNoLinkedHostPenetration(FamilyInstance instance, RevitLinkInstance link, Floor floor)
+    {
+        var clock = Stopwatch.StartNew();
+        using var target = ReadGeometry(instance, clock, CancellationToken.None);
+        using var host = ReadGeometry(floor, clock, CancellationToken.None, link.GetTotalTransform());
+        if (!target.Complete || !host.Complete || (long)target.Solids.Count * host.Solids.Count > 128)
+            throw new BridgeException("linked_host_collision_unknown", "Linked host solid evidence is unavailable or exceeds the bounded pair count; roll back.");
+        foreach (var first in target.Solids)
+        foreach (var second in host.Solids)
+        {
+            CheckBudget(clock, CancellationToken.None);
+            try
+            {
+                using var intersection = BooleanOperationsUtils.ExecuteBooleanOperation(first.Solid, second.Solid, BooleanOperationsType.Intersect);
+                // Match the collision audit at 0.1 mm: the native minimum reportable volume is 1 mm³.
+                var volume = UnitUtils.ConvertFromInternalUnits(Math.Abs(intersection.Volume), UnitTypeId.CubicMillimeters);
+                if (!double.IsFinite(volume)) throw new BridgeException("linked_host_collision_unknown", "Linked host intersection volume is non-finite; roll back.");
+                if (volume > 1) throw new BridgeException("linked_host_penetration", $"Hosted family penetrates linked floor {floor.Id.Value} ({volume:G8} mm³); roll back. Use a verified surface-mounted family.");
+            }
+            catch (Autodesk.Revit.Exceptions.InvalidOperationException ex)
+            {
+                throw new BridgeException("linked_host_collision_unknown", $"Native linked host intersection could not be certified; roll back. {ex.Message}");
+            }
+        }
+    }
+
+    internal static object ProbeLinkedVertical(Document doc, JsonElement request, CancellationToken cancellation)
+    {
+        var linkId = JsonDefaults.Int64(request, "linkInstanceId") ?? 0;
+        var ids = JsonDefaults.Array(request, "linkedElementIds")
+            .Select(x => x.ValueKind == JsonValueKind.Number && x.TryGetInt64(out var id) ? id : 0).ToArray();
+        var low = PlanRules.Number(request, "minZMm");
+        var high = PlanRules.Number(request, "maxZMm");
+        var x = PlanRules.Number(request, "xMm");
+        var y = PlanRules.Number(request, "yMm");
+        if (linkId <= 0 || linkId > 9007199254740991 || ids.Length is < 1 or > 20 ||
+            ids.Any(id => id <= 0 || id > 9007199254740991) || ids.Distinct().Count() != ids.Length ||
+            high-low is < 50 or > 30000 || new[]{x,y,low,high}.Any(v=>Math.Abs(v)>10000000) ||
+            DocPinInvalid() || doc.GetElement(new ElementId(linkId)) is not RevitLinkInstance link ||
+            link.GetLinkDocument() is not Document linked || !linked.IsValidObject)
+            throw new BridgeException("invalid_linked_vertical_probe", "Use an active pinned project, loaded link, 1..20 existing candidate IDs and bounded vertical ray.");
+        bool DocPinInvalid() => JsonDefaults.String(request, "documentIdentity") != RevitCommandRouter.Identity(doc)
+            || JsonDefaults.Int64(request, "expectedRevision") != RevitCommandRouter.Revision(doc);
+        double Feet(double mm) => UnitUtils.ConvertToInternalUnits(mm,UnitTypeId.Millimeters);
+        double Millimetres(double ft) => UnitUtils.ConvertFromInternalUnits(ft,UnitTypeId.Millimeters);
+        using var line = Line.CreateBound(new XYZ(Feet(x),Feet(y),Feet(low)),new XYZ(Feet(x),Feet(y),Feet(high)));
+        using var options = new SolidCurveIntersectionOptions { ResultType = SolidCurveIntersectionMode.CurveSegmentsInside };
+        var clock = Stopwatch.StartNew();
+        var records = new List<object>();
+        foreach (var id in ids)
+        {
+            CheckBudget(clock,cancellation);
+            if (linked.GetElement(new ElementId(id)) is not Element element || element is ElementType)
+                throw new BridgeException("invalid_linked_vertical_probe", $"Candidate {id} is not an existing instance in the link.");
+            using var read = ReadGeometry(element,clock,cancellation,link.GetTotalTransform());
+            var spans = new List<double[]>();
+            var status = read.Complete ? "known" : "unknown";
+            var reason = read.Error;
+            foreach (var solid in read.Solids.Take(128))
+            {
+                CheckBudget(clock,cancellation);
+                try
+                {
+                    using var cut = solid.Solid.IntersectWithCurve(line,options);
+                    for (var j=0;j<cut.SegmentCount;j++)
+                    {
+                        if (spans.Count>=128) { status="unknown";reason="segment_budget";break; }
+                        using var segment = cut.GetCurveSegment(j);
+                        var a = Millimetres(segment.GetEndPoint(0).Z);
+                        var b = Millimetres(segment.GetEndPoint(1).Z);
+                        spans.Add([Math.Min(a,b),Math.Max(a,b)]);
+                    }
+                }
+                catch (Autodesk.Revit.Exceptions.InvalidOperationException)
+                { status="unknown";reason="native_solid_ray_unavailable"; }
+            }
+            if (read.Solids.Count>128) { status="unknown";reason="solid_budget"; }
+            records.Add(new{linkedElementId=id,category=element.Category?.Name,name=element.Name,status,reason,zSpansMm=spans.OrderBy(s=>s[0])});
+        }
+        return NativeReadSnapshot.Freeze(new{readOnly=true,coverage="explicit candidates only",linkInstanceId=linkId,xMm=x,yMm=y,minZMm=low,maxZMm=high,records});
+    }
+
     public static object Check(UIApplication app, JsonElement parameters, CancellationToken cancellation)
     {
         var input = CollisionCheckRules.Parse(parameters);

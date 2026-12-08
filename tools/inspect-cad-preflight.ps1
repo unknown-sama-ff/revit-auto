@@ -6,6 +6,8 @@ param(
     [Parameter(Mandatory=$true)][string]$OutputDirectory,
     [ValidateRange(1,300)][int]$TimeoutSeconds=180,
     [ValidateRange(5,300)][int]$StallTimeoutSeconds=30,
+    [ValidateRange(0,10000)][int]$ModelWindowLimit=0,
+    [string]$ResumeManifestPath,
     [switch]$SkipGeometryJsonl,
     [switch]$CheckOnly
 )
@@ -180,6 +182,39 @@ try {
     if (-not [IO.File]::Exists($lisp)) { throw 'Companion cad-preflight-readonly.lsp is missing.' }
     $inline=Assert-PreflightScriptSyntax ([IO.File]::ReadAllText($lisp))
     $sourceHash=(Get-PreflightSha256 $source)
+    $windowStart=0; $windowPrev=''; $resume=$null
+    $consoleHash=Get-PreflightSha256 $console; $lispHash=Get-PreflightSha256 $lisp
+    if ($ModelWindowLimit -gt 0 -and $SkipGeometryJsonl) { throw 'Model windows require geometry JSONL.' }
+    if ($ResumeManifestPath) {
+        if (!$ModelWindowLimit -or $CheckOnly) { throw 'Resume requires a positive model window limit and an extraction run.' }
+        $prior=Resolve-PreflightLocalPath $ResumeManifestPath -File
+        if ((Get-Item -LiteralPath $prior).Length -gt 1MB) { throw 'Resume manifest exceeds size limit.' }
+        $resume=Get-Content -LiteralPath $prior -Raw | ConvertFrom-Json
+        if ($resume.status -cne 'cad-preflight-window-review-logs' -or $resume.sourceSha256Before -cne $sourceHash -or
+            $resume.sourceSha256After -cne $sourceHash -or $resume.copySha256After -cne $sourceHash -or
+            $resume.executableSha256 -cne $consoleHash -or $resume.lispSha256 -cne $lispHash) {
+            throw 'Resume manifest is incomplete or source/extractor identity differs.'
+        }
+        $priorDir=Split-Path -Parent $prior
+        foreach ($name in @('preflight.json','geometry.jsonl')) {
+            $artifact=Resolve-PreflightLocalPath (Join-Path $priorDir $name) -File
+            $cap=if($name -ceq 'preflight.json'){20MB}else{50MB}
+            if ((Get-Item -LiteralPath $artifact).Length -gt $cap -or
+                (Get-PreflightSha256 $artifact) -cne $resume.artifacts.$name.sha256) {
+                throw 'Resume artifact is mismatched or oversized.'
+            }
+        }
+        $priorData=Get-Content -LiteralPath (Join-Path $priorDir 'preflight.json') -Raw | ConvertFrom-Json
+        Assert-PreflightData $priorData
+        $row=$priorData.modelWindow
+        if ($null -eq $row -or $row.start -lt 0 -or $row.endExclusive -le $row.start -or
+            $row.endExclusive -ge $row.selectedTotal -or $row.endExclusive -gt [int]::MaxValue -or
+            $row.endExclusive -ne $resume.modelWindow.endExclusive -or $row.selectedTotal -ne $resume.modelWindow.selectedTotal -or
+            $row.lastHandle -cne $resume.modelWindow.lastHandle -or $row.lastHandle -cnotmatch '^[0-9A-Fa-f]+$') {
+            throw 'Resume window is invalid or already reached the selection end.'
+        }
+        $windowStart=[int]$row.endExclusive; $windowPrev=[string]$row.lastHandle
+    }
     if ($CheckOnly) {
         [ordered]@{status='inputs-checked';sourceSha256=$sourceHash;dwgSignature=$signature;consoleSha256=(Get-PreflightSha256 $console);consoleSignatureValid=$true;timeoutSeconds=$TimeoutSeconds;stallTimeoutSeconds=$StallTimeoutSeconds;skipGeometryJsonl=[bool]$SkipGeometryJsonl;outputDirectory=$output;processStarted=$false;licenseRuntimeVerified=$false} | ConvertTo-Json
         return
@@ -208,6 +243,9 @@ try {
     $info.EnvironmentVariables['CAD_PREFLIGHT_INPUT_DIR']=$run+'\'; $info.EnvironmentVariables['CAD_PREFLIGHT_OUTPUT']=$preflight; $info.EnvironmentVariables['CAD_PREFLIGHT_BUDGET_MS']=[string]($TimeoutSeconds*1000)
     if ($SkipGeometryJsonl) { [void]$info.EnvironmentVariables.Remove('CAD_PREFLIGHT_GEOMETRY_OUTPUT') }
     else { $info.EnvironmentVariables['CAD_PREFLIGHT_GEOMETRY_OUTPUT']=$geometry }
+    $info.EnvironmentVariables['CAD_PREFLIGHT_WINDOW_LIMIT']=[string]$ModelWindowLimit
+    $info.EnvironmentVariables['CAD_PREFLIGHT_WINDOW_START']=[string]$windowStart
+    $info.EnvironmentVariables['CAD_PREFLIGHT_WINDOW_PREV']=$windowPrev
     $proc=New-Object Diagnostics.Process; $proc.StartInfo=$info
     $outStream=[IO.FileStream]::new($stdout,[IO.FileMode]::Create,[IO.FileAccess]::Write,[IO.FileShare]::ReadWrite)
     $errStream=[IO.FileStream]::new($stderr,[IO.FileMode]::Create,[IO.FileAccess]::Write,[IO.FileShare]::ReadWrite)
@@ -273,7 +311,22 @@ try {
     }
     $data=Get-Content -LiteralPath $preflight -Raw|ConvertFrom-Json
     Assert-PreflightData $data
-    $manifest.status='cad-preflight-complete-review-logs'; $manifest.preflightPath=$preflight; $manifest.geometryPath=if ($SkipGeometryJsonl) { $null } else { $geometry }; $manifest.dwgSignature=$signature
+    if ($ModelWindowLimit) {
+        $row=$data.modelWindow
+        if ($null -eq $row -or $row.start -ne $windowStart -or $row.previousHandle -cne $windowPrev -or
+            $row.endExclusive -le $windowStart -or $row.endExclusive -gt $row.selectedTotal -or
+            $row.endExclusive -ne [Math]::Min([long]$windowStart+$ModelWindowLimit,[long]$row.selectedTotal) -or
+            $data.modelSpaceEntityCount -ne ($row.endExclusive-$windowStart) -or
+            ($resume -and $row.selectedTotal -ne $resume.modelWindow.selectedTotal)) {
+            throw 'Model window bounds/count or boundary readback mismatch.'
+        }
+        $manifest.status='cad-preflight-window-review-logs'
+        $manifest.modelWindow=$row
+        $manifest.coverage='model-selection-window-only'
+        $manifest.selectionEndReached=($row.endExclusive -eq $row.selectedTotal)
+        $manifest.fullGeometryCertified=$false
+    } else { $manifest.status='cad-preflight-complete-review-logs' }
+    $manifest.preflightPath=$preflight; $manifest.geometryPath=if ($SkipGeometryJsonl) { $null } else { $geometry }; $manifest.dwgSignature=$signature
 } catch {
     $failure=$_.Exception.Message
     if ($manifest) { $manifest.status='failed-unaccepted'; $manifest.failure=$failure }
