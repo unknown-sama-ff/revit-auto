@@ -16,13 +16,21 @@ internal static class RevitQueryService
         var modelingMode = ModelingModeLocal.Session.Mode;
         var hotReloadAvailable = HotReloadPreference.HostAvailable;
         var hotReloadEnabled = hotReloadAvailable && HotReloadPreference.Read(RuntimeFiles.DirectoryPath);
+        var authPref = ExecutionAuthorizationPreference.Read(RuntimeFiles.DirectoryPath);
+        var standingAuthorization = new
+        {
+            enabled = authPref.Enabled,
+            status = authPref.Kind.ToString(),
+            documentScope = authPref.DocumentScope,
+            allowedDocumentCount = authPref.AllowedDocumentCount
+        };
         var modelingPolicy = new { label = ModelingKickoff.Label(modelingMode), summary = ModelingKickoff.Summary(modelingMode), requiresKickoffConfirmation = true };
-        if (app.ActiveUIDocument?.Document is not { } doc) return new { active = false, modelingMode, modelingPolicy, hotReloadAvailable, hotReloadEnabled, message = "Open a project in Revit first." };
+        if (app.ActiveUIDocument?.Document is not { } doc) return new { active = false, modelingMode, modelingPolicy, hotReloadAvailable, hotReloadEnabled, standingAuthorization, message = "Open a project in Revit first." };
         var worksets = BimWorksets.Read(doc);
         return new
         {
             isWorkshared = worksets.IsWorkshared, activeWorksetId = worksets.ActiveWorksetId, worksets = worksets.Worksets,
-            active = true, modelingMode, modelingPolicy, hotReloadAvailable, hotReloadEnabled, revitVersion = app.Application.VersionNumber, revitBuild = app.Application.VersionBuild,
+            active = true, modelingMode, modelingPolicy, hotReloadAvailable, hotReloadEnabled, standingAuthorization, revitVersion = app.Application.VersionNumber, revitBuild = app.Application.VersionBuild,
             document = new { title = doc.Title, path = doc.PathName, identity = RevitCommandRouter.Identity(doc), revision = RevitCommandRouter.Revision(doc), isWorkshared = doc.IsWorkshared, isReadOnly = doc.IsReadOnly, isModified = doc.IsModified, isFamilyDocument = doc.IsFamilyDocument },
             // Document title and OwnerFamily.Name are distinct evidence; never guess one from the other.
             familyDocumentScope = doc.IsFamilyDocument ? FamilyTextService.Scope(doc) : null,

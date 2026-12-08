@@ -309,6 +309,23 @@ test('an existing committed receipt is returned without another native commit', 
   assert.deepEqual(await commit(f), f.plan); assert.equal(f.commits.length, 0);
 });
 
+test('panel-created all-local-projects grant with grantedBy=user-panel is accepted by MCP gateway', async t => {
+  const f = await fixture(t, {
+    grant: {
+      documentScope: 'all-local-projects',
+      allowedDocuments: [],
+      grantedBy: 'user-panel',
+      userStatement: 'Enabled standing project authorization (all-local-projects) via Revit-Auto status panel.'
+    }
+  });
+  assert.equal(f.auth.summary().mode, 'project-authorization');
+  assert.equal(f.auth.summary().documentScope, 'all-local-projects');
+  assert.equal(f.auth.summary().requiresSpecificPlanChatApproval, false);
+  const receipt = await commit(f);
+  assert.equal(receipt.status, 'committed');
+  assert.equal(f.commits.length, 1);
+});
+
 test('malformed authorization blocks commits and does not invent chat approval', async t => {
   const f = await fixture(t); await fs.writeFile(f.policyPath, '{invalid');
   const auth = await createExecutionAuthorization({ repoRoot: f.root, policyPath: f.policyPath, call: async () => { throw new Error('must not dispatch'); } });

@@ -5,14 +5,19 @@ namespace RevitAutoV27;
 
 internal static class HouseGenerationService
 {
-    private const string TemplatePath = @"D:\revit 2027\Autodesk\Revit 2027\AddIns\FormItConverter\Resources\Templates\Metric\metric.rte";
+    private static string ResolveTemplatePath()
+    {
+        var revitDir = Path.GetDirectoryName(typeof(Application).Assembly.Location)
+            ?? throw new InvalidOperationException("Unable to locate the active Revit installation directory.");
+        return Path.Combine(revitDir, "AddIns", "FormItConverter", "Resources", "Templates", "Metric", "metric.rte");
+    }
 
     public static void Run(Application app, string output)
     {
         Document? document = null;
         try
         {
-            document = app.OpenDocumentFile(TemplatePath);
+            document = app.OpenDocumentFile(ResolveTemplatePath());
             Build(document);
             document.SaveAs(output, new SaveAsOptions { OverwriteExistingFile = true });
             File.WriteAllText(output + ".done", $"generated={DateTimeOffset.Now:O}\npath={output}\n");

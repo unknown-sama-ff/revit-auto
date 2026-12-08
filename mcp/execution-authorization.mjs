@@ -7,7 +7,7 @@ const action = z.enum(['revit.plan.confirm', 'revit.import.commit']);
 const grantSchema = z.object({
   schemaVersion: z.literal(1), mode: z.literal('project-authorization'), enabled: z.boolean(),
   documentScope: z.enum(['listed-documents', 'all-local-projects']).default('listed-documents'),
-  authorizationId: z.string().regex(/^[a-f0-9]{32}$/), grantedBy: z.enum(['user-chat','user-installation']),
+  authorizationId: z.string().regex(/^[a-f0-9]{32}$/), grantedBy: z.enum(['user-chat','user-installation','user-panel']),
   grantedAtUtc: z.string().datetime(), userStatement: z.string().min(1).max(8192),
   projectRoot: z.string().min(1),
   allowedDocuments: z.array(z.object({ path: z.string().min(1), canonicalPath: z.string().min(1) }).strict()).max(20),

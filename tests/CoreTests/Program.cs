@@ -27,6 +27,49 @@ Test("hot reload settings persist atomically and fail closed on malformed data",
     }
     finally { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
 });
+Test("execution authorization panel preference round-trips safely and respects revoked/malformed files", () =>
+{
+    var root = Path.Combine(Path.GetTempPath(), "exec-auth-tests-" + Guid.NewGuid().ToString("N"));
+    var runtime = Path.Combine(root, "runtime");
+    try
+    {
+        Directory.CreateDirectory(root);
+        var missing = ExecutionAuthorizationPreference.Read(runtime);
+        if (missing.Kind != ExecutionAuthorizationStatusKind.ExactPlanChat || missing.Enabled || !missing.CanToggle)
+            throw new Exception("Missing policy should default to toggleable exact-plan-chat.");
+        if (!ExecutionAuthorizationPreference.Write(runtime, root, false, out _) || File.Exists(Path.Combine(runtime, ExecutionAuthorizationPreference.FileName)))
+            throw new Exception("Disabling absent policy must remain a no-op.");
+        if (!ExecutionAuthorizationPreference.Write(runtime, root, true, out var err) || err is not null)
+            throw new Exception("Enabling policy failed: " + err);
+        var enabled = ExecutionAuthorizationPreference.Read(runtime);
+        if (enabled.Kind != ExecutionAuthorizationStatusKind.ProjectAuthorization || !enabled.Enabled || enabled.DocumentScope != "all-local-projects" || !enabled.CanToggle)
+            throw new Exception("Enabled policy did not round-trip.");
+        var firstDoc = JsonDocument.Parse(File.ReadAllText(Path.Combine(runtime, ExecutionAuthorizationPreference.FileName))).RootElement;
+        var authId = firstDoc.GetProperty("authorizationId").GetString();
+        if (firstDoc.GetProperty("grantedBy").GetString() != "user-panel" || string.IsNullOrEmpty(authId) || authId.Length != 32)
+            throw new Exception("Panel-created policy schema mismatch.");
+        if (!ExecutionAuthorizationPreference.Write(runtime, root, false, out _))
+            throw new Exception("Disabling existing policy failed.");
+        var disabled = ExecutionAuthorizationPreference.Read(runtime);
+        if (disabled.Kind != ExecutionAuthorizationStatusKind.ExactPlanChat || disabled.Enabled || !disabled.CanToggle)
+            throw new Exception("Disabled policy did not round-trip.");
+        var secondDoc = JsonDocument.Parse(File.ReadAllText(Path.Combine(runtime, ExecutionAuthorizationPreference.FileName))).RootElement;
+        if (secondDoc.GetProperty("authorizationId").GetString() != authId)
+            throw new Exception("Toggling existing policy must preserve original authorizationId and fields.");
+        File.WriteAllText(Path.Combine(runtime, ExecutionAuthorizationPreference.FileName + ExecutionAuthorizationPreference.RevokedSuffix), "revoked");
+        var revoked = ExecutionAuthorizationPreference.Read(runtime);
+        if (revoked.Kind != ExecutionAuthorizationStatusKind.Revoked || revoked.Enabled || revoked.CanToggle)
+            throw new Exception("Revoked marker must lock panel toggle.");
+        if (ExecutionAuthorizationPreference.Write(runtime, root, true, out _))
+            throw new Exception("Panel must not overwrite a revoked authorization.");
+        File.Delete(Path.Combine(runtime, ExecutionAuthorizationPreference.FileName + ExecutionAuthorizationPreference.RevokedSuffix));
+        File.WriteAllText(Path.Combine(runtime, ExecutionAuthorizationPreference.FileName), "{not-json");
+        var malformed = ExecutionAuthorizationPreference.Read(runtime);
+        if (malformed.Kind != ExecutionAuthorizationStatusKind.Invalid || malformed.CanToggle || ExecutionAuthorizationPreference.Write(runtime, root, true, out _))
+            throw new Exception("Malformed policy must fail closed.");
+    }
+    finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+});
 ModelingKickoffTests.Run(Test);
 BimDrawingContractsTests.Run(Test);
 Test("BIM governance scoring, safe names and deletion fences", BimGovernanceRuleTests.Run);

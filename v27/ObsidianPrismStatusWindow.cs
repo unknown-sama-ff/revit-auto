@@ -45,6 +45,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
     private static readonly SolidColorBrush SurfaceInfoBadge = FreezeBrush(Color.FromArgb(0x1E, PrismSky.R, PrismSky.G, PrismSky.B));
     private static readonly SolidColorBrush SurfaceInfoBadgeHover = FreezeBrush(Color.FromArgb(0x38, PrismSky.R, PrismSky.G, PrismSky.B));
     private static readonly SolidColorBrush EmeraldBrush = FreezeBrush(PrismEmerald);
+    private static readonly SolidColorBrush AmberBrush = FreezeBrush(PrismAmber);
     private static readonly SolidColorBrush CoralBrush = FreezeBrush(PrismCoral);
     private static readonly SolidColorBrush TextPrimary = FreezeBrush(ForegroundPrimary);
     private static readonly SolidColorBrush TextSecondary = FreezeBrush(ForegroundSecondary);
@@ -205,23 +206,31 @@ internal sealed class ObsidianPrismStatusWindow : Window
 
     private UIElement BuildPreferencesCard()
     {
-        var card = CreateSectionCard("工作流与热重载", topMargin: 13);
+        var card = CreateSectionCard("工作流与协作设置", topMargin: 13);
         var stack = (StackPanel)card.Child;
 
-        // 1. Modeling mode segmented control
+        // 1. Modeling mode segmented control (how AI models — independent of write approval)
         var modeHeader = new Grid { Margin = new Thickness(0, 12, 0, 0) };
         modeHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         modeHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-        var modeLabel = new TextBlock
+        var modeLeft = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        modeLeft.Children.Add(new TextBlock
         {
             Text = "建模模式",
             Foreground = TextPrimary,
             FontSize = 14,
             FontWeight = FontWeights.Medium,
             VerticalAlignment = VerticalAlignment.Center
-        };
-        Grid.SetColumn(modeLabel, 0);
+        });
+        modeLeft.Children.Add(CreateInfoBadge(
+            "建模模式说明",
+            "控制 AI 遇到图纸歧义和细节时的决策方式：\n· 快速出模：标注优先，常规构造批量推进。\n· 精细建模：冲突、缺省与样板节点逐项确认。\n仅管建模策略，与下方「写入免逐次批准」相互独立。"));
+        Grid.SetColumn(modeLeft, 0);
 
         var segmentTrack = new Border
         {
@@ -263,7 +272,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
         segmentTrack.Child = segmentGrid;
         Grid.SetColumn(segmentTrack, 1);
 
-        modeHeader.Children.Add(modeLabel);
+        modeHeader.Children.Add(modeLeft);
         modeHeader.Children.Add(segmentTrack);
         stack.Children.Add(modeHeader);
 
@@ -310,7 +319,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
         Closed += (_, _) => timer.Stop();
         UpdateDisplay();
 
-        // Divider between modeling mode and hot-reload preference
+        // Divider between modeling mode and execution approval
         stack.Children.Add(new Border
         {
             Height = 1,
@@ -318,7 +327,19 @@ internal sealed class ObsidianPrismStatusWindow : Window
             Margin = new Thickness(0, 12, 0, 12)
         });
 
-        // 2. Hot-reload toggle row
+        // 2. Standing execution authorization toggle row (who approves writes — independent of modeling mode)
+        var (approvalRow, saveApproval) = BuildExecutionApprovalRow();
+        stack.Children.Add(approvalRow);
+
+        // Divider between execution approval and hot-reload preference
+        stack.Children.Add(new Border
+        {
+            Height = 1,
+            Background = BorderCard,
+            Margin = new Thickness(0, 12, 0, 12)
+        });
+
+        // 3. Hot-reload toggle row
         var (hotReloadRow, saveHotReload) = BuildHotReloadRow();
         stack.Children.Add(hotReloadRow);
 
@@ -328,11 +349,197 @@ internal sealed class ObsidianPrismStatusWindow : Window
             error.Text = modeOk ? "" : "未能保存本地建模模式。";
             error.Visibility = modeOk ? Visibility.Collapsed : Visibility.Visible;
             if (modeOk) modeDirty = false;
+            var approvalOk = saveApproval();
             var hotReloadOk = saveHotReload();
-            return modeOk && hotReloadOk;
+            return modeOk && approvalOk && hotReloadOk;
         };
 
         return card;
+    }
+
+    private static Border CreateInfoBadge(string title, string body)
+    {
+        var infoIcon = new TextBlock
+        {
+            Text = "ⓘ",
+            FontSize = 13.5,
+            Foreground = AccentBrush,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, -0.5, 0, 0)
+        };
+        var infoBadge = new Border
+        {
+            Width = 22,
+            Height = 22,
+            CornerRadius = new CornerRadius(999),
+            Background = SurfaceInfoBadge,
+            BorderBrush = BorderAccent,
+            BorderThickness = new Thickness(1),
+            Margin = new Thickness(8, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Cursor = Cursors.Help,
+            Focusable = true,
+            Child = infoIcon,
+            ToolTip = CreatePrismToolTip(title, body)
+        };
+        ToolTipService.SetInitialShowDelay(infoBadge, 0);
+        ToolTipService.SetBetweenShowDelay(infoBadge, 0);
+        ToolTipService.SetShowDuration(infoBadge, 20000);
+        ToolTipService.SetPlacement(infoBadge, PlacementMode.Top);
+        ToolTipService.SetVerticalOffset(infoBadge, -6);
+        ToolTipService.SetShowsToolTipOnKeyboardFocus(infoBadge, true);
+        infoBadge.MouseEnter += (_, _) => infoBadge.Background = SurfaceInfoBadgeHover;
+        infoBadge.MouseLeave += (_, _) => infoBadge.Background = SurfaceInfoBadge;
+        return infoBadge;
+    }
+
+    private static (UIElement Row, Func<bool> Save) BuildExecutionApprovalRow()
+    {
+        var stack = new StackPanel();
+        var row = new Grid();
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var initial = ExecutionAuthorizationPreference.Read(RuntimeFiles.DirectoryPath);
+
+        var leftGroup = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        leftGroup.Children.Add(new TextBlock
+        {
+            Text = "写入免逐次批准",
+            Foreground = TextPrimary,
+            FontSize = 14,
+            FontWeight = FontWeights.Medium,
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        leftGroup.Children.Add(CreateInfoBadge(
+            "写入免逐次批准说明",
+            "控制 AI 预览写入计划后是否需要你每步回复「批准」：\n· 关闭（默认）：每次写入/导入均需聊天确认。\n· 开启：本机可编辑 .rvt 项目由 AI 预览自检后直接单次执行。\n与「快速出模 / 精细建模」相互独立；仍不自动保存或重启 Revit，BIM 治理高危操作仍需精确确认。切换后需重载一次 AI 客户端 MCP 生效。"));
+        Grid.SetColumn(leftGroup, 0);
+
+        var rightGroup = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        var stateText = new TextBlock
+        {
+            FontSize = 12.5,
+            FontWeight = FontWeights.Medium,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 10, 0)
+        };
+        var toggle = new CheckBox
+        {
+            IsEnabled = initial.CanToggle,
+            IsChecked = initial.Enabled,
+            Cursor = initial.CanToggle ? Cursors.Hand : Cursors.Arrow,
+            VerticalAlignment = VerticalAlignment.Center,
+            Template = ToggleSwitchTemplate.Value,
+            ToolTip = CreatePrismToolTip(null, initial.CanToggle
+                ? "开启或关闭本机 .rvt 长期免逐次批准（切换后需重载 MCP）"
+                : initial.Reason ?? "当前授权配置不可通过面板切换")
+        };
+        ToolTipService.SetInitialShowDelay(toggle, 0);
+        ToolTipService.SetBetweenShowDelay(toggle, 0);
+
+        var message = new TextBlock
+        {
+            Foreground = initial.CanToggle ? TextMuted : CoralBrush,
+            FontSize = 12.5,
+            LineHeight = 18,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 6, 0, 0),
+            Visibility = initial.CanToggle ? Visibility.Collapsed : Visibility.Visible,
+            Text = initial.CanToggle ? "" : (initial.Reason ?? "")
+        };
+
+        var approvalDirty = false;
+        void UpdateStateLabel()
+        {
+            if (initial.Kind == ExecutionAuthorizationStatusKind.Revoked)
+            {
+                stateText.Text = "已被撤销";
+                stateText.Foreground = CoralBrush;
+                return;
+            }
+            if (initial.Kind == ExecutionAuthorizationStatusKind.Invalid)
+            {
+                stateText.Text = "配置异常";
+                stateText.Foreground = CoralBrush;
+                return;
+            }
+            var on = toggle.IsChecked == true;
+            if (!on)
+            {
+                stateText.Text = "逐计划批准";
+                stateText.Foreground = TextMuted;
+            }
+            else if (initial.DocumentScope == "listed-documents" && initial.AllowedDocumentCount > 0)
+            {
+                stateText.Text = $"已开启（{initial.AllowedDocumentCount} 个文件）";
+                stateText.Foreground = EmeraldBrush;
+            }
+            else
+            {
+                stateText.Text = "已开启";
+                stateText.Foreground = EmeraldBrush;
+            }
+        }
+        UpdateStateLabel();
+
+        void OnToggleChanged()
+        {
+            approvalDirty = (toggle.IsChecked == true) != initial.Enabled;
+            UpdateStateLabel();
+            if (approvalDirty)
+            {
+                message.Text = "点击「确认」保存后，请重载一次 AI 客户端 MCP 生效（无需重启 Revit）。";
+                message.Foreground = AmberBrush;
+                message.Visibility = Visibility.Visible;
+            }
+            else if (initial.CanToggle)
+            {
+                message.Text = "";
+                message.Visibility = Visibility.Collapsed;
+            }
+        }
+        toggle.Checked += (_, _) => OnToggleChanged();
+        toggle.Unchecked += (_, _) => OnToggleChanged();
+
+        rightGroup.Children.Add(stateText);
+        rightGroup.Children.Add(toggle);
+        Grid.SetColumn(rightGroup, 1);
+
+        row.Children.Add(leftGroup);
+        row.Children.Add(rightGroup);
+        stack.Children.Add(row);
+        stack.Children.Add(message);
+
+        bool SaveApproval()
+        {
+            if (!initial.CanToggle || !approvalDirty) return true;
+            var saved = ExecutionAuthorizationPreference.Write(
+                RuntimeFiles.DirectoryPath,
+                RuntimeFiles.Root,
+                toggle.IsChecked == true,
+                out var writeError);
+            if (!saved)
+            {
+                message.Text = writeError ?? "未能保存本地免逐次批准设置。";
+                message.Foreground = CoralBrush;
+                message.Visibility = Visibility.Visible;
+                return false;
+            }
+            approvalDirty = false;
+            return true;
+        }
+
+        return (stack, SaveApproval);
     }
 
     private static (UIElement Row, Func<bool> Save) BuildHotReloadRow()
@@ -359,41 +566,9 @@ internal sealed class ObsidianPrismStatusWindow : Window
             VerticalAlignment = VerticalAlignment.Center
         });
 
-        var infoIcon = new TextBlock
-        {
-            Text = "ⓘ",
-            FontSize = 13.5,
-            Foreground = AccentBrush,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, -0.5, 0, 0)
-        };
-        var infoBadge = new Border
-        {
-            Width = 22,
-            Height = 22,
-            CornerRadius = new CornerRadius(999),
-            Background = SurfaceInfoBadge,
-            BorderBrush = BorderAccent,
-            BorderThickness = new Thickness(1),
-            Margin = new Thickness(8, 0, 0, 0),
-            VerticalAlignment = VerticalAlignment.Center,
-            Cursor = Cursors.Help,
-            Focusable = true,
-            Child = infoIcon,
-            ToolTip = CreatePrismToolTip(
-                "热重载说明",
-                "agent在建模的时候自动改善插件，建议顺手帮忙提交fork，谢谢！")
-        };
-        ToolTipService.SetInitialShowDelay(infoBadge, 0);
-        ToolTipService.SetBetweenShowDelay(infoBadge, 0);
-        ToolTipService.SetShowDuration(infoBadge, 20000);
-        ToolTipService.SetPlacement(infoBadge, PlacementMode.Top);
-        ToolTipService.SetVerticalOffset(infoBadge, -6);
-        ToolTipService.SetShowsToolTipOnKeyboardFocus(infoBadge, true);
-        infoBadge.MouseEnter += (_, _) => infoBadge.Background = SurfaceInfoBadgeHover;
-        infoBadge.MouseLeave += (_, _) => infoBadge.Background = SurfaceInfoBadge;
-        leftGroup.Children.Add(infoBadge);
+        leftGroup.Children.Add(CreateInfoBadge(
+            "热重载说明",
+            "agent在建模的时候自动改善插件，建议顺手帮忙提交fork，谢谢！"));
         Grid.SetColumn(leftGroup, 0);
 
         var rightGroup = new StackPanel

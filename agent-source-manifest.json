@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
   "kind": "reusable-agent-source",
-  "generatedAtUtc": "2026-12-08T11:26:50.124Z",
+  "generatedAtUtc": "2026-12-08T12:12:17.109Z",
   "publicationPerformed": false,
   "counts": {
-    "files": 502,
+    "files": 503,
     "productionModules": 93,
     "auxiliaryModules": 5,
     "includedModules": 158,
-    "nativeSources": 284,
+    "nativeSources": 285,
     "portableTestFiles": 60
   },
   "externalPackages": [
@@ -526,8 +526,8 @@
     {
       "path": "mcp/execution-authorization.mjs",
       "source": "mcp/execution-authorization.mjs",
-      "bytes": 17385,
-      "sha256": "fdd79fdc5818cfd3ed3c9a5bab7e2b421b9dc3ef2c7881f99ed68a0114b45673"
+      "bytes": 17398,
+      "sha256": "18225fa996a7ebd8bd479b62142f012ca95c55670bcc09ffb0bac15e5d43d434"
     },
     {
       "path": "mcp/export-dwg.ps1",
@@ -983,8 +983,8 @@
     {
       "path": "mcp/tests/execution-authorization.test.mjs",
       "source": "mcp/tests/execution-authorization.test.mjs",
-      "bytes": 21191,
-      "sha256": "7ded12fa8469d40c997d2f05b753c60ef891ad4c82e70380146b571219ca078d"
+      "bytes": 21921,
+      "sha256": "1ceb25d052147d3bff92bce7111b79a9712642a191102384c82e96193d8d1cb3"
     },
     {
       "path": "mcp/tests/family-audit.test.mjs",
@@ -1193,14 +1193,14 @@
     {
       "path": "README.md",
       "source": "README.md",
-      "bytes": 13638,
-      "sha256": "eb4dae3e950d447f0d9a4d4f77af14e604f5d90b61db3d1b08aaebdfc1044d70"
+      "bytes": 14895,
+      "sha256": "3df2bf80637b68833d5b0c7a6b6750d7109f728a1a1999fed147aab429f4b65b"
     },
     {
       "path": "README.zh-CN.md",
       "source": "README.zh-CN.md",
-      "bytes": 14019,
-      "sha256": "a25465182f15ef0e818f4ffd87ee39154cbb7dadc04e5ffdbe69b17eb238d943"
+      "bytes": 15199,
+      "sha256": "7282844c3e4fb4f1aa78635992a3568a6d7d1330d599ee2e94654d3cf35615c0"
     },
     {
       "path": "scripts/install-revit2027.ps1",
@@ -1343,8 +1343,8 @@
     {
       "path": "tests/CoreTests/CoreTests.csproj",
       "source": "tests/CoreTests/CoreTests.csproj",
-      "bytes": 11226,
-      "sha256": "fc4a48fd2e7d2fa7127d524c1d4f3e8c5fd14f31cd8c1faf5b44a214d99a2e1c"
+      "bytes": 11336,
+      "sha256": "3ee90d107ba374a016e8cf3dd64c6dfe08f6dbc8e4ce6faf7cff81b03f6b9e66"
     },
     {
       "path": "tests/CoreTests/CreationSourceProtectionTests.cs",
@@ -1577,8 +1577,8 @@
     {
       "path": "tests/CoreTests/Program.cs",
       "source": "tests/CoreTests/Program.cs",
-      "bytes": 98559,
-      "sha256": "f9d42c6d4ade21ccc6e4d3e315045130829271c9c9558de10deeccfc8622f63b"
+      "bytes": 102314,
+      "sha256": "40a8c94f269201f149ce254bdd9213589d8548bb7a1dc221af68268c455d603c"
     },
     {
       "path": "tests/CoreTests/RebarCreationRulesTests.cs",
@@ -2205,6 +2205,12 @@
       "sha256": "469587887813c2755f4d87b4323f8ef02a88f2f05b7433a03c06f06d611bf196"
     },
     {
+      "path": "v27/ExecutionAuthorizationPreference.cs",
+      "source": "v27/ExecutionAuthorizationPreference.cs",
+      "bytes": 8162,
+      "sha256": "3fb554dff9e1e1dc1e47cc63ff45afe6b7c91a973fa7a43a8bd9b6d403f0e936"
+    },
+    {
       "path": "v27/ExecutionProgress.cs",
       "source": "v27/ExecutionProgress.cs",
       "bytes": 664,
@@ -2339,8 +2345,8 @@
     {
       "path": "v27/HouseGenerationService.cs",
       "source": "v27/HouseGenerationService.cs",
-      "bytes": 4561,
-      "sha256": "78640ee0f5ea7624ba2977fa9530bb1ed3ff00f460686d675a7303e77f3d8184"
+      "bytes": 4811,
+      "sha256": "ab18a8ae20e7f07029d4ecbb705836f3589e628602257ad5bc41034b96154aa8"
     },
     {
       "path": "v27/IfcExportRules.cs",
@@ -2531,8 +2537,8 @@
     {
       "path": "v27/ObsidianPrismStatusWindow.cs",
       "source": "v27/ObsidianPrismStatusWindow.cs",
-      "bytes": 48677,
-      "sha256": "69b709825d953e77054e29ee327e0f9c6b6193451156770b32feca768b446a77"
+      "bytes": 56018,
+      "sha256": "34b0a88ee13fa4bbd3e92364c2af8590312d8223a8f5e58e934ac398ee7d5ec7"
     },
     {
       "path": "v27/OpeningHostSurfaceReadbackService.cs",
@@ -2699,8 +2705,8 @@
     {
       "path": "v27/RevitQueryService.cs",
       "source": "v27/RevitQueryService.cs",
-      "bytes": 41307,
-      "sha256": "61cc45f29a3cb82cb0d23d3024dc3eb9c5c24c2ab8e7d60b7bfce6e1fd791343"
+      "bytes": 41716,
+      "sha256": "49c6459c86657af8798c660064a13b57a24a79ed6c5e158476fb4332909b7f42"
     },
     {
       "path": "v27/RibbonIconEnhancer.cs",

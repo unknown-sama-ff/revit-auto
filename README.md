@@ -57,16 +57,25 @@ Only cropped, metadata-stripped view images are shown. Private project inputs, m
 | **Revit 2025 (all `2025.x`)** | `.NET 8` (`net8.0-windows`) | `-RevitYear 2025` | Live Revit bridge & read-only audit verified (including `.NET 8` hot-reload host build) |
 | **Revit 2026 (all `2026.x`)** | `.NET 8` (`net8.0-windows`) | `-RevitYear 2026` | Config, API version pairing, hot-reload config, and deployment path tests verified; live feedback welcome |
 
-## Dual Modeling Modes & Hot-Reload Collaboration
+## Workflow Controls: Modeling Modes, Write Approval & Hot Reload
 
-### 1. Modeling Mode Selection (Instant Panel Toggle + Chat Kickoff)
+The `Revit-Auto` status panel (identical across Revit 2025 / 2026 / 2027) separates three independent controls:
+
+### 1. Modeling Mode — *How the AI models* (Fast vs. Precision)
 
 - **In-panel toggle with Confirm / Cancel:** Select **Fast (`快速出模`, default)** or **Precision (`精细建模`)** inside the `Revit-Auto` status panel and click **Confirm (`确认`)** to save and sync; clicking the top-right `✕` or pressing `Esc` closes without saving.
-- **Chat kickoff confirmation:** Before each independent modeling task, the agent reads the active document, revision, and `modelingMode` via `revit_context_get`, asks you in chat whether to keep or switch the mode, and records a scoped kickoff token. Kickoff confirmation never bypasses exact plan approval or lowers the `0.1 / 1 mm` geometric and clash acceptance gates.
+- **Independent of write approval:** Modeling mode only controls how the AI handles drawing ambiguities and detailing decisions—switching to **Fast** does *not* disable per-plan write approval.
+- **Chat kickoff confirmation:** Before each independent modeling task, the agent reads the active document, revision, and `modelingMode` via `revit_context_get`, asks you in chat whether to keep or switch the mode, and records a scoped kickoff token. Kickoff confirmation never lowers the `0.1 / 1 mm` geometric and clash acceptance gates.
   - **Fast mode (default):** Explicit drawing annotations take precedence over raw CAD measurements; minor omissions use documented standard construction; batch expansion proceeds after pilot verification while logging an assumptions list. Real hard clashes, floating/unseated member ends, and drawn secondary components still must be fixed.
   - **Precision mode:** Stops with evidence and proposals on every text/geometry conflict, family deviation, missing parameter, and pilot milestone for explicit written confirmation.
 
-### 2. Hot Reload: Let AI Agents Improve the Plugin While Modeling
+### 2. Skip Per-Plan Approval (`写入免逐次批准`) — *Who approves model writes* (Optional)
+
+- **Default (OFF — Per-Plan Chat Approval):** Every write plan and table import stops at preview and waits for you to reply with explicit approval in chat.
+- **Optional (ON — Standing Local-Project Authorization):** Flip **Skip Per-Plan Approval (`写入免逐次批准`)** ON in the `Revit-Auto` panel and click **Confirm (`确认`)**, then reload your AI client's `revit-custom` MCP once (no Revit restart required). For editable local `.rvt` projects, the AI still generates a preview and self-reviews it, then executes once without asking you to type "approve" on every step.
+- **Safety boundaries remain intact:** Never auto-saves, closes, or restarts Revit; BIM governance operations still require exact plan confirmation; you can toggle it back OFF anytime in the panel (or via `runtime/execution-authorization.json.revoked`).
+
+### 3. Hot Reload (`热重载`) — *Let AI Agents Improve the Plugin While Modeling*
 
 - The status panel includes a built-in **Hot Reload (`热重载`)** switch with an instant hover `ⓘ` tooltip.
 - When running the hot-reload host (`v27-hotload` + `dev-hot-reload.ps1`, supporting Revit 2025 / 2026 / 2027) with the panel switch enabled, AI agents can compile and hot-reload plugin improvements **without restarting Revit** while modeling. When toggled off, both the host and scripts refuse to trigger reloads.
