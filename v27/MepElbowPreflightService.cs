@@ -19,8 +19,8 @@ internal static class MepElbowPreflightService
         if (!double.IsFinite(length) || length <= 0 || !double.IsFinite(diameterMm) || diameterMm <= 0)
             throw Unknown("Invalid straight segment or diameter.");
         var axis = (end - start).Normalize();
-        var a = Measure(doc, startReference, axis, diameterMm);
-        var b = Measure(doc, endReference, axis.Negate(), diameterMm);
+        var a = MeasurePipe(doc, startReference, axis, diameterMm);
+        var b = MeasurePipe(doc, endReference, axis.Negate(), diameterMm);
         var conditions = new RoutingConditions(RoutingPreferenceErrorLevel.None);
         conditions.AppendCondition(new RoutingCondition(diameterMm / 304.8));
         var selected = pipeType.RoutingPreferenceManager.GetMEPPartId(RoutingPreferenceRuleGroupType.Elbows, conditions);
@@ -33,9 +33,50 @@ internal static class MepElbowPreflightService
         return new(segment, lengthMm, a.takeoutMm, b.takeoutMm, minimumMm, remainingMm, a.symbolId, b.symbolId);
     }
 
+    internal static LengthResult CheckRectangularDuct(Document doc, string segment, XYZ start, XYZ end,
+        double widthMm, double heightMm, EndReference startReference, EndReference endReference, DuctType ductType)
+    {
+        var length = end.DistanceTo(start);
+        if (!double.IsFinite(length) || length <= 0 || !double.IsFinite(widthMm) || widthMm <= 0 || !double.IsFinite(heightMm) || heightMm <= 0)
+            throw Unknown("Invalid straight rectangular duct segment or dimensions.");
+        var axis = (end - start).Normalize();
+        var a = MeasureRectDuct(doc, startReference, axis, widthMm, heightMm);
+        var b = MeasureRectDuct(doc, endReference, axis.Negate(), widthMm, heightMm);
+        var conditions = new RoutingConditions(RoutingPreferenceErrorLevel.None);
+        conditions.AppendCondition(new RoutingCondition(Math.Max(widthMm, heightMm) / 304.8));
+        var selected = ductType.RoutingPreferenceManager.GetMEPPartId(RoutingPreferenceRuleGroupType.Elbows, conditions);
+        if (selected == ElementId.InvalidElementId || selected.Value != a.symbolId || selected.Value != b.symbolId)
+            throw Unknown("Both reference duct elbows must match the routing-rule-selected symbol for the duct type and size.");
+        var lengthMm = JsonDefaults.InternalToMm(length);
+        var minimumMm = Math.Max(2.54, JsonDefaults.InternalToMm(doc.Application.ShortCurveTolerance));
+        var remainingMm = MepElbowPreflightRules.RequireLength(segment, lengthMm, a.takeoutMm, b.takeoutMm, minimumMm);
+        return new(segment, lengthMm, a.takeoutMm, b.takeoutMm, minimumMm, remainingMm, a.symbolId, b.symbolId);
+    }
+
     internal static LengthResult? CheckPipeOperation(Document doc, JsonElement op, Line segment, PipeType pipeType)
     {
-        if (!op.TryGetProperty("elbowTakeoutPreflight", out var proof)) return null;
+        if (!TryParseProof(op, out var startRef, out var endRef)) return null;
+        return CheckPipe(doc, JsonDefaults.String(op, "id") ?? "create_pipe",
+            segment.GetEndPoint(0), segment.GetEndPoint(1), PlanRules.Number(op, "diameterMm"),
+            startRef, endRef, pipeType);
+    }
+
+    internal static LengthResult? CheckDuctOperation(Document doc, JsonElement op, Line segment, DuctType ductType)
+    {
+        if (!TryParseProof(op, out var startRef, out var endRef)) return null;
+        if (JsonDefaults.Has(op, "diameterMm"))
+            throw Unknown("Measured duct elbow preflight currently supports rectangular ducts with widthMm and heightMm.");
+        return CheckRectangularDuct(doc, JsonDefaults.String(op, "id") ?? "create_duct",
+            segment.GetEndPoint(0), segment.GetEndPoint(1),
+            PlanRules.Number(op, "widthMm"), PlanRules.Number(op, "heightMm"),
+            startRef, endRef, ductType);
+    }
+
+    private static bool TryParseProof(JsonElement op, out EndReference startRef, out EndReference endRef)
+    {
+        startRef = null!;
+        endRef = null!;
+        if (!op.TryGetProperty("elbowTakeoutPreflight", out var proof)) return false;
         if (proof.ValueKind != JsonValueKind.Object || proof.EnumerateObject().Count() != 2)
             throw Unknown("Provide exactly start and end elbow witnesses.");
         EndReference GetEnd(string side)
@@ -52,12 +93,12 @@ internal static class MepElbowPreflightService
                 throw Unknown($"Provide a native fittingId, segmentSideConnectorId and finite outsideDirection for the {side} elbow.");
             return new(new ElementId(id.Value), (int)port.Value, new XYZ(x, y, z));
         }
-        return CheckPipe(doc, JsonDefaults.String(op, "id") ?? "create_pipe",
-            segment.GetEndPoint(0), segment.GetEndPoint(1), PlanRules.Number(op, "diameterMm"),
-            GetEnd("start"), GetEnd("end"), pipeType);
+        startRef = GetEnd("start");
+        endRef = GetEnd("end");
+        return true;
     }
 
-    private static (double takeoutMm, long symbolId) Measure(Document doc, EndReference reference,
+    private static (double takeoutMm, long symbolId) MeasurePipe(Document doc, EndReference reference,
         XYZ runDirection, double diameterMm)
     {
         if (doc.GetElement(reference.FittingId) is not FamilyInstance fitting ||
@@ -69,6 +110,28 @@ internal static class MepElbowPreflightService
         if (ports is null || ports.Length != 2 ||
             ports.Any(p => Math.Abs(JsonDefaults.InternalToMm(2 * p.Radius) - diameterMm) > 0.1))
             throw Unknown("The reference needs two native round pipe ports at the planned diameter.");
+        return MeasureElbowPorts(fitting, ports, reference, runDirection);
+    }
+
+    private static (double takeoutMm, long symbolId) MeasureRectDuct(Document doc, EndReference reference,
+        XYZ runDirection, double widthMm, double heightMm)
+    {
+        if (doc.GetElement(reference.FittingId) is not FamilyInstance fitting ||
+            fitting.MEPModel is not MechanicalFitting model || model.PartType != PartType.Elbow)
+            throw Unknown("The reference is not a native duct elbow.");
+        var ports = model.ConnectorManager?.Connectors.Cast<Connector>()
+            .Where(c => c.ConnectorType == ConnectorType.End && c.Domain == Domain.DomainHvac &&
+                c.Shape == ConnectorProfileType.Rectangular).ToArray();
+        if (ports is null || ports.Length != 2 ||
+            ports.Any(p => Math.Abs(JsonDefaults.InternalToMm(p.Width) - widthMm) > 0.1 ||
+                           Math.Abs(JsonDefaults.InternalToMm(p.Height) - heightMm) > 0.1))
+            throw Unknown("The reference needs two native rectangular duct ports at the planned width and height.");
+        return MeasureElbowPorts(fitting, ports, reference, runDirection);
+    }
+
+    private static (double takeoutMm, long symbolId) MeasureElbowPorts(FamilyInstance fitting, Connector[] ports,
+        EndReference reference, XYZ runDirection)
+    {
         var a = ports.SingleOrDefault(p => p.Id == reference.SegmentSideConnectorId)
             ?? throw Unknown("The reference segment-side connector was not found.");
         var b = ports.Single(p => p.Id != a.Id);
@@ -86,7 +149,7 @@ internal static class MepElbowPreflightService
         var s = cos * t - d.DotProduct(v);
         if (t > 0 || s > 0 ||
             JsonDefaults.InternalToMm((a.Origin + u * t).DistanceTo(b.Origin + v * s)) > 0.1)
-            throw Unknown("Reference pipe connector axes do not meet behind both ports within 0.1 mm.");
+            throw Unknown("Reference connector axes do not meet behind both ports within 0.1 mm.");
         return (JsonDefaults.InternalToMm(-t), fitting.Symbol.Id.Value);
     }
 
@@ -100,8 +163,9 @@ internal static class MepElbowPreflightService
         var axis = inwardAxis.Normalize();
         var expectedPort = knee + axis * (expectedTakeoutMm / 304.8);
         var errorMm = JsonDefaults.InternalToMm(segmentPort.Origin.DistanceTo(expectedPort));
+        var domain = segmentPort.Domain;
         var matches = model.ConnectorManager.Connectors.Cast<Connector>().Count(p =>
-            p.ConnectorType == ConnectorType.End && p.Domain == Domain.DomainPiping &&
+            p.ConnectorType == ConnectorType.End && p.Domain == domain &&
             p.CoordinateSystem.BasisZ.Normalize().DotProduct(axis) >= 0.999999 &&
             p.IsConnectedTo(segmentPort) && segmentPort.IsConnectedTo(p) &&
             JsonDefaults.InternalToMm(p.Origin.DistanceTo(expectedPort)) <= 0.1);

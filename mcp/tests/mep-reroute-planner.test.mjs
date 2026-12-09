@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { planMepReroute } from '../mep-reroute-planner.mjs';
+import { planMepReroute, preflightMepLocalBend } from '../mep-reroute-planner.mjs';
 import { validateOperations } from '../workflows.mjs';
 
 const box = (x, z = 0) => ({min:{xMm:x,yMm:0,zMm:z},max:{xMm:x+20,yMm:20,zMm:z+20}});
@@ -63,4 +63,36 @@ test('checks obstacles for all members and does not weaken the requested clearan
   i.runs.push({elementId:20,linkInstanceId:5,boundsMm:box(60,55)});
   assert.equal(planMepReroute(i).translationMm,-60);
   assert.equal(planMepReroute({...i,maxTranslationMm:50}).status,'no_safe_proposal');
+});
+
+test('local tray bend fails closed at the two independent setbacks and 2200 mm', () => {
+  const i=sample();
+  const run=i.runs[0];
+  run.system='tray';
+  assert.ok(run);
+  const floorEvidence={complete:true,maxBareFloorTopMm:0,documentIdentity:i.documentIdentity,documentRevision:i.documentRevision};
+  const localBend={elementId:run.elementId,system:'tray',angleDegrees:90,startMm:{xMm:0,yMm:0,zMm:2250},
+    endMm:{xMm:900,yMm:0,zMm:2350},envelopeBelowAxisMm:50,floorEvidence,
+    availableSetbackBeforeMm:600,availableSetbackAfterMm:599};
+  assert.equal(planMepReroute({...i,localBend}).errorCode,'insufficient_vertical_setback');
+  localBend.availableSetbackAfterMm=600;
+  assert.equal(planMepReroute({...i,localBend}).minimumBareHeadroomMm,2200);
+  localBend.angleDegrees=45;
+  assert.equal(planMepReroute({...i,localBend}).requiredSetbackMm,800);
+  localBend.availableSetbackBeforeMm=localBend.availableSetbackAfterMm=800;
+  floorEvidence.maxBareFloorTopMm=0.1;
+  assert.equal(planMepReroute({...i,localBend}).errorCode,'insufficient_bare_headroom');
+  floorEvidence.documentRevision++;
+  assert.equal(planMepReroute({...i,localBend}).errorCode,'unverified_bare_headroom');
+});
+
+test('rectangular duct separates the planar turn from vertical pitch', () => {
+  const p=preflightMepLocalBend({system:'duct',profile:'rectangular',
+    startMm:{xMm:0,yMm:0,zMm:2500},endMm:{xMm:1000,yMm:1200,zMm:2600},
+    incomingXY:[1,0],outgoingXY:[0,1],minimumStraightMm:300,envelopeBelowAxisMm:150,
+    floorEvidence:{complete:true,maxBareFloorTopMm:100}});
+  assert.equal(p.status,'preflight_pass');
+  assert.deepEqual(p.geometry.verticesMm.map(v=>[v.xMm,v.yMm,v.zMm]),
+    [[0,0,2500],[1000,0,2500],[1000,300,2500],[1000,400,2600],[1000,1200,2600]]);
+  assert.deepEqual(p.operations,[]);
 });

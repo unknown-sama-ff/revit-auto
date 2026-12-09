@@ -4,6 +4,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 import { callRevit } from './bridge.mjs';
 import { createExecutionAuthorization } from './execution-authorization.mjs';
+import { kickoffStrategyPreset, kickoffGateInput, decorateKickoffStrategy } from './execution-authorization.mjs';
 import { validateOperations,OPERATIONS } from './workflows.mjs';
 import { buildLightingScene } from './lighting-scene.mjs';
 import { collisionInputSchema } from './collision-request.mjs';
@@ -39,6 +40,7 @@ import {linksListRequestSchema,linksElementsRequestSchema,cadGeometryRequestSche
 import {scheduleDataRequestSchema,readScheduleData} from './schedule-data.mjs';
 import {mepDisconnectsRequestSchema,readMepDisconnects} from './mep-disconnects.mjs';
 import {mepScopeConnectivitySchema,readScopedMepConnections} from './mep-scope-connectivity.mjs';
+import {mepPenetrationSplitSchema,splitWallPenetrationCollisions} from './mep-b1-audit-helpers.mjs';
 import {CAD_PREFLIGHT_GUIDE,cadPreflightRequestSchema,runCadPreflight} from './cad-preflight.mjs';
 import {CAD_WINDOW_ARGS,runCadWindow} from './cad-preflight-window.mjs';
 import {solveCadTopology} from './cad-topology-solver.mjs';
@@ -62,7 +64,7 @@ const obj = z.record(z.string(),z.unknown());
 register('revit.structural.roof_framing_plan','Read-only single/double-slope roof layout from reviewed bearing points, with ridge and seating checks. Candidate geometry, not native solid verification.',{layout:obj},({layout})=>planRoofFraming(layout));
 register('revit.structural.horizontal_framing_plan','Read-only horizontal framing segmentation around projected opening and corner-column envelopes. Native clearance verification remains required.',{layout:obj},({layout})=>planHorizontalFraming(layout));
 
-register('revit.mep.reroute_plan','Read-only candidate generator for bounded rigid Z translation of a verified closed MEP component. Requires an exact pinned clash/clearance receipt, conservative host-space bounds, and explicit reciprocal physical connector readback. Does not execute; review the Revit plan and repeat the exact clash, connector and warning audits after any approved write.',{
+register('revit.mep.reroute_plan','Read-only candidate generator for local vertical bend preflight or bounded rigid Z translation of a verified closed MEP component. Requires an exact pinned clash/clearance receipt, conservative host-space bounds, and explicit reciprocal physical connector readback. Does not execute; review the Revit plan and repeat the exact clash, connector and warning audits after any approved write.',{
   documentIdentity:z.string().trim().min(1).max(200),
   documentRevision:z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
   collisionResult:obj,
@@ -70,7 +72,8 @@ register('revit.mep.reroute_plan','Read-only candidate generator for bounded rig
   translationStepMm:z.number().finite().positive().optional(),
   maxTranslationMm:z.number().finite().positive().optional(),
   moveElementId:z.number().int().positive().optional(),
-  preferredDirection:z.enum(['up','down']).optional()
+  preferredDirection:z.enum(['up','down']).optional(),
+  localBend:obj.optional().describe('Local bend geometry: movable elementId and system, startMm/endMm, envelopeBelowAxisMm, and pinned floorEvidence {documentIdentity, documentRevision, complete, maxBareFloorTopMm} bounding the full route footprint. Tray: angleDegrees 45/90, availableSetbackBeforeMm/AfterMm. Rectangular duct: profile=rectangular, incomingXY/outgoingXY orthogonal unit vectors, minimumStraightMm. No write operations are emitted.')
 },args=>planMepReroute(args));
 const documentPinFields = {documentIdentity:z.string().trim().min(1).max(200).optional(),expectedRevision:z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional()};
 const scenePoint=z.object({xMm:z.number().finite(),yMm:z.number().finite(),zMm:z.number().finite()});
@@ -85,8 +88,8 @@ function register(name,description,inputSchema,handler,{readOnly=true,idempotent
   });
 }
 const modeKickoffFields={modelingKickoffId:z.string().regex(/^[a-f0-9]{32}$/).optional(),modelingScope:z.string().trim().min(1).max(120).optional(),};
-register('revit.modeling.kickoff.request','Only after explicit user confirmation in chat, synchronize the requested mode and obtain a task-scoped kickoff receipt. This does not independently verify the chat or approve a model plan.',{documentIdentity:z.string().min(1),expectedRevision:z.number().int().nonnegative(),expectedMode:z.enum(['fast','precision']),requestedMode:z.enum(['fast','precision']),confirmationSource:z.literal('user_chat'),scope:z.string().trim().min(1).max(120)},(args,signal)=>callRevit('revit.modeling.kickoff.request',args,signal,{requiredFeatures:['modeling-kickoff-chat-v2']}),{readOnly:false,idempotent:false});
-register('revit.modeling.kickoff.status','Read the scope and status of a kickoff already confirmed in chat.',{kickoffId:z.string().regex(/^[a-f0-9]{32}$/)},(args,signal)=>callRevit('revit.modeling.kickoff.status',args,signal,{requiredFeatures:['modeling-kickoff-v1']}));
+register('revit.modeling.kickoff.request','Only after explicit user confirmation in chat, synchronize the requested mode and obtain a task-scoped kickoff receipt. This does not independently verify the chat or approve a model plan.',{documentIdentity:z.string().min(1),expectedRevision:z.number().int().nonnegative(),expectedMode:z.enum(['fast','precision']),requestedMode:z.enum(['fast','precision']),confirmationSource:z.literal('user_chat'),scope:z.string().trim().min(1).max(120),strategyPreset:kickoffStrategyPreset.optional()},(args,signal)=>callRevit('revit.modeling.kickoff.request',args,signal,{requiredFeatures:['modeling-kickoff-chat-v2', ...(args.strategyPreset ? ['modeling-kickoff-strategy-v1'] : [])]}),{readOnly:false,idempotent:false});
+register('revit.modeling.kickoff.status','Read the approved kickoff and evaluate coordination decisions without granting write permission.',{kickoffId:z.string().regex(/^[a-f0-9]{32}$/),gate:kickoffGateInput.optional()},async({kickoffId,gate},signal)=>decorateKickoffStrategy(await callRevit('revit.modeling.kickoff.status',{kickoffId},signal,{requiredFeatures:['modeling-kickoff-v1']}),gate));
 function modelingCall(args){return (method,input,signal,options)=>{
   if(['revit.plan.create','revit.workflow.run','revit.import.preview'].includes(method)){
     // Native validates every model plan (including raw bridge clients), not just named MCP helpers.
@@ -204,6 +207,7 @@ register('revit.delivery.export','Write a new multi-discipline BIM delivery bund
 register('revit.schedule.data','Read-only paginated rendered table data (columns, body rows, row kinds, and optional merged-cell metadata) for an explicitly selected ViewSchedule. Failed cell renders return null.',scheduleDataRequestSchema,(args,signal)=>readScheduleData(args,callRevit,signal));
 register('revit.mep.disconnects','Read-only bounded scan of MEPCurve and MEP FamilyInstance elements for open physical End connectors, with optional domain filter and explicit graphical viewId scope. Unknown connector reads stay separate.',mepDisconnectsRequestSchema,(args,signal)=>readMepDisconnects(args,callRevit,signal));
 register('revit.mep.connectivity_acceptance','Read-only acceptance of a pinned, explicit MEP inventory: distinguishes declared boundary ports, intended unwired electrical ends, internal breaks, reciprocal links and unknown evidence. Never repairs the model.',mepScopeConnectivitySchema,(args,signal)=>readScopedMepConnections(args,callRevit,signal));
+register('revit.mep.penetration_collision_split','Read-only classifier separating registered non-load-bearing OST_Walls penetrations (linked model untouched, no holes cut) from blocking unregistered structural/MEP hard collisions.',mepPenetrationSplitSchema,args=>splitWallPenetrationCollisions(args.collisions,args.registry));
 register('revit.cad.preflight_window','Extract one bounded ModelSpace DWG selection window and return a confined resume manifest. This is partial evidence, not full geometry or semantic coverage; the source DWG is never modified.',CAD_WINDOW_ARGS,(args,signal)=>runCadWindow(args,signal),{idempotent:false});
 register('revit.structural.analytical_audit','Read-only audit of structural AnalyticalMember and AnalyticalPanel elements, reporting connected vs. dangling endpoints for PKPM/ETABS/Robot export readiness.',{},(args,signal)=>callRevit('revit.structural.analytical_audit',args,signal));
 register('revit.mep.system_balance','Read-only balance summary of MechanicalSystem and PipingSystem elements including flow, static pressure, element counts, and unassigned base equipment warnings.',{},(args,signal)=>callRevit('revit.mep.system_balance',args,signal));
@@ -229,8 +233,14 @@ register('revit.sheet_set.export','Read-only batch export of selected Revit shee
 register('revit.cad.preflight','CAD drawing inspection and completeness judgment before Revit modeling. DWG extraction writes a separate evidence folder. Inspects layers, text/MTEXT, dimensions, grids, levels/elevations, blocks, geometry and proxy entities on an isolated copy without modifying the DWG or Revit. Returns an explicit complete/incomplete verdict, missing-items list, skills-confirmation check, and a mandatory two-branch user confirmation gate (complete: user confirms Yes to start modeling; incomplete: user chooses proceed anyway or supplement drawings).',cadPreflightRequestSchema,(args,signal)=>runCadPreflight(args,signal),{readOnly:false,idempotent:false,destructive:false});
 register('revit.operations.list','List operation types supported by this MCP client and the example guide. Consult the loaded native features before using an operation.',{},async()=>({executionAuthorization:executionAuthorization.summary(),operations:[...OPERATIONS],units:'mm, absolute Z from internal project origin',required:'Read resources revit-custom://operation-guide, revit-custom://safety and revit-custom://cad-preflight-guide. Specify known ids; @id references can point to earlier operations.'}));
 register('revit.workflow.list','List the controlled legacy-to-Revit-2027 workflow registry, migration state, planning modes, required read queries, affected categories and safety boundary. No model access or mutation.',{},async()=>({workflows:listWorkflows(),scriptExecution:'not-exposed',runtime:'Revit 2025/2026 (.NET 8), Revit 2027 (.NET 10); feature availability follows the connected host'}));
-const planInput = {...modeKickoffFields,diagnosticPreviewOnly:z.boolean().optional(),summary:z.string().min(1),documentIdentity:z.string().min(1),source:z.string().optional(),expectedRevision:z.number().int().min(0).optional(),topologicalWallOrder:z.boolean().optional(),topologicalBuildOrder:z.boolean().optional(),operations:z.array(obj).min(1).max(1000)};
-register('revit.plan.create','Validate and preview a proposed plan without changing elements. Missing types, hosts and unit errors are rejected. An operator-approved modelingKickoffId and modelingScope are required for any executable preview. DiagnosticPreviewOnly permits inspection of BIM governance operations without a kickoff; those previews cannot be executed. Document identity/revision must still match. Expiry is returned by the native plan.',planInput,(args,signal)=>{validateOperations(args.operations); return callRevit('revit.plan.create',args,signal);});
+const planOperationInput=z.looseObject({
+  groupKey:z.string().min(1).max(80)
+    .refine(key=>key===key.trim()&&!/^[\$@]|[\x00-\x1f\x7f-\x9f]/.test(key), 'groupKey must be trimmed, without control characters or a reserved $/@ prefix.')
+    .describe('Optional isolation key; dependent operations must share a key. In group_isolated, omitted keys are singletons.')
+    .optional()
+});
+const planInput = {...modeKickoffFields,executionMode:z.enum(['atomic','group_isolated']).describe('Default atomic; group_isolated commits independent groups and rolls back failed groups. BIM governance requires atomic.').optional(),diagnosticPreviewOnly:z.boolean().optional(),summary:z.string().min(1),documentIdentity:z.string().min(1),source:z.string().optional(),expectedRevision:z.number().int().min(0).optional(),topologicalWallOrder:z.boolean().optional(),topologicalBuildOrder:z.boolean().optional(),operations:z.array(planOperationInput).min(1).max(1000)};
+register('revit.plan.create','Validate and preview a proposed plan without changing elements. Missing types, hosts and unit errors are rejected. An operator-approved modelingKickoffId and modelingScope are required for any executable preview. DiagnosticPreviewOnly permits inspection of BIM governance operations without a kickoff; those previews cannot be executed. Document identity/revision must still match. Expiry is returned by the native plan.',planInput,(args,signal)=>{validateOperations(args.operations.map(({groupKey,...op})=>op)); return callRevit('revit.plan.create',args,signal);});
 register('revit.plan.get','Get status of an existing plan, especially after a timeout. Committed plans return their receipt; pending plans never write.',{planId:z.string().min(1)},(args,signal)=>callRevit('revit.plan.get',args,signal));
 register('revit.plan.confirm','After explicit user chat approval of the unchanged previewed plan, execute once without any Revit confirmation dialog. For BIM governance operations pass approvedPlanId equal to planId after exact chat approval. One transaction group, no automatic save.',{planId:z.string().min(1),approvedPlanId:z.string().regex(/^[a-f0-9]{32}$/).optional()},(args,signal)=>executionAuthorization.commit('revit.plan.confirm',args,signal),{readOnly:false});
 register('revit.plan.cancel','Cancel a pending preview. A committed plan cannot be cancelled; use Revit Undo instead.',{planId:z.string().min(1)},(args,signal)=>callRevit('revit.plan.cancel',args,signal));

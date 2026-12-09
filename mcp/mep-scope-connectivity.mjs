@@ -40,7 +40,7 @@ export function auditScopedMepConnections(items,{expectedElementIds,declaredBoun
  const classify=[], adjacency=new Map(expectedElementIds.map(e=>[e,new Set()]));
  const pathEdges=new Map(expectedElementIds.map(e=>[e,new Map()]));
  const transitCurves=new Set(["Pipe","FlexPipe","Duct","FlexDuct","CableTray","Conduit","Wire"]);
- const transitFittings=new Set([-2008049]);
+ const transitFittings=new Set([-2008049,-2008010,-2008126,-2008128]);
  for(const [key,p] of ports){
    const label=(classification,reason)=>classify.push({elementId:p.elementId,connectorId:p.connectorId,domain:p.domain,classification,reason});
    if(p.connectionStatusSupported!==true||p.peerReferencesSupported!==true||typeof p.connected!=='boolean'||!Array.isArray(p.peers)||p.peers.length>128||!p.peers.every(validPort)){

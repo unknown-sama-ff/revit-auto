@@ -503,7 +503,9 @@ export function validateOperations(operations) {
         if (op.operationType === 'create_duct') { requireField(op,'ductTypeId'); requireField(op,'systemTypeId'); validateDuctDimensions(op); }
         if (op.elbowTakeoutPreflight !== undefined) {
           const proof = op.elbowTakeoutPreflight;
-          if (op.operationType !== 'create_pipe' || !proof || typeof proof !== 'object' ||
+          const allowedTarget = op.operationType === 'create_pipe' ||
+            (op.operationType === 'create_duct' && op.diameterMm === undefined);
+          if (!allowedTarget || !proof || typeof proof !== 'object' ||
               Object.keys(proof).length !== 2 || !['start','end'].every(side => {
                 const e = proof[side], d = e?.outsideDirection;
                 return e && typeof e === 'object' && Object.keys(e).length === 3 &&
@@ -513,7 +515,7 @@ export function validateOperations(operations) {
                     d && typeof d === 'object' && Object.keys(d).length === 3 &&
                     [d.x,d.y,d.z].every(Number.isFinite) && Math.hypot(d.x,d.y,d.z) > 1e-9;
               }))
-            throw new Error('elbowTakeoutPreflight requires two exact native elbow witnesses on create_pipe.');
+            throw new Error('elbowTakeoutPreflight requires two exact native elbow witnesses on create_pipe or rectangular create_duct.');
         }
         break;
       case 'create_floor':

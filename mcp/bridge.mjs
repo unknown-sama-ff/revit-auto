@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
+import { bimOperationNames } from './bim-governance.mjs';
 import { buildStallReceipt, classifyRevitBridgeStall, inspectRevitHostState } from './stall-recovery.mjs';
 const runtime = path.resolve(import.meta.dirname,'..','runtime','bridge.json');
 // Adapted from rvt-mcp ToolGateway.TransportGrace (e49c796, Apache-2.0).
@@ -34,6 +35,24 @@ function requireFeatures(info,required){
 export async function callRevit(method,params = {},signal,{requiredFeatures=[],inspectHostState=inspectRevitHostState,probeTimeoutMs=2000}={}) {
   if(!Array.isArray(requiredFeatures)||requiredFeatures.length>64||requiredFeatures.some(f=>typeof f!=='string'||!f.trim()||f.length>200))
     throw Object.assign(new Error('Invalid internal requiredFeatures.'),{code:'invalid_required_features'});
+  if(method==='revit.plan.create') {
+    const invalid=(code,message)=>{throw Object.assign(new Error(message),{code});};
+    const mode=params.executionMode;
+    if(mode!==undefined && mode!=='atomic' && mode!=='group_isolated')
+      invalid('invalid_execution_mode','executionMode must be atomic or group_isolated.');
+    const operations=Array.isArray(params.operations)?params.operations:[];
+    const grouped=operations.filter(op=>op && Object.hasOwn(op,'groupKey'));
+    if(grouped.some(({groupKey:key})=>typeof key!=='string'||key.length<1||key.length>80||key!==key.trim()||/^[\$@]|[\x00-\x1f\x7f-\x9f]/.test(key)))
+      invalid('invalid_group_key','groupKey must be a trimmed string of 1..80 characters, without control characters or a reserved $/@ prefix.');
+    if(mode==='group_isolated') {
+      if(operations.some(op=>bimOperationNames.includes(op?.operationType)))
+        invalid('bim_requires_atomic','BIM governance requires an atomic plan and exact chat approval.');
+      if(params.topologicalWallOrder===true || params.topologicalBuildOrder===true)
+        invalid('group_order_conflict','group_isolated preserves first-seen group order and cannot use topological reordering.');
+    }
+    if(mode==='group_isolated' || grouped.length)
+      requiredFeatures=[...new Set([...requiredFeatures,'plan-group-isolated-v1'])];
+  }
   if(method==='revit.inspect'&&params.includeBounds===true)
     requiredFeatures=[...new Set([...requiredFeatures,'element-bounds-snapshot'])];
   if(method==='revit.plan.create' && params.operations?.some(op => op.operationType === 'create_family_instance' && op.linkedFloorUnderside !== undefined))

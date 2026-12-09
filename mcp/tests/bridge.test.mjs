@@ -550,3 +550,67 @@ test('explicit steel end controls or overlap policy cannot preview on older nati
   }
  }
 });
+
+test('isolated plan uses the real MCP schema, preserves group metadata and requires a capable native plugin',async()=>{
+  const requests=[];
+  let f,legacy,client;
+  try {
+    f=await fixture((request,socket)=>{requests.push(request);send(socket,{planId:'preview',status:'pending'});},{features:['plan-group-isolated-v1']});
+    legacy=await fixture(()=>assert.fail('Legacy plugin must not receive an isolated plan'));
+    client=new Client({name:'grouped-plan-test',version:'1'});
+    await client.connect(new StdioClientTransport({command:process.execPath,args:[path.resolve(import.meta.dirname,'../revit-custom.mjs')],env:{REVIT_AI_CONFIG:f.config},stderr:'pipe'}));
+    const args={summary:'Group preview',documentIdentity:'test-copy',expectedRevision:2,
+      executionMode:'group_isolated',operations:[{operationType:'create_level',name:'Test',elevationMm:3000,groupKey:'run-a'}]};
+    const result=await client.callTool({name:'revit_plan_create',arguments:args});
+    assert.equal(result.isError??false,false,JSON.stringify(result.content));
+    assert.deepEqual(requests.map(({method,params})=>({method,params})),[{method:'revit.plan.create',params:args}]);
+
+    const invalid=[
+      {...args,executionMode:'best_effort'},
+      {...args,operations:[{...args.operations[0],groupKey:'$reserved'}]},
+      {...args,topologicalBuildOrder:true},
+    ];
+    for(const bad of invalid) assert.equal((await client.callTool({name:'revit_plan_create',arguments:bad})).isError,true);
+    assert.equal(requests.length,1);
+
+    const old=process.env.REVIT_AI_CONFIG;
+    process.env.REVIT_AI_CONFIG=legacy.config;
+    try {
+      await assert.rejects(callRevit('revit.plan.create',{...args,operations:[{operationType:'rename_workset',groupKey:'a'}]}),
+        error=>error.code==='bim_requires_atomic');
+      assert.equal(legacy.bridgeInfoCalls,0);
+      await assert.rejects(callRevit('revit.plan.create',args),
+        error=>error.code==='feature_not_loaded'&&error.details.requiredFeatures.includes('plan-group-isolated-v1'));
+      assert.equal(legacy.bridgeInfoCalls,1);
+    } finally {if(old===undefined)delete process.env.REVIT_AI_CONFIG;else process.env.REVIT_AI_CONFIG=old;}
+  } finally {
+    await client?.close();
+    await f?.close();
+    await legacy?.close();
+  }
+});
+
+test('MCP reroute preflight returns a tray setback hold without contacting native Revit',async()=>{
+  const f=await fixture(()=>assert.fail('Read-only local preflight must not send native requests'));
+  const client=new Client({name:'reroute-preflight-test',version:'1'});
+  try {
+    await client.connect(new StdioClientTransport({command:process.execPath,args:[path.resolve(import.meta.dirname,'../revit-custom.mjs')],env:{REVIT_AI_CONFIG:f.config},stderr:'pipe'}));
+    const documentIdentity='copy', documentRevision=7;
+    const boundsMm={min:{xMm:0,yMm:0,zMm:2240},max:{xMm:1000,yMm:100,zMm:2350}};
+    const args={documentIdentity,documentRevision,runs:[
+      {elementId:1,system:'tray',movable:true,boundsMm,ports:[]},
+      {elementId:2,linkInstanceId:3,system:'gravity',boundsMm,ports:[]}
+    ],collisionResult:{documentIdentity,documentRevision,collisions:[
+      {targetElementId:1,candidateElementId:2,linkInstanceId:3,evidence:'exact-solid-intersection',intersectionVolumeMm3:200}
+    ],clearanceViolations:[],unknown:[],scope:{clearanceMm:0,truncated:false},diagnostics:{complete:true}},
+    localBend:{elementId:1,system:'tray',angleDegrees:90,availableSetbackBeforeMm:599,availableSetbackAfterMm:900,
+      startMm:{xMm:0,yMm:0,zMm:2300},endMm:{xMm:1000,yMm:0,zMm:2400},envelopeBelowAxisMm:100,
+      floorEvidence:{documentIdentity,documentRevision,complete:true,maxBareFloorTopMm:0}}};
+    const result=await client.callTool({name:'revit_mep_reroute_plan',arguments:args});
+    assert.equal(result.isError??false,false,JSON.stringify(result.content));
+    const receipt=JSON.parse(result.content[0].text);
+    assert.equal(receipt.errorCode,'insufficient_vertical_setback');
+    assert.deepEqual(receipt.operations,[]);
+    assert.equal(f.bridgeInfoCalls,0);
+  } finally {await client.close(); await f.close();}
+});

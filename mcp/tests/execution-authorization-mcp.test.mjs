@@ -14,7 +14,7 @@ async function fixture(t, outside = false, broad = false) {
   const model = path.join(dir, 'isolated.rvt'), other = path.join(dir, 'other.rvt');
   await fs.writeFile(model, 'test fixture'); await fs.writeFile(other, 'test fixture');
   const id = randomUUID().replaceAll('-', ''), calls = [], sockets = new Set();
-  let committed = false, operatorKickoffApproved = false;
+  let committed = false, operatorKickoffApproved = false, strategyPreset;
   const plan = { planId: id, documentIdentity: 'doc-a', documentRevision: 0, status: 'pending',
     expiresAtUtc: new Date(Date.now() + 3600000).toISOString(), operations: [{ operationType: 'set_parameter' }], warnings: [],
     requiresConfirmation: true, confirmationMode: 'chat', confirmation: 'User approval in chat' };
@@ -28,7 +28,7 @@ async function fixture(t, outside = false, broad = false) {
       buffer += chunk.toString('utf8'); const end = buffer.indexOf(String.fromCharCode(10)); if (end < 0) return;
       const request = JSON.parse(buffer.slice(0, end)); assert.equal(request.token, token); calls.push(request.method);
       let value;
-      if (request.method === 'revit.bridge.info') value = { protocol: 'revit-auto-2027-v2', confirmationMode: 'chat', features: ['modeling-kickoff-v1','modeling-kickoff-chat-v2'] };
+      if (request.method === 'revit.bridge.info') value = { protocol: 'revit-auto-2027-v2', confirmationMode: 'chat', features: ['modeling-kickoff-v1','modeling-kickoff-chat-v2','modeling-kickoff-strategy-v1'] };
       else if (request.method === 'revit.context.get') value = {...context,modelingMode:operatorKickoffApproved?'precision':'fast',modelingPolicy:{requiresKickoffConfirmation:true}};
       else if (request.method === 'revit.modeling.kickoff.request') {
         assert.equal(request.params.expectedMode,'fast'); assert.equal(request.params.requestedMode,'precision');
@@ -36,11 +36,13 @@ async function fixture(t, outside = false, broad = false) {
         assert.equal(request.params.expectedRevision,0);
         assert.equal(request.params.confirmationSource,'user_chat');
         operatorKickoffApproved=true;
-        value={id:modelingKickoffId,state:'approved'};
+        strategyPreset=request.params.strategyPreset;
+        value={id:modelingKickoffId,state:'approved', strategyPreset};
       }
       else if (request.method === 'revit.modeling.kickoff.status') {
         assert.equal(request.params.kickoffId,modelingKickoffId);
-        value={id:modelingKickoffId,state:operatorKickoffApproved?'approved':'pending'};
+        value={id:modelingKickoffId,state:operatorKickoffApproved?'approved':'pending', strategyPreset};
+        assert.equal(request.params.gate, undefined);
       }
       else if (request.method === 'revit.search') value = { items: [], hasMore: false };
       else if (request.method === 'revit.plan.create') {
@@ -78,7 +80,8 @@ async function fixture(t, outside = false, broad = false) {
   });
   await client.connect(new StdioClientTransport({ command: process.execPath, args: [path.join(root, 'mcp/revit-custom.mjs')],
     env: { REVIT_AI_CONFIG: config, REVIT_AI_EXECUTION_AUTHORIZATION: policy }, stderr: 'pipe' }));
-  return { client, calls, id, plan, modelingKickoffId, modelingScope, approveKickoff:()=>{operatorKickoffApproved=true;} };
+  return { client, calls, id, plan, modelingKickoffId, modelingScope, approveKickoff:()=>{operatorKickoffApproved=true;
+        strategyPreset=request.params.strategyPreset;} };
 }
 const call = async (f, name) => { const r = await f.client.callTool({ name, arguments: { planId: f.id } }); return { error: r.isError === true, data: JSON.parse(r.content[0].text) }; };
 
@@ -163,4 +166,18 @@ test('real stdio kickoff requires a chat attestation and synchronizes the mode w
   assert.equal((await callTool('revit_modeling_kickoff_status',{kickoffId:kickoff.id})).state,'approved');
   assert.equal((await callTool('revit_context_get')).modelingMode,'precision');
   assert.ok(!f.calls.includes('revit.plan.confirm')&&!f.calls.includes('revit.plan.create'));
+});
+
+test('real stdio uses the native strategy receipt when evaluating a gate',async t=>{
+  const f=await fixture(t);
+  const request=await f.client.callTool({name:'revit_modeling_kickoff_request',arguments:{
+    expectedMode:'fast',requestedMode:'precision',documentIdentity:'doc-a',expectedRevision:0,
+    scope:f.modelingScope,confirmationSource:'user_chat',strategyPreset:'standard_coordination'}});
+  assert.notEqual(request.isError,true,request.content[0].text);
+  const kickoff=JSON.parse(request.content[0].text);
+  const response=await f.client.callTool({name:'revit_modeling_kickoff_status',arguments:{kickoffId:kickoff.id,
+    gate:{action:'local_clear_offset',bareHeadroomMm:2200,hardCollisionCount:0}}});
+  assert.notEqual(response.isError,true,response.content[0].text);
+  assert.equal(JSON.parse(response.content[0].text).gateDecision.status,'proceed_pending_final_review');
+  assert.ok(!f.calls.includes('revit.plan.confirm'));
 });

@@ -4,7 +4,10 @@ namespace RevitAutoV27;
 
 public sealed class ModelingKickoff
 {
-    public sealed record Request(string Id, string DocumentIdentity, long Revision, string CurrentMode, string RequestedMode, string Scope, DateTime ExpiresAtUtc, string State);
+    public sealed record Request(string Id, string DocumentIdentity, long Revision, string CurrentMode, string RequestedMode, string Scope, DateTime ExpiresAtUtc, string State)
+    {
+        public string? StrategyPreset { get; init; }
+    }
     private readonly Func<string, bool> persist;
     private Request? request;
     public ModelingKickoff(string? mode, Func<string, bool> persist)
@@ -18,14 +21,16 @@ public sealed class ModelingKickoff
     public static string Summary(string mode) => mode == "precision"
         ? "图纸冲突、原族偏差、缺省参数和单类样板均逐项确认。"
         : "优先采用明确图纸标注，小项按常规构造，样板通过后批量推进；精度与碰撞门禁不变。";
-    public Request ConfirmFromChat(string identity, long revision, string expectedMode, string requestedMode, string scope, DateTime utcNow)
+    public Request ConfirmFromChat(string identity, long revision, string expectedMode, string requestedMode, string scope, DateTime utcNow, string? strategyPreset = null)
     {
         if (!IsMode(requestedMode) || string.IsNullOrWhiteSpace(identity) || revision < 0 || string.IsNullOrWhiteSpace(scope) || scope.Length > 120 || scope.Any(char.IsControl))
             throw new ArgumentException("Invalid document, mode or scope.");
+        if (strategyPreset is not (null or "standard_coordination" or "strict_cad_only"))
+            throw new ArgumentException("Invalid kickoff strategy preset.");
         if (Mode != expectedMode) throw new InvalidOperationException("The modeling mode changed; read context again.");
         if (!Choose(requestedMode)) throw new InvalidOperationException("The modeling mode could not be saved.");
         return request = new(Guid.NewGuid().ToString("N"), identity, revision, expectedMode, requestedMode, scope.Trim(),
-            utcNow.AddMinutes(120), "approved");
+            utcNow.AddMinutes(120), "approved") { StrategyPreset = strategyPreset };
     }
     public Request? Get(string id, string identity, DateTime utcNow)
     {

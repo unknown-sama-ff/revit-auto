@@ -12,11 +12,14 @@ internal static class MepMixedJunctionRules
             JsonDefaults.String(op, "fittingType") is not ("tee" or "cross") ||
             value.ValueKind != JsonValueKind.Number || !value.TryGetDouble(out var setback) ||
             !double.IsFinite(setback) || setback <= 0 || setback > 10000)
-            throw new BridgeException("invalid_mixed_junction", "reducerSetbackMm must be in (0, 10000] and is supported only for tee/cross pipe fittings.");
+            throw new BridgeException("invalid_mixed_junction", "reducerSetbackMm must be in (0, 10000] and is supported only for tee/cross pipe or rectangular duct fittings.");
         if (op.TryGetProperty("parameters", out _))
             throw new BridgeException("invalid_mixed_junction", "Mixed-junction creation does not support parameters; use a separate reviewed parameter operation.");
         return setback;
     }
+
+    internal static bool IsRectangularDimensionReduced(double maxWidthMm, double maxHeightMm, double legWidthMm, double legHeightMm, double toleranceMm = 0.01) =>
+        (maxWidthMm - legWidthMm) > toleranceMm || (maxHeightMm - legHeightMm) > toleranceMm;
 
     internal static void RequireSpace(int leg, double lengthMm, double setbackMm, double minimumMm)
     {
@@ -26,4 +29,3 @@ internal static class MepMixedJunctionRules
                 FormattableString.Invariant($"Leg {leg}: usable straight length {lengthMm:F3} mm, reducer setback {setbackMm:F3} mm, minimum straight length {minimumMm:F3} mm."));
     }
 }
-

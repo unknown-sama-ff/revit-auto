@@ -87,6 +87,7 @@ internal sealed class ModelPlan
     public required List<JsonElement> Operations { get; init; }
     public FamilyHostGeometryPreflight? FamilyHostGeometryPreflight { get; init; }
     public object? ElbowPreflight { get; init; }
+    public string ExecutionMode { get; init; } = PlanExecutionRules.Atomic;
     public bool DiagnosticPreviewOnly { get; init; }
     public JsonElement[]? BimOperationPreviews { get; init; }
     public List<string> Warnings { get; } = [];
@@ -98,7 +99,7 @@ internal sealed class ModelPlan
     private object ViewState(string status, object? receipt) => new
     {
         planId = PlanId, documentIdentity = DocumentIdentity, documentRevision = DocumentRevision,
-        source = Source, summary = Summary, operations = Operations,
+        source = Source, summary = Summary, operations = Operations, executionMode = ExecutionMode,
         familyHostGeometryPreflight = FamilyHostGeometryPreflight, elbowPreflight = ElbowPreflight,
         affectedCategories = Operations.Select(o => JsonDefaults.String(o, "category") ?? JsonDefaults.String(o, "operationType")).Distinct(),
         diagnosticPreviewOnly = DiagnosticPreviewOnly, bimOperationPreviews = BimOperationPreviews, requiresExactBimApproval = BimOperationPreviews is not null,
@@ -183,7 +184,7 @@ internal static class PlanRules
             throw BimOperationRules.Invalid("set_active_workset must be a standalone plan because it changes session state.");
         if (operations.Count is < 1 or > MaxOperations) throw new BridgeException("invalid_plan", $"A plan needs 1..{MaxOperations} operations.");
         var known = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var op in operations)
+        foreach (var op in operations.Select(PlanExecutionRules.StripMetadata))
         {
             var type = JsonDefaults.String(op, "operationType");
             if (type is null || (!Supported.Contains(type) && !BimOperationRules.IsOperation(type))) throw new BridgeException("unsupported_operation", $"Unsupported operation '{type}'.");

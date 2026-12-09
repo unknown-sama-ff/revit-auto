@@ -95,6 +95,7 @@ internal static class CollisionCheckService
         using var options = new SolidCurveIntersectionOptions { ResultType = SolidCurveIntersectionMode.CurveSegmentsInside };
         var clock = Stopwatch.StartNew();
         var records = new List<object>();
+        var typedRecords = new List<LinkedVerticalProbeRules.VerticalProbeRecord>();
         foreach (var id in ids)
         {
             CheckBudget(clock,cancellation);
@@ -123,9 +124,13 @@ internal static class CollisionCheckService
                 { status="unknown";reason="native_solid_ray_unavailable"; }
             }
             if (read.Solids.Count>128) { status="unknown";reason="solid_budget"; }
-            records.Add(new{linkedElementId=id,category=element.Category?.Name,name=element.Name,status,reason,zSpansMm=spans.OrderBy(s=>s[0])});
+            var orderedSpans = spans.OrderBy(s => s[0]).ToArray();
+            var builtInCat = element.Category is Category c ? ((BuiltInCategory)c.Id.Value).ToString() : null;
+            typedRecords.Add(new(id, builtInCat, element.Category?.Name, status, reason, orderedSpans));
+            records.Add(new{linkedElementId=id,builtInCategory=builtInCat,category=element.Category?.Name,name=element.Name,status,reason,zSpansMm=orderedSpans});
         }
-        return NativeReadSnapshot.Freeze(new{readOnly=true,coverage="explicit candidates only",linkInstanceId=linkId,xMm=x,yMm=y,minZMm=low,maxZMm=high,records});
+        var summary = LinkedVerticalProbeRules.Summarize(typedRecords);
+        return NativeReadSnapshot.Freeze(new{readOnly=true,coverage="explicit candidates only",linkInstanceId=linkId,xMm=x,yMm=y,minZMm=low,maxZMm=high,summary,records});
     }
 
     public static object Check(UIApplication app, JsonElement parameters, CancellationToken cancellation)

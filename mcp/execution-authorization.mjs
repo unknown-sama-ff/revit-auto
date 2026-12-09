@@ -203,3 +203,52 @@ export async function createExecutionAuthorization({ repoRoot, call, policyPath,
   }
   return { summary, describe, instructions, present, commit };
 }
+const redLines = Object.freeze([
+  'kickoff_scope_boundary_or_elevation', 'unresolved_headroom',
+  'structural_opening_or_change', 'missing_safety_or_pressure_family',
+  'cad_omission_or_conflict', 'external_family_search_or_import',
+  'major_cross_discipline_trunk_elevation', 'final_save_or_freeze', 'milestone_review',
+]);
+const coordinationActions = Object.freeze([
+  'standard_sprinkler_sizing', 'standard_hydrant_sizing', 'same_system_tray_size',
+  'local_clear_offset', 'nonbearing_brick_penetration_registration',
+]);
+export const kickoffStrategyPreset = z.enum(['standard_coordination', 'strict_cad_only']);
+export const kickoffGateInput = z.object({
+  action: z.enum([...redLines, ...coordinationActions]),
+  redFlags: z.array(z.enum(redLines)).max(redLines.length).optional(),
+  bareHeadroomMm: z.number().finite().nonnegative().optional(),
+  hardCollisionCount: z.number().int().nonnegative().optional(),
+  sameSystemConfirmed: z.literal(true).optional(),
+  nonbearingBrickConfirmed: z.literal(true).optional(),
+  registryOnly: z.literal(true).optional(),
+}).strict();
+
+export function decorateKickoffStrategy(receipt, input) {
+  // A legacy response is unchanged unless the caller explicitly asks to evaluate a gate.
+  if (!receipt?.strategyPreset && input === undefined) return receipt;
+  const strategyPreset = receipt?.strategyPreset ?? null;
+  const active = receipt?.state === 'approved' && kickoffStrategyPreset.safeParse(strategyPreset).success;
+  const strategy = { strategyPreset, active, redLines,
+    automaticallyEligibleActions: active && strategyPreset === 'standard_coordination' ? coordinationActions : [],
+    doesNotGrantWritePermission: true };
+  if (input === undefined) return { ...receipt, strategy };
+  const gate = kickoffGateInput.parse(input);
+  const flags = [...new Set([...(redLines.includes(gate.action) ? [gate.action] : []), ...(gate.redFlags ?? [])])];
+  let decision;
+  if (flags.length) decision = { tier: 1, status: 'await_operator_approval', reasons: flags };
+  else if (!active || strategyPreset !== 'standard_coordination')
+    decision = { tier: 2, status: 'hold', reason: active ? 'strict_cad_only' : 'no_active_preset' };
+  else {
+    const evidenceValid = gate.action === 'local_clear_offset'
+      ? gate.bareHeadroomMm >= 2200 && gate.hardCollisionCount === 0
+      : gate.action === 'same_system_tray_size' ? gate.sameSystemConfirmed === true
+      : gate.action === 'nonbearing_brick_penetration_registration'
+        ? gate.nonbearingBrickConfirmed === true && gate.registryOnly === true
+        : true;
+    decision = evidenceValid
+      ? { tier: 2, status: 'proceed_pending_final_review', annotation: '\u5f85\u7ec8\u5ba1' }
+      : { tier: 2, status: 'hold', reason: 'missing_or_failing_coordination_evidence' };
+  }
+  return { ...receipt, strategy, gateDecision: decision };
+}

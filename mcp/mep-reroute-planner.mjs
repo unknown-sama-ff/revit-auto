@@ -61,8 +61,67 @@ function protect(a,b) {
   return (priority[a.system] ?? 0) - (priority[b.system] ?? 0);
 }
 
+// Local geometry is a candidate only: supplied floor observations and nominal stock
+// never substitute for as-built Revit fitting envelopes or native collision/port checks.
+export function preflightMepLocalBend(request) {
+  const hold = (errorCode, details = {}) => ({status:'hold', errorCode, operations:[],
+    ...details});
+  const {system, profile, startMm, endMm, incomingXY, outgoingXY, angleDegrees,
+    availableSetbackBeforeMm, availableSetbackAfterMm, floorEvidence, envelopeBelowAxisMm} = request ?? {};
+  if (!systems.includes(system) || ![startMm,endMm].every(p => axes.every(k => Number.isFinite(p?.[k]))) ||
+      !Number.isFinite(envelopeBelowAxisMm) || envelopeBelowAxisMm <= 0)
+    return hold('invalid_bend_geometry');
+  const dz = endMm.zMm - startMm.zMm;
+  if (Math.abs(dz) <= 0.1) return hold('no_vertical_offset');
+  let geometry;
+  if (system === 'tray') {
+    const requiredSetbackMm = ({90:600,45:800})[angleDegrees];
+    if (![45,90].includes(angleDegrees)) return hold('unsupported_vertical_bend_angle');
+    if (![availableSetbackBeforeMm, availableSetbackAfterMm].every(n =>
+        Number.isFinite(n) && n >= requiredSetbackMm)) {
+      return hold('insufficient_vertical_setback', {requiredSetbackMm,
+        recommendation:'adjust_whole_branch_elevation_or_skip'});
+    }
+    geometry = {strategy:'tray_vertical_setback_verified', angleDegrees, requiredSetbackMm};
+  } else if (system === 'duct' && profile === 'rectangular' && (incomingXY != null || outgoingXY != null)) {
+    const unit = v => Array.isArray(v) && v.length === 2 && v.every(Number.isFinite) &&
+      Math.abs(Math.hypot(...v)-1) <= 1e-6;
+    if (![incomingXY,outgoingXY].every(unit) ||
+        Math.abs(incomingXY[0]*outgoingXY[0]+incomingXY[1]*outgoingXY[1]) > 1e-6)
+      return hold('unsupported_horizontal_turn');
+    const [ix,iy] = incomingXY, [ox,oy] = outgoingXY;
+    const dx = endMm.xMm-startMm.xMm, dy = endMm.yMm-startMm.yMm;
+    const approach = dx*ix+dy*iy, departure = dx*ox+dy*oy;
+    const stock = request.minimumStraightMm;
+    if (!Number.isFinite(stock) || stock <= 0 || approach < stock ||
+        departure < 2*stock+Math.abs(dz))
+      return hold('insufficient_independent_offset_stock');
+    const corner = {xMm:startMm.xMm+ix*approach,yMm:startMm.yMm+iy*approach,zMm:startMm.zMm};
+    function point(distance,zMm) {
+      return {xMm:corner.xMm+ox*distance,yMm:corner.yMm+oy*distance,zMm};
+    }
+    geometry = {strategy:'horizontal_90_then_independent_vertical_offset',
+      verticesMm:[startMm,corner,point(stock,startMm.zMm),
+        point(stock+Math.abs(dz),endMm.zMm),endMm],
+      fittingAnglesDegrees:[90,45,45]};
+  } else {
+    geometry = {strategy:'vertical_clearance_preflight'};
+  }
+  // A conservative upper bound over the entire route footprint is necessary.
+  // Sparse ray samples or an unspecified/partial floor surface are not proof.
+  if (floorEvidence?.complete !== true || !Number.isFinite(floorEvidence.maxBareFloorTopMm))
+    return hold('unverified_bare_headroom', {geometry});
+  const minimumBareHeadroomMm = Math.min(startMm.zMm,endMm.zMm) -
+    envelopeBelowAxisMm - floorEvidence.maxBareFloorTopMm;
+  if (minimumBareHeadroomMm < 2200)
+    return hold('insufficient_bare_headroom', {minimumBareHeadroomMm, requiredBareHeadroomMm:2200,geometry});
+  return {status:'preflight_pass', geometry, minimumBareHeadroomMm, requiredBareHeadroomMm:2200,
+    operations:[], requiresNativeFittingPreflight:true, requiresExactCollisionRetest:true,
+    requiresPhysicalPortAndWarningRetest:true, requiresApproval:true};
+}
+
 export function planMepReroute({documentIdentity, documentRevision, collisionResult, runs,
-  translationStepMm = 10, maxTranslationMm = 2000, moveElementId, preferredDirection} = {}) {
+  translationStepMm = 10, maxTranslationMm = 2000, moveElementId, preferredDirection, localBend} = {}) {
   if (typeof documentIdentity !== 'string' || !documentIdentity.trim() || !integer(documentRevision, 0, Number.MAX_SAFE_INTEGER) ||
       collisionResult?.documentIdentity !== documentIdentity || collisionResult.documentRevision !== documentRevision)
     fail('Collision receipt must match the active document and revision');
@@ -89,6 +148,16 @@ export function planMepReroute({documentIdentity, documentRevision, collisionRes
   const map = runsIndex(runs);
   const pairs = confirmed.map(p => [map.get(key(null,p.targetElementId)), map.get(key(p.linkInstanceId,p.candidateElementId))]);
   if (pairs.some(pair => pair.some(r => !r))) fail('Every measured conflict needs bounds for both elements');
+  if (localBend != null) {
+    if (!id(localBend.elementId) || !pairs.every(pair => pair.some(r =>
+      r.linkInstanceId == null && r.elementId === localBend.elementId && r.system === localBend.system && r.movable === true)))
+      fail('Local bend requires a movable host run present in every confirmed conflict');
+    const floorEvidence = localBend.floorEvidence;
+    const pinnedFloorEvidence = floorEvidence?.documentIdentity === documentIdentity &&
+      floorEvidence?.documentRevision === documentRevision ? floorEvidence : undefined;
+    return {documentIdentity,expectedRevision:documentRevision,
+      ...preflightMepLocalBend({...localBend,floorEvidence:pinnedFloorEvidence})};
+  }
   const [a,b] = pairs[0];
   const candidates = [a,b].filter(r => r.linkInstanceId == null && r.system && (moveElementId == null || r.elementId === moveElementId));
   candidates.sort((x,y) => protect(x,y) || x.elementId-y.elementId);

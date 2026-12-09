@@ -819,8 +819,18 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                         elbowPreflightResults.Add(proof);
                 }
                 break;
-            case "create_duct": if (Check<DuctType>(op, "ductTypeId") is { } ductPreviewType) MepAdvancedRoutingRules.RequireDuctShape(ductPreviewType.Shape.ToString(), JsonDefaults.Has(op, "diameterMm")); Check<MechanicalSystemType>(op, "systemTypeId"); Level(op); Line(op);
-                if (!JsonDefaults.Has(op, "diameterMm") && (!JsonDefaults.Has(op, "widthMm") || !JsonDefaults.Has(op, "heightMm"))) throw Invalid("Duct requires diameterMm or widthMm + heightMm."); break;
+            case "create_duct":
+                var ductPreviewType = Check<DuctType>(op, "ductTypeId");
+                if (ductPreviewType is not null) MepAdvancedRoutingRules.RequireDuctShape(ductPreviewType.Shape.ToString(), JsonDefaults.Has(op, "diameterMm"));
+                Check<MechanicalSystemType>(op, "systemTypeId"); Level(op); var ductPreviewLine = Line(op);
+                if (!JsonDefaults.Has(op, "diameterMm") && (!JsonDefaults.Has(op, "widthMm") || !JsonDefaults.Has(op, "heightMm"))) throw Invalid("Duct requires diameterMm or widthMm + heightMm.");
+                if (JsonDefaults.Has(op, "elbowTakeoutPreflight"))
+                {
+                    if (ductPreviewType is null) throw Invalid("Measured elbow preflight needs a loaded duct type.");
+                    if (MepElbowPreflightService.CheckDuctOperation(Doc, op, ductPreviewLine, ductPreviewType) is { } ductProof)
+                        elbowPreflightResults.Add(ductProof);
+                }
+                break;
             case "connect_elements": case "create_fitting":
                 var connectionSides=MepConnectionInputRules.Validate(op);
                 if(kind=="connect_elements"&&JsonDefaults.Bool(op,"allowUnassignedEquipmentPort"))
@@ -843,8 +853,8 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                         var owners=connectionSides.Select(side=>Check<Element>(op,side+"ElementId")).ToArray();
                         if (MepMixedJunctionRules.Validate(op) is double setback)
                         {
-                            if (owners.Any(owner => owner is not null && owner is not Pipe))
-                                throw Invalid("Mixed junction only supports native straight pipes.");
+                            if (owners.Any(owner => owner is not null && owner is not (Pipe or Duct)))
+                                throw Invalid("Mixed junction only supports native straight pipes or rectangular ducts.");
                             if (owners.All(owner => owner is not null))
                                 MepMixedJunctionService.ValidatePorts(Doc,
                                     connectionSides.Select((side,i) => SelectConnector(owners[i]!,op,side)).ToArray(), setback);
@@ -1381,9 +1391,15 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                     offsets.Add(pipe.Id, new OffsetBinding(line.GetEndPoint(0), line.GetEndPoint(1), offsetPreflight));
                 created = pipe; break;
             case "create_duct":
-                MepAdvancedRoutingRules.RequireDuctShape(Required<DuctType>(op, "ductTypeId").Shape.ToString(), JsonDefaults.Has(op, "diameterMm")); var ductLine = Line(op); var duct = Duct.Create(Doc, Id(op, "systemTypeId"), Id(op, "ductTypeId"), Level(op)!.Id, ductLine.GetEndPoint(0), ductLine.GetEndPoint(1));
+                var ductType = Required<DuctType>(op, "ductTypeId");
+                MepAdvancedRoutingRules.RequireDuctShape(ductType.Shape.ToString(), JsonDefaults.Has(op, "diameterMm"));
+                var ductLine = Line(op);
+                var ductOffsetPreflight = MepElbowPreflightService.CheckDuctOperation(Doc, op, ductLine, ductType);
+                var duct = Duct.Create(Doc, Id(op, "systemTypeId"), ductType.Id, Level(op)!.Id, ductLine.GetEndPoint(0), ductLine.GetEndPoint(1));
                 if (JsonDefaults.Double(op, "diameterMm") is double diameter) SetBuiltIn(duct, BuiltInParameter.RBS_CURVE_DIAMETER_PARAM, Mm(diameter));
                 else { SetBuiltIn(duct, BuiltInParameter.RBS_CURVE_WIDTH_PARAM, Mm(PlanRules.Number(op, "widthMm"))); SetBuiltIn(duct, BuiltInParameter.RBS_CURVE_HEIGHT_PARAM, Mm(PlanRules.Number(op, "heightMm"))); }
+                if (ductOffsetPreflight is not null)
+                    offsets.Add(duct.Id, new OffsetBinding(ductLine.GetEndPoint(0), ductLine.GetEndPoint(1), ductOffsetPreflight));
                 created = duct; break;
             case "connect_elements": case "create_fitting":
             {

@@ -82,7 +82,7 @@ internal static class RevitCommandRouter
                 return CommandResult.Success(DocumentLifecycleService.Dispatch(app, method, parameters, cancellation)).PrepareBounded();
             return method switch
             {
-                "revit.bridge.info" => CommandResult.Success(new { protocol = "revit-auto-2027-v2", version = "0.4.0", informationalVersion = typeof(App).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion, moduleVersionId = typeof(App).Module.ModuleVersionId.ToString(), features = new[] { "build-fingerprint", "bim-governance-v030", "modeling-kickoff-v1", "modeling-kickoff-chat-v2", "model-outlier-preflight-v1", "material-resolve-or-clone", "catalog-type-fallback-v1", "collision-explicit-generic-connections-v1", "structural-end-contact-v1", "cad-safe-batch-preview", "readonly-query-pins", "plan-confirm-document-path-pin", "document-change-history", "room-boundaries", "native-type-resolver", "view-image-export", "batch-view-image-export", "controlled-structural-columns", "controlled-structural-elements", "steel-creation-end-controls-v1", "steel-geometry-audit-v1", "foundation-plan-size-readback", "foundation-vertical-extent-readback", "controlled-structural-foundation-family-generation", "controlled-wall-foundation", "controlled-rebar-creation", "controlled-ceiling-creation", "controlled-material-creation", "controlled-material-assignment", "isolated-material-appearance", "controlled-compound-material-assignment", "controlled-compound-layers", "wall-profile-creation", "controlled-railing-creation", "controlled-curtain-wall-config", "curtain-wall-audit-geometry", "controlled-railing-type-config", "commercial-cad-to-bim-v1", "controlled-element-transforms", "controlled-face-painting", "controlled-material-appearance", "material-fill-patterns", "controlled-fill-pattern-creation", "controlled-direct-shape", "controlled-slab-shape", "controlled-toposolid", "controlled-room-separation", "controlled-model-lines", "controlled-view-creation", "controlled-view-display", "controlled-elevation-callout-views", "controlled-view-templates-and-filters", "controlled-roof-creation", "readonly-material-quantities", "readonly-facade-catalog", "readonly-links-audit", "readonly-cad-link-geometry", "confined-cad-jsonl-export", "controlled-geometry-join", "deterministic-join-cut-order", "wall-per-end-join-control", "multi-discipline-topology-and-mep-fittings", "controlled-ifc-export", "confined-ifc-export", "controlled-pdf-export", "controlled-dwg-export", "controlled-nwc-export", "r19-full-revit-api-suite", "readonly-analytical-audit", "readonly-mep-system-balance", "readonly-cad-trace-index", "readonly-boq-extract", "readonly-schedule-data", "controlled-2d-annotations", "controlled-electrical-runs", "readonly-mep-disconnects", "architecture-type-copy", "architecture-primary-readback", "structural-floor-readback", "room-creation-readback", "grid-creation-readback", "opening-creation-readback", "opening-profile-failure-evidence", "opening-host-surface-readback", "explicit-grid-geometry", "controlled-titleblock-change", "controlled-hosted-opening-type-change", "controlled-hosted-opening-resize", "legacy-point-placement", "lighting-evidence", "panel-schedule-naming", "plan-lifetime-policy", "view-settings", "view-configuration", "viewport-geometry", "drawing-placement-move", "viewport-label-offset", "tag-leader-readback", "tag-target-readback", "tag-head-position-snapshot", "room-tag-leader-geometry-snapshot", "annotation-input-contracts", "dimension-creation-readback", "grid-dimension-reference-snapshot", "explicit-crop-bounds", "connector-resolution", "connector-criteria-connections", "fitting-connection-readback", "finite-parameter-values", "connector-orientation-evidence", "assigned-piping-classification", "connection-port-reservations", "assigned-system-type-evidence", "mechanical-port-audit-tristate", "ui-thread-audit-snapshot", "bounded-element-dependencies", "element-bounds-snapshot", "controlled-lighting-move", "native-stair-connections", "family-text-notes", "family-text-known-empty-owner", "family-text-pagination-view-bounds", "element-storage-schema-audit", "document-version-diff", "sheet-layout-diagnostics", "native-opening", "electrical-circuit-audit", "collision-check", "collision-exact-clearance", "collision-boolean-diagnostics", "flow-direction-diagnostic", "controlled-family-loading", "external-family-metadata-audit", "external-template-metadata-audit", "duct-dimension-contracts", "multiport-fitting-readback", "known-unassigned-equipment-connection", "family-catalog-snapshot", "native-change-receipts", "linked-floor-underside-fire-alarm-v1", "mep-split-verified-v1", "elbow-takeout-preflight-v1", "mixed-pipe-junction-v1", "linked-vertical-solid-probe-v1", "surface-alarm-isolated-copy-v1", "parameter-noop-receipts", "stair-cleanup-evidence", "explicit-stair-geometry", "native-stair-tread-minimum", "controlled-stairs-edit-scope" }.Concat(typeof(Document).GetMethod("IsInEditMode", Type.EmptyTypes) is null
+                "revit.bridge.info" => CommandResult.Success(new { protocol = "revit-auto-2027-v2", version = "0.4.0", informationalVersion = typeof(App).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion, moduleVersionId = typeof(App).Module.ModuleVersionId.ToString(), features = new[] { "build-fingerprint", "plan-group-isolated-v1", "modeling-kickoff-strategy-v1", "bim-governance-v030", "modeling-kickoff-v1", "modeling-kickoff-chat-v2", "model-outlier-preflight-v1", "material-resolve-or-clone", "catalog-type-fallback-v1", "collision-explicit-generic-connections-v1", "structural-end-contact-v1", "cad-safe-batch-preview", "readonly-query-pins", "plan-confirm-document-path-pin", "document-change-history", "room-boundaries", "native-type-resolver", "view-image-export", "batch-view-image-export", "controlled-structural-columns", "controlled-structural-elements", "steel-creation-end-controls-v1", "steel-geometry-audit-v1", "foundation-plan-size-readback", "foundation-vertical-extent-readback", "controlled-structural-foundation-family-generation", "controlled-wall-foundation", "controlled-rebar-creation", "controlled-ceiling-creation", "controlled-material-creation", "controlled-material-assignment", "isolated-material-appearance", "controlled-compound-material-assignment", "controlled-compound-layers", "wall-profile-creation", "controlled-railing-creation", "controlled-curtain-wall-config", "curtain-wall-audit-geometry", "controlled-railing-type-config", "commercial-cad-to-bim-v1", "controlled-element-transforms", "controlled-face-painting", "controlled-material-appearance", "material-fill-patterns", "controlled-fill-pattern-creation", "controlled-direct-shape", "controlled-slab-shape", "controlled-toposolid", "controlled-room-separation", "controlled-model-lines", "controlled-view-creation", "controlled-view-display", "controlled-elevation-callout-views", "controlled-view-templates-and-filters", "controlled-roof-creation", "readonly-material-quantities", "readonly-facade-catalog", "readonly-links-audit", "readonly-cad-link-geometry", "confined-cad-jsonl-export", "controlled-geometry-join", "deterministic-join-cut-order", "wall-per-end-join-control", "multi-discipline-topology-and-mep-fittings", "controlled-ifc-export", "confined-ifc-export", "controlled-pdf-export", "controlled-dwg-export", "controlled-nwc-export", "r19-full-revit-api-suite", "readonly-analytical-audit", "readonly-mep-system-balance", "readonly-cad-trace-index", "readonly-boq-extract", "readonly-schedule-data", "controlled-2d-annotations", "controlled-electrical-runs", "readonly-mep-disconnects", "architecture-type-copy", "architecture-primary-readback", "structural-floor-readback", "room-creation-readback", "grid-creation-readback", "opening-creation-readback", "opening-profile-failure-evidence", "opening-host-surface-readback", "explicit-grid-geometry", "controlled-titleblock-change", "controlled-hosted-opening-type-change", "controlled-hosted-opening-resize", "legacy-point-placement", "lighting-evidence", "panel-schedule-naming", "plan-lifetime-policy", "view-settings", "view-configuration", "viewport-geometry", "drawing-placement-move", "viewport-label-offset", "tag-leader-readback", "tag-target-readback", "tag-head-position-snapshot", "room-tag-leader-geometry-snapshot", "annotation-input-contracts", "dimension-creation-readback", "grid-dimension-reference-snapshot", "explicit-crop-bounds", "connector-resolution", "connector-criteria-connections", "fitting-connection-readback", "finite-parameter-values", "connector-orientation-evidence", "assigned-piping-classification", "connection-port-reservations", "assigned-system-type-evidence", "mechanical-port-audit-tristate", "ui-thread-audit-snapshot", "bounded-element-dependencies", "element-bounds-snapshot", "controlled-lighting-move", "native-stair-connections", "family-text-notes", "family-text-known-empty-owner", "family-text-pagination-view-bounds", "element-storage-schema-audit", "document-version-diff", "sheet-layout-diagnostics", "native-opening", "electrical-circuit-audit", "collision-check", "collision-exact-clearance", "collision-boolean-diagnostics", "flow-direction-diagnostic", "controlled-family-loading", "external-family-metadata-audit", "external-template-metadata-audit", "duct-dimension-contracts", "multiport-fitting-readback", "known-unassigned-equipment-connection", "family-catalog-snapshot", "native-change-receipts", "linked-floor-underside-fire-alarm-v1", "mep-split-verified-v1", "elbow-takeout-preflight-v1", "mixed-pipe-junction-v1", "linked-vertical-solid-probe-v1", "surface-alarm-isolated-copy-v1", "parameter-noop-receipts", "stair-cleanup-evidence", "explicit-stair-geometry", "native-stair-tread-minimum", "controlled-stairs-edit-scope" }.Concat(typeof(Document).GetMethod("IsInEditMode", Type.EmptyTypes) is null
                     ? Array.Empty<string>() : new[] { "local-test-copy-lifecycle" }).ToArray(), planLifetimeMinutes = RuntimeFiles.ReadSettings().PlanLifetimeMinutes, connectorInspectionPolicy = "capability-aware-v2", documentIdentityPolicy = "native-session-equality", confirmationMode = "chat", requiresRevitConfirmation = false, revitVersion = app.Application.VersionNumber, revitBuild = app.Application.VersionBuild, pid = Environment.ProcessId }),
                 "revit.modeling.kickoff.request" => CommandResult.Success(ModelingKickoffService.Request(app, parameters)),
                 "revit.modeling.kickoff.status" => CommandResult.Success(ModelingKickoffService.Status(app, parameters)),
@@ -205,6 +205,10 @@ internal static class RevitCommandRouter
         if (JsonDefaults.Int64(parameters, "expectedRevision") is long expectedRevision && expectedRevision != Revision(doc))
             return CommandResult.Failure("document_revision_changed", "The source model changed during planning. Re-read context and room data before previewing.", new { expectedRevision, currentRevision = Revision(doc) });
         var operations = PlanRules.Validate(JsonDefaults.Get(parameters, "operations"));
+        var executionMode = PlanExecutionRules.Mode(parameters);
+        _ = PlanExecutionRules.Groups(operations, executionMode);
+        if (executionMode == PlanExecutionRules.GroupIsolated && (JsonDefaults.Bool(parameters, "topologicalBuildOrder") || JsonDefaults.Bool(parameters, "topologicalWallOrder")))
+            throw new BridgeException("group_order_conflict", "Group-isolated plans preserve their reviewed group order; do not request automatic topological reordering.");
         if (JsonDefaults.Bool(parameters, "topologicalBuildOrder"))
             operations = WallTopologyOrderRules.ReorderBuildOperationsSafely(operations);
         else if (JsonDefaults.Bool(parameters, "topologicalWallOrder"))
@@ -213,10 +217,11 @@ internal static class RevitCommandRouter
             throw BimOperationRules.Invalid("Non-committable diagnostic previews are limited to BIM governance operations.");
         if (operations.Any(o => JsonDefaults.String(o, "operationType") == "create_stair") && operations.Count != 1)
             throw new BridgeException("invalid_stair", "create_stair must be the only operation in its plan; StairsEditScope is an atomic native scope.");
+        var nativeOperations = operations.Select(PlanExecutionRules.StripMetadata).ToList();
         var executor = new ModelExecutor(app, new Dictionary<string, ElementId>(StringComparer.Ordinal));
-        foreach (var op in operations) executor.Validate(op);
-        executor.ValidateArchitectureCopyPlan(operations);
-        var familyHostGeometryPreflight = executor.ValidateFamilyHostGeometryPlan(operations);
+        foreach (var op in nativeOperations) executor.Validate(op);
+        executor.ValidateArchitectureCopyPlan(nativeOperations);
+        var familyHostGeometryPreflight = executor.ValidateFamilyHostGeometryPlan(nativeOperations);
         foreach (var p in Plans.Values.Where(p => p.Status == "pending" && p.ExpiresAtUtc < DateTime.UtcNow)) p.Status = "expired";
         if (Plans.Count >= 500) throw new BridgeException("plan_store_full", "Plan store is full. Restart the bridge in a new Revit session after completing/cancelling pending plans.");
         var plan = new ModelPlan
@@ -225,58 +230,58 @@ internal static class RevitCommandRouter
             Summary = JsonDefaults.StringOr(parameters, "summary", "AI 建模变更"),
             Source = JsonDefaults.StringOr(parameters, "source", "assistant"), Operations = operations,
             ElbowPreflight = executor.ElbowPreflightPreview,
-            DiagnosticPreviewOnly = diagnostic,
-            BimOperationPreviews = PreviewBimOperations(executor, operations),
+            DiagnosticPreviewOnly = diagnostic, ExecutionMode = executionMode,
+            BimOperationPreviews = PreviewBimOperations(executor, nativeOperations),
             FamilyHostGeometryPreflight = familyHostGeometryPreflight.TotalEntryCount == 0 ? null : familyHostGeometryPreflight,
             ExpiresAtUtc = PlanLifetimePolicy.Expires(DateTime.UtcNow, RuntimeFiles.ReadSettings().PlanLifetimeMinutes)
         };
-        foreach(var op in operations.Where(op=>JsonDefaults.String(op,"operationType")=="create_stair"))
+        foreach(var op in nativeOperations.Where(op=>JsonDefaults.String(op,"operationType")=="create_stair"))
             plan.Warnings.Add("楼梯类型/踢面/踏面/平台预览："+JsonSerializer.Serialize(StairGeometryService.Preview(doc,op),JsonDefaults.Options));
-        foreach (var op in operations.Where(op => JsonDefaults.String(op, "operationType") == "create_room"))
+        foreach (var op in nativeOperations.Where(op => JsonDefaults.String(op, "operationType") == "create_room"))
             plan.Warnings.Add("房间标高与点位预览：" + JsonSerializer.Serialize(executor.PreviewRoomCreation(op), JsonDefaults.Options) + "; room placement uses its native level and XY; boundaries and area are verified after creation, without predicting enclosure or accepting model side effects.");
-        foreach (var op in operations.Where(o => JsonDefaults.String(o, "operationType") == "adjust_structural_endpoints"))
+        foreach (var op in nativeOperations.Where(o => JsonDefaults.String(o, "operationType") == "adjust_structural_endpoints"))
             plan.Warnings.Add("Structural endpoint preview: " + JsonSerializer.Serialize(StructuralEndpointService.Preview(doc, op), JsonDefaults.Options));
-        var familyPreviews = operations.Where(o => JsonDefaults.String(o, "operationType") == "load_family").Select(op => FamilyLibraryService.Validate(doc, op)).ToArray();
+        var familyPreviews = nativeOperations.Where(o => JsonDefaults.String(o, "operationType") == "load_family").Select(op => FamilyLibraryService.Validate(doc, op)).ToArray();
         foreach (var familyPreview in familyPreviews) plan.Warnings.Add("受控族加载影响预览：" + JsonSerializer.Serialize(familyPreview, JsonDefaults.Options));
-        foreach(var op in operations.Where(o=>JsonDefaults.String(o,"operationType")=="create_opening"))
+        foreach(var op in nativeOperations.Where(o=>JsonDefaults.String(o,"operationType")=="create_opening"))
             plan.Warnings.Add("洞口宿主/范围影响预览："+JsonSerializer.Serialize(OpeningService.Preview(doc,op),JsonDefaults.Options)+"；结构、机电净距、防火与加固需人工审查，不是精确切割影响或合规认证。");
         if (operations.Any(op => JsonDefaults.String(op, "operationType") == "change_hosted_opening_type"))
             plan.Warnings.Add("The hosted opening type change preserves element identity, wall host, level, placement, handing, mark and existing logical dependents. Nominal size must match the original within 1 mm by default; explicit allowSizeChange verifies the reviewed target symbol dimensions instead. Fire performance and all host/model side effects require separate evidence.");
-        foreach (var op in operations.Where(o => JsonDefaults.String(o, "operationType") == "move_drawing_placement"))
+        foreach (var op in nativeOperations.Where(o => JsonDefaults.String(o, "operationType") == "move_drawing_placement"))
             plan.Warnings.Add("图纸放置实例移动预览：" + JsonSerializer.Serialize(DrawingPlacementService.Preview(doc, op), JsonDefaults.Options) + "；仅修改该实例纸面XY；图框、视图设置、标签与表定义保持独立，边界/相交/PNG版面仍需核验。");
-        foreach (var op in operations.Where(o => JsonDefaults.String(o, "operationType") == "move_lighting_fixtures"))
+        foreach (var op in nativeOperations.Where(o => JsonDefaults.String(o, "operationType") == "move_lighting_fixtures"))
             plan.Warnings.Add("Controlled lighting XY move preview: " + JsonSerializer.Serialize(LightingMoveService.Preview(doc, op), JsonDefaults.Options) + "; wire vertices, conservative bounds, PNG and full native side effects still require independent verification.");
-        foreach (var op in operations.Where(o => JsonDefaults.String(o, "operationType") == "move_viewport_label"))
+        foreach (var op in nativeOperations.Where(o => JsonDefaults.String(o, "operationType") == "move_viewport_label"))
             plan.Warnings.Add("视口标签偏移预览：" + JsonSerializer.Serialize(ViewportLabelService.Preview(doc, op), JsonDefaults.Options) + "；仅修改该视口标签偏移/明确引线长度，视口内容、图纸、比例与图框保持独立，边界/相交/PNG版面仍需核验。");
-        foreach (var op in operations.Where(o => JsonDefaults.String(o, "operationType") == "change_titleblock_type"))
+        foreach (var op in nativeOperations.Where(o => JsonDefaults.String(o, "operationType") == "change_titleblock_type"))
             plan.Warnings.Add("Title-block type change preview: " + JsonSerializer.Serialize(TitleBlockChangeService.Preview(doc, op), JsonDefaults.Options) + "; native relationships, sheet boundaries and PNG layout still require independent verification.");
-        foreach (var op in operations.Where(o => JsonDefaults.String(o, "operationType") == "create_structural_column"))
+        foreach (var op in nativeOperations.Where(o => JsonDefaults.String(o, "operationType") == "create_structural_column"))
             plan.Warnings.Add("Structural column constraints and type activation preview: " + JsonSerializer.Serialize(executor.PreviewArchitectureColumn(op), JsonDefaults.Options) + "; structural design and all native side effects still require independent verification.");
-        foreach (var op in operations.Where(o => JsonDefaults.String(o, "operationType") is "create_structural_beam" or "create_isolated_foundation"))
+        foreach (var op in nativeOperations.Where(o => JsonDefaults.String(o, "operationType") is "create_structural_beam" or "create_isolated_foundation"))
             plan.Warnings.Add("Structural element geometry/type activation preview: " + JsonSerializer.Serialize(StructuralElementService.Preview(doc, op), JsonDefaults.Options) + "; native joins/dependencies and full model effects require inspection; no structural-analysis or engineering certification.");
-        foreach (var op in operations.Where(o => JsonDefaults.String(o, "operationType") == "create_wall_foundation"))
+        foreach (var op in nativeOperations.Where(o => JsonDefaults.String(o, "operationType") == "create_wall_foundation"))
             plan.Warnings.Add("Wall foundation host/type preview: " + JsonSerializer.Serialize(WallFoundationService.Preview(doc,op),JsonDefaults.Options) + "; final foundation solids, bearing and all model side effects remain independently unverified.");
-        foreach (var op in operations.Where(o => JsonDefaults.String(o, "operationType") is "create_rebar_set" or "create_rebar_stirrup"))
+        foreach (var op in nativeOperations.Where(o => JsonDefaults.String(o, "operationType") is "create_rebar_set" or "create_rebar_stirrup"))
             plan.Warnings.Add("Rebar host/type/layout preview: " + JsonSerializer.Serialize(RebarCreationService.Preview(doc,op),JsonDefaults.Options) + "; cover, anchorage, clashes and engineering design remain unverified.");
-        foreach (var op in operations.Where(o => JsonDefaults.String(o, "operationType") == "create_ceiling"))
+        foreach (var op in nativeOperations.Where(o => JsonDefaults.String(o, "operationType") == "create_ceiling"))
             plan.Warnings.Add("Ceiling profile/type/elevation preview: " + JsonSerializer.Serialize(CeilingCreationService.Preview(doc,op),JsonDefaults.Options) + "; final geometry, dependencies and full model effects require independent inspection.");
-        foreach (var op in operations.Where(o => MaterialCreationRules.IsCreation(JsonDefaults.String(o, "operationType"))))
+        foreach (var op in nativeOperations.Where(o => MaterialCreationRules.IsCreation(JsonDefaults.String(o, "operationType"))))
             plan.Warnings.Add("Material fields and source preview: " + JsonSerializer.Serialize(MaterialCreationService.Preview(doc, op), JsonDefaults.Options));
-        foreach (var op in operations.Where(o => JsonDefaults.String(o, "operationType") == "assign_material"))
+        foreach (var op in nativeOperations.Where(o => JsonDefaults.String(o, "operationType") == "assign_material"))
             plan.Warnings.Add("Material instance assignment preview: " + JsonSerializer.Serialize(executor.PreviewMaterialAssignment(op), JsonDefaults.Options));
-        foreach (var op in operations.Where(o => JsonDefaults.String(o, "operationType") == "set_compound_layer_material"))
+        foreach (var op in nativeOperations.Where(o => JsonDefaults.String(o, "operationType") == "set_compound_layer_material"))
             plan.Warnings.Add("Compound layer material assignment preview: " + JsonSerializer.Serialize(executor.PreviewCompoundLayerAssignment(op), JsonDefaults.Options));
-        foreach (var op in operations.Where(o => JsonDefaults.String(o, "operationType") == "create_footprint_roof"))
+        foreach (var op in nativeOperations.Where(o => JsonDefaults.String(o, "operationType") == "create_footprint_roof"))
             plan.Warnings.Add("Roof footprint, slopes and base offset preview: " + JsonSerializer.Serialize(RoofCreationService.Preview(doc, op), JsonDefaults.Options));
-        foreach (var op in operations.Where(o => AnnotationCreationRules.IsAnnotation(JsonDefaults.String(o, "operationType"))))
+        foreach (var op in nativeOperations.Where(o => AnnotationCreationRules.IsAnnotation(JsonDefaults.String(o, "operationType"))))
             plan.Warnings.Add("2D annotation view-plane preview: " + JsonSerializer.Serialize(AnnotationCreationService.Preview(doc, op), JsonDefaults.Options));
-        foreach (var op in operations.Where(o => ElectricalRunRules.IsElectricalRun(JsonDefaults.String(o, "operationType"))))
+        foreach (var op in nativeOperations.Where(o => ElectricalRunRules.IsElectricalRun(JsonDefaults.String(o, "operationType"))))
             plan.Warnings.Add("Electrical run type/level/geometry preview: " + JsonSerializer.Serialize(ElectricalRunService.Preview(doc, op), JsonDefaults.Options));
-        foreach (var op in operations.Where(o => JsonDefaults.String(o, "operationType") == "join_geometry"))
+        foreach (var op in nativeOperations.Where(o => JsonDefaults.String(o, "operationType") == "join_geometry"))
             plan.Warnings.Add("Native JoinGeometryUtils preview: " + JsonSerializer.Serialize(GeometryJoinService.Preview(doc, op), JsonDefaults.Options));
-        foreach (var op in operations.Where(o => JsonDefaults.String(o, "operationType") == "duplicate_architecture_type"))
+        foreach (var op in nativeOperations.Where(o => JsonDefaults.String(o, "operationType") == "duplicate_architecture_type"))
             plan.Warnings.Add("Architecture type-copy source and dimension preview: " + JsonSerializer.Serialize(ArchitectureTypeCopyService.Preview(doc, op), JsonDefaults.Options) + "; copied type IDs are assigned only by native execution; source types are protected and final readback is required.");
-        foreach (var op in operations.Where(o => JsonDefaults.String(o, "operationType") == "delete_element"))
+        foreach (var op in nativeOperations.Where(o => JsonDefaults.String(o, "operationType") == "delete_element"))
         {
             var element = doc.GetElement(new ElementId(JsonDefaults.Int64(op, "elementId")!.Value));
             var dependentIds = element.GetDependentElements(null).Select(id => id.Value).ToArray();
@@ -354,20 +359,26 @@ internal static class RevitCommandRouter
             && !ModelingModeLocal.Session.IsApproved(modePin.Id, Identity(doc), modePin.Scope, DateTime.UtcNow))
             throw new BridgeException("modeling_kickoff_required", "The modeling mode confirmation expired or changed. Reconfirm and prepare a new preview.");
         ValidateConfirmPath(parameters, doc);
+        if (plan.ExecutionMode == PlanExecutionRules.GroupIsolated)
+        {
+            PlanLifecycle.ValidateConfirmation(plan, Identity(doc), Revision(doc), DateTime.UtcNow);
+            return ConfirmIsolated(app, doc, plan, cancellation);
+        }
         PlanLifecycle.ValidateConfirmation(plan, Identity(doc), Revision(doc), DateTime.UtcNow);
         if (plan.BimOperationPreviews is not null && JsonDefaults.String(parameters, "approvedPlanId") != plan.PlanId)
             throw new BridgeException("exact_bim_approval_required", "Confirm the exact BIM operation plan in chat and provide its approvedPlanId.");
+        var operations = plan.Operations.Select(PlanExecutionRules.StripMetadata).ToList();
         var references = new Dictionary<string, ElementId>(StringComparer.Ordinal);
         var executor = new ModelExecutor(app, references);
-        foreach (var op in plan.Operations) executor.Validate(op);
-        executor.ValidateArchitectureCopyPlan(plan.Operations);
-        executor.ValidateFamilyHostGeometryPlan(plan.Operations);
+        foreach (var op in operations) executor.Validate(op);
+        executor.ValidateArchitectureCopyPlan(operations);
+        executor.ValidateFamilyHostGeometryPlan(operations);
         if (doc.IsModifiable || doc.IsReadOnly) throw new BridgeException("document_busy", "Revit has another transaction or the document is read-only.");
         cancellation.ThrowIfCancellationRequested();
         // Re-check the native document immediately before every write path, including StairsEditScope.
         if (!Documents.Same(app.ActiveUIDocument?.Document, doc) || plan.DocumentRevision != Revision(doc))
             return StalePlan(plan,Active(app));
-        executor.CaptureArchitectureCopySources(plan.Operations);
+        executor.CaptureArchitectureCopySources(operations);
         using var capture = new ReceiptCaptureScope(doc);
         if (plan.Operations.Count == 1 && JsonDefaults.String(plan.Operations[0], "operationType") == "create_stair")
             return ConfirmStair(app, doc, plan, cancellation, executor, capture.Recorder);
@@ -390,7 +401,7 @@ internal static class RevitCommandRouter
             plan.Status = "executing";
             if (group.Start() != TransactionStatus.Started || transaction.Start() != TransactionStatus.Started) throw new InvalidOperationException("Unable to start transaction.");
             transaction.SetFailureHandlingOptions(transaction.GetFailureHandlingOptions().SetFailuresPreprocessor(failureCapture).SetClearAfterRollback(true).SetForcedModalHandling(true));
-            foreach (var op in plan.Operations)
+            foreach (var op in operations)
             {
                 progress.Begin(progress.CompletedOperationCount + 1);
                 failedOperationType=JsonDefaults.String(op,"operationType");
@@ -537,9 +548,197 @@ internal static class RevitCommandRouter
             return CommandResult.Failure("execution_failed", ex.Message, plan.Receipt);
         }
     }
+
+    private static void VerifyBeforeCommit(ModelExecutor executor, string phase)
+    {
+        executor.VerifyArchitectureCopiesBeforeCommit();
+        executor.VerifyArchitecturePrimary(phase);
+        executor.VerifyStructuralElements(phase);
+        executor.VerifyStructuralEndpoints();
+        executor.VerifyWallFoundations(phase);
+        executor.VerifyRebarCreations(phase);
+        executor.VerifyCeilingCreations(phase);
+        executor.VerifyMaterialCreations(phase);
+        executor.VerifyRoofCreations(phase);
+        executor.VerifyAnnotationCreations(phase);
+        executor.VerifyElectricalRuns(phase);
+        executor.VerifyGeometryJoins(phase);
+        executor.VerifyGridCreations(phase);
+        executor.VerifyOpeningCreations(phase);
+        executor.VerifyHostedOpeningTypeChanges(phase);
+        executor.VerifyViewportLabels(phase);
+        executor.VerifyDocumentationPlacements(phase);
+        executor.VerifyDocumentationMetadata(phase);
+        executor.VerifyDocumentationTitleBlocks(phase);
+        executor.VerifyDocumentationCreations(phase);
+        executor.VerifyOffsetElbows();
+        executor.VerifyMixedJunctions();
+        executor.VerifyFittingCreations(phase);
+        executor.VerifyMultiportFittingCreations(phase);
+        executor.VerifyUnassignedConnections(phase);
+        executor.VerifyLightingMoves(phase);
+    }
+
+    private static CommandResult ConfirmIsolated(UIApplication app, Document doc, ModelPlan plan, CancellationToken cancellation)
+    {
+        var groups = PlanExecutionRules.Groups(plan.Operations, plan.ExecutionMode);
+        if (doc.IsModifiable || doc.IsReadOnly) throw new BridgeException("document_busy", "Revit has another transaction or the document is read-only.");
+        cancellation.ThrowIfCancellationRequested();
+        if (!Documents.Same(app.ActiveUIDocument?.Document, doc) || plan.DocumentRevision != Revision(doc))
+            return StalePlan(plan, Active(app));
+
+        using var capture = new ReceiptCaptureScope(doc);
+        var undoLabel = StatusViewModel.UndoBatchLabel(plan.PlanId, plan.Operations.Count);
+        using var outer = new TransactionGroup(doc, undoLabel);
+        using var status = ConnectionStatus.BeginActivity("Group-isolated modeling");
+        var created = new List<long>();
+        var changed = new List<long>();
+        var references = new Dictionary<string, long>(StringComparer.Ordinal);
+        var operationEvidence = new List<object>();
+        var groupResults = new List<IsolatedGroupResult>();
+        var warnings = new List<string>(plan.Warnings);
+        int completed = 0;
+        int attempted = 0;
+        object Receipt(bool committed, bool rolledBack, NativeChangeEvidence? nativeChanges, string? message = null) => new
+        {
+            planId = plan.PlanId, executionMode = plan.ExecutionMode, status = committed ? "committed" : "failed",
+            rolledBack, completedOperationCount = committed ? completed : 0,
+            createdElementIds = committed ? created.Distinct().ToArray() : [],
+            changedElementIds = committed ? changed.Distinct().ToArray() : [],
+            references = committed ? references : new Dictionary<string, long>(),
+            operationEvidence = committed ? operationEvidence.ToArray() : [],
+            groupResults = groupResults.Select(r => !committed && r.Status == "committed"
+                ? r with { Status = rolledBack ? "rolled_back" : "unknown", ErrorCode = rolledBack ? "outer_rollback" : "rollback_unverified", ErrorMessage = message } : r).ToArray(),
+            committedGroupCount = committed ? groupResults.Count(r => r.Status == "committed") : 0,
+            failedGroupCount = committed ? groupResults.Count(r => r.Status != "committed") : groupResults.Count,
+            nativeChanges, warnings = warnings.Distinct().ToArray(), confirmationMode = "chat", saved = false, message
+        };
+
+        IsolatedGroupResult ExecuteGroup(IsolatedOperationGroup spec)
+        {
+            // The inner group is a savepoint: it can roll back if post-commit native
+            // regeneration changes geometry. The outer assimilation still supplies one Undo.
+            using var savepoint = new TransactionGroup(doc, $"{undoLabel}: {spec.Key}");
+            using var transaction = new Transaction(doc, plan.Summary);
+            var failureCapture = new TransactionFailures();
+            var local = new Dictionary<string, ElementId>(StringComparer.Ordinal);
+            var executor = new ModelExecutor(app, local);
+            var localCreated = new List<long>();
+            var localChanged = new List<long>();
+            var localEvidence = new List<object>();
+            string? type = null;
+            long? elementId = null;
+            try
+            {
+                var operations = spec.Operations.Select(item => PlanExecutionRules.StripMetadata(item.Operation)).ToArray();
+                foreach (var op in operations)
+                {
+                    type = JsonDefaults.String(op, "operationType");
+                    elementId = JsonDefaults.Int64(op, "elementId");
+                    cancellation.ThrowIfCancellationRequested();
+                    executor.Validate(op);
+                }
+                type = null; elementId = null;
+                executor.ValidateArchitectureCopyPlan(operations);
+                executor.ValidateFamilyHostGeometryPlan(operations);
+                executor.CaptureArchitectureCopySources(operations);
+                if (savepoint.Start() != TransactionStatus.Started || transaction.Start() != TransactionStatus.Started)
+                    throw new InvalidOperationException("Unable to start an isolated transaction.");
+                transaction.SetFailureHandlingOptions(transaction.GetFailureHandlingOptions().SetFailuresPreprocessor(failureCapture).SetClearAfterRollback(true).SetForcedModalHandling(true));
+                foreach (var (raw, index) in spec.Operations)
+                {
+                    var op = PlanExecutionRules.StripMetadata(raw);
+                    type = JsonDefaults.String(op, "operationType");
+                    elementId = JsonDefaults.Int64(op, "elementId");
+                    status.Progress(++attempted, plan.Operations.Count, type);
+                    cancellation.ThrowIfCancellationRequested();
+                    executor.Validate(op);
+                    var receipt = executor.Execute(op);
+                    localCreated.AddRange(receipt.Created);
+                    localChanged.AddRange(receipt.Changed);
+                    if (receipt.Evidence is not null) localEvidence.Add(new { operationIndex = index, operationType = type, evidence = receipt.Evidence });
+                    var referenceId = type == "create_fill_pattern" ? receipt.ResultingElementId ?? 0
+                        : type == "duplicate_material" ? receipt.ResultingElementId ?? receipt.Created.FirstOrDefault()
+                        : receipt.Created.FirstOrDefault();
+                    if (JsonDefaults.String(op, "id") is { } key && referenceId > 0) local.Add(key, new ElementId(referenceId));
+                }
+                type = null; elementId = null;
+                doc.Regenerate();
+                cancellation.ThrowIfCancellationRequested();
+                VerifyBeforeCommit(executor, "before-transaction-commit");
+                if (transaction.Commit() != TransactionStatus.Committed)
+                    throw new BridgeException("native_transaction_rejected", string.Join("; ", failureCapture.Messages.Prepend("Revit rejected the transaction.")));
+                VerifyBeforeCommit(executor, "after-transaction-commit");
+                cancellation.ThrowIfCancellationRequested();
+                if (savepoint.Assimilate() != TransactionStatus.Committed)
+                    throw new InvalidOperationException("Unable to commit isolated group.");
+            }
+            catch (Exception ex)
+            {
+                if (transaction.GetStatus() == TransactionStatus.Started) transaction.RollBack();
+                if (savepoint.GetStatus() == TransactionStatus.Started) savepoint.RollBack();
+                if (ex is OperationCanceledException || ex is Autodesk.Revit.Exceptions.RegenerationFailedException || failureCapture.DocumentCorrupted ||
+                    transaction.GetStatus() is not (TransactionStatus.Uninitialized or TransactionStatus.Committed or TransactionStatus.RolledBack) ||
+                    savepoint.GetStatus() is not (TransactionStatus.Uninitialized or TransactionStatus.RolledBack))
+                    throw;
+                return new(spec.Key, "rolled_back", type, elementId, (ex as BridgeException)?.Code ?? "group_execution_failed",
+                    ex.Message.Length > 1500 ? ex.Message[..1500] : ex.Message);
+            }
+            created.AddRange(localCreated); changed.AddRange(localChanged);
+            foreach (var item in local) references.Add(item.Key, item.Value.Value);
+            operationEvidence.AddRange(localEvidence);
+            warnings.AddRange(failureCapture.Messages);
+            completed += spec.Operations.Length;
+            return new(spec.Key, "committed");
+        }
+
+        try
+        {
+            plan.Status = "executing";
+            if (outer.Start() != TransactionStatus.Started) throw new InvalidOperationException("Unable to start transaction group.");
+            PlanExecutionRules.ExecuteGroups(groups, spec =>
+            {
+                var result = ExecuteGroup(spec);
+                groupResults.Add(result);
+                return result;
+            }, cancellation);
+            if (completed == 0) throw new BridgeException("all_groups_failed", "No isolated group succeeded.");
+            var prospective = Receipt(true, false, null);
+            CommandResult.Success(prospective).PrepareBounded(capture.Recorder.ResponseSizeReservationBytes);
+            CommandResult.Success(plan.ProspectiveCommittedView(prospective)).PrepareBounded(capture.Recorder.ResponseSizeReservationBytes);
+            cancellation.ThrowIfCancellationRequested();
+            if (outer.Assimilate() != TransactionStatus.Committed) throw new InvalidOperationException("Unable to commit transaction group.");
+            plan.Status = "committed";
+            plan.Receipt = Receipt(true, false, capture.Recorder.Snapshot(Revision(doc), "committed", created, changed));
+            ConnectionStatus.RecordCommitted(doc, undoLabel, created.Concat(changed));
+            status.End($"{groupResults.Count(r => r.Status == "committed")} committed, {groupResults.Count(r => r.Status != "committed")} rolled back");
+            return CommandResult.Success(plan.Receipt).PrepareBounded();
+        }
+        catch (Exception ex)
+        {
+            if (outer.GetStatus() == TransactionStatus.Committed)
+            {
+                plan.Status = "committed";
+                return CommandResult.Failure("committed_receipt_delivery_failed", "The model committed. Query the same planId; do not recreate or retry the write.", new { planId = plan.PlanId, status = "committed", saved = false });
+            }
+            bool rolledBack;
+            try
+            {
+                if (outer.GetStatus() == TransactionStatus.Started) outer.RollBack();
+                rolledBack = outer.GetStatus() is TransactionStatus.RolledBack or TransactionStatus.Uninitialized;
+            }
+            catch { rolledBack = false; }
+            plan.Status = "failed";
+            plan.Receipt = Receipt(false, rolledBack, rolledBack ? capture.Recorder.Snapshot(Revision(doc), "failed", [], []) : null, ex.Message);
+            status.End(rolledBack ? "Group-isolated plan rolled back" : "Group-isolated rollback not verified");
+            Log.Write($"Group-isolated plan={plan.PlanId}; rolledBack={rolledBack}; error={ex}");
+            return CommandResult.Failure((ex as BridgeException)?.Code ?? "execution_failed", ex.Message, plan.Receipt);
+        }
+    }
+
     private static CommandResult ConfirmStair(UIApplication app, Document doc, ModelPlan plan, CancellationToken cancellation, ModelExecutor executor, NativeChangeReceipt capture)
     {
-        var operation = plan.Operations[0];
+        var operation = PlanExecutionRules.StripMetadata(plan.Operations[0]);
         var references = new Dictionary<string, ElementId>(StringComparer.Ordinal);
         var failedOperationType = JsonDefaults.String(operation, "operationType");
         using var status = ConnectionStatus.BeginActivity("楼梯建模");
@@ -571,12 +770,14 @@ internal static class RevitCommandRouter
     private sealed class TransactionFailures : IFailuresPreprocessor
     {
         public List<string> Messages { get; } = [];
+        public bool DocumentCorrupted { get; private set; }
         private readonly HashSet<string> warnings = new(StringComparer.Ordinal);
         private bool warningObservationFailed;
         public string WarningCount => warningObservationFailed ? "未知" : warnings.Count.ToString();
         public FailureProcessingResult PreprocessFailures(FailuresAccessor accessor)
         {
             var failures = accessor.GetFailureMessages();
+            DocumentCorrupted |= failures.Any(f => f.GetSeverity() == FailureSeverity.DocumentCorruption);
             Messages.AddRange(failures.Select(f => f.GetDescriptionText()));
             var encounteredWarnings = failures.Where(f => f.GetSeverity() == FailureSeverity.Warning).ToArray();
             try

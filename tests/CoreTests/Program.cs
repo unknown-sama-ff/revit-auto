@@ -303,6 +303,33 @@ BoqExtractRulesTests.Run(Test);
 StatusViewModelTests.Run(Test);
 CommercialCadToBimRulesTests.Run(Test);
 var valid = Json("""[{"operationType":"create_level","id":"level1","name":"AI Level","elevationMm":0},{"operationType":"create_grid","id":"grid1","name":"AI Grid","start":{"xMm":0,"yMm":0},"end":{"xMm":3000,"yMm":0}}]""");
+Test("isolated plans preserve first-seen groups and reviewed operation indices", () =>
+{
+    var ops = PlanRules.Validate(Json("""[{"operationType":"delete_element","elementId":1,"groupKey":"east"},{"operationType":"delete_element","elementId":2},{"operationType":"delete_element","elementId":3,"groupKey":"east"}]"""));
+    var groups = PlanExecutionRules.Groups(ops, PlanExecutionRules.GroupIsolated);
+    if (groups.Length != 2 || groups[0].Key != "east" || !groups[0].Operations.Select(x => x.Index).SequenceEqual(new[] { 1, 3 }) || groups[1].Key != "$ungrouped:2") throw new Exception("Incorrect group order.");
+    if (PlanExecutionRules.Mode(Json("{}")) != PlanExecutionRules.Atomic || PlanExecutionRules.Groups(ops, PlanExecutionRules.Atomic).Length != 0) throw new Exception("Atomic default changed.");
+});
+Test("isolated groups continue after rollback without losing successes", () =>
+{
+    var ops = PlanRules.Validate(Json("""[{"operationType":"delete_element","elementId":1},{"operationType":"delete_element","elementId":2},{"operationType":"delete_element","elementId":3}]"""));
+    var groups = PlanExecutionRules.Groups(ops, PlanExecutionRules.GroupIsolated);
+    var results = PlanExecutionRules.ExecuteGroups(groups, group => group.Operations[0].Index == 2
+        ? new(group.Key, "rolled_back", "delete_element", 2, "test_failure", "unsafe") : new(group.Key, "committed"), default);
+    if (!results.Select(r => r.Status).SequenceEqual(new[] { "committed", "rolled_back", "committed" }) || results[1].FailedElementId != 2) throw new Exception("Group failure did not isolate.");
+});
+Test("isolated plans reject governance and cross-group references", () =>
+{
+    var bim = Json("""[{"operationType":"set_active_workset"}]""").EnumerateArray().ToArray();
+    Throws("bim_requires_atomic", () => PlanExecutionRules.Groups(bim, PlanExecutionRules.GroupIsolated));
+    var cross = Json("""[{"operationType":"create_grid","id":"before","groupKey":"one"},{"operationType":"delete_element","elementId":"@before","groupKey":"two"}]""").EnumerateArray().ToArray();
+    Throws("cross_group_reference", () => PlanExecutionRules.Groups(cross, PlanExecutionRules.GroupIsolated));
+    var dependency = Json("""[{"operationType":"create_grid","id":"before","groupKey":"one"},{"operationType":"delete_element","elementId":2,"dependencies":["before"],"groupKey":"two"}]""").EnumerateArray().ToArray();
+    Throws("cross_group_reference", () => PlanExecutionRules.Groups(dependency, PlanExecutionRules.GroupIsolated));
+    var exactBim = PlanRules.Validate(Json("""[{"operationType":"set_active_workset","worksetId":12,"groupKey":"ignored-by-atomic"}]"""));
+    if (PlanExecutionRules.Groups(exactBim, PlanExecutionRules.Atomic).Length != 0 || !exactBim[0].TryGetProperty("groupKey", out _)
+        || PlanExecutionRules.StripMetadata(exactBim[0]).TryGetProperty("groupKey", out _)) throw new Exception("BIM atomic metadata was lost or changed.");
+});
 Test("valid read-only plan data", () => { if (PlanRules.Validate(valid).Count != 2) throw new Exception(); });
 Test("existing drawing placement movement validates explicit IDs and paper XY", () => PlanRules.Validate(Json("""[{"operationType":"move_drawing_placement","placementId":10,"sheetId":20,"viewId":30,"xMm":420,"yMm":280,"zMm":0}]""")));
 Test("drawing placement movement rejects duplicate targets and nonzero paper Z", () => {
@@ -896,6 +923,7 @@ Test("invalid parameter outcome IDs or names are rejected rather than emitted as
  foreach(var input in new[]{(0L,"Comments"),(-1L,"Comments"),(1L," ")}){try{OperationReceipt.ForParameter(input.Item1,input.Item2,false);throw new Exception("Invalid parameter receipt accepted");}catch(ArgumentException){}}
 });
 
+MepV034RulesTests.Run(Test);
 Console.WriteLine($"{tests} core validation/lifecycle tests passed.");
 
 sealed class NativeTestDocument { public bool Open { get; set; } = true; }
