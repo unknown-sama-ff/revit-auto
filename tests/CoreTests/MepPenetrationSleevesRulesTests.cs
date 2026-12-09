@@ -53,5 +53,82 @@ internal static class MepPenetrationSleevesRulesTests
                 throw new Exception("Duplicate physical crossing was accepted.");
             }
         });
+
+        const string generationRound = """{"operationType":"generate_parametric_family","geometryKind":"mep_penetration_sleeve_round","familyName":"Sleeve-R","saveRfaPath":"out.rfa","loadIntoProject":false,"innerDiameterMm":85,"lengthMm":230}""";
+        const string generationRect = """{"operationType":"generate_parametric_family","geometryKind":"mep_penetration_sleeve_rectangular","familyName":"Sleeve-Q","saveRfaPath":"out.rfa","templatePath":"Metric Generic Model.rft","loadIntoProject":false,"innerWidthMm":404,"innerHeightMm":255,"wallThicknessMm":4,"lengthMm":210}""";
+        static (double, double, double, double) GenerationDimensions(string source)
+        {
+            using var doc = JsonDocument.Parse(source);
+            ParametricFamilyGeneratorRules.Validate(doc.RootElement);
+            return ParametricFamilyGeneratorRules.ReadSleeveDimensions(doc.RootElement);
+        }
+        test("round sleeve artifact uses clear bore and default shell thickness, with optional metric template", () =>
+        {
+            if (GenerationDimensions(generationRound) != (85, 85, 3, 230) ||
+                !ParametricFamilyGeneratorRules.IsIsolatedArtifact("mep_penetration_sleeve_round"))
+                throw new Exception("Unexpected round sleeve geometry contract.");
+            var registration = Parse(row).Rows.Single();
+            var d = GenerationDimensions(generationRound);
+            if (d.Item1 < registration.DiameterMm || d.Item4 < registration.ThicknessMm)
+                throw new Exception("Round generation clear opening cannot cover the placement fixture.");
+        });
+        test("rectangular sleeve preserves distinct net width and height required by placement", () =>
+        {
+            var d = GenerationDimensions(generationRect);
+            var registered = Parse(duct).Rows.Single();
+            if (d != (404, 255, 4, 210) || !ParametricFamilyGeneratorRules.IsIsolatedArtifact("mep_penetration_sleeve_rectangular") ||
+                d.Item1 < registered.WidthMm || d.Item2 < registered.HeightMm || d.Item4 < registered.ThicknessMm)
+                throw new Exception("Rectangular generation and registration are not size-compatible.");
+        });
+        test("sleeve generator bounds minimum, default and gross outside dimensions independently", () =>
+        {
+            if (GenerationDimensions(generationRound.Replace("85", "9999").Replace("230", "10000").Replace("\"lengthMm\"", "\"wallThicknessMm\":0.5,\"lengthMm\"")) != (9999, 9999, .5, 10000))
+                throw new Exception("Inclusive upper outside diameter bound is not accepted.");
+            foreach (var bad in new[]
+            {
+                generationRound.Replace("85", "9999"), generationRound.Replace("85", "0"),
+                generationRound.Replace("85", "1e300"), generationRound.Replace("230", "0.99"),
+                generationRect.Replace("\"wallThicknessMm\":4", "\"wallThicknessMm\":0.49"),
+                generationRect.Replace("\"wallThicknessMm\":4", "\"wallThicknessMm\":100.1"),
+                generationRect.Replace("\"wallThicknessMm\":4", "\"wallThicknessMm\":null")
+            })
+            {
+                try { _ = GenerationDimensions(bad); } catch (BridgeException) { continue; }
+                throw new Exception("Out-of-bounds sleeve was accepted.");
+            }
+        });
+        test("sleeve artifact rejects mixed dimensions, opening properties, loading and missing output", () =>
+        {
+            foreach (var bad in new[]
+            {
+                generationRound.Replace("\"innerDiameterMm\":85", "\"innerDiameterMm\":85,\"innerWidthMm\":85"),
+                generationRound.Replace("\"innerDiameterMm\":85", "\"innerDiameterMm\":85,\"holeCut\":true"),
+                generationRound.Replace("\"innerDiameterMm\":85", "\"innerDiameterMm\":85,\"innerDiameterMm\":90"),
+                generationRect.Replace(",\"innerHeightMm\":255", ""), generationRect.Replace("255", "\"255\""),
+                generationRound.Replace("false", "true"), generationRound.Replace(",\"loadIntoProject\":false", ""),
+                generationRound.Replace(",\"saveRfaPath\":\"out.rfa\"", ""),
+                generationRect.Replace("Model.rft", "Model.rfa")
+            })
+            {
+                try { _ = GenerationDimensions(bad); } catch (BridgeException) { continue; }
+                throw new Exception("Unsafe or mixed sleeve generator request was accepted.");
+            }
+        });
+        test("generated sleeve only accepts standalone atomic plan and separate load", () =>
+        {
+            using var one = JsonDocument.Parse("[" + generationRound + "]");
+            var ops = PlanRules.Validate(one.RootElement);
+            if (ops.Count != 1 || PlanExecutionRules.Groups(ops, PlanExecutionRules.Atomic).Length != 0)
+                throw new Exception("Atomic sleeve planner failed to preserve the isolated operation.");
+            var noGroup = false;
+            try { _ = PlanExecutionRules.Groups(ops, PlanExecutionRules.GroupIsolated); }
+            catch (BridgeException) { noGroup = true; }
+            if (!noGroup) throw new Exception("Sleeve unexpectedly accepted group-isolated generation.");
+            using var two = JsonDocument.Parse("[" + generationRound + "," + generationRect + "]");
+            try { _ = PlanRules.Validate(two.RootElement); } catch (BridgeException) { return; }
+            throw new Exception("Two irreversible artifact operations unexpectedly accepted in one plan.");
+        });
+
     }
 }
+

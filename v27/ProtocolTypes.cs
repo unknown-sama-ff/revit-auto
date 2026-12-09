@@ -167,6 +167,7 @@ internal static class ViewConfigurationRules
 
 internal static class RevitCapabilities
 {
+    public const string PenetrationSleeveGeneration = "parametric-penetration-sleeve-family-v1";
     public static IReadOnlyList<string> MepAuthoring { get; } = Array.AsReadOnly(new[]
     {
         "mep-inline-accessory-family-v1", "duct-face-hosting-v1", "pipe-type-segments-v1"
@@ -195,8 +196,9 @@ internal static class PlanRules
         if (operations.Count != 1 && operations.Any(o => JsonDefaults.String(o, "operationType") == "set_active_workset"))
             throw BimOperationRules.Invalid("set_active_workset must be a standalone plan because it changes session state.");
         if (operations.Count is < 1 or > MaxOperations) throw new BridgeException("invalid_plan", $"A plan needs 1..{MaxOperations} operations.");
+        var strippedOperations = operations.Select(PlanExecutionRules.StripMetadata).ToList();
         var known = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var op in operations.Select(PlanExecutionRules.StripMetadata))
+        foreach (var op in strippedOperations)
         {
             var type = JsonDefaults.String(op, "operationType");
             if (type is null || (!Supported.Contains(type) && !BimOperationRules.IsOperation(type))) throw new BridgeException("unsupported_operation", $"Unsupported operation '{type}'.");
@@ -311,7 +313,7 @@ internal static class PlanRules
                 case "generate_parametric_family":
                     ParametricFamilyGeneratorRules.Validate(op);
                     if (ParametricFamilyGeneratorRules.IsIsolatedArtifact(JsonDefaults.String(op, "geometryKind") ?? "") && operations.Count != 1)
-                        throw new BridgeException("invalid_plan", "Inline MEP RFA generation must be a standalone atomic plan; file creation is outside the project transaction.");
+                        throw new BridgeException("invalid_plan", "Isolated MEP RFA generation must be a standalone atomic plan; file creation is outside the project transaction.");
                     if (ParametricFamilyGeneratorRules.IsFoundation(JsonDefaults.String(op, "geometryKind") ?? "") && operations.Count != 1)
                         throw new BridgeException("invalid_plan", "Foundation RFA generation must be a standalone plan because file creation is not a project transaction.");
                     break;
@@ -356,20 +358,20 @@ internal static class PlanRules
                 case "connect_elements": case "create_fitting": MepConnectionInputRules.Validate(op); break;
             }
         }
-        ConnectionPortReservationRules.ValidatePlan(operations);
-        WallFoundationRules.ValidatePlan(operations);
-        RebarCreationRules.ValidatePlan(operations);
-        CeilingCreationRules.ValidatePlan(operations);
-        MaterialCreationRules.ValidatePlan(operations);
-        RoofCreationRules.ValidatePlan(operations);
-        AnnotationCreationRules.ValidatePlan(operations);
-        ElectricalRunRules.ValidatePlan(operations);
-        DrawingPlacementRules.ValidatePlan(operations);
-        ViewportLabelRules.ValidatePlan(operations);
-        LightingMoveRules.ValidatePlan(operations);
-        TitleBlockChangeRules.ValidatePlan(operations);
-        ArchitectureRules.ValidatePlan(operations);
-        ArchitectureTypeCopyRules.ValidatePlan(operations);
+        ConnectionPortReservationRules.ValidatePlan(strippedOperations);
+        WallFoundationRules.ValidatePlan(strippedOperations);
+        RebarCreationRules.ValidatePlan(strippedOperations);
+        CeilingCreationRules.ValidatePlan(strippedOperations);
+        MaterialCreationRules.ValidatePlan(strippedOperations);
+        RoofCreationRules.ValidatePlan(strippedOperations);
+        AnnotationCreationRules.ValidatePlan(strippedOperations);
+        ElectricalRunRules.ValidatePlan(strippedOperations);
+        DrawingPlacementRules.ValidatePlan(strippedOperations);
+        ViewportLabelRules.ValidatePlan(strippedOperations);
+        LightingMoveRules.ValidatePlan(strippedOperations);
+        TitleBlockChangeRules.ValidatePlan(strippedOperations);
+        ArchitectureRules.ValidatePlan(strippedOperations);
+        ArchitectureTypeCopyRules.ValidatePlan(strippedOperations);
         return operations;
     }
     private static void CheckReferences(JsonElement op, HashSet<string> known)

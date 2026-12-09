@@ -625,6 +625,7 @@ test('MEP authoring and v0.3.6 operations require their loaded features before n
     [{operationType:'configure_mep_system_type',systemTypeId:10,calculationLevel:'None'},'mep-system-type-config-v1'],
     [{operationType:'set_view_filter_override',viewId:3,filterName:'Audit',removeFromView:true},'view-parameter-filter-v1'],
     [{operationType:'adjust_mep_curve_endpoint',elementId:21,endpoint:'end',offset:{xMm:0.35,yMm:0,zMm:0}},'mep-curve-endpoint-nudge-v1'],
+    [{operationType:'generate_parametric_family',geometryKind:'mep_penetration_sleeve_round',familyName:'Sleeve',innerDiameterMm:100,lengthMm:200,saveRfaPath:'X:/fixture/new.rfa',loadIntoProject:false},'parametric-penetration-sleeve-family-v1'],
     [{operationType:'generate_parametric_family',geometryKind:'mep_duct_terminal_flush',familyName:'Terminal',templatePath:'X:/fixture/mock.rft',saveRfaPath:'X:/fixture/new.rfa',loadIntoProject:false,widthMm:300,heightMm:200,depthMm:20,systemType:'ExhaustAir'},'mep-flush-terminal-family-v1'],
     [{operationType:'create_pipe',pipeTypeId:3,systemTypeId:4,levelId:2,start:{xMm:0,yMm:0,zMm:10},end:{xMm:1000,yMm:0,zMm:0},diameterMm:50,slopePercent:-1},'mep-sloped-pipe-v1'],
     [{operationType:'configure_cable_tray_type',typeId:3,fittings:{elbow:7}},'mep-routing-preferences-v1'],

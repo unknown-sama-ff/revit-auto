@@ -1,5 +1,6 @@
 using System.IO;
 using System.Text.Json;
+using System.Security.Cryptography;
 using Autodesk.Revit.DB;
 
 namespace RevitAutoV27;
@@ -14,6 +15,7 @@ internal static class ParametricFamilyGeneratorService
     {
         ParametricFamilyGeneratorRules.Validate(op);
         var geomKind = JsonDefaults.String(op, "geometryKind") ?? "box_extrusion";
+        if (ParametricFamilyGeneratorRules.IsSleeve(geomKind)) { _ = ResolveSleevePaths(doc, op); return; }
         if (ParametricFamilyGeneratorRules.IsIsolatedArtifact(geomKind)) { InlineAccessoryFamilyService.ValidatePaths(op); return; }
         if (ParametricFamilyGeneratorRules.IsFoundation(geomKind)) ValidateFoundationPaths(op);
         if (op.TryGetProperty("templatePath", out var tpEl))
@@ -38,6 +40,7 @@ internal static class ParametricFamilyGeneratorService
         ParametricFamilyGeneratorRules.Validate(op);
         var familyName = JsonDefaults.String(op, "familyName")!;
         var geomKind = JsonDefaults.String(op, "geometryKind") ?? "box_extrusion";
+        if (ParametricFamilyGeneratorRules.IsSleeve(geomKind)) return ExecuteSleeve(doc, op, geomKind);
         if (geomKind == "mep_duct_terminal_flush") return FlushTerminalFamilyService.Execute(doc, op);
         if (ParametricFamilyGeneratorRules.IsInlineAccessory(geomKind)) return InlineAccessoryFamilyService.Execute(doc, op, geomKind);
         var widthFt = Mm(PlanRules.Number(op, "widthMm"));
@@ -154,6 +157,256 @@ internal static class ParametricFamilyGeneratorService
     }
 
 
+    private static (string Template, string Output) ResolveSleevePaths(Document doc, JsonElement op)
+    {
+        var output = JsonDefaults.String(op, "saveRfaPath")!;
+        var template = JsonDefaults.String(op, "templatePath");
+        if (template is null)
+        {
+            var names = new[] { "公制常规模型.rft", "Metric Generic Model.rft" };
+            var roots = new List<string>{ doc.Application.FamilyTemplatePath };
+            var version = doc.Application.VersionNumber;
+            if (version.Length == 4 && version.All(char.IsAsciiDigit))
+            {
+                var ini = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                    "Autodesk", "Revit", "Autodesk Revit " + version, "Revit.ini");
+                try
+                {
+                    foreach (var line in File.ReadLines(ini))
+                    {
+                        var parts = line.Split('=',2);
+                        if (parts.Length == 2 && parts[0].Trim().Equals("FamilyTemplatePath",StringComparison.OrdinalIgnoreCase))
+                            roots.Add(Environment.ExpandEnvironmentVariables(parts[1].Trim().Trim('"')));
+                    }
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            }
+            foreach (var root in roots.Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                if (string.IsNullOrWhiteSpace(root) || !Path.IsPathFullyQualified(root) || root.StartsWith(@"\\") || !Directory.Exists(root)) continue;
+                var options = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, MaxRecursionDepth = 3,
+                    AttributesToSkip = FileAttributes.ReparsePoint };
+                template = names.SelectMany(name => Directory.EnumerateFiles(root, name, options))
+                    .OrderBy(path => path, StringComparer.OrdinalIgnoreCase).FirstOrDefault();
+                if (template is not null) break;
+            }
+        }
+        if (template is null || !Path.IsPathFullyQualified(template) || !File.Exists(template))
+            throw Invalid("No existing absolute non-hosted metric Generic Model RFT was found; specify templatePath.");
+        if (!Path.IsPathFullyQualified(output) || File.Exists(output) || Directory.Exists(output))
+            throw Invalid("Sleeve requires an absolute new RFA output path; overwrite is forbidden.");
+        return (template, output);
+    }
+
+    private static OperationReceipt ExecuteSleeve(Document doc, JsonElement op, string kind)
+    {
+        var paths = ResolveSleevePaths(doc, op);
+        var (iw, ih, wall, length) = ParametricFamilyGeneratorRules.ReadSleeveDimensions(op);
+        bool round = kind.Contains("round", StringComparison.Ordinal);
+        var innerX = Mm(iw) / 2; var innerY = Mm(ih) / 2;
+        var thick = Mm(wall); var span = Mm(length);
+        var outerX = innerX + thick; var outerY = innerY + thick;
+        var z0 = -span / 2; var z1 = span / 2;
+        var folder = Path.Combine(Path.GetDirectoryName(paths.Output)!, ".revit-auto-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        var temp = Path.Combine(folder, Path.GetFileName(paths.Output));
+        Document? family = null;
+        try
+        {
+            family = doc.Application.NewFamilyDocument(paths.Template) ?? throw Invalid("Could not create isolated sleeve family.");
+            if (family.OwnerFamily?.FamilyCategory?.Id.Value != (long)BuiltInCategory.OST_GenericModel ||
+                family.OwnerFamily.FamilyPlacementType is not (FamilyPlacementType.OneLevelBased or FamilyPlacementType.WorkPlaneBased))
+                throw Invalid("Sleeve requires an unhosted OneLevelBased or WorkPlaneBased Generic Model template.");
+            if (new FilteredElementCollector(family).OfClass(typeof(GenericForm)).Any())
+                throw Invalid("Use a blank unhosted Generic Model family template without existing solid or void forms.");
+            var owner = family.OwnerFamily;
+            static void CheckFamilyFlag(Family ownerFamily, BuiltInParameter flag, int expected, bool enableWrite)
+            {
+                var value = ownerFamily.get_Parameter(flag);
+                // A missing flag means that this family category/template does not expose the feature.
+                if (value is null) return;
+                if (value.StorageType != StorageType.Integer)
+                    throw Invalid("Sleeve family flag must be a native yes/no parameter: " + flag);
+                if (enableWrite && value.AsInteger() != expected && !value.IsReadOnly)
+                    _ = value.Set(expected);
+                if (value.AsInteger() != expected)
+                    throw Invalid($"Sleeve template flag {flag} must be {expected} (actual={value.AsInteger()}).");
+            }
+            Extrusion outer;
+            GeomCombination combined;
+            using (var tx = new Transaction(family, "Create hollow penetration sleeve"))
+            {
+                if (tx.Start() != TransactionStatus.Started) throw Invalid("Could not start sleeve family transaction.");
+                CheckFamilyFlag(owner, BuiltInParameter.FAMILY_WORK_PLANE_BASED, 1, true);
+                CheckFamilyFlag(owner, BuiltInParameter.FAMILY_ALWAYS_VERTICAL, 0, true);
+                CheckFamilyFlag(owner, BuiltInParameter.FAMILY_ALLOW_CUT_WITH_VOIDS, 0, true);
+                if (family.FamilyManager.CurrentType is null) family.FamilyManager.NewType("Default");
+                var solidPlane = SketchPlane.Create(family, Plane.CreateByNormalAndOrigin(XYZ.BasisZ, new XYZ(0, 0, z0)));
+                // Extend the void past both faces to eliminate a coplanar end cap or membrane.
+                var voidStart = z0 - Mm(2);
+                var voidPlane = SketchPlane.Create(family, Plane.CreateByNormalAndOrigin(XYZ.BasisZ, new XYZ(0, 0, voidStart)));
+                var outerProfile = new CurveArrArray();
+                outerProfile.Append(SleeveLoop(round, outerX, outerY, z0, false));
+                var voidProfile = new CurveArrArray();
+                voidProfile.Append(SleeveLoop(round, innerX, innerY, voidStart, false));
+                outer = family.FamilyCreate.NewExtrusion(true, outerProfile, solidPlane, span);
+                var bore = family.FamilyCreate.NewExtrusion(false, voidProfile, voidPlane, span + 2 * Mm(2));
+                family.Regenerate();
+                if (!outer.IsSolid || bore.IsSolid) throw Invalid("The native sleeve shell and void forms do not match their requested roles.");
+                var outerId = outer.Id;
+                var voidId = bore.Id;
+                static bool MembersMatch(GeomCombination c, ElementId shell, ElementId cut)
+                {
+                    var ids = c.AllMembers.Cast<CombinableElement>().Select(e => e.Id).ToHashSet();
+                    return ids.Count == 2 && ids.Contains(shell) && ids.Contains(cut);
+                }
+                // Some templates auto-combine an overlapping void with the solid. Never combine it twice.
+                var combinations = outer.Combinations.Cast<GeomCombination>().ToArray();
+                if (combinations.Length == 1 && MembersMatch(combinations[0], outerId, voidId))
+                    combined = combinations[0];
+                else if (combinations.Length == 0 && !bore.Combinations.Cast<GeomCombination>().Any())
+                {
+                    var members = new CombinableElementArray();
+                    members.Append(outer);
+                    members.Append(bore);
+                    combined = family.CombineElements(members) ?? throw Invalid("Native family-only void cut did not produce a geometry combination.");
+                }
+                else throw Invalid("The sleeve template returned an unexpected native cut combination.");
+                family.Regenerate();
+                if (!MembersMatch(combined, outerId, voidId))
+                    throw Invalid("Native cut combination does not contain exactly the sleeve shell and its void.");
+                if (tx.Commit() != TransactionStatus.Committed) throw Invalid("Hollow sleeve transaction did not commit.");
+            }
+            CheckFamilyFlag(owner, BuiltInParameter.FAMILY_WORK_PLANE_BASED, 1, false);
+            CheckFamilyFlag(owner, BuiltInParameter.FAMILY_ALWAYS_VERTICAL, 0, false);
+            CheckFamilyFlag(owner, BuiltInParameter.FAMILY_ALLOW_CUT_WITH_VOIDS, 0, false);
+            static IEnumerable<Solid> PhysicalSolids(GeometryElement? element, int depth = 0)
+            {
+                if (element is null || depth > 8) yield break;
+                foreach (var item in element)
+                {
+                    if (item is Solid s && s.Volume > 0) yield return s;
+                    else if (item is GeometryInstance instance)
+                        foreach (var child in PhysicalSolids(instance.GetInstanceGeometry(), depth + 1)) yield return child;
+                }
+            }
+            var geometryOptions = new Options { DetailLevel = ViewDetailLevel.Fine };
+            if (!combined.IsValidObject || !outer.IsValidObject)
+                throw Invalid("The committed family cut no longer resolves to its original Revit elements.");
+            var solids = PhysicalSolids(combined.get_Geometry(geometryOptions)).ToArray();
+            // Native builds may expose the combined geometry on the visible solid member instead.
+            if (solids.Length == 0) solids = PhysicalSolids(outer.get_Geometry(geometryOptions)).ToArray();
+            if (solids.Length != 1) throw Invalid("Native sleeve cut must contain exactly one physical material solid.");
+            var solid = solids[0];
+            var targetVolume = (round ? Math.PI * (outerX * outerX - innerX * innerX) :
+                4 * (outerX * outerY - innerX * innerY)) * span;
+            // Curved cylindrical thin-wall solids use faceted integration in Revit's Solid.Volume; keep exact planar tolerance for rectangular sleeves.
+            var relVolTol = round ? 2e-2 : 1e-5;
+            var absVolDiff = Math.Abs(solid.Volume - targetVolume);
+            if (absVolDiff > Math.Max(1e-10, targetVolume * relVolTol))
+                throw Invalid($"Native sleeve solid volume does not match the hollow cross-section (actualFt3={solid.Volume:G8}, targetFt3={targetVolume:G8}, relErr={(targetVolume > 0 ? absVolDiff / targetVolume : double.NaN):P4}).");
+            double boreIntersectionFt3;
+            try
+            {
+                var clearanceProfile = CurveLoop.Create(SleeveLoop(round,innerX,innerY,z0-Mm(1),false).Cast<Curve>().ToArray());
+                using var clearance = GeometryCreationUtilities.CreateExtrusionGeometry(new[] { clearanceProfile },XYZ.BasisZ,span+2*Mm(1));
+                using var overlap = BooleanOperationsUtils.ExecuteBooleanOperation(solid,clearance,BooleanOperationsType.Intersect);
+                boreIntersectionFt3 = overlap?.Volume ?? double.NaN;
+            }
+            catch (Autodesk.Revit.Exceptions.ApplicationException)
+            {
+                throw Invalid("Native exact whole-bore Boolean clearance check failed.");
+            }
+            if (!double.IsFinite(boreIntersectionFt3) || Math.Abs(boreIntersectionFt3)>1e-12)
+                throw Invalid("Native whole-bore Boolean clearance proves material inside the required opening.");
+            var tol = Mm(.1);
+            double Ray(double x, double y)
+            {
+                using var line = Line.CreateBound(new XYZ(x,y,z0-Mm(1)), new XYZ(x,y,z1+Mm(1)));
+                using var options = new SolidCurveIntersectionOptions();
+                using var hit = solid.IntersectWithCurve(line, options);
+                return Enumerable.Range(0, hit.SegmentCount).Sum(i => hit.GetCurveSegment(i).Length);
+            }
+            if (new[] { Ray(0,0), Ray(innerX*.95,0), Ray(-innerX*.95,0), Ray(0,innerY*.95), Ray(0,-innerY*.95) }.Any(x => x > tol))
+                throw Invalid("Native sleeve is obstructed along the bore.");
+            if (new[] { Ray(innerX+thick/2,0), Ray(-innerX-thick/2,0), Ray(0,innerY+thick/2), Ray(0,-innerY-thick/2) }.Any(x => Math.Abs(x-span) > tol))
+                throw Invalid("Native sleeve perimeter does not span both ends.");
+            var caps = solid.Faces.Cast<Face>().OfType<PlanarFace>().Where(x => Math.Abs(x.FaceNormal.Z) > .99999)
+                .OrderBy(x => x.Origin.Z).ToArray();
+            if (caps.Length != 2 || Math.Abs(caps[0].Origin.Z-z0)>tol || Math.Abs(caps[1].Origin.Z-z1)>tol ||
+                caps.Any(x => x.EdgeLoops.Size != 2))
+                throw Invalid("Native sleeve must have matching open profiles at both measured end planes.");
+            (double W, double H) MeasureLoop(EdgeArray edges)
+            {
+                var curves = edges.Cast<Edge>().Select(e => e.AsCurve()).ToArray();
+                if (round)
+                {
+                    if (curves.Any(c => c is not Arc) || curves.Length == 0)
+                        throw Invalid("Round sleeve end loop is not made of native arcs.");
+                    var arcs = curves.Cast<Arc>().ToArray();
+                    var radius = arcs[0].Radius;
+                    if (arcs.Any(a => Math.Abs(a.Radius-radius)>tol || Math.Abs(a.Center.X)>tol || Math.Abs(a.Center.Y)>tol))
+                        throw Invalid("Round sleeve native end profile is not concentric.");
+                    return (2*radius,2*radius);
+                }
+                if (curves.Length != 4 || curves.Any(c => c is not Line))
+                    throw Invalid("Rectangular sleeve end loop does not have four native straight edges.");
+                var points = curves.SelectMany(c => new[]{ c.GetEndPoint(0),c.GetEndPoint(1) }).ToArray();
+                var w = points.Max(p => p.X)-points.Min(p => p.X);
+                var h = points.Max(p => p.Y)-points.Min(p => p.Y);
+                if (points.Any(p => Math.Abs(Math.Abs(p.X)-w/2)>tol || Math.Abs(Math.Abs(p.Y)-h/2)>tol))
+                    throw Invalid("Rectangular sleeve end loop is not centered and axis-aligned.");
+                return (w,h);
+            }
+            var observed = caps.Select(cap => cap.EdgeLoops.Cast<EdgeArray>().Select(MeasureLoop).OrderBy(v=>v.W*v.H).ToArray()).ToArray();
+            if (observed.Any(v => Math.Abs(v[0].W-2*innerX)>tol || Math.Abs(v[0].H-2*innerY)>tol ||
+                Math.Abs(v[1].W-2*outerX)>tol || Math.Abs(v[1].H-2*outerY)>tol))
+                throw Invalid("Measured sleeve inner and outer dimensions differ from the requested profiles.");
+            double FromFt(double x) => UnitUtils.ConvertFromInternalUnits(x, UnitTypeId.Millimeters);
+            var section = observed[0];
+            var observedLength = UnitUtils.ConvertFromInternalUnits(caps[1].Origin.Z-caps[0].Origin.Z, UnitTypeId.Millimeters);
+            family.SaveAs(temp, new SaveAsOptions { OverwriteExistingFile = false });
+            family.Close(false); family = null;
+            string sha256; using (var file = File.OpenRead(temp)) sha256 = Convert.ToHexString(SHA256.HashData(file));
+            File.Move(temp, paths.Output, overwrite: false);
+            return new([],[]) { Evidence = new {
+                familyName = JsonDefaults.String(op, "familyName"), geometryKind = kind,
+                templateUsed = Path.GetFileName(paths.Template), savedRfaPath = paths.Output, sha256,
+                category = "OST_GenericModel", loadedIntoProject = false, projectHoleCut = false, linkedModelModified = false, nativeHollowVerified = true,
+                geometryMethod = "native-family-void-extrusion-combine", axis = new { x=0,y=0,z=1 },
+                localCenterMm = new { x=0,y=0,z=0 }, axialStartMm = -observedLength/2, axialEndMm = observedLength/2,
+                lengthMm = observedLength, innerDiameterMm = round ? FromFt(section[0].W) : (double?)null,
+                innerWidthMm = FromFt(section[0].W), innerHeightMm = FromFt(section[0].H),
+                wallThicknessMm = FromFt((section[1].W-section[0].W)/2), wallThicknessYMm = FromFt((section[1].H-section[0].H)/2),
+                outerWidthMm = FromFt(section[1].W), outerHeightMm = FromFt(section[1].H), boreRays = 5, materialRays = 4, boreIntersectionFt3
+            }};
+        }
+        finally
+        {
+            if (family is not null) { try { family.Close(false); } catch { } }
+            try { Directory.Delete(folder, true); } catch { }
+        }
+    }
+
+    private static CurveArray SleeveLoop(bool round, double x, double y, double z, bool reverse)
+    {
+        var result = new CurveArray();
+        if (round)
+        {
+            var center = new XYZ(0,0,z);
+            var a = Arc.Create(center, x, 0, Math.PI, XYZ.BasisX, XYZ.BasisY);
+            var b = Arc.Create(center, x, Math.PI, 2*Math.PI, XYZ.BasisX, XYZ.BasisY);
+            result.Append(reverse ? b.CreateReversed() : a);
+            result.Append(reverse ? a.CreateReversed() : b);
+        }
+        else
+        {
+            XYZ[] points = [new(-x,-y,z),new(x,-y,z),new(x,y,z),new(-x,y,z)];
+            if (reverse) Array.Reverse(points);
+            for (var i=0; i<4; i++) result.Append(Line.CreateBound(points[i],points[(i+1)%4]));
+        }
+        return result;
+    }
     private static void ValidateFoundationPaths(JsonElement op)
     {
         var template = JsonDefaults.String(op, "templatePath")!;

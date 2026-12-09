@@ -1,12 +1,24 @@
 import {native036Features} from './native-036-input.mjs';
 export const isInlineAccessoryGeneration = op => op?.operationType === 'generate_parametric_family' &&
   ['mep_inline_pipe_accessory','mep_inline_duct_accessory'].includes(op.geometryKind);
+export const isSleeveGeneration = op => op?.operationType==='generate_parametric_family' && ['mep_penetration_sleeve_round','mep_penetration_sleeve_rectangular'].includes(op.geometryKind);
+export function validateSleeveGeneration(op){
+  const aperture=op.geometryKind.endsWith('_round')?['innerDiameterMm']:['innerWidthMm','innerHeightMm'];
+  const allowed=['operationType','geometryKind','id','dependencies','familyName','templatePath','saveRfaPath','loadIntoProject','wallThicknessMm','lengthMm',...aperture];
+  const wall=Object.hasOwn(op,'wallThicknessMm')?op.wallThicknessMm:3;
+  const file=(v,ext)=>typeof v==='string'&&(/^[a-z]:[\\/]/i.test(v)||/^\\\\[^\\]+\\[^\\]+\\/.test(v))&&v.toLowerCase().endsWith(ext)&&!v.split(/[\\/]/).includes('..');
+  if(Object.keys(op).some(k=>!allowed.includes(k))||typeof op.familyName!=='string'||!(/^[\p{L}\p{N}_-]{1,64}$/u).test(op.familyName)||
+    op.loadIntoProject!==false||!file(op.saveRfaPath,'.rfa')||(Object.hasOwn(op,'templatePath')&&!file(op.templatePath,'.rft'))||
+    !Number.isFinite(wall)||wall<0.5||wall>100||[...aperture,'lengthMm'].some(k=>!Number.isFinite(op[k])||op[k]<1||op[k]>10000)||aperture.some(k=>op[k]+2*wall>10000))
+    throw new Error('Invalid penetration sleeve family dimensions, fields or paths.');
+}
 const own = (op, key) => Object.hasOwn(op, key);
 const positiveId = value => Number.isSafeInteger(value) && value > 0;
 const number = value => Number.isFinite(value) && Math.abs(value) <= 100_000_000;
 const some = (op, keys) => keys.some(key => own(op,key));
 export function mepAuthoringFeatures(operations) {
   return [...new Set([...native036Features(operations),...operations.flatMap(op =>
+    isSleeveGeneration(op)?['parametric-penetration-sleeve-family-v1']:
     isInlineAccessoryGeneration(op) ? ['mep-inline-accessory-family-v1'] :
     op?.operationType === 'create_family_instance' && own(op,'hostFace') ? ['duct-face-hosting-v1'] :
     op?.operationType === 'configure_pipe_type' ? ['pipe-type-segments-v1'] : [])])];

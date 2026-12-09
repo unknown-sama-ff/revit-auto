@@ -2,6 +2,12 @@
 
 These instructions describe reusable plugin operation. They do not grant access to any model or permission to modify, save, close or restart a user's applications.
 
+## v0.3.7: grouped plans and penetration sleeves
+
+- In `group_isolated` mode, 14 plan validation paths now strip the orchestration field `groupKey` before validating operation-specific fields, including for `create_cable_tray`.
+- `generate_parametric_family` produces round or rectangular `WorkPlaneBased` coordination sleeves (`mep_penetration_sleeve_round` / `mep_penetration_sleeve_rectangular`). A native void extrusion cuts the full bore, which is checked using a Boolean intersection. Generate and load the family as separate operations.
+- `place_penetration_sleeves` supports placement via `ReferencePlane.GetReference()`. Failed placement attempts roll back their trial datum in a `SubTransaction`. Check the center, axis, bore, length and rectangular section orientation in native readback. Do not host the sleeve on a wall, floor or link, or cut an opening during placement.
+
 ## Pre-modeling CAD drawing gate (mandatory before CAD-driven modeling)
 
 When modeling from reference CAD drawings, complete this gate before creating any Revit modeling plan:

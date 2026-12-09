@@ -122,3 +122,11 @@ test('IFC/DWG wrappers require new native gate, exact scope and verifiable outpu
   await assert.rejects(exportNativeModel('dwg',args,async()=>({...base,documentModifiedAfter:true,files:[]})),{code:'native_model_export_unverified'});
   await assert.rejects(exportNativeModel('ifc',{...args,fileName:'test.ifc',outputDirectory:'C:/fixtures/../exports'},call));
 });
+
+test('sleeves use one atomic plan and separated shape contracts',async()=>{
+  const a={operationType:'generate_parametric_family',geometryKind:'mep_penetration_sleeve_round',familyName:'Sleeve',innerDiameterMm:100,lengthMm:200,loadIntoProject:false,saveRfaPath:'X:/fixture/sleeve.rfa'};
+  const {innerDiameterMm,...rest}=a;
+  const b={...rest,geometryKind:'mep_penetration_sleeve_rectangular',innerWidthMm:400,innerHeightMm:300,wallThicknessMm:0.5,templatePath:'X:/fixture/base.rft'};
+  for(const op of [a,b]){check(op,'parametric-penetration-sleeve-family-v1');assert.throws(()=>validateOperations([op,op]));await assert.rejects(callRevit('revit.plan.create',{executionMode:'group_isolated',operations:[op]}),{code:'operation_requires_atomic'});}
+  for(const op of [{...b,innerDiameterMm:100},{...b,innerHeightMm:undefined},{...a,loadIntoProject:true},{...a,lengthMm:0},{...a,innerDiameterMm:9999},{...a,wallThicknessMm:null},{...a,wallThicknessMm:101},{...a,saveRfaPath:'relative.rfa'}])rejects(op);
+});

@@ -17,6 +17,12 @@ flowchart LR
   E --> F["Readback, audit, images and quantities"]
 ```
 
+## v0.3.7: grouped plans and penetration sleeves
+
+- Fourteen plan validators now strip the grouping field `groupKey` before checking operation-specific fields. This lets operations such as `create_cable_tray` pass validation in `group_isolated` mode without relaxing their input rules.
+- `generate_parametric_family` supports `mep_penetration_sleeve_round` and `mep_penetration_sleeve_rectangular`. A native void extrusion cuts through the solid along its full length; a Boolean intersection checks that the entire bore is clear. The resulting `WorkPlaneBased` family is loaded separately.
+- `place_penetration_sleeves` can place these sleeves on a local datum via `ReferencePlane.GetReference()`. Each attempt uses a `SubTransaction` so a rejected placement leaves no trial datum. Readback checks center, axis, bore and length, plus section orientation for rectangular sleeves. No wall, floor or link is used as the host, and no opening is cut.
+
 ## What has been exercised in Revit
 
 | Area | Verified examples and limits |
@@ -125,7 +131,7 @@ When asked to install or deploy `revit-auto` locally, follow these steps in orde
    # Standard Mode (omit -HotReload):
    .\scripts\install-revit2027.ps1
    ```
-   - If Revit is in a non-standard directory, append `-RevitInstallDir "<REVIT_INSTALL_DIR>"` (for example `-RevitYear 2025 -RevitInstallDir "D:\Autodesk\Revit 2025" -HotReload`).
+   - If Revit is in a non-standard directory, append `-RevitInstallDir "<REVIT_INSTALL_DIR>"` (for example `-RevitYear 2025 -RevitInstallDir "<REVIT_2025_INSTALL_DIR>" -HotReload`).
    - The script restores `mcp` dependencies (`npm ci --ignore-scripts`), builds the add-in (including the hot-reload host when `-HotReload` is set), runs all C# CoreTests and Node MCP tests, generates private per-user bridge credentials (`runtime/bridge.json`), and installs `%APPDATA%\Autodesk\Revit\Addins\<YEAR>\RevitAutoV27.addin`. It refuses to overwrite an existing registration.
 4. **Register the `revit-custom` MCP server (and optional CAD skill) in the user's AI client**
    - Back up the client's existing MCP config before editing, then register `revit-custom` pointing to `<ABSOLUTE_CHECKOUT_DIRECTORY>/mcp/revit-custom.mjs`:

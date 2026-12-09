@@ -1,6 +1,6 @@
 import {isFlushTerminal,validateNative036Operation} from './native-036-input.mjs';
 import {bimOperationNames,validateBimOperation} from './bim-governance.mjs';
-import {isInlineAccessoryGeneration,validateInlineAccessoryGeneration,validateDuctFacePlacement,validatePipeTypeConfiguration} from './mep-authoring-input.mjs';
+import {isSleeveGeneration,validateSleeveGeneration,isInlineAccessoryGeneration,validateInlineAccessoryGeneration,validateDuctFacePlacement,validatePipeTypeConfiguration} from './mep-authoring-input.mjs';
 import {validateLightingMove} from './lighting-move.mjs';
 import {validateStair} from './stair-rules.mjs';
 import {validateOpening} from './opening-rules.mjs';
@@ -176,7 +176,7 @@ export function validateOperations(operations) {
   if(normalized.some(op=>op?.operationType==='move_viewport_label')&&normalized.length!==1)throw new Error('Viewport label changes must be the only operation in a reviewed plan.');
   if(normalized.some(op=>op?.operationType==='move_lighting_fixtures')&&normalized.length!==1)throw new Error('A lighting move must be the only operation in the reviewed plan.');
   if(normalized.some(isFoundationGeneration) && normalized.length!==1) throw new Error("Foundation RFA generation must be the only operation in a reviewed plan.");
-  if (normalized.some(op=>isInlineAccessoryGeneration(op)||isFlushTerminal(op)) && normalized.length !== 1)
+  if (normalized.some(op=>isInlineAccessoryGeneration(op)||isFlushTerminal(op)||isSleeveGeneration(op)) && normalized.length !== 1)
     throw new Error('Inline MEP RFA generation must be a standalone atomic plan.');
   const known = new Set(), duplicateTypeAliases = new Set(),movedPlacements=new Set(),gridNames=new Set(),newSheetNumbers=new Set();
   for (const op of normalized) {
@@ -205,6 +205,7 @@ export function validateOperations(operations) {
     switch (op.operationType) {
       case 'move_lighting_fixtures': validateLightingMove(op); break;
       case 'generate_parametric_family':
+        if(isSleeveGeneration(op)){validateSleeveGeneration(op);break;}
         if (isFlushTerminal(op)) break;
         if (isInlineAccessoryGeneration(op)) validateInlineAccessoryGeneration(op);
         else if (isFoundationGeneration(op)) validateFoundationGeneration(op);

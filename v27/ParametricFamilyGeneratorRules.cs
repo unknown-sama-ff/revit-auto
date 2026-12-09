@@ -5,7 +5,7 @@ namespace RevitAutoV27;
 // Pure validation rules for Slice #41 (+ R21 double_door upgrade): generate_parametric_family.
 internal static class ParametricFamilyGeneratorRules
 {
-    public static readonly string[] GeometryKinds = ["box_extrusion", "canopy_extrusion", "louver_array", "double_door", "round_pile", "rectangular_cap", "polygon_cap", "mep_inline_pipe_accessory", "mep_inline_duct_accessory", "mep_duct_terminal_flush"];
+    public static readonly string[] GeometryKinds = ["box_extrusion", "canopy_extrusion", "louver_array", "double_door", "round_pile", "rectangular_cap", "polygon_cap", "mep_inline_pipe_accessory", "mep_inline_duct_accessory", "mep_duct_terminal_flush", "mep_penetration_sleeve_round", "mep_penetration_sleeve_rectangular"];
 
     private static BridgeException Invalid(string message) => new("invalid_operation", message);
 
@@ -18,7 +18,8 @@ internal static class ParametricFamilyGeneratorRules
         ValidateAllowed(op, [
             "operationType", "id", "dependencies", "familyName", "templatePath",
             "geometryKind", "widthMm", "depthMm", "heightMm", "count", "spacingMm",
-            "loadIntoProject", "saveRfaPath", "frameWidthMm", "leafThicknessMm", "types", "profileMm", "materialName", "diameterMm", "lengthMm", "systemType", "pressureClass"
+            "loadIntoProject", "saveRfaPath", "frameWidthMm", "leafThicknessMm", "types", "profileMm", "materialName", "diameterMm", "lengthMm", "systemType", "pressureClass",
+            "innerDiameterMm", "innerWidthMm", "innerHeightMm", "wallThicknessMm"
         ]);
 
         var name = JsonDefaults.String(op, "familyName");
@@ -29,6 +30,23 @@ internal static class ParametricFamilyGeneratorRules
         if (!GeometryKinds.Contains(geomKind, StringComparer.Ordinal))
             throw Invalid($"generate_parametric_family geometryKind must be one of: {string.Join(", ", GeometryKinds)}.");
 
+        if (IsSleeve(geomKind))
+        {
+            var round = geomKind == "mep_penetration_sleeve_round";
+            string[] common = ["operationType", "id", "dependencies", "familyName", "geometryKind",
+                "templatePath", "saveRfaPath", "loadIntoProject", "wallThicknessMm", "lengthMm"];
+            ValidateAllowed(op, round ? [.. common, "innerDiameterMm"] : [.. common, "innerWidthMm", "innerHeightMm"]);
+            _ = ReadSleeveDimensions(op);
+            if (JsonDefaults.Get(op, "loadIntoProject").ValueKind != JsonValueKind.False)
+                throw Invalid("Sleeve generation requires loadIntoProject:false; load the new RFA separately.");
+            var output = JsonDefaults.String(op, "saveRfaPath");
+            if (string.IsNullOrWhiteSpace(output) || !output.EndsWith(".rfa", StringComparison.OrdinalIgnoreCase))
+                throw Invalid("Sleeve generation requires a new saveRfaPath ending in .rfa.");
+            if (op.TryGetProperty("templatePath", out var template) &&
+                (template.ValueKind != JsonValueKind.String || !template.GetString()!.EndsWith(".rft", StringComparison.OrdinalIgnoreCase)))
+                throw Invalid("Optional sleeve templatePath must identify a local .rft file.");
+            return;
+        }
         if (IsIsolatedArtifact(geomKind))
         {
             var pipe = geomKind == "mep_inline_pipe_accessory";
@@ -57,8 +75,8 @@ internal static class ParametricFamilyGeneratorRules
             }
             return;
         }
-        foreach (var field in new[] { "diameterMm", "lengthMm", "systemType", "pressureClass" })
-            if (op.TryGetProperty(field, out _)) throw Invalid($"'{field}' is exclusive to inline MEP accessories.");
+        foreach (var field in new[] { "diameterMm", "lengthMm", "systemType", "pressureClass", "innerDiameterMm", "innerWidthMm", "innerHeightMm", "wallThicknessMm" })
+            if (op.TryGetProperty(field, out _)) throw Invalid($"'{field}' is exclusive to supported standalone MEP geometry.");
         ValidateDimension(op, "widthMm", 20.0, 50000.0);
         ValidateDimension(op, "depthMm", 20.0, 50000.0);
         ValidateDimension(op, "heightMm", 20.0, geomKind == "round_pile" ? 200000.0 : 50000.0);
@@ -145,7 +163,31 @@ internal static class ParametricFamilyGeneratorRules
         Math.Abs(minZMm) <= .001 && Math.Abs(maxZMm - depthMm) <= .001 &&
         portDistanceMm is >= 0 and <= .01 && normalZ is >= -1.000001 and <= -.999999;
 
-    internal static bool IsIsolatedArtifact(string kind) => IsInlineAccessory(kind) || kind == "mep_duct_terminal_flush";
+    internal static bool IsSleeve(string kind) =>
+        kind is "mep_penetration_sleeve_round" or "mep_penetration_sleeve_rectangular";
+
+    internal static (double InnerWidthMm, double InnerHeightMm, double WallThicknessMm, double LengthMm) ReadSleeveDimensions(JsonElement op)
+    {
+        var kind = JsonDefaults.String(op, "geometryKind");
+        if (kind is null || !IsSleeve(kind)) throw Invalid("Expected a penetration sleeve geometryKind.");
+        var round = kind == "mep_penetration_sleeve_round";
+        static double Bounded(JsonElement row, string name, double min, double max)
+        {
+            var n = PlanRules.Number(row, name);
+            if (!double.IsFinite(n) || n < min || n > max)
+                throw Invalid($"Sleeve {name} must be finite and in [{min}, {max}] mm.");
+            return n;
+        }
+        var length = Bounded(op, "lengthMm", 1, 10000);
+        var wall = op.TryGetProperty("wallThicknessMm", out _) ? Bounded(op, "wallThicknessMm", .5, 100) : 3;
+        var width = Bounded(op, round ? "innerDiameterMm" : "innerWidthMm", 1, 10000);
+        var height = round ? width : Bounded(op, "innerHeightMm", 1, 10000);
+        if (width + 2 * wall > 10000 || height + 2 * wall > 10000)
+            throw Invalid("Sleeve outside diameter or cross-section dimensions must not exceed 10000 mm.");
+        return (width, height, wall, length);
+    }
+
+    internal static bool IsIsolatedArtifact(string kind) => IsSleeve(kind) || IsInlineAccessory(kind) || kind == "mep_duct_terminal_flush";
     internal static bool IsInlineAccessory(string kind) => kind is "mep_inline_pipe_accessory" or "mep_inline_duct_accessory";
 
     internal static bool IsFoundation(string kind) => kind is "round_pile" or "rectangular_cap" or "polygon_cap";

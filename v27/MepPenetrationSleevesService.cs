@@ -17,10 +17,15 @@ internal static class MepPenetrationSleevesService
             else if(obj is GeometryInstance g) foreach(var child in Solids(g.GetInstanceGeometry())) yield return child; } }
     private static (FamilySymbol,Level) Assets(Document d,MepPenetrationSleevesRules.Input input,MepPenetrationSleevesRules.Row r) {
         if(d.GetElement(new ElementId(r.SymbolId ?? input.SymbolId)) is not FamilySymbol sym ||
-            sym.Category?.Id.Value!=(long)BuiltInCategory.OST_GenericModel || sym.Family.FamilyPlacementType!=FamilyPlacementType.OneLevelBased ||
+            sym.Category?.Id.Value!=(long)BuiltInCategory.OST_GenericModel ||
+            sym.Family.FamilyPlacementType is not (FamilyPlacementType.OneLevelBased or FamilyPlacementType.WorkPlaneBased) ||
             d.GetElement(new ElementId(input.LevelId)) is not Level level)
-            throw Invalid("Specify an unhosted one-level generic model sleeve symbol and a native level.");
+            throw Invalid("Specify an unhosted one-level or work-plane-based generic model sleeve symbol and a native level.");
         return (sym,level);
+    }
+    private static XYZ OrthogonalBasisX(XYZ axis) {
+        var seed=Math.Abs(axis.DotProduct(XYZ.BasisZ))<0.9?XYZ.BasisZ:XYZ.BasisX;
+        return seed.CrossProduct(axis).Normalize();
     }
     private static Crossing ReadCrossing(Document d,MepPenetrationSleevesRules.Row r) {
         if(d.GetElement(new ElementId(r.CurveId)) is not MEPCurve curve || curve.Location is not LocationCurve {Curve:Line axis} ||
@@ -135,44 +140,118 @@ internal static class MepPenetrationSleevesService
             .Select(e=>e.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)?.AsString()).Where(t=>t!=null).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach(var r in input.Rows){_=Assets(d,input,r);if(marks.Contains(Mark(r.RegistrationId)))throw Invalid("Sleeve already registered."); _=ReadCrossing(d,r);}
     }
+    private static void CheckGeometry(FamilyInstance instance, Crossing c)
+    {
+        var e=Read(instance,c);
+        var delta=e.Center.DistanceTo(c.Center)*Mm;
+        var dot=Math.Abs(e.Axis.DotProduct(c.Axis));
+        if(!double.IsFinite(delta) || !double.IsFinite(dot) || delta>0.1 || dot<1-1e-8 ||
+            e.Bore+Tol<c.Bore || e.Length+Tol<c.Length)
+            throw Invalid($"Native sleeve geometry readback mismatch (centerErrMm={delta:F3}, axisAbsDot={dot:F6}, eAxis=({e.Axis.X:F4},{e.Axis.Y:F4},{e.Axis.Z:F4}), cAxis=({c.Axis.X:F4},{c.Axis.Y:F4},{c.Axis.Z:F4}), eBoreMm={e.Bore*Mm:F2}, cBoreMm={c.Bore*Mm:F2}, eLenMm={e.Length*Mm:F2}, cLenMm={c.Length*Mm:F2}).");
+        if(c.WidthAxis is not null) {
+            var roll=Math.Abs(c.WidthAxis.DotProduct(e.WidthAxis!));
+            if(!double.IsFinite(roll) || (roll<1-1e-8 && !(Math.Abs(e.Width-e.Height)<=Tol && roll<1e-8)))
+                throw Invalid($"Rectangular sleeve roll mismatch (widthAxisAbsDot={roll:F6}, apertureWidthMm={e.Width*Mm:F2}, apertureHeightMm={e.Height*Mm:F2}).");
+            VerifyThroughPrism(instance,e,c);
+        }
+    }
+
+    private static void Align(Document d,FamilyInstance f,Crossing c)
+    {
+        d.Regenerate(); var e=Read(f,c);
+        var axis=e.Axis.DotProduct(c.Axis)<0?-c.Axis:c.Axis;
+        var normal=e.Axis.CrossProduct(axis);
+        if(normal.GetLength()>1e-9) {
+            using var rot=Line.CreateBound(e.Center,e.Center+normal.Normalize());
+            ElementTransformUtils.RotateElement(d,f.Id,rot,e.Axis.AngleTo(axis)); d.Regenerate();
+        }
+        if(c.WidthAxis is XYZ widthAxis) {
+            var aligned=Read(f,c);var current=aligned.WidthAxis!;
+            var desired=current.DotProduct(widthAxis)<0?-widthAxis:widthAxis;
+            var angle=Math.Atan2(c.Axis.DotProduct(current.CrossProduct(desired)),current.DotProduct(desired));
+            if(Math.Abs(angle)>1e-9) {
+                using var around=Line.CreateBound(aligned.Center,aligned.Center+c.Axis);
+                ElementTransformUtils.RotateElement(d,f.Id,around,angle);d.Regenerate();
+            }
+        }
+        var move=c.Center-Read(f,c).Center;
+        if(move.GetLength()>1e-9) { ElementTransformUtils.MoveElement(d,f.Id,move);d.Regenerate(); }
+    }
+
+    private static (FamilyInstance Instance,string Path,long? DatumId) PlaceOnControlledPlane(Document d,FamilySymbol sym,Crossing c)
+    {
+        var failures=new List<string>();
+        var basisX=(c.WidthAxis ?? OrthogonalBasisX(c.Axis)).Normalize();
+        var basisY=c.Axis.CrossProduct(basisX).Normalize();
+        foreach(var method in new[]{"unhosted","reference-plane-reference","reference-plane-element"})
+        {
+            using var sub=new SubTransaction(d);
+            if(sub.Start()!=TransactionStatus.Started) throw Invalid("Could not start sleeve creation subtransaction.");
+            try
+            {
+                ReferencePlane? datum=null;
+                FamilyInstance? instance;
+                if(method=="unhosted")
+                    instance=d.Create.NewFamilyInstance(c.Center,sym,StructuralType.NonStructural);
+                else
+                {
+                    // This local datum is never a physical/link host or a cut target.
+                    datum=d.Create.NewReferencePlane(c.Center+basisX,c.Center-basisX,basisY,d.ActiveView);
+                    d.Regenerate();
+                    var plane=datum.GetPlane();
+                    if(Math.Abs(plane.Normal.DotProduct(c.Axis))<1-1e-8 ||
+                        Math.Abs((plane.Origin-c.Center).DotProduct(c.Axis))>Tol)
+                        throw Invalid("Native reference datum orientation or origin disagrees with the registered crossing.");
+                    instance=method=="reference-plane-reference"
+                        ?d.Create.NewFamilyInstance(datum.GetReference(),c.Center,basisX,sym)
+                        :d.Create.NewFamilyInstance(c.Center,sym,basisX,datum,StructuralType.NonStructural);
+                }
+                if(instance is null) throw Invalid("Native placement returned no instance.");
+                if(instance.Host is not null && (datum is null || instance.Host.Id!=datum.Id))
+                    throw Invalid("Native placement resolved to an unapproved host: "+instance.Host.GetType().Name);
+                Align(d,instance,c);
+                CheckGeometry(instance,c);
+                if(sub.Commit()!=TransactionStatus.Committed)
+                    throw Invalid("Could not commit verified sleeve creation subtransaction.");
+                return (instance,method,datum?.Id.Value);
+            }
+            catch(Exception ex) when(ex is BridgeException or ArgumentException or InvalidOperationException or
+                Autodesk.Revit.Exceptions.ArgumentException or Autodesk.Revit.Exceptions.InvalidOperationException)
+            {
+                if(sub.GetStatus()==TransactionStatus.Started && sub.RollBack()!=TransactionStatus.RolledBack)
+                    throw Invalid("Could not roll back rejected sleeve placement.");
+                if(sub.GetStatus()!=TransactionStatus.RolledBack) throw;
+                failures.Add(method+": "+ex.Message);
+            }
+        }
+        throw Invalid("No supported native WorkPlaneBased sleeve placement path. "+string.Join(" | ",failures));
+    }
+
+
+
     internal static OperationReceipt Apply(Document d,JsonElement op) {
         var input=MepPenetrationSleevesRules.Parse(op); Validate(d,op);
-        var rows=new List<(long id,MepPenetrationSleevesRules.Row r)>();
+        var rows=new List<(long id,MepPenetrationSleevesRules.Row r,string placementPath,long? datumId)>();
         foreach(var r in input.Rows){var(sym,level)=Assets(d,input,r);if(!sym.IsActive){sym.Activate();d.Regenerate();} var c=ReadCrossing(d,r);
-            var f=d.Create.NewFamilyInstance(c.Center,sym,level,StructuralType.NonStructural);
-            d.Regenerate(); var e=Read(f,c);
-            if(e.Bore+Tol<c.Bore || e.Length+Tol<c.Length) throw Invalid("Specified symbol cannot clear pipe OD or span the wall/slab crossing.");
-            var axis=e.Axis.DotProduct(c.Axis)<0?-c.Axis:c.Axis;
-            var normal=e.Axis.CrossProduct(axis); if(normal.GetLength()>1e-9) {
-                using var rot=Line.CreateBound(e.Center,e.Center+normal.Normalize());
-                ElementTransformUtils.RotateElement(d,f.Id,rot,e.Axis.AngleTo(axis)); d.Regenerate(); }
-            if(c.WidthAxis is XYZ widthAxis) {
-                var aligned=Read(f,c);var current=aligned.WidthAxis!;
-                // Both rectangle axes are unsigned. Take the shorter roll about the duct axis.
-                var desired=current.DotProduct(widthAxis)<0?-widthAxis:widthAxis;
-                var angle=Math.Atan2(c.Axis.DotProduct(current.CrossProduct(desired)),current.DotProduct(desired));
-                if(Math.Abs(angle)>1e-9) {using var around=Line.CreateBound(aligned.Center,aligned.Center+c.Axis);
-                    ElementTransformUtils.RotateElement(d,f.Id,around,angle);d.Regenerate();}
-            }
-            var move=c.Center-Read(f,c).Center; if(move.GetLength()>1e-9) ElementTransformUtils.MoveElement(d,f.Id,move);
+            var (f,placementPath,datumId)=sym.Family.FamilyPlacementType==FamilyPlacementType.WorkPlaneBased
+                ?PlaceOnControlledPlane(d,sym,c)
+                :(d.Create.NewFamilyInstance(c.Center,sym,level,StructuralType.NonStructural),"level-based",(long?)null);
+            if(placementPath=="level-based") Align(d,f,c);
             if(f.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS) is not Parameter comment || comment.IsReadOnly || !comment.Set(Mark(r.RegistrationId))) throw Invalid("Cannot persist registration marker.");
-            rows.Add((f.Id.Value,r)); }
+            rows.Add((f.Id.Value,r,placementPath,datumId)); }
         d.Regenerate();
         object[] Verify(){return rows.Select(row=>{var c=ReadCrossing(d,row.r);
-            if(d.GetElement(new ElementId(row.id)) is not FamilyInstance f || f.Host!=null || f.Symbol.Id.Value!=(row.r.SymbolId ?? input.SymbolId) ||
+            if(d.GetElement(new ElementId(row.id)) is not FamilyInstance f || (f.Host!=null && (f.Host is not (SketchPlane or ReferencePlane) || f.Host.Id.Value!=row.datumId)) || f.Symbol.Id.Value!=(row.r.SymbolId ?? input.SymbolId) ||
                 f.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)?.AsString()!=Mark(row.r.RegistrationId)) throw Invalid("Native sleeve identity/host mismatch.");
+            CheckGeometry(f,c);
             var e=Read(f,c); var delta=e.Center.DistanceTo(c.Center)*Mm; var dot=Math.Abs(e.Axis.DotProduct(c.Axis));
-            if(delta>0.1 || dot<1-1e-8 || e.Bore+Tol<c.Bore || e.Length+Tol<c.Length) throw Invalid("Native sleeve geometry readback mismatch.");
             if(c.WidthAxis!=null) {
-                // For a square mouth either native edge can be the width axis.
                 var roll=Math.Abs(c.WidthAxis.DotProduct(e.WidthAxis!));
-                if(roll<1-1e-8 && !(Math.Abs(e.Width-e.Height)<=Tol && roll<1e-8))throw Invalid("Rectangular sleeve roll mismatch.");
-                VerifyThroughPrism(f,e,c);
-                return (object)new{registrationId=row.r.RegistrationId,sleeveId=row.id,ductId=row.r.DuctId,symbolId=f.Symbol.Id.Value,
+                return (object)new{registrationId=row.r.RegistrationId,sleeveId=row.id,placementPath=row.placementPath,datumId=row.datumId,ductId=row.r.DuctId,symbolId=f.Symbol.Id.Value,
                     centerErrorMm=delta,axisAbsDot=dot,widthAxisAbsDot=roll,apertureWidthMm=e.Width*Mm,apertureHeightMm=e.Height*Mm,
                     ductWidthMm=c.Width*Mm,ductHeightMm=c.Height*Mm,actualLengthMm=e.Length*Mm,crossingLengthMm=c.Length*Mm,throughPrismVerified=true};
             }
-            return (object)new{registrationId=row.r.RegistrationId,sleeveId=row.id,centerErrorMm=delta,axisAbsDot=dot,innerDiameterMm=e.Bore*Mm,actualLengthMm=e.Length*Mm,pipeOuterDiameterMm=c.Bore*Mm,crossingLengthMm=c.Length*Mm};}).ToArray();}
+            return (object)new{registrationId=row.r.RegistrationId,sleeveId=row.id,placementPath=row.placementPath,datumId=row.datumId,centerErrorMm=delta,axisAbsDot=dot,innerDiameterMm=e.Bore*Mm,actualLengthMm=e.Length*Mm,pipeOuterDiameterMm=c.Bore*Mm,crossingLengthMm=c.Length*Mm};}).ToArray();}
         var evidence=Verify();
         return new(rows.Select(x=>x.id).ToList(),[]) {Evidence=new{ sleeves=evidence,holeCut=false,linkedModelModified=false,nativeReadbackVerified=true},VerifyBimReadback=()=>{_=Verify();}};
     }

@@ -17,6 +17,12 @@ flowchart LR
   E --> F["回读、审计、视图与工程量"]
 ```
 
+## v0.3.7：分组计划与穿墙套管
+
+- 修复 14 处分组计划校验：先剥离编排字段 `groupKey`，再按各操作的字段白名单校验，避免 `create_cable_tray` 等操作在 `group_isolated` 模式下被误拒。
+- `generate_parametric_family` 新增 `mep_penetration_sleeve_round` 与 `mep_penetration_sleeve_rectangular`。用原生空心拉伸沿全长切空实体，再用布尔交集校验整孔畅通；生成的 `WorkPlaneBased` 协调族须独立载入。
+- `place_penetration_sleeves` 支持通过 `ReferencePlane.GetReference()` 在本地基准面放置。每次尝试用 `SubTransaction` 隔离，失败不遗留试放基准面；回读中心、轴向、孔净尺寸和长度，矩形套管另核截面方向。不以墙、板或链接为宿主，不开洞。
+
 ## 已在 Revit 中验证的能力与边界
 
 | 领域 | 已验证示例与当前边界 |
@@ -125,7 +131,7 @@ flowchart LR
    # 如用户选择标准模式，去掉 -HotReload 即可：
    .\scripts\install-revit2027.ps1
    ```
-   - 若 Revit 安装在非默认目录，请追加参数 `-RevitInstallDir "<REVIT_INSTALL_DIR>"`（例如 `-RevitYear 2025 -RevitInstallDir "D:\Autodesk\Revit 2025" -HotReload`）。
+   - 若 Revit 安装在非默认目录，请追加参数 `-RevitInstallDir "<REVIT_INSTALL_DIR>"`（例如 `-RevitYear 2025 -RevitInstallDir "<REVIT_2025_INSTALL_DIR>" -HotReload`）。
    - 脚本会自动还原 `mcp` 依赖（`npm ci --ignore-scripts`）、编译插件（含热重载宿主，若传入 `-HotReload`）、运行全部 C# CoreTests 与 Node MCP 测试、生成当前用户私有的本地桥接凭据（`runtime/bridge.json`），并写入 `%APPDATA%\Autodesk\Revit\Addins\<年份>\RevitAutoV27.addin`。脚本不会覆盖已有注册。
 4. **在用户的 AI 客户端中注册 `revit-custom` MCP（及可选建模技能）**
    - 修改客户端配置前请先备份原配置，然后注册 `revit-custom` 指向 `<ABSOLUTE_CHECKOUT_DIRECTORY>/mcp/revit-custom.mjs`：

@@ -336,6 +336,12 @@ Test("isolated plans reject governance and cross-group references", () =>
     if (PlanExecutionRules.Groups(exactBim, PlanExecutionRules.Atomic).Length != 0 || !exactBim[0].TryGetProperty("groupKey", out _)
         || PlanExecutionRules.StripMetadata(exactBim[0]).TryGetProperty("groupKey", out _)) throw new Exception("BIM atomic metadata was lost or changed.");
 });
+Test("plan-level rule validators strip groupKey while preserving grouping metadata", () =>
+{
+    var groupedOps = PlanRules.Validate(Json("""[{"operationType":"create_cable_tray","id":"tray1","groupKey":"tray-a","cableTrayTypeId":10,"levelId":20,"start":{"xMm":0,"yMm":0,"zMm":2800},"end":{"xMm":1200,"yMm":0,"zMm":2800},"widthMm":200,"heightMm":100},{"operationType":"create_text_note","groupKey":"note-a","viewId":30,"textTypeId":40,"text":"OK","point":{"xMm":100,"yMm":200,"zMm":0}}]"""));
+    var groups = PlanExecutionRules.Groups(groupedOps, PlanExecutionRules.GroupIsolated);
+    if (groups.Length != 2 || groups[0].Key != "tray-a" || groups[1].Key != "note-a") throw new Exception("Grouped plan-level operations lost groupKey.");
+});
 Test("valid read-only plan data", () => { if (PlanRules.Validate(valid).Count != 2) throw new Exception(); });
 Test("existing drawing placement movement validates explicit IDs and paper XY", () => PlanRules.Validate(Json("""[{"operationType":"move_drawing_placement","placementId":10,"sheetId":20,"viewId":30,"xMm":420,"yMm":280,"zMm":0}]""")));
 Test("drawing placement movement rejects duplicate targets and nonzero paper Z", () => {
