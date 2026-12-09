@@ -5,7 +5,7 @@ import path from 'node:path';
 import fs from 'node:fs/promises';
 import {validateOperations} from '../workflows.mjs';
 import {mepAuthoringFeatures} from '../mep-authoring-input.mjs';
-import {scanLocalFamilies} from '../local-family-scan.mjs';
+import {scanLocalFamilies,parseRevitRegistry} from '../local-family-scan.mjs';
 import {exportNativeModel} from '../native-model-export.mjs';
 import {callRevit} from '../bridge.mjs';
 
@@ -129,4 +129,48 @@ test('sleeves use one atomic plan and separated shape contracts',async()=>{
   const b={...rest,geometryKind:'mep_penetration_sleeve_rectangular',innerWidthMm:400,innerHeightMm:300,wallThicknessMm:0.5,templatePath:'X:/fixture/base.rft'};
   for(const op of [a,b]){check(op,'parametric-penetration-sleeve-family-v1');assert.throws(()=>validateOperations([op,op]));await assert.rejects(callRevit('revit.plan.create',{executionMode:'group_isolated',operations:[op]}),{code:'operation_requires_atomic'});}
   for(const op of [{...b,innerDiameterMm:100},{...b,innerHeightMm:undefined},{...a,loadIntoProject:true},{...a,lengthMm:0},{...a,innerDiameterMm:9999},{...a,wallThicknessMm:null},{...a,wallThicknessMm:101},{...a,saveRfaPath:'relative.rfa'}])rejects(op);
+});
+
+test('native library roots and non-default install siblings work without extraDirs',async t=>{
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'family-content-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const native=path.join(root,'Content A'),install=path.join(root,'standalone','Autodesk','Revit 2027');
+  const local=path.join(root,'standalone','Autodesk','RVT 2027','Libraries','zh-CN');
+  for(const [dir,name] of [[native,'marker-native.rfa'],[local,'marker-installed.rfa']]){
+    await fs.mkdir(dir,{recursive:true});await fs.writeFile(path.join(dir,name),'fixture');
+  }
+  const result=await scanLocalFamilies({keywords:['marker']},{env:{},nativeLibraryPaths:[native,native],revitInstallDirectory:install,discoverInstalled:async()=>[]});
+  assert.deepEqual(result.matches.map(x=>x.fileName).sort(),['marker-installed.rfa','marker-native.rfa']);
+  for(const bad of ['\\\\remote\\share',root+path.sep+'..'+path.sep+'Content A']){
+    await assert.rejects(scanLocalFamilies({keywords:['marker']},{env:{},nativeLibraryPaths:[bad],discoverInstalled:async()=>[]}),/traversal/);
+  }
+  const alias=path.join(root,'alias');
+  try{await fs.symlink(native,alias,process.platform==='win32'?'junction':'dir');}
+  catch(error){if(error.code==='EPERM')return;throw error;}
+  await assert.rejects(scanLocalFamilies({keywords:['marker']},{env:{},nativeLibraryPaths:[alias],discoverInstalled:async()=>[]}),/junction/);
+});
+test('registry content and user installation values are scoped and parsed without shell expansion',()=>{
+  const content=path.join(os.tmpdir(),'Library Root'),install=path.join(os.tmpdir(),'Bin');
+  const sample=['HKEY_LOCAL_MACHINE\\SOFTWARE\\Autodesk\\Revit Content Libraries\\2027',
+    '    ContentLocation    REG_SZ    '+content,'    ContentPath    REG_SZ    \\\\remote\\share',
+    'HKEY_CURRENT_USER\\Software\\Autodesk\\Revit\\2027','    InstallationLocation    REG_EXPAND_SZ    %BIN_ROOT%',
+    'HKEY_LOCAL_MACHINE\\SOFTWARE\\Other','    LibraryPath    REG_SZ    '+install].join('\r\n');
+  assert.deepEqual(parseRevitRegistry(sample,{BIN_ROOT:install}),[{path:content,content:true},{path:install,content:false}]);
+});
+
+test('registered sleeve cannot opt out of mandatory native structure preview',()=>{
+  const row={registrationId:'Test-1',pipeId:2,linkInstanceId:3,linkedHostId:4,center:pt(),diameterMm:80,thicknessMm:200};
+  const op={operationType:'place_penetration_sleeves',symbolId:1,levelId:7,penetrations:[row]};
+  assert.doesNotThrow(()=>validateOperations([op]));
+  for(const extra of [{skipStructuralPreflight:true},{allowedStructuralElementIds:[4]},{ignoreStructure:true}]){
+    rejects({...op,...extra}); rejects({...op,penetrations:[{...row,...extra}]});
+  }
+});
+
+test('conservative sleeve bounds never certify native material or grant a clear placement',async()=>{
+  const source=await fs.readFile(new URL('../../v27/MepPenetrationSleevesService.cs',import.meta.url),'utf8');
+  assert.match(source,/SolidUtils\.Clone\(s\)/);
+  assert.match(source,/conservative_type_box_reject_only/);
+  assert.match(source,/materialIntersectionVerified=preview.ExactGeometryFailure==null/);
+  assert.match(source,/sleeve_structural_envelope_clash/);
+  assert.match(source,/if\(preview\.ExactGeometryFailure!=null\).*?throw Invalid\("No native material proof:/);
 });

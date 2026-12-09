@@ -5,6 +5,22 @@ internal static class MepPenetrationSleevesRulesTests
 {
     internal static void Run(Action<string,Action> test)
     {
+        test("structural sleeve preflight rejects positive native intersection above tolerance",()=>{
+            if(MepPenetrationSleevesRules.IsStructuralClash(0) ||
+               MepPenetrationSleevesRules.IsStructuralClash(1e-9) ||
+               !MepPenetrationSleevesRules.IsStructuralClash(1.0001e-9)) throw new Exception("Wrong native clash threshold.");
+            foreach(var invalid in new[]{double.NaN,double.NegativeInfinity,-1.0}) {
+                try { MepPenetrationSleevesRules.IsStructuralClash(invalid); } catch(BridgeException){continue;}
+                throw new Exception("Invalid measurement accepted.");
+            }
+        });
+        test("sleeve vertical separation reports minimum Z translation including containment",()=>{
+            foreach(var v in new[]{(10d,20d,20d,30d,0d),(10d,24d,20d,30d,4d),
+                (13d,15d,10d,30d,5d),(50d,55d,10d,30d,0d)}) {
+                if(MepPenetrationSleevesRules.VerticalSeparationDeficitMm(v.Item1,v.Item2,v.Item3,v.Item4)!=v.Item5)
+                    throw new Exception("Wrong vertical clearance deficit.");
+            }
+        });
         const string row="""{"registrationId":"S-1","pipeId":2,"linkInstanceId":3,"linkedHostId":4,"thicknessMm":200,"diameterMm":80,"center":{"xMm":45,"yMm":50,"zMm":-2500}}""";
         const string duct = """{"registrationId":"S-2","ductId":5,"linkInstanceId":3,"linkedHostId":4,"thicknessMm":200,"widthMm":400,"heightMm":250,"symbolId":9,"center":{"xMm":45,"yMm":50,"zMm":-2500}}""";
         static MepPenetrationSleevesRules.Input Parse(string rows){

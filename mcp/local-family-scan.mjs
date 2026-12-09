@@ -39,23 +39,39 @@ async function childDirs(root, predicate){
   }catch(e){if(!['ENOENT','ENOTDIR','EACCES','EPERM'].includes(e.code))throw e;}
   return result;
 }
+const registryKeys=[
+  'HKLM\\SOFTWARE\\Autodesk\\Revit','HKLM\\SOFTWARE\\Autodesk\\Revit Content Libraries',
+  'HKCU\\SOFTWARE\\Autodesk\\Revit'
+];
+export function parseRevitRegistry(stdout,env={}){
+  const found=[];let allowed=false;
+  for(const line of stdout.split(/\r?\n/u)){
+    if(/^\s*HKEY_/i.test(line)){
+      allowed=/^HKEY_(?:LOCAL_MACHINE|CURRENT_USER)\\SOFTWARE\\Autodesk\\Revit(?: Content Libraries)?(?:\\|$)/iu.test(line.trim());
+      continue;
+    }
+    if(!allowed)continue;
+    const m=/^\s*(InstallationLocation|InstallLocation|InstallPath|RevitContentPath|ContentPath|ContentLocation|LibraryPath)\s+(REG_SZ|REG_EXPAND_SZ)\s+(.+?)\s*$/iu.exec(line);
+    if(!m)continue;
+    const raw=m[2].toUpperCase()==='REG_EXPAND_SZ'?m[3].replace(/%([^%]+)%/gu,(_,key)=>Object.entries(env).find(([k])=>k.toLowerCase()===key.toLowerCase())?.[1]??'%'+key+'%'):m[3];
+    try{
+      if(raw.includes('%'))continue;
+      found.push({path:absoluteLocal(raw.replace(/^"(.+)"$/u,'$1')),content:/content|library/i.test(m[1])});
+    }catch{/* Invalid registry values are not candidate paths. */}
+    if(found.length>=48)break;
+  }
+  return found;
+}
 async function discoverInstalledRevit(env){
   if(process.platform!=='win32'||!env.SystemRoot)return [];
   const reg=path.join(absoluteLocal(env.SystemRoot),'System32','reg.exe');
-  const base='HKLM\\SOFTWARE\\Autodesk\\Revit';
-  const args=['query',base,'/s','/reg:64'];
-  try{
-    const {stdout}=await run(reg,args,{timeout:3000,maxBuffer:512*1024,windowsHide:true});
-    const found=[];
-    let revitKey=false;
-    for(const line of stdout.split(/\r?\n/u)){
-      if(/^HKEY_LOCAL_MACHINE\\/i.test(line.trim()))revitKey=/\\(?:Autodesk )?Revit[ _-]*(?:20\d{2})(?:\\|$)/i.test(line.trim());
-      if(!revitKey)continue;
-      const m=/^\s*(?:InstallationLocation|InstallLocation|InstallPath|RevitContentPath|ContentPath|LibraryPath)\s+REG_SZ\s+(.+)$/i.exec(line);
-      if(m&&path.isAbsolute(m[1].trim()))found.push(m[1].trim());
-    }
-    return [...new Set(found)].slice(0,24);
-  }catch{return [];}
+  const groups=await Promise.all(registryKeys.map(async key=>{
+    try{
+      const {stdout}=await run(reg,['query',key,'/s','/reg:64'],{timeout:3000,maxBuffer:512*1024,windowsHide:true});
+      return parseRevitRegistry(stdout,env);
+    }catch{return [];}
+  }));
+  return groups.flat();
 }
 async function discoverFromRevitIni(env){
   const appData=env.APPDATA||env.AppData;
@@ -87,24 +103,45 @@ async function discoverFromRevitIni(env){
   }
   return found;
 }
-async function discover(projectPath,env,discoverInstalled){
-  const roots=[];
-  if(projectPath&&path.isAbsolute(projectPath)){
-    const p=path.dirname(projectPath);
-    roots.push(...await childDirs(p,n=>/^(?:famil(?:y|ies)(?:[-_ ].*)?|rfa|族库|族文件|revit[-_ ]?族库)$/iu.test(n)));
+const libraryName=n=>/^(?:libraries|content libraries|\u65cf\u5e93|\u65cf\u6587\u4ef6\u5e93)$/iu.test(n);
+const versionDir=n=>/^(?:Autodesk[ _-]+)?(?:RVT|Revit)(?:[ _-]+\d{4})(?:[ _-]+(?:content(?: libraries)?|libraries))?$/iu.test(n);
+function usableSeed(p){
+  const v=absoluteLocal(p);
+  if(v===path.parse(v).root)throw new TypeError('A volume root is not a library directory.');
+  return v;
+}
+async function discover(projectPath,env,discoverInstalled,nativeLibraryPaths,revitInstallDirectory){
+  const roots=[],anchors=new Set(),versions=new Set();
+  function seed(raw,library=false){
+    if(!raw)return;
+    const p=usableSeed(raw),parent=path.dirname(p),drive=path.parse(p).root;
+    if(library||libraryName(path.basename(p)))roots.push(p);
+    if(versionDir(path.basename(p)))versions.add(p);
+    if(parent!==drive)anchors.add(parent);
+    for(let ancestor=p;ancestor!==drive;ancestor=path.dirname(ancestor)){
+      if(/^autodesk$/iu.test(path.basename(ancestor)))anchors.add(ancestor);
+    }
+    anchors.add(path.join(drive,'Autodesk'));anchors.add(path.join(drive,'ProgramData','Autodesk'));
+    if(!library){roots.push(path.join(p,'Libraries'));anchors.add(p);}
   }
-  roots.push(...await discoverFromRevitIni(env));
-  const installs=[...Object.entries(env).filter(([name])=>/^REVIT_20\d{2}_INSTALL_DIR$/i.test(name)).map(([,value])=>value),
-    ...await discoverInstalled(env)].filter(Boolean);
-  for(const p of new Set(installs)){
-    const install=absoluteLocal(p), parent=path.dirname(install);
-    if(path.basename(install).toLowerCase()==='libraries')roots.push(install);
-    roots.push(path.join(install,'Libraries'),... (await childDirs(parent,n=>/^RVT[ _-]+20\d{2}$/i.test(n))).map(d=>path.join(d,'Libraries')));
+  for(const p of nativeLibraryPaths.slice(0,64))seed(p,true);
+  if(projectPath){
+    let p;try{p=path.dirname(absoluteLocal(projectPath));}catch{/* Cloud or relative project path: do not scan. */}
+    if(p&&p!==path.parse(p).root)roots.push(...await childDirs(p,n=>/^(?:famil(?:y|ies)(?:[-_ ].*)?|rfa|\u65cf\u5e93|\u65cf\u6587\u4ef6|revit[-_ ]?\u65cf\u5e93)$/iu.test(n)));
   }
-  for(const p of new Set([env.ProgramData,env.ProgramFiles,env['ProgramFiles(x86)']].filter(Boolean))){
-    const install=path.join(absoluteLocal(p),'Autodesk');
-    for(const d of await childDirs(install,n=>/^(?:RVT|Revit)(?:[ _-]+\d{4})?$/iu.test(n)))roots.push(path.join(d,'Libraries'));
-    roots.push(path.join(install,'Libraries'));
+  for(const p of (await discoverFromRevitIni(env)).slice(0,64))seed(p,true);
+  seed(revitInstallDirectory);
+  for(const [name,value] of Object.entries(env))if(/^REVIT_20\d{2}_INSTALL_DIR$/i.test(name))seed(value);
+  for(const entry of (await discoverInstalled(env)).slice(0,144)){
+    if(typeof entry==='string')seed(entry);else seed(entry.path,entry.content);
+  }
+  for(const p of [env.ProgramData,env.ProgramFiles,env['ProgramFiles(x86)']].filter(Boolean))anchors.add(path.join(absoluteLocal(p),'Autodesk'));
+  for(const p of [...anchors].slice(0,192)){
+    roots.push(path.join(p,'Libraries'));
+    for(const v of await childDirs(p,versionDir))versions.add(v);
+  }
+  for(const v of [...versions].slice(0,128)){
+    roots.push(path.join(v,'Libraries'),...await childDirs(v,libraryName));
   }
   return roots;
 }
@@ -113,7 +150,7 @@ function inferredCategory(relative){
   for(const [cat,terms] of Object.entries(categoryTerms))if(terms.some(term=>text.includes(term)))return cat;
   return null;
 }
-export async function scanLocalFamilies({keywords=[],category,extraDirs=[],limit=30}={}, {projectPath,env=process.env,discoverInstalled=discoverInstalledRevit}={}){
+export async function scanLocalFamilies({keywords=[],category,extraDirs=[],limit=30}={}, {projectPath,env=process.env,discoverInstalled=discoverInstalledRevit,nativeLibraryPaths=[],revitInstallDirectory}={}){
   if(!Array.isArray(keywords)||keywords.length>8||keywords.some(v=>typeof v!=='string'||!v.trim()||v.length>80)||(!keywords.length&&!category))throw new TypeError('Provide one to eight non-empty keywords or a supported category.');
   if(category!==undefined&&!localFamilyCategories.includes(category))throw new TypeError('Unsupported inferred family category.');
   if(!Number.isInteger(limit)||limit<1||limit>100||!Array.isArray(extraDirs)||extraDirs.length>8)throw new TypeError('Scan limit is 1–100; extraDirs accepts at most 8 absolute local paths.');
@@ -121,7 +158,7 @@ export async function scanLocalFamilies({keywords=[],category,extraDirs=[],limit
   for(const r of explicit)if(!(await safeStat(r)).isDirectory())throw new TypeError('Explicit scan root must be a real directory.');
   const seenRoots=new Set();
   const roots=[];
-  for(const r of [...explicit,...await discover(projectPath,env,discoverInstalled)].map(absoluteLocal)){
+  for(const r of [...explicit,...await discover(projectPath,env,discoverInstalled,nativeLibraryPaths,revitInstallDirectory)].map(absoluteLocal)){
     const key=process.platform==='win32'?r.toLowerCase():r;
     if(!seenRoots.has(key)){seenRoots.add(key);roots.push(r);}
   }

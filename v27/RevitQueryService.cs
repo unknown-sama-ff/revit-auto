@@ -13,6 +13,8 @@ internal static class RevitQueryService
     private static readonly BuiltInCategory[] CountCategories = [BuiltInCategory.OST_Levels, BuiltInCategory.OST_Grids, BuiltInCategory.OST_Walls, BuiltInCategory.OST_StructuralColumns, BuiltInCategory.OST_StructuralFraming, BuiltInCategory.OST_StructuralFoundation, BuiltInCategory.OST_Columns, BuiltInCategory.OST_Stairs, BuiltInCategory.OST_StairsRailing, BuiltInCategory.OST_Doors, BuiltInCategory.OST_Windows, BuiltInCategory.OST_Floors, BuiltInCategory.OST_Roofs, BuiltInCategory.OST_Ceilings, BuiltInCategory.OST_CurtainWallPanels, BuiltInCategory.OST_CurtainWallMullions, BuiltInCategory.OST_Rooms, BuiltInCategory.OST_LightingFixtures, BuiltInCategory.OST_LightingDevices, BuiltInCategory.OST_ElectricalEquipment, BuiltInCategory.OST_ElectricalCircuit, BuiltInCategory.OST_Wire, BuiltInCategory.OST_MechanicalEquipment, BuiltInCategory.OST_PipeCurves, BuiltInCategory.OST_DuctCurves, BuiltInCategory.OST_GenericModel, BuiltInCategory.OST_StructConnections, BuiltInCategory.OST_Sheets];
     public static object Context(UIApplication app)
     {
+        var libraryPaths = ReadLocalLibraryPaths(app);
+        var revitInstallDirectory = System.IO.Path.GetDirectoryName(Environment.ProcessPath);
         var modelingMode = ModelingModeLocal.Session.Mode;
         var hotReloadAvailable = HotReloadPreference.HostAvailable;
         var hotReloadEnabled = hotReloadAvailable && HotReloadPreference.Read(RuntimeFiles.DirectoryPath);
@@ -25,12 +27,12 @@ internal static class RevitQueryService
             allowedDocumentCount = authPref.AllowedDocumentCount
         };
         var modelingPolicy = new { label = ModelingKickoff.Label(modelingMode), summary = ModelingKickoff.Summary(modelingMode), requiresKickoffConfirmation = true };
-        if (app.ActiveUIDocument?.Document is not { } doc) return new { active = false, modelingMode, modelingPolicy, hotReloadAvailable, hotReloadEnabled, standingAuthorization, message = "Open a project in Revit first." };
+        if (app.ActiveUIDocument?.Document is not { } doc) return new { active = false, modelingMode, modelingPolicy, hotReloadAvailable, hotReloadEnabled, standingAuthorization, libraryPaths, revitInstallDirectory, message = "Open a project in Revit first." };
         var worksets = BimWorksets.Read(doc);
         return new
         {
             isWorkshared = worksets.IsWorkshared, activeWorksetId = worksets.ActiveWorksetId, worksets = worksets.Worksets,
-            active = true, modelingMode, modelingPolicy, hotReloadAvailable, hotReloadEnabled, standingAuthorization, revitVersion = app.Application.VersionNumber, revitBuild = app.Application.VersionBuild,
+            active = true, modelingMode, modelingPolicy, hotReloadAvailable, hotReloadEnabled, standingAuthorization, libraryPaths, revitInstallDirectory, revitVersion = app.Application.VersionNumber, revitBuild = app.Application.VersionBuild,
             document = new { title = doc.Title, path = doc.PathName, identity = RevitCommandRouter.Identity(doc), revision = RevitCommandRouter.Revision(doc), isWorkshared = doc.IsWorkshared, isReadOnly = doc.IsReadOnly, isModified = doc.IsModified, isFamilyDocument = doc.IsFamilyDocument },
             // Document title and OwnerFamily.Name are distinct evidence; never guess one from the other.
             familyDocumentScope = doc.IsFamilyDocument ? FamilyTextService.Scope(doc) : null,
@@ -42,6 +44,33 @@ internal static class RevitQueryService
             elementTypes = new FilteredElementCollector(doc).WhereElementIsElementType().Where(e => e is WallType or FloorType or RoofType or CeilingType or RailingType or TopRailType or HandRailType or MullionType or PanelType or PipeType or DuctType or PipingSystemType or MechanicalSystemType or WireType or ViewFamilyType or DistributionSysType or StairsType or StairsRunType or StairsLandingType).Take(500).Select(Summary).ToList(),
             counts = Counts(doc), pagination = "Use revit.search with types=true to read additional types and specific family names."
         };
+    }
+    // Content search paths are optional metadata, not prerequisites for reading a document.
+    private static string[] ReadLocalLibraryPaths(UIApplication app)
+    {
+        var result = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            foreach (var p in app.Application.GetLibraryPaths().Values)
+            {
+                if (string.IsNullOrWhiteSpace(p) || p.Length is < 3 or > 1024 ||
+                    !char.IsAsciiLetter(p[0]) || p[1] != ':' || p[2] is not ('\\' or '/') ||
+                    p.Substring(2).Contains(':') || p.Split('\\', '/').Any(part => part is "." or "..")) continue;
+                try
+                {
+                    var full = System.IO.Path.TrimEndingDirectorySeparator(System.IO.Path.GetFullPath(p));
+                    if (!string.Equals(full, System.IO.Path.GetPathRoot(full), StringComparison.OrdinalIgnoreCase))
+                        result.Add(full);
+                }
+                catch (Exception e) when (e is ArgumentException or NotSupportedException or System.IO.IOException)
+                { /* Skip malformed entries without suppressing valid siblings. */ }
+                if (result.Count >= 64) break;
+            }
+        }
+        catch (Autodesk.Revit.Exceptions.ApplicationException) { /* Library service unavailable. */ }
+        catch (System.Runtime.InteropServices.ExternalException) { /* Unavailable native content configuration. */ }
+        catch (InvalidOperationException) { /* No usable application content configuration. */ }
+        return result.ToArray();
     }
     public static object Search(UIApplication app, JsonElement p)
     {

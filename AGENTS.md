@@ -2,6 +2,11 @@
 
 These instructions describe reusable plugin operation. They do not grant access to any model or permission to modify, save, close or restart a user's applications.
 
+## v0.3.8: library discovery and sleeve preflight
+
+- Local family scans prefer Revit-configured library paths and discover Autodesk content on non-system drives through installer metadata and common layouts. Scans remain read-only, bounded, and reject network and linked paths.
+- Penetration sleeve plan previews check for solid intersections with structural framing, columns, floors, and foundations in the current model and loaded links. Blocked plans report element references, overlap volume, elevations, and vertical interference. Placement rechecks the actual sleeve geometry. Registration does not exempt structural clashes; the tool neither cuts openings nor modifies links.
+
 ## v0.3.7: grouped plans and penetration sleeves
 
 - In `group_isolated` mode, 14 plan validation paths now strip the orchestration field `groupKey` before validating operation-specific fields, including for `create_cable_tray`.

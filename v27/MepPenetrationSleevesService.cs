@@ -70,7 +70,10 @@ internal static class MepPenetrationSleevesService
     // Read the actual inner cylindrical face and physical axial extents, not a family transform or a name.
     private static Envelope ReadEnvelope(FamilyInstance instance) {
         using var geometry=instance.get_Geometry(new Options{DetailLevel=ViewDetailLevel.Fine});
-        var solids=Solids(geometry).ToArray(); var faces=solids.SelectMany(s=>s.Faces.Cast<Face>()).OfType<CylindricalFace>().ToArray();
+        return ReadRoundSolids(Solids(geometry).ToArray());
+    }
+    private static Envelope ReadRoundSolids(Solid[] solids) {
+        var faces=solids.SelectMany(s=>s.Faces.Cast<Face>()).OfType<CylindricalFace>().ToArray();
         if(faces.Length<2) throw Invalid("Sleeve must have a native coaxial hollow cylinder.");
         var axis=faces[0].Axis.Normalize(); var origin=faces[0].Origin;
         foreach(var f in faces) if(Math.Abs(f.Axis.Normalize().DotProduct(axis))<1-1e-8 || (f.Origin-origin).CrossProduct(axis).GetLength()>Tol) throw Invalid("Ambiguous sleeve axis.");
@@ -99,7 +102,10 @@ internal static class MepPenetrationSleevesService
     }
     private static Envelope RectEnvelope(FamilyInstance f,Crossing c) {
         using var geo=f.get_Geometry(new Options{DetailLevel=ViewDetailLevel.Fine});
-        var solids=Solids(geo).ToArray();var mouths=new List<Mouth>();
+        return ReadRectSolids(Solids(geo).ToArray(),c);
+    }
+    private static Envelope ReadRectSolids(Solid[] solids,Crossing c) {
+        var mouths=new List<Mouth>();
         foreach(var face in solids.SelectMany(s=>s.Faces.Cast<Face>()).OfType<PlanarFace>()) {
             var loops=face.GetEdgesAsCurveLoops();if(loops.Count!=2)continue;
             var rectangles=loops.Select(l=>Rectangle(l,face.FaceNormal)).ToArray();
@@ -138,7 +144,185 @@ internal static class MepPenetrationSleevesService
         var input=MepPenetrationSleevesRules.Parse(op);
         var marks=new FilteredElementCollector(d).OfClass(typeof(FamilyInstance)).OfCategory(BuiltInCategory.OST_GenericModel)
             .Select(e=>e.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)?.AsString()).Where(t=>t!=null).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        foreach(var r in input.Rows){_=Assets(d,input,r);if(marks.Contains(Mark(r.RegistrationId)))throw Invalid("Sleeve already registered."); _=ReadCrossing(d,r);}
+        foreach(var r in input.Rows) {
+            var (symbol,_)=Assets(d,input,r);
+            if(marks.Contains(Mark(r.RegistrationId)))throw Invalid("Sleeve already registered.");
+            var c=ReadCrossing(d,r);
+            EnsureStructureClear(d,r,stage=>PreviewMaterial(d,symbol,c,stage));
+        }
+    }
+    private static readonly BuiltInCategory[] StructureCategories = {
+        BuiltInCategory.OST_StructuralFraming, BuiltInCategory.OST_StructuralColumns,
+        BuiltInCategory.OST_Floors, BuiltInCategory.OST_StructuralFoundation };
+
+    // Own only detached copies, never geometry supplied by a project element.
+    private sealed class OwnedBodies(Solid[] bodies) : IDisposable {
+        public void Dispose() { foreach(var body in bodies) body.Dispose(); }
+    }
+    private static Solid[] MaterialOf(Element element)
+    {
+        using var options = new Options { DetailLevel=ViewDetailLevel.Fine };
+        var geometry = element.get_Geometry(options);
+        return geometry == null ? [] : Solids(geometry).Select(s=>SolidUtils.Clone(s)).ToArray();
+    }
+    // Both frames are right-handed: map the measured aperture (not the family origin) to the crossing.
+    private static Transform Frame(XYZ center, XYZ axis, XYZ? width)
+    {
+        var x=width ?? OrthogonalBasisX(axis);
+        var result=Transform.CreateTranslation(XYZ.Zero);
+        result.Origin=center; result.BasisX=x; result.BasisY=axis.CrossProduct(x).Normalize(); result.BasisZ=axis;
+        return result;
+    }
+    private sealed record PreviewBody(Solid[] Solids,string GeometryBasis,string? ExactGeometryFailure=null);
+    private static PreviewBody PreviewMaterial(Document d, FamilySymbol symbol, Crossing c, Action<string> stage) {
+        try {return new(ExactMaterial(d,symbol,c,stage),"native_hollow_material");}
+        catch(Exception err) {
+            // If native face traversal fails, never infer material or certify a clear route.
+            // For a centered, local +Z tube use the measured type box as a REJECTION-ONLY envelope.
+            stage("conservative_type_box");
+            var b=symbol.get_BoundingBox(null) ?? throw Invalid("Native type has no measurable fallback bounds.");
+            var points=BoxCorners(b).ToArray();
+            var lo=new XYZ(points.Min(p=>p.X),points.Min(p=>p.Y),points.Min(p=>p.Z));
+            var hi=new XYZ(points.Max(p=>p.X),points.Max(p=>p.Y),points.Max(p=>p.Z));
+            var span=hi-lo;
+            if(((hi+lo)/2).GetLength()>Tol || span.Z+Tol<c.Length || Math.Min(span.X,span.Y)<=Tol)
+                throw Invalid("Type bounds do not support the centered local-Z sleeve convention.");
+            var x=c.WidthAxis??OrthogonalBasisX(c.Axis); var y=c.Axis.CrossProduct(x).Normalize();
+            var boxes=new List<Solid>();
+            void Box(double w,double h) {
+                var o=c.Center-c.Axis*(span.Z/2); var u=x*(w/2); var v=y*(h/2);
+                var pts=new[]{o-u-v,o+u-v,o+u+v,o-u+v};
+                using var loop=new CurveLoop();
+                for(int i=0;i<4;i++)loop.Append(Line.CreateBound(pts[i],pts[(i+1)%4]));
+                boxes.Add(GeometryCreationUtilities.CreateExtrusionGeometry(new[]{loop},c.Axis,span.Z));
+            }
+            if(c.WidthAxis==null) {
+                if(Math.Min(span.X,span.Y)+Tol<c.Bore) throw Invalid("Type bounds do not cover the pipe OD.");
+                var diagonal=Math.Sqrt(span.X*span.X+span.Y*span.Y);Box(diagonal,diagonal);
+            } else {
+                if(span.X+Tol>=c.Width && span.Y+Tol>=c.Height) Box(span.X,span.Y);
+                if(Math.Abs(span.X-span.Y)>Tol && span.Y+Tol>=c.Width && span.X+Tol>=c.Height) Box(span.Y,span.X);
+            }
+            if(boxes.Count==0)throw Invalid("Type bounds do not cover the registered duct dimensions.");
+            return new(boxes.ToArray(),"conservative_type_box_reject_only",err.GetType().Name+": "+err.Message);
+        }
+    }
+    private static Solid[] ExactMaterial(Document d, FamilySymbol symbol, Crossing c, Action<string> stage)
+    {
+        stage("read_type_geometry");
+        var solids=Array.Empty<Solid>(); string? typeError=null;
+        try { solids=MaterialOf(symbol); }
+        catch(Exception ex) { typeError=ex.GetType().Name+": "+ex.Message; }
+        if(solids.Length==0) {
+            // Recover type geometry, not instance geometry (which can have instance-specific cuts).
+            stage("read_same_type_exemplar");
+            var exemplar=new FilteredElementCollector(d).OfClass(typeof(FamilyInstance))
+                .OfCategory(BuiltInCategory.OST_GenericModel).Cast<FamilyInstance>()
+                .FirstOrDefault(f=>f.GetTypeId()==symbol.Id);
+            if(exemplar!=null) {
+                using var options=new Options { DetailLevel=ViewDetailLevel.Fine };
+                var inst=exemplar.get_Geometry(options)?.OfType<GeometryInstance>()
+                    .FirstOrDefault(g=>g.GetSymbolGeometryId().SymbolId==symbol.Id);
+                if(inst!=null) solids=Solids(inst.GetSymbolGeometry()).Select(s=>SolidUtils.Clone(s)).ToArray();
+            }
+        }
+        if(solids.Length==0) throw Invalid($"Native sleeve type {symbol.Id.Value} geometry unavailable (active={symbol.IsActive}; read={typeError ?? "empty"}); cannot certify structural clearance.");
+        using var localBodies=new OwnedBodies(solids);
+        stage("measure_type_aperture");
+        var e=c.WidthAxis==null ? ReadRoundSolids(solids) : ReadRectSolids(solids,c);
+        stage("construct_local_frame");
+        var local=Frame(e.Center,e.Axis,e.WidthAxis).Inverse;
+        if(c.WidthAxis==null) {
+            // An axial tube can roll arbitrarily in placement. Only certify a fully axisymmetric
+            // native shell (opposed annular ends and two coaxial cylindrical radii).
+            var faces=solids.SelectMany(s=>s.Faces.Cast<Face>()).ToArray();
+            var ends=faces.OfType<PlanarFace>().ToArray();
+            var sides=faces.OfType<CylindricalFace>().ToArray();
+            var radii=sides.Select(f=>f.get_Radius(0).GetLength()).ToArray();
+            if(solids.Length!=1 || ends.Length!=2 || sides.Length+2!=faces.Length || radii.Length<2 ||
+               ends.Any(f=>Math.Abs(f.FaceNormal.DotProduct(e.Axis))<1-1e-8 ||
+                   Math.Abs(Math.Abs((f.Origin-e.Center).DotProduct(e.Axis))-e.Length/2)>Tol ||
+                   f.GetEdgesAsCurveLoops().Count!=2) ||
+               radii.Any(r=>Math.Abs(r-radii.Min())>1e-8 && Math.Abs(r-radii.Max())>1e-8))
+                throw Invalid("Cannot prove circular sleeve symmetry under placement roll.");
+            stage("transform_round_sleeve");
+            var pose=Frame(c.Center,c.Axis,null).Multiply(local);
+            return solids.Select(s=>SolidUtils.CreateTransformed(s,pose)).ToArray();
+        }
+        // Native Align accepts both axial and width signs. Test their union rather than assuming
+        // an asymmetric fitting takes one pose. Square apertures can also be quarter-turned.
+        stage("transform_rectangular_sleeve");
+        var width=c.WidthAxis;
+        var widths=Math.Abs(e.Width-e.Height)<=Tol ? new[]{width,c.Axis.CrossProduct(width).Normalize()} : new[]{width};
+        var result=new List<Solid>();
+        foreach(var w in widths) foreach(var axial in new[]{c.Axis,-c.Axis}) foreach(var roll in new[]{w,-w}) {
+            var pose=Frame(c.Center,axial,roll).Multiply(local);
+            result.AddRange(solids.Select(s=>SolidUtils.CreateTransformed(s,pose)));
+        }
+        return result.ToArray();
+    }
+    private static IEnumerable<XYZ> BoxCorners(BoundingBoxXYZ b)
+    {
+        foreach(var x in new[]{b.Min.X,b.Max.X})
+        foreach(var y in new[]{b.Min.Y,b.Max.Y})
+        foreach(var z in new[]{b.Min.Z,b.Max.Z}) yield return b.Transform.OfPoint(new XYZ(x,y,z));
+    }
+    private static void EnsureStructureClear(Document doc,MepPenetrationSleevesRules.Row row,Func<Action<string>,PreviewBody> material)
+    {
+        long? linkId=null, candidateId=null; string phase="read_material";
+        try {
+            var preview=material(value=>phase=value); var sleeve=preview.Solids;
+            using var sleeveBodies=new OwnedBodies(sleeve);
+            phase="sleeve_world_bounds";
+            if(sleeve.Length==0) throw Invalid("Cannot verify empty sleeve geometry.");
+            var corners=sleeve.SelectMany(s=>BoxCorners(s.GetBoundingBox())).ToArray();
+            var slo=corners.Min(p=>p.Z)*Mm; var shi=corners.Max(p=>p.Z)*Mm;
+            void Scan(Document source,Transform toHost,long? id) {
+                linkId=id; candidateId=null; phase="structure_broad_phase";
+                var inv=toHost.Inverse;
+                var local=corners.Select(p=>inv.OfPoint(p)).ToArray();
+                using var box=new Outline(new XYZ(local.Min(p=>p.X)-Tol,local.Min(p=>p.Y)-Tol,local.Min(p=>p.Z)-Tol),
+                    new XYZ(local.Max(p=>p.X)+Tol,local.Max(p=>p.Y)+Tol,local.Max(p=>p.Z)+Tol));
+                using var cats=new ElementMulticategoryFilter(StructureCategories);
+                using var nearby=new BoundingBoxIntersectsFilter(box);
+                using var collector=new FilteredElementCollector(source);
+                foreach(var candidate in collector.WhereElementIsNotElementType().WherePasses(cats).WherePasses(nearby)) {
+                    candidateId=candidate.Id.Value;
+                    if(id==row.LinkInstanceId && candidateId==row.LinkedHostId) continue;
+                    phase="structure_geometry"; var parts=MaterialOf(candidate);
+                    using var localParts=new OwnedBodies(parts);
+                    if(parts.Length==0) throw Invalid("No measurable solid in structural broad-phase candidate.");
+                    var world=id==null ? parts : parts.Select(s=>SolidUtils.CreateTransformed(s,toHost)).ToArray();
+                    using var transformedParts=new OwnedBodies(id==null ? [] : world);
+                    // Report the measured native material-pair intersection, never AABB overlap.
+                    foreach(var structure in world) foreach(var shell in sleeve) {
+                        phase="native_boolean_intersection"; using var hit=BooleanOperationsUtils.ExecuteBooleanOperation(shell,structure,BooleanOperationsType.Intersect);
+                        double volume=Math.Abs(hit.Volume);
+                        if(!MepPenetrationSleevesRules.IsStructuralClash(volume)) continue;
+                        var zs=world.SelectMany(s=>BoxCorners(s.GetBoundingBox())).Select(p=>p.Z*Mm).ToArray();
+                        double blo=zs.Min(),bhi=zs.Max();
+                        var detail=new { registrationId=row.RegistrationId,structuralElementId=candidateId,
+                            linkInstanceId=id,category=((BuiltInCategory)candidate.Category.Id.Value).ToString(),
+                            geometryBasis=preview.GeometryBasis,materialIntersectionVerified=preview.ExactGeometryFailure==null,
+                            exactGeometryFailure=preview.ExactGeometryFailure,overlapVolumeMm3=volume*Mm*Mm*Mm,structuralBottomZMm=blo,structuralTopZMm=bhi,
+                            sleeveBottomZMm=slo,sleeveTopZMm=shi,
+                            clearanceDeficitMm=MepPenetrationSleevesRules.VerticalSeparationDeficitMm(slo,shi,blo,bhi),
+                            toleranceFt3=MepPenetrationSleevesRules.StructuralIntersectionToleranceFt3 };
+                        throw new BridgeException(preview.ExactGeometryFailure==null ? "sleeve_structural_clash":"sleeve_structural_envelope_clash",
+                            preview.ExactGeometryFailure==null ? "Sleeve intersects structural material.":"Conservative sleeve envelope intersects structure; material overlap is unverified.",detail);
+                    }
+                }
+            }
+            Scan(doc,Transform.Identity,null);
+            foreach(var link in new FilteredElementCollector(doc).OfClass(typeof(RevitLinkInstance)).Cast<RevitLinkInstance>())
+                if(link.GetLinkDocument() is Document linked) Scan(linked,link.GetTotalTransform(),link.Id.Value);
+            if(preview.ExactGeometryFailure!=null) {phase="uncertified_envelope_only"; throw Invalid("No native material proof: "+preview.ExactGeometryFailure);}
+        } catch(BridgeException ex) when(ex.Code is "sleeve_structural_clash" or "sleeve_structural_envelope_clash") {throw;}
+        catch(Exception ex) {
+            throw new BridgeException("sleeve_structural_preflight_unverified","Structural preflight could not certify clearance.",
+                new {registrationId=row.RegistrationId,linkInstanceId=linkId,structuralElementId=candidateId,phase,exceptionType=ex.GetType().FullName,reason=ex.Message,
+                    methods=new System.Diagnostics.StackTrace(ex,false).GetFrames()?.Take(8).Select(f=>f.GetMethod()?.Name).ToArray()});
+        }
     }
     private static void CheckGeometry(FamilyInstance instance, Crossing c)
     {
@@ -244,6 +428,7 @@ internal static class MepPenetrationSleevesService
             if(d.GetElement(new ElementId(row.id)) is not FamilyInstance f || (f.Host!=null && (f.Host is not (SketchPlane or ReferencePlane) || f.Host.Id.Value!=row.datumId)) || f.Symbol.Id.Value!=(row.r.SymbolId ?? input.SymbolId) ||
                 f.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)?.AsString()!=Mark(row.r.RegistrationId)) throw Invalid("Native sleeve identity/host mismatch.");
             CheckGeometry(f,c);
+            EnsureStructureClear(d,row.r,_=>new PreviewBody(MaterialOf(f),"native_instance_material"));
             var e=Read(f,c); var delta=e.Center.DistanceTo(c.Center)*Mm; var dot=Math.Abs(e.Axis.DotProduct(c.Axis));
             if(c.WidthAxis!=null) {
                 var roll=Math.Abs(c.WidthAxis.DotProduct(e.WidthAxis!));

@@ -11,6 +11,12 @@ internal static class MepPenetrationSleevesRules
     }
     internal sealed record Input(long SymbolId,long LevelId,Row[] Rows);
     internal static BridgeException Invalid(string message)=>new("invalid_penetration_sleeve",message);
+    internal const double StructuralIntersectionToleranceFt3 = 1e-9;
+    internal static bool IsStructuralClash(double volumeFt3) =>
+        double.IsFinite(volumeFt3) && volumeFt3 >= 0 ? volumeFt3 > StructuralIntersectionToleranceFt3 :
+            throw Invalid("Invalid native structural intersection volume.");
+    internal static double VerticalSeparationDeficitMm(double lowerA, double upperA, double lowerB, double upperB) =>
+        Math.Max(0, Math.Min(upperA - lowerB, upperB - lowerA));
     private static void Fields(JsonElement o,params string[] names) {
         if(o.ValueKind!=JsonValueKind.Object) throw Invalid("Object required.");
         var allowed=names.ToHashSet(StringComparer.Ordinal);

@@ -17,6 +17,11 @@ flowchart LR
   E --> F["Readback, audit, images and quantities"]
 ```
 
+## v0.3.8: library discovery and sleeve preflight
+
+- Local family scans prefer Revit-configured library paths and discover Autodesk content on non-system drives through installer metadata and common layouts. Scans remain read-only, bounded, and reject network and linked paths.
+- Penetration sleeve plan previews check for solid intersections with structural framing, columns, floors, and foundations in the current model and loaded links. Blocked plans report element references, overlap volume, elevations, and vertical interference. Placement rechecks the actual sleeve geometry. Registration does not exempt structural clashes; the tool neither cuts openings nor modifies links.
+
 ## v0.3.7: grouped plans and penetration sleeves
 
 - Fourteen plan validators now strip the grouping field `groupKey` before checking operation-specific fields. This lets operations such as `create_cable_tray` pass validation in `group_isolated` mode without relaxing their input rules.
