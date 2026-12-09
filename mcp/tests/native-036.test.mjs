@@ -64,7 +64,7 @@ test('local family scan reads UTF-16LE Revit.ini DataLibraryLocations including 
   const customLib=path.join(dir,'NonSystemDrive','RVT 2081','Libraries','Chinese','Mechanical');
   await fs.mkdir(iniDir,{recursive:true});await fs.mkdir(customLib,{recursive:true});
   await fs.writeFile(path.join(customLib,'防火阀.rfa'),'rfa data');
-  const iniContent=`[Directories]\r\nDataLibraryLocations=公制库=${path.dirname(customLib)}\\, Bad=\\\\unc\\share\\lib, Traversal=${dir}\\..\\escape\r\n`;
+  const iniContent=`[Directories]\r\nDataLibraryLocations=公制库=${path.dirname(customLib)}${path.sep}, Bad=\\\\unc\\share\\lib, Traversal=${dir}${path.sep}..${path.sep}escape\r\n`;
   await fs.writeFile(path.join(iniDir,'Revit.ini'),Buffer.concat([Buffer.from([0xff,0xfe]),Buffer.from(iniContent,'utf16le')]));
   const r=await scanLocalFamilies({keywords:['防火阀']},{env:{APPDATA:appData},discoverInstalled:async()=>[]});
   assert.deepEqual(r.matches.map(f=>f.fileName),['防火阀.rfa']);

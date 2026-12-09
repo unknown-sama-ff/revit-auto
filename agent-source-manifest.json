@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "kind": "reusable-agent-source",
-  "generatedAtUtc": "2026-12-09T17:04:33.676Z",
+  "generatedAtUtc": "2026-12-09T17:09:19.324Z",
   "publicationPerformed": false,
   "counts": {
     "files": 556,
@@ -1139,8 +1139,8 @@
     {
       "path": "mcp/tests/native-036.test.mjs",
       "source": "mcp/tests/native-036.test.mjs",
-      "bytes": 10541,
-      "sha256": "77876fd503728b6b77c8e5c58b45c916ca6cea45303f2225ccbce33d330e86f9"
+      "bytes": 10568,
+      "sha256": "04d184025500843ea5293ce36085b0a271789c7cd54fba07e897b885d1d8d788"
     },
     {
       "path": "mcp/tests/native-dwg-export-adapter.test.mjs",
