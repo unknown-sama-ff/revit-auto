@@ -43,7 +43,7 @@ public sealed record PluginStatusSnapshot(
 
 public static class StatusViewModel
 {
-    public static (string Version, string ShortHash) ParseBuildVersion(string? informationalVersion, string fallbackVersion = "0.4.0")
+    public static (string Version, string ShortHash) ParseBuildVersion(string? informationalVersion, string fallbackVersion = "0.3.5")
     {
         if (string.IsNullOrWhiteSpace(informationalVersion))
             return (fallbackVersion, string.Empty);

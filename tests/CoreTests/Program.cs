@@ -924,6 +924,26 @@ Test("invalid parameter outcome IDs or names are rejected rather than emitted as
 });
 
 MepV034RulesTests.Run(Test);
+InlineAccessoryFamilyRulesTests.Run(Test);
+ConfigurePipeTypeRulesTests.Run(Test);
+Test("duct-face plan contract requires an explicit bounded location and an existing duct id", () =>
+{
+    using var valid = JsonDocument.Parse("""[{"operationType":"create_family_instance","hostFace":"bottom","hostElementId":12,"symbolId":13,"point":{"xMm":1,"yMm":2,"zMm":3},"rotationDegrees":45}]""");
+    _ = PlanRules.Validate(valid.RootElement);
+    foreach (var (oldValue,newValue) in new[]
+    {
+        ("\"bottom\"","\"end\""), ("\"zMm\":3","\"xMm\":3"),
+        ("\"hostElementId\":12","\"hostElementId\":null"), ("\"rotationDegrees\":45","\"hostSide\":\"interior\""),
+        ("\"rotationDegrees\":45","\"hostToleranceMm\":51")
+    })
+    {
+        using var invalid = JsonDocument.Parse(valid.RootElement.GetRawText().Replace(oldValue,newValue));
+        try { _ = PlanRules.Validate(invalid.RootElement); }
+        catch (BridgeException) { continue; }
+        throw new Exception("Invalid duct face placement was accepted.");
+    }
+    if (RevitCapabilities.MepAuthoring.Count != 3) throw new Exception("Missing native capability identifiers.");
+});
 Console.WriteLine($"{tests} core validation/lifecycle tests passed.");
 
 sealed class NativeTestDocument { public bool Open { get; set; } = true; }

@@ -5,7 +5,7 @@ namespace RevitAutoV27;
 // Pure validation rules for Slice #41 (+ R21 double_door upgrade): generate_parametric_family.
 internal static class ParametricFamilyGeneratorRules
 {
-    public static readonly string[] GeometryKinds = ["box_extrusion", "canopy_extrusion", "louver_array", "double_door", "round_pile", "rectangular_cap", "polygon_cap"];
+    public static readonly string[] GeometryKinds = ["box_extrusion", "canopy_extrusion", "louver_array", "double_door", "round_pile", "rectangular_cap", "polygon_cap", "mep_inline_pipe_accessory", "mep_inline_duct_accessory"];
 
     private static BridgeException Invalid(string message) => new("invalid_operation", message);
 
@@ -18,7 +18,7 @@ internal static class ParametricFamilyGeneratorRules
         ValidateAllowed(op, [
             "operationType", "id", "dependencies", "familyName", "templatePath",
             "geometryKind", "widthMm", "depthMm", "heightMm", "count", "spacingMm",
-            "loadIntoProject", "saveRfaPath", "frameWidthMm", "leafThicknessMm", "types", "profileMm", "materialName"
+            "loadIntoProject", "saveRfaPath", "frameWidthMm", "leafThicknessMm", "types", "profileMm", "materialName", "diameterMm", "lengthMm", "systemType", "pressureClass"
         ]);
 
         var name = JsonDefaults.String(op, "familyName");
@@ -29,6 +29,34 @@ internal static class ParametricFamilyGeneratorRules
         if (!GeometryKinds.Contains(geomKind, StringComparer.Ordinal))
             throw Invalid($"generate_parametric_family geometryKind must be one of: {string.Join(", ", GeometryKinds)}.");
 
+        if (IsInlineAccessory(geomKind))
+        {
+            var pipe = geomKind == "mep_inline_pipe_accessory";
+            ValidateAllowed(op, pipe
+                ? ["operationType","id","dependencies","familyName","geometryKind","templatePath","saveRfaPath","loadIntoProject","lengthMm","diameterMm","systemType","pressureClass"]
+                : ["operationType","id","dependencies","familyName","geometryKind","templatePath","saveRfaPath","loadIntoProject","lengthMm","widthMm","heightMm","systemType"]);
+            ValidateDimension(op, "lengthMm", 20, 50000);
+            ValidateDimension(op, pipe ? "diameterMm" : "widthMm", 20, 50000);
+            if (!pipe) ValidateDimension(op, "heightMm", 20, 50000);
+            var system = JsonDefaults.String(op, "systemType");
+            if (pipe ? system is not ("FireProtectWet" or "DomesticColdWater" or "Sanitary")
+                     : system is not ("ExhaustAir" or "SupplyAir"))
+                throw Invalid("Inline accessory systemType is missing or incompatible.");
+            if (op.TryGetProperty("pressureClass", out var pressure) &&
+                (pressure.ValueKind != JsonValueKind.String || pressure.GetString() is not ("PN10" or "PN16" or "PN25" or "PN40")))
+                throw Invalid("pressureClass must be an acknowledged coordination label: PN10, PN16, PN25 or PN40.");
+            if (!op.TryGetProperty("loadIntoProject", out var load) || load.ValueKind != JsonValueKind.False)
+                throw Invalid("Inline accessory generation requires loadIntoProject:false.");
+            foreach (var (field, extension) in new[] { ("templatePath", ".rft"), ("saveRfaPath", ".rfa") })
+            {
+                var path = JsonDefaults.String(op, field);
+                if (string.IsNullOrWhiteSpace(path) || !path.EndsWith(extension, StringComparison.OrdinalIgnoreCase))
+                    throw Invalid($"Inline accessory requires explicit {field} ending in {extension}.");
+            }
+            return;
+        }
+        foreach (var field in new[] { "diameterMm", "lengthMm", "systemType", "pressureClass" })
+            if (op.TryGetProperty(field, out _)) throw Invalid($"'{field}' is exclusive to inline MEP accessories.");
         ValidateDimension(op, "widthMm", 20.0, 50000.0);
         ValidateDimension(op, "depthMm", 20.0, 50000.0);
         ValidateDimension(op, "heightMm", 20.0, geomKind == "round_pile" ? 200000.0 : 50000.0);
@@ -106,6 +134,8 @@ internal static class ParametricFamilyGeneratorRules
         }
     }
 
+
+    internal static bool IsInlineAccessory(string kind) => kind is "mep_inline_pipe_accessory" or "mep_inline_duct_accessory";
 
     internal static bool IsFoundation(string kind) => kind is "round_pile" or "rectangular_cap" or "polygon_cap";
 

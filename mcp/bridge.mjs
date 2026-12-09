@@ -4,6 +4,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
 import { bimOperationNames } from './bim-governance.mjs';
+import { isInlineAccessoryGeneration, mepAuthoringFeatures, validateInlineAccessoryGeneration } from './mep-authoring-input.mjs';
 import { buildStallReceipt, classifyRevitBridgeStall, inspectRevitHostState } from './stall-recovery.mjs';
 const runtime = path.resolve(import.meta.dirname,'..','runtime','bridge.json');
 // Adapted from rvt-mcp ToolGateway.TransportGrace (e49c796, Apache-2.0).
@@ -27,7 +28,7 @@ let lastKnownRevitPid = null;
 
 function requireFeatures(info,required){
   const missing=required.filter(feature=>!Array.isArray(info?.features)||!info.features.includes(feature));
-  if(missing.length){const error=new Error('The loaded plugin lacks required read capabilities: '+missing.join(', ')+'. No target query was sent.');
+  if(missing.length){const error=new Error('The loaded plugin lacks required capabilities: '+missing.join(', ')+'. No target query was sent.');
     error.code='feature_not_loaded';error.details={requiredFeatures:missing,loadedVersion:info.version};throw error;}
 }
 
@@ -41,6 +42,13 @@ export async function callRevit(method,params = {},signal,{requiredFeatures=[],i
     if(mode!==undefined && mode!=='atomic' && mode!=='group_isolated')
       invalid('invalid_execution_mode','executionMode must be atomic or group_isolated.');
     const operations=Array.isArray(params.operations)?params.operations:[];
+    const inlineAccessory = operations.find(isInlineAccessoryGeneration);
+    if (inlineAccessory) {
+      if (mode === 'group_isolated' || operations.length !== 1)
+        invalid('operation_requires_atomic','Inline MEP RFA generation must be a standalone atomic plan.');
+      validateInlineAccessoryGeneration(Object.fromEntries(Object.entries(inlineAccessory).filter(([key]) => key !== 'groupKey')));
+    }
+    requiredFeatures=[...new Set([...requiredFeatures,...mepAuthoringFeatures(operations)])];
     const grouped=operations.filter(op=>op && Object.hasOwn(op,'groupKey'));
     if(grouped.some(({groupKey:key})=>typeof key!=='string'||key.length<1||key.length>80||key!==key.trim()||/^[\$@]|[\x00-\x1f\x7f-\x9f]/.test(key)))
       invalid('invalid_group_key','groupKey must be a trimmed string of 1..80 characters, without control characters or a reserved $/@ prefix.');

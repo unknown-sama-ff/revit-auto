@@ -1,0 +1,60 @@
+export const isInlineAccessoryGeneration = op => op?.operationType === 'generate_parametric_family' &&
+  ['mep_inline_pipe_accessory','mep_inline_duct_accessory'].includes(op.geometryKind);
+const own = (op, key) => Object.hasOwn(op, key);
+const positiveId = value => Number.isSafeInteger(value) && value > 0;
+const number = value => Number.isFinite(value) && Math.abs(value) <= 100_000_000;
+const some = (op, keys) => keys.some(key => own(op,key));
+export function mepAuthoringFeatures(operations) {
+  return [...new Set(operations.flatMap(op =>
+    isInlineAccessoryGeneration(op) ? ['mep-inline-accessory-family-v1'] :
+    op?.operationType === 'create_family_instance' && own(op,'hostFace') ? ['duct-face-hosting-v1'] :
+    op?.operationType === 'configure_pipe_type' ? ['pipe-type-segments-v1'] : []))];
+}
+export function validateInlineAccessoryGeneration(op) {
+  const pipe = op.geometryKind === 'mep_inline_pipe_accessory';
+  const dims = pipe ? ['lengthMm','diameterMm'] : ['lengthMm','widthMm','heightMm'];
+  const allowed = new Set(['operationType','id','dependencies','geometryKind','familyName',
+    'templatePath','saveRfaPath','loadIntoProject','systemType',...dims,...(pipe ? ['pressureClass'] : [])]);
+  if (Object.keys(op).some(key => !allowed.has(key))) throw new Error('Unsupported inline accessory generation field.');
+  if (typeof op.familyName !== 'string' || !/^[\p{L}\p{N}_-]{1,64}$/u.test(op.familyName))
+    throw new Error('Invalid inline accessory family name.');
+  const asset = (value, ext) => typeof value === 'string' &&
+    (/^[a-z]:[\\/]/i.test(value) || /^\\\\[^\\]+\\[^\\]+\\/.test(value)) && value.toLowerCase().endsWith(ext);
+  if (op.loadIntoProject !== false || !asset(op.templatePath,'.rft') || !asset(op.saveRfaPath,'.rfa'))
+    throw new Error('Inline accessory generation requires an absolute .rft, new .rfa, and loadIntoProject:false.');
+  if (dims.some(key => !Number.isFinite(op[key]) || op[key] < 20 || op[key] > 50000))
+    throw new Error('Inline accessory dimensions must be in [20,50000] mm.');
+  if (!(pipe ? ['FireProtectWet','DomesticColdWater','Sanitary'] : ['ExhaustAir','SupplyAir']).includes(op.systemType))
+    throw new Error('Inline accessory systemType is incompatible with the connector domain.');
+  if (own(op,'pressureClass') && !['PN10','PN16','PN25','PN40'].includes(op.pressureClass))
+    throw new Error('Invalid pressureClass coordination label.');
+}
+
+export function validateDuctFacePlacement(op) {
+  if (!['bottom','top','left','right'].includes(op.hostFace) || !positiveId(op.hostElementId) ||
+    some(op,['hostSide','linkedFloorUnderside','steelSeatNormal','placementMode','fixedStructuralRole','xMm','yMm','zMm']))
+    throw new Error('hostFace requires an existing positive Duct id, explicit point and no alternative placement mode.');
+  if (!op.point || typeof op.point !== 'object' || Array.isArray(op.point) || Object.keys(op.point).length !== 3 ||
+    !['xMm','yMm','zMm'].every(key => number(op.point[key])))
+    throw new Error('hostFace requires explicit xMm, yMm and zMm.');
+  if (own(op,'rotationDegrees') && !number(op.rotationDegrees)) throw new Error('Invalid hostFace rotationDegrees.');
+  if (own(op,'hostToleranceMm') && (!Number.isFinite(op.hostToleranceMm) || op.hostToleranceMm <= 0 || op.hostToleranceMm > 50))
+    throw new Error('hostToleranceMm must be greater than zero and at most 50 mm.');
+}
+
+export function validatePipeTypeConfiguration(op) {
+  const groups = [['segmentId'],['segmentName'],['sourceSegmentId','materialId','scheduleTypeId','newSegmentName']];
+  const allowed = new Set(['operationType','id','dependencies','pipeTypeId',...groups.flat()]);
+  if (Object.keys(op).some(key => !allowed.has(key))) throw new Error('Unsupported configure_pipe_type field.');
+  if (!positiveId(op.pipeTypeId) && !(typeof op.pipeTypeId === 'string' && /^@.{1,80}$/u.test(op.pipeTypeId)))
+    throw new Error('pipeTypeId requires a native ID or earlier duplicate_type alias.');
+  const selected = groups.filter(group => some(op,group));
+  if (selected.length !== 1 || !selected[0].every(key => own(op,key)))
+    throw new Error('Choose exactly one segmentId, segmentName, or complete clone quartet.');
+  for (const key of selected[0]) {
+    const value = op[key];
+    if (!(key.endsWith('Id') ? positiveId(value) : typeof value === 'string' && value.length > 0 &&
+      value.length <= 255 && value.trim() === value && !/[\x00-\x1f\x7f-\x9f]/.test(value)))
+      throw new Error('Invalid configure_pipe_type ' + key + '.');
+  }
+}

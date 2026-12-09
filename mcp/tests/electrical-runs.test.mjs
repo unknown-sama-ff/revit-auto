@@ -65,10 +65,13 @@ async function withMockBridge(t, features) {
   return requests;
 }
 
-test('electrical runs preserve explicit geometry, dimensions, and workflow expansion', () => {
+test('electrical runs preserve explicit geometry, dimensions, groupKey, and workflow expansion', () => {
   for (const op of [cableTray(), conduit()]) {
     assert.equal(validateElectricalRun(op), op);
     assert.equal(validateOperations([op])[0], op);
+    const grouped = { ...op, groupKey: 'tray-d2e5' };
+    assert.equal(validateOperations([grouped])[0], grouped);
+    assert.throws(() => validateOperations([{ ...op, groupKey: '$reserved' }]), { code: 'invalid_group_key' });
   }
   const { operationType: _t, ...tray } = cableTray();
   const { operationType: _c, ...cond } = conduit();

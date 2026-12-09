@@ -165,6 +165,14 @@ internal static class ViewConfigurationRules
     }
 }
 
+internal static class RevitCapabilities
+{
+    public static IReadOnlyList<string> MepAuthoring { get; } = Array.AsReadOnly(new[]
+    {
+        "mep-inline-accessory-family-v1", "duct-face-hosting-v1", "pipe-type-segments-v1"
+    });
+}
+
 internal static class PlanRules
 {
     public const int MaxOperations = 1000;
@@ -173,7 +181,7 @@ internal static class PlanRules
         "move_lighting_fixtures", "adjust_structural_endpoints",
         "create_family_instance", "duplicate_type", "duplicate_architecture_type", "set_parameter", "delete_element", "load_family",
         "create_level", "create_grid", "create_structural_column", "create_structural_beam", "create_isolated_foundation", "create_wall_foundation", "create_rebar_set", "create_rebar_stirrup", "create_ceiling", "create_wall", "create_floor", "create_opening", "create_room", "create_stair", "create_railing", "configure_curtain_wall_type", "configure_railing_type", "create_material", "duplicate_material", "create_footprint_roof", "assign_material", "set_compound_layer_material", "set_compound_layer_width", "set_compound_layers", "create_fill_pattern", "set_material_appearance", "paint_face", "create_direct_shape", "edit_slab_shape", "create_toposolid", "create_room_separation", "create_model_line", "create_filled_region", "move_elements", "rotate_elements", "copy_elements", "mirror_elements", "join_geometry",
-        "create_circuit", "create_wire", "create_cable_tray", "create_conduit", "create_view_plan", "create_view_3d", "create_view_section", "set_view_display", "create_elevation_views", "create_callout_view", "apply_view_template", "set_view_filter_override", "edit_curtain_grid", "create_wall_sweep", "switch_join_order", "unjoin_geometry", "cut_geometry_void", "create_toposolid_subdivision", "set_toposolid_stability", "bind_shared_parameter", "write_element_storage_metadata", "break_mep_curve", "insert_inline_accessory", "add_mep_insulation", "create_flex_mep", "create_extrusion_roof", "create_roof_edge_element", "create_shaft_opening", "create_ramp", "create_spot_annotation", "configure_color_fill_scheme", "create_revision_cloud", "configure_schedule_formatting", "configure_project_coordinates", "create_model_group", "place_model_group", "purge_unused_elements", "create_area_reinforcement", "create_path_reinforcement", "create_beam_system", "create_structural_truss", "create_structural_brace", "generate_parametric_family", "configure_wall_cross_section", "set_coreless_compound_layers", "create_analytical_member", "create_analytical_panel", "create_mep_space", "create_hvac_zone", "create_mep_system", "set_element_phase", "manage_design_option", "create_sheet", "create_schedule",
+        "create_circuit", "create_wire", "create_cable_tray", "create_conduit", "create_view_plan", "create_view_3d", "create_view_section", "set_view_display", "create_elevation_views", "create_callout_view", "apply_view_template", "set_view_filter_override", "edit_curtain_grid", "create_wall_sweep", "switch_join_order", "unjoin_geometry", "cut_geometry_void", "create_toposolid_subdivision", "set_toposolid_stability", "bind_shared_parameter", "write_element_storage_metadata", "break_mep_curve", "insert_inline_accessory", "add_mep_insulation", "create_flex_mep", "create_extrusion_roof", "create_roof_edge_element", "create_shaft_opening", "create_ramp", "create_spot_annotation", "configure_color_fill_scheme", "create_revision_cloud", "configure_schedule_formatting", "configure_project_coordinates", "create_model_group", "place_model_group", "purge_unused_elements", "create_area_reinforcement", "create_path_reinforcement", "create_beam_system", "create_structural_truss", "create_structural_brace", "generate_parametric_family", "configure_pipe_type", "configure_wall_cross_section", "set_coreless_compound_layers", "create_analytical_member", "create_analytical_panel", "create_mep_space", "create_hvac_zone", "create_mep_system", "set_element_phase", "manage_design_option", "create_sheet", "create_schedule",
         "create_panel_schedule", "configure_view", "place_viewport", "move_drawing_placement", "move_viewport_label", "change_titleblock_type", "change_hosted_opening_type", "create_pipe", "create_duct", "connect_elements", "create_fitting", "create_tag", "create_dimension", "create_text_note", "create_detail_line"
     };
     public static List<JsonElement> Validate(JsonElement input)
@@ -209,6 +217,7 @@ internal static class PlanRules
                     if (JsonDefaults.Has(op, "fixedStructuralRole") && (JsonDefaults.String(op, "fixedStructuralRole") is not ("column" or "beam")
                         || JsonDefaults.Has(op, "placementMode") || JsonDefaults.Has(op, "hostElementId")))
                         throw new BridgeException("invalid_placement", "Fixed structural placement requires an explicit column or beam role with no host or alternate placement mode.");
+                    if (op.TryGetProperty("hostFace", out _)) ValidateDuctHostFace(op);
                     if (JsonDefaults.Has(op, "linkedFloorUnderside")) _ = FamilyHostGeometryRules.ParseLinkedFloor(op);
                     if (op.TryGetProperty("steelSeatNormal", out var seatNormal))
                     {
@@ -276,8 +285,11 @@ internal static class PlanRules
                 case "create_spot_annotation": case "configure_color_fill_scheme": case "create_revision_cloud": case "configure_schedule_formatting": DocumentationAdvancedRules.Validate(op); break;
                 case "configure_project_coordinates": case "create_model_group": case "place_model_group": case "purge_unused_elements": ProjectCoordinationAndPurgeRules.Validate(op); break;
                 case "create_area_reinforcement": case "create_path_reinforcement": case "create_beam_system": case "create_structural_truss": case "create_structural_brace": StructuralAdvancedRules.Validate(op); break;
+                case "configure_pipe_type": _ = ConfigurePipeTypeRules.Parse(op); break;
                 case "generate_parametric_family":
                     ParametricFamilyGeneratorRules.Validate(op);
+                    if (ParametricFamilyGeneratorRules.IsInlineAccessory(JsonDefaults.String(op, "geometryKind") ?? "") && operations.Count != 1)
+                        throw new BridgeException("invalid_plan", "Inline MEP RFA generation must be a standalone atomic plan; file creation is outside the project transaction.");
                     if (ParametricFamilyGeneratorRules.IsFoundation(JsonDefaults.String(op, "geometryKind") ?? "") && operations.Count != 1)
                         throw new BridgeException("invalid_plan", "Foundation RFA generation must be a standalone plan because file creation is not a project transaction.");
                     break;
@@ -393,6 +405,22 @@ internal static class PlanRules
     private static void Positive(JsonElement op, string name)
     {
         if (Number(op, name) <= 0) throw new BridgeException("invalid_number", $"{name} must be positive.");
+    }
+    private static void ValidateDuctHostFace(JsonElement op)
+    {
+        if (JsonDefaults.String(op, "hostFace") is not ("bottom" or "top" or "left" or "right") ||
+            JsonDefaults.Get(op, "hostElementId").ValueKind != JsonValueKind.Number ||
+            JsonDefaults.Int64(op, "hostElementId") is not > 0 ||
+            new[] { "hostSide", "linkedFloorUnderside", "steelSeatNormal", "placementMode", "fixedStructuralRole",
+                "xMm", "yMm", "zMm" }.Any(field => op.TryGetProperty(field, out _)))
+            throw new BridgeException("invalid_placement", "hostFace requires an existing positive Duct id, explicit point and no alternative placement mode.");
+        var p = JsonDefaults.Get(op, "point");
+        if (p.ValueKind != JsonValueKind.Object || p.EnumerateObject().Count() != 3)
+            throw new BridgeException("invalid_placement", "hostFace requires an explicit point with xMm, yMm and zMm.");
+        foreach (var field in new[] { "xMm", "yMm", "zMm" }) _ = Number(p, field);
+        if (op.TryGetProperty("rotationDegrees", out _)) _ = Number(op, "rotationDegrees");
+        if (op.TryGetProperty("hostToleranceMm", out _) && Number(op, "hostToleranceMm") is <= 0 or > 50)
+            throw new BridgeException("invalid_placement", "hostToleranceMm must be greater than zero and at most 50 mm.");
     }
     private static void DuctDimensions(JsonElement op)
     {

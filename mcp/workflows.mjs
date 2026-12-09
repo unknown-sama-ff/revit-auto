@@ -1,4 +1,5 @@
 import {bimOperationNames,validateBimOperation} from './bim-governance.mjs';
+import {isInlineAccessoryGeneration,validateInlineAccessoryGeneration,validateDuctFacePlacement,validatePipeTypeConfiguration} from './mep-authoring-input.mjs';
 import {validateLightingMove} from './lighting-move.mjs';
 import {validateStair} from './stair-rules.mjs';
 import {validateOpening} from './opening-rules.mjs';
@@ -33,7 +34,7 @@ export const OPERATIONS = new Set([
   'create_extrusion_roof','create_roof_edge_element','create_shaft_opening','create_ramp',
   'create_spot_annotation','configure_color_fill_scheme','create_revision_cloud','configure_schedule_formatting',
   'configure_project_coordinates','create_model_group','place_model_group','purge_unused_elements',
-  'create_area_reinforcement','create_path_reinforcement','create_beam_system','create_structural_truss','create_structural_brace','generate_parametric_family',
+  'create_area_reinforcement','create_path_reinforcement','create_beam_system','create_structural_truss','create_structural_brace','generate_parametric_family','configure_pipe_type',
   'configure_wall_cross_section','set_coreless_compound_layers','create_analytical_member','create_analytical_panel',
   'create_mep_space','create_hvac_zone','create_mep_system','set_element_phase','manage_design_option',
   'create_sheet','create_schedule',
@@ -160,13 +161,24 @@ function validateFoundationGeneration(op) {
      Math.abs(Math.max(...ys)-Math.min(...ys)-op.depthMm)>0.01) throw new Error('Profile area and bounds must match the foundation dimensions.');
 }
 
+function stripGroupKey(op) {
+  if (!op || typeof op !== 'object' || Array.isArray(op) || !Object.hasOwn(op, 'groupKey')) return op;
+  const { groupKey, ...rest } = op;
+  if (typeof groupKey !== 'string' || groupKey.length < 1 || groupKey.length > 80 || groupKey !== groupKey.trim() || /^[\$@]|[\x00-\x1f\x7f-\x9f]/.test(groupKey))
+    throw Object.assign(new Error('groupKey must be a trimmed string of 1..80 characters, without control characters or a reserved $/@ prefix.'), { code: 'invalid_group_key' });
+  return rest;
+}
+
 export function validateOperations(operations) {
   if (!Array.isArray(operations) || operations.length < 1 || operations.length > 1000) throw new Error('A plan needs 1..1000 operations.');
-  if(operations.some(op=>op?.operationType==='move_viewport_label')&&operations.length!==1)throw new Error('Viewport label changes must be the only operation in a reviewed plan.');
-  if(operations.some(op=>op?.operationType==='move_lighting_fixtures')&&operations.length!==1)throw new Error('A lighting move must be the only operation in the reviewed plan.');
-  if(operations.some(isFoundationGeneration) && operations.length!==1) throw new Error("Foundation RFA generation must be the only operation in a reviewed plan.");
-  const known = new Set(),movedPlacements=new Set(),gridNames=new Set(),newSheetNumbers=new Set();
-  for (const op of operations) {
+  const normalized = operations.map(stripGroupKey);
+  if(normalized.some(op=>op?.operationType==='move_viewport_label')&&normalized.length!==1)throw new Error('Viewport label changes must be the only operation in a reviewed plan.');
+  if(normalized.some(op=>op?.operationType==='move_lighting_fixtures')&&normalized.length!==1)throw new Error('A lighting move must be the only operation in the reviewed plan.');
+  if(normalized.some(isFoundationGeneration) && normalized.length!==1) throw new Error("Foundation RFA generation must be the only operation in a reviewed plan.");
+  if (normalized.some(isInlineAccessoryGeneration) && normalized.length !== 1)
+    throw new Error('Inline MEP RFA generation must be a standalone atomic plan.');
+  const known = new Set(), duplicateTypeAliases = new Set(),movedPlacements=new Set(),gridNames=new Set(),newSheetNumbers=new Set();
+  for (const op of normalized) {
     if(Object.hasOwn(op,'allowUnassignedEquipmentPort')&&op.operationType!=='connect_elements')throw new Error('allowUnassignedEquipmentPort belongs only to connect_elements.');
     if (!op || typeof op !== 'object' || !OPERATIONS.has(op.operationType)) throw new Error(`Unsupported operation '${op?.operationType}'.`);
     for (const [field, value] of Object.entries(op)) {
@@ -184,14 +196,26 @@ export function validateOperations(operations) {
     if (op.id !== undefined) {
       if (typeof op.id !== 'string' || !op.id.trim() || op.id.length > 80 || known.has(op.id)) throw new Error(`Duplicate or invalid operation id '${op.id}'.`);
       known.add(op.id);
+      if (op.operationType === 'duplicate_type') duplicateTypeAliases.add(op.id);
     }
     if (bimOperationNames.includes(op.operationType)) { validateBimOperation(op,operations.length); continue; }
     switch (op.operationType) {
       case 'move_lighting_fixtures': validateLightingMove(op); break;
-      case 'generate_parametric_family': if (isFoundationGeneration(op)) validateFoundationGeneration(op); break;
+      case 'generate_parametric_family':
+        if (isInlineAccessoryGeneration(op)) validateInlineAccessoryGeneration(op);
+        else if (isFoundationGeneration(op)) validateFoundationGeneration(op);
+        else if (['systemType','pressureClass','lengthMm','diameterMm'].some(key => Object.hasOwn(op,key)))
+          throw new Error('Inline accessory fields require an inline MEP geometryKind.');
+        break;
+      case 'configure_pipe_type':
+        validatePipeTypeConfiguration(op);
+        if (typeof op.pipeTypeId === 'string' && !duplicateTypeAliases.has(op.pipeTypeId.slice(1)))
+          throw new Error('A deferred pipeTypeId must name an earlier duplicate_type operation.');
+        break;
       case 'load_family': loadFamilyOperationSchema.parse(op); break;
       case 'duplicate_architecture_type': validateArchitectureTypeCopy(op); break;
       case 'create_family_instance':
+        if (Object.hasOwn(op,'hostFace')) validateDuctFacePlacement(op);
         if (op.symbolId === undefined) { requireField(op,'family'); requireField(op,'type'); }
         point(op.point || op);
         if(op.placementMode!==undefined&&(op.placementMode!=='legacyPoint'||op.hostElementId!==undefined))throw new Error('legacyPoint cannot be combined with a host and is the only supported explicit placementMode.');
@@ -582,16 +606,16 @@ export function validateOperations(operations) {
       case 'create_fitting': case 'connect_elements': for(const prefix of validateConnectionTopology(op))validateConnectorSelection(op,prefix); break;
     }
   }
-  validatePortReservations(operations);
-  validateTitleBlockChangePlan(operations);
-  validateArchitectureTypeCopyPlan(operations);
-  validateWallFoundationPlan(operations);
-  validateRebarPlan(operations);
-  validateCeilingPlan(operations);
-  validateMaterialPlan(operations);
-  validateRoofPlan(operations);
-  validateAnnotationCreationPlan(operations);
-  validateElectricalRunPlan(operations);
+  validatePortReservations(normalized);
+  validateTitleBlockChangePlan(normalized);
+  validateArchitectureTypeCopyPlan(normalized);
+  validateWallFoundationPlan(normalized);
+  validateRebarPlan(normalized);
+  validateCeilingPlan(normalized);
+  validateMaterialPlan(normalized);
+  validateRoofPlan(normalized);
+  validateAnnotationCreationPlan(normalized);
+  validateElectricalRunPlan(normalized);
   return operations;
 }
 

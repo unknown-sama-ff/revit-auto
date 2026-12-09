@@ -105,6 +105,27 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
     private readonly MultiportFittingReadbackService multiportFittingCreations = new();
     private readonly List<Action> mixedJunctionVerifiers = [];
     internal void VerifyMixedJunctions() { foreach (var verify in mixedJunctionVerifiers) verify(); }
+    private readonly List<ConfigurePipeTypeService.ReadbackBinding> pipeTypeBindings = [];
+    private readonly List<Action> ductFaceVerifiers = [];
+    internal void VerifyMepAuthoring()
+    {
+        foreach (var binding in pipeTypeBindings) ConfigurePipeTypeService.Verify(Doc, binding);
+        foreach (var verify in ductFaceVerifiers) verify();
+    }
+    private Element? CheckPipeTypeAlias(JsonElement value)
+    {
+        var visited = new HashSet<string>(StringComparer.Ordinal);
+        while (Deferred(value))
+        {
+            var key = value.GetString()![1..];
+            if (!visited.Add(key) || !predictedOperations.TryGetValue(key, out var source) ||
+                JsonDefaults.String(source, "operationType") != "duplicate_type")
+                throw Invalid("pipeTypeId @alias must refer to an earlier duplicate_type with a native PipeType source.");
+            if (references.ContainsKey(key)) break;
+            value = JsonDefaults.Get(source, "sourceTypeId");
+        }
+        return CheckElementValue(value);
+    }
     private readonly UnassignedEquipmentConnectionService unassignedConnections = new();
     private readonly LightingMoveService lightingMoves = new();
     private readonly StructuralEndpointService endpointAdjuster = new();
@@ -669,6 +690,8 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                 StructuralAdvancedService.Validate(Doc, op, CheckElementValue); break;
             case "generate_parametric_family":
                 ParametricFamilyGeneratorService.Validate(Doc, op, CheckElementValue); break;
+            case "configure_pipe_type":
+                ConfigurePipeTypeService.Validate(Doc, op, CheckPipeTypeAlias); break;
             case "configure_wall_cross_section": case "set_coreless_compound_layers":
                 WallCrossSectionUpgradeService.Validate(Doc, op, CheckElementValue); break;
             case "create_analytical_member": case "create_analytical_panel":
@@ -693,8 +716,17 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
             }
             case "load_family": FamilyLibraryService.Validate(Doc, op); break;
             case "create_family_instance":
-                var symbol = Symbol(op); Level(op); var host = Check<Element>(op, "hostElementId", false);
+                var symbol = Symbol(op);
+                if (!JsonDefaults.Has(op, "hostFace") || JsonDefaults.Has(op, "levelId") || JsonDefaults.Has(op, "level")) Level(op);
+                var host = Check<Element>(op, "hostElementId", false);
                 if (symbol is not null) ValidateFamilyTypeReference(op, symbol);
+                if (JsonDefaults.Has(op, "hostFace"))
+                {
+                    if (JsonDefaults.Has(op, "linkedFloorUnderside") || JsonDefaults.Has(op, "steelSeatNormal") ||
+                        JsonDefaults.Has(op, "hostSide") || JsonDefaults.Has(op, "placementMode"))
+                        throw Invalid("Duct hostFace cannot be combined with another host placement mode.");
+                    _ = DuctFacePlacementService.Resolve(Doc, host, symbol, op, Point(op));
+                }
                 if (JsonDefaults.Has(op, "linkedFloorUnderside"))
                 {
                     if (symbol is null) throw Invalid("Linked floor underside requires an already loaded fire alarm family symbol.");
@@ -717,7 +749,7 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                         if (!JsonDefaults.Has(op, "hostElementId") && !legacyPoint && !JsonDefaults.Has(op, "linkedFloorUnderside")) throw Invalid("Hosted/work-plane family requires hostElementId, or an explicit placementMode=legacyPoint for the preserved point-only workflow.");
                         if (placement == FamilyPlacementType.WorkPlaneBased && JsonDefaults.Has(op,"steelSeatNormal") && host is FamilyInstance steel)
                             _ = ResolveSteelBoltSeat(steel,symbol,op,Point(op));
-                        else if (JsonDefaults.Has(op,"steelSeatNormal") || placement == FamilyPlacementType.WorkPlaneBased && host is not null && host is not Wall)
+                        else if (JsonDefaults.Has(op,"steelSeatNormal") || placement == FamilyPlacementType.WorkPlaneBased && host is not null && host is not Wall && !JsonDefaults.Has(op,"hostFace"))
                             throw Invalid("Face-based placement requires a wall or an explicitly reviewed structural plate.");
                     }
                 }
@@ -1012,6 +1044,7 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
         DimensionReferenceBinding[]? dimensionReferenceBindings = null;
         FittingCreationBinding? fittingExpected = null;
         MultiportFittingCreationBinding? multiportFittingExpected = null;
+        object? ductHostEvidence = null;
         switch (kind)
         {
             case "move_lighting_fixtures": return lightingMoves.Apply(Doc, op);
@@ -1058,6 +1091,14 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                 return StructuralAdvancedService.Execute(Doc, op, Id);
             case "generate_parametric_family":
                 return ParametricFamilyGeneratorService.Execute(Doc, op, Id);
+            case "configure_pipe_type":
+            {
+                var pipeConfig = ConfigurePipeTypeService.Execute(Doc, op, Id);
+                if (pipeConfig.ReadbackBinding is not ConfigurePipeTypeService.ReadbackBinding binding)
+                    throw Invalid("Missing native pipe routing readback binding.");
+                pipeTypeBindings.Add(binding);
+                return pipeConfig;
+            }
             case "configure_wall_cross_section": case "set_coreless_compound_layers":
                 return WallCrossSectionUpgradeService.Execute(Doc, op, Id);
             case "create_analytical_member": case "create_analytical_panel":
@@ -1078,7 +1119,7 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                 documentationTitleBlocks.Add((titleBlockBinding,titleBlockReceipt.Changed.Count>0));
                 return titleBlockReceipt;
             case "create_family_instance":
-                var symbol = Symbol(op)!; var level = Level(op)!; var point = Point(op);
+                var symbol = Symbol(op)!; var level = (JsonDefaults.Has(op, "hostFace") ? null : Level(op))!; var point = Point(op);
                 ValidateFamilyTypeReference(op, symbol);
                 AllowArchitecturePlacementActivation(op, symbol);
                 if (!symbol.IsActive) { symbol.Activate(); Doc.Regenerate(); }
@@ -1112,6 +1153,25 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                         throw Invalid("The native linked floor disappeared during placement; roll back.");
                     CollisionCheckService.RequireNoLinkedHostPenetration(instance, activeLink, activeFloor);
                     created = instance;
+                }
+                else if (JsonDefaults.Has(op, "hostFace"))
+                {
+                    var ductHost = Required<Duct>(op, "hostElementId");
+                    var faceSeat = DuctFacePlacementService.Resolve(Doc, ductHost, symbol, op, point);
+                    var terminal = DuctFacePlacementService.Place(Doc, ductHost, symbol, faceSeat);
+                    var ductId = ductHost.Id; var terminalId = terminal.Id; var terminalTypeId = symbol.Id;
+                    ductFaceVerifiers.Add(() =>
+                    {
+                        if (Doc.GetElement(terminalId) is not FamilyInstance refreshed)
+                            throw Invalid("The hosted duct terminal no longer exists.");
+                        DuctFacePlacementService.Verify(Doc, refreshed, ductId, terminalTypeId, faceSeat);
+                    });
+                    ductHostEvidence = new { terminalId = terminalId.Value, hostElementId = ductId.Value,
+                        hostFace = JsonDefaults.String(op, "hostFace"), faceReference = faceSeat.Stable,
+                        projectedPoint = new { xMm = JsonDefaults.InternalToMm(faceSeat.Point.X),
+                            yMm = JsonDefaults.InternalToMm(faceSeat.Point.Y), zMm = JsonDefaults.InternalToMm(faceSeat.Point.Z) },
+                        nativeReadbackVerified = true };
+                    created = terminal;
                 }
                 else if (placement == FamilyPlacementType.WorkPlaneBased && JsonDefaults.String(op, "placementMode") == "legacyPoint")
                 {
@@ -1179,7 +1239,7 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                     hostedExpected = new(symbol.Id.Value, Id(op,"hostElementId").Value, level.Id.Value, symbol.Category!.Id.Value,
                         new(JsonDefaults.InternalToMm(point.X), JsonDefaults.InternalToMm(point.Y), JsonDefaults.InternalToMm(point.Z), familyExpectedRotationRadians.Value));
                 }
-                if (!JsonDefaults.Has(op, "fixedStructuralRole") && JsonDefaults.Double(op, "rotationDegrees") is double rotation && rotation != 0)
+                if (!JsonDefaults.Has(op, "fixedStructuralRole") && !JsonDefaults.Has(op, "hostFace") && JsonDefaults.Double(op, "rotationDegrees") is double rotation && rotation != 0)
                     ElementTransformUtils.RotateElement(Doc, created.Id, Autodesk.Revit.DB.Line.CreateBound(point, point + XYZ.BasisZ), rotation * Math.PI / 180);
                 break;
             case "duplicate_type": created = Required<ElementType>(op, "sourceTypeId").Duplicate(JsonDefaults.String(op, "name")!); break;
@@ -1513,7 +1573,7 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                 dimensionReferenceBindings ?? throw Invalid("Dimension reference bindings are missing."));
         if (fittingExpected is { } expectedFitting) return fittingCreations.Remember(Doc, expectedFitting);
         if (multiportFittingExpected is { } expectedMultiport) return multiportFittingCreations.Remember(Doc, expectedMultiport);
-        return OperationReceipt.New(created.Id.Value);
+        return OperationReceipt.New(created.Id.Value) with { Evidence = ductHostEvidence };
     }
     private static StructuralType FixedPointRole(FamilySymbol symbol, string role)
     {

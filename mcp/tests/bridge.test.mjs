@@ -614,3 +614,30 @@ test('MCP reroute preflight returns a tray setback hold without contacting nativ
     assert.equal(f.bridgeInfoCalls,0);
   } finally {await client.close(); await f.close();}
 });
+
+test('three MEP authoring operations are rejected before dispatch if their loaded feature is absent',async()=>{
+  for (const [op, feature] of [
+    [{operationType:'generate_parametric_family',geometryKind:'mep_inline_pipe_accessory',familyName:'Valve',
+      templatePath:'X:/fixture/mock.rft',saveRfaPath:'X:/fixture/new.rfa',loadIntoProject:false,
+      lengthMm:240,diameterMm:80,systemType:'FireProtectWet'},'mep-inline-accessory-family-v1'],
+    [{operationType:'create_family_instance',hostFace:'bottom',hostElementId:21,symbolId:22,point:{xMm:1,yMm:2,zMm:3}},'duct-face-hosting-v1'],
+    [{operationType:'configure_pipe_type',pipeTypeId:18,segmentId:19},'pipe-type-segments-v1'],
+  ]) {
+    for (const supported of [false,true]) {
+      const requests=[];
+      const f=await fixture((req,socket)=>{requests.push(req);send(socket,{status:'pending'});},{features:supported?[feature]:[]});
+      const old=process.env.REVIT_AI_CONFIG;process.env.REVIT_AI_CONFIG=f.config;
+      try {
+        const args={summary:'Test MEP operation',documentIdentity:'fixture',expectedRevision:0,operations:[op]};
+        if (supported) assert.deepEqual(await callRevit('revit.plan.create',args),{status:'pending'});
+        else await assert.rejects(callRevit('revit.plan.create',args),e=>e.code==='feature_not_loaded' &&
+          e.details.requiredFeatures.includes(feature));
+        assert.equal(requests.length,supported?1:0);
+        if (supported) assert.deepEqual(requests[0].params,args);
+      } finally {
+        if (old===undefined) delete process.env.REVIT_AI_CONFIG; else process.env.REVIT_AI_CONFIG=old;
+        await f.close();
+      }
+    }
+  }
+});
