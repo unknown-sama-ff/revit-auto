@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "kind": "reusable-agent-source",
-  "generatedAtUtc": "2026-12-09T17:09:19.324Z",
+  "generatedAtUtc": "2026-12-09T17:13:55.961Z",
   "publicationPerformed": false,
   "counts": {
     "files": 556,
@@ -1739,8 +1739,8 @@
     {
       "path": "tests/CoreTests/Program.cs",
       "source": "tests/CoreTests/Program.cs",
-      "bytes": 108756,
-      "sha256": "a4c54f8957c5af3414ea4d93fd1deb465f2a9b6fcf8645c09d2c8854fa69b566"
+      "bytes": 108805,
+      "sha256": "af4e475628ab82835a00722fe380b1ae0ee0b85979dec277e108310911d4bfdf"
     },
     {
       "path": "tests/CoreTests/RebarCreationRulesTests.cs",

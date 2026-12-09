@@ -960,11 +960,12 @@ Test("v0.3.6 advertises nine distinct native features without replacing prior fe
 });
 Test("direct native model exports require a pinned revision and confined file naming", () =>
 {
-    var ifc = IfcExportRules.Parse(Json("""{"documentIdentity":"copy","expectedRevision":0,"outputDirectory":"C:/fixtures/exports","fileName":"model.ifc","filterViewId":7}"""));
-    var dwg = NativeDeliveryExportRules.ParseDwg(Json("""{"documentIdentity":"copy","expectedRevision":0,"outputDirectory":"C:/fixtures/exports","viewIds":[7],"fileNamePrefix":"model"}"""));
+    var dir = JsonSerializer.Serialize(Path.Combine(Path.GetTempPath(), "revit-auto-exports"));
+    var ifc = IfcExportRules.Parse(Json($$"""{"documentIdentity":"copy","expectedRevision":0,"outputDirectory":{{dir}},"fileName":"model.ifc","filterViewId":7}"""));
+    var dwg = NativeDeliveryExportRules.ParseDwg(Json($$"""{"documentIdentity":"copy","expectedRevision":0,"outputDirectory":{{dir}},"viewIds":[7],"fileNamePrefix":"model"}"""));
     if (ifc.FilterViewId != 7 || !dwg.ViewIds.SequenceEqual(new long[]{7})) throw new Exception("Export scope drift.");
-    Throws("invalid_ifc_export_request", () => IfcExportRules.Parse(Json("""{"documentIdentity":"copy","expectedRevision":0,"outputDirectory":"C:/fixtures/exports","fileName":"../model.ifc"}""")));
-    Throws("invalid_dwg_export_request", () => NativeDeliveryExportRules.ParseDwg(Json("""{"documentIdentity":"copy","expectedRevision":0,"outputDirectory":"C:/fixtures/exports","viewIds":[7],"save":true}""")));
+    Throws("invalid_ifc_export_request", () => IfcExportRules.Parse(Json($$"""{"documentIdentity":"copy","expectedRevision":0,"outputDirectory":{{dir}},"fileName":"../model.ifc"}""")));
+    Throws("invalid_dwg_export_request", () => NativeDeliveryExportRules.ParseDwg(Json($$"""{"documentIdentity":"copy","expectedRevision":0,"outputDirectory":{{dir}},"viewIds":[7],"save":true}""")));
 });
 Console.WriteLine($"{tests} core validation/lifecycle tests passed.");
 
