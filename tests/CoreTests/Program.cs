@@ -295,6 +295,12 @@ Test("known hard clash survives another failed solid pair", () => {
 });
 NativeDeliveryExportRulesTests.Run(Test);
 ViewDocumentationUpgradeRulesTests.Run(Test);
+MepSystemTypeConfigTests.Run(Test);
+MepCurveEndpointNudgeTests.Run(Test);
+FlushTerminalFamilyTests.Run(Test);
+MepSlopeResizeTests.Run(Test);
+MepRoutingPreferencesRulesTests.Run(Test);
+MepPenetrationSleevesRulesTests.Run(Test);
 Phase1UpgradeRulesTests.Run(Test);
 Phase2BatchARulesTests.Run(Test);
 Phase2BatchBRulesTests.Run(Test);
@@ -943,6 +949,22 @@ Test("duct-face plan contract requires an explicit bounded location and an exist
         throw new Exception("Invalid duct face placement was accepted.");
     }
     if (RevitCapabilities.MepAuthoring.Count != 3) throw new Exception("Missing native capability identifiers.");
+});
+Test("v0.3.6 advertises nine distinct native features without replacing prior features", () =>
+{
+    if (RevitCapabilities.Native036.Count != 9 ||
+        !RevitCapabilities.Native036.Contains("native-model-export-v1") ||
+        RevitCapabilities.Native036.Intersect(RevitCapabilities.MepAuthoring).Any() ||
+        RevitCapabilities.Native036.Distinct().Count() != RevitCapabilities.Native036.Count)
+        throw new Exception("Native feature contract changed.");
+});
+Test("direct native model exports require a pinned revision and confined file naming", () =>
+{
+    var ifc = IfcExportRules.Parse(Json("""{"documentIdentity":"copy","expectedRevision":0,"outputDirectory":"C:/fixtures/exports","fileName":"model.ifc","filterViewId":7}"""));
+    var dwg = NativeDeliveryExportRules.ParseDwg(Json("""{"documentIdentity":"copy","expectedRevision":0,"outputDirectory":"C:/fixtures/exports","viewIds":[7],"fileNamePrefix":"model"}"""));
+    if (ifc.FilterViewId != 7 || !dwg.ViewIds.SequenceEqual(new long[]{7})) throw new Exception("Export scope drift.");
+    Throws("invalid_ifc_export_request", () => IfcExportRules.Parse(Json("""{"documentIdentity":"copy","expectedRevision":0,"outputDirectory":"C:/fixtures/exports","fileName":"../model.ifc"}""")));
+    Throws("invalid_dwg_export_request", () => NativeDeliveryExportRules.ParseDwg(Json("""{"documentIdentity":"copy","expectedRevision":0,"outputDirectory":"C:/fixtures/exports","viewIds":[7],"save":true}""")));
 });
 Console.WriteLine($"{tests} core validation/lifecycle tests passed.");
 

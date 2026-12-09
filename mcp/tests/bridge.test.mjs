@@ -615,13 +615,21 @@ test('MCP reroute preflight returns a tray setback hold without contacting nativ
   } finally {await client.close(); await f.close();}
 });
 
-test('three MEP authoring operations are rejected before dispatch if their loaded feature is absent',async()=>{
+test('MEP authoring and v0.3.6 operations require their loaded features before native dispatch',async()=>{
   for (const [op, feature] of [
     [{operationType:'generate_parametric_family',geometryKind:'mep_inline_pipe_accessory',familyName:'Valve',
       templatePath:'X:/fixture/mock.rft',saveRfaPath:'X:/fixture/new.rfa',loadIntoProject:false,
       lengthMm:240,diameterMm:80,systemType:'FireProtectWet'},'mep-inline-accessory-family-v1'],
     [{operationType:'create_family_instance',hostFace:'bottom',hostElementId:21,symbolId:22,point:{xMm:1,yMm:2,zMm:3}},'duct-face-hosting-v1'],
     [{operationType:'configure_pipe_type',pipeTypeId:18,segmentId:19},'pipe-type-segments-v1'],
+    [{operationType:'configure_mep_system_type',systemTypeId:10,calculationLevel:'None'},'mep-system-type-config-v1'],
+    [{operationType:'set_view_filter_override',viewId:3,filterName:'Audit',removeFromView:true},'view-parameter-filter-v1'],
+    [{operationType:'adjust_mep_curve_endpoint',elementId:21,endpoint:'end',offset:{xMm:0.35,yMm:0,zMm:0}},'mep-curve-endpoint-nudge-v1'],
+    [{operationType:'generate_parametric_family',geometryKind:'mep_duct_terminal_flush',familyName:'Terminal',templatePath:'X:/fixture/mock.rft',saveRfaPath:'X:/fixture/new.rfa',loadIntoProject:false,widthMm:300,heightMm:200,depthMm:20,systemType:'ExhaustAir'},'mep-flush-terminal-family-v1'],
+    [{operationType:'create_pipe',pipeTypeId:3,systemTypeId:4,levelId:2,start:{xMm:0,yMm:0,zMm:10},end:{xMm:1000,yMm:0,zMm:0},diameterMm:50,slopePercent:-1},'mep-sloped-pipe-v1'],
+    [{operationType:'configure_cable_tray_type',typeId:3,fittings:{elbow:7}},'mep-routing-preferences-v1'],
+    [{operationType:'resize_mep_run',elementId:3,widthMm:100,heightMm:70,anchor:'top'},'mep-curve-resize-v1'],
+    [{operationType:'place_penetration_sleeves',symbolId:3,levelId:6,penetrations:[{registrationId:'PEN-1',pipeId:10,linkInstanceId:11,linkedHostId:12,center:{xMm:0,yMm:0,zMm:0},thicknessMm:200,diameterMm:65}]},'mep-penetration-sleeves-v1'],
   ]) {
     for (const supported of [false,true]) {
       const requests=[];

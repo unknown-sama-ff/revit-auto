@@ -112,6 +112,8 @@ internal static class NativeDeliveryExportService
         var exported = doc.Export(directory, input.FileNamePrefix, viewElementIds, options);
         NativeDeliveryExportRules.RequireExportDirectory(RuntimeFiles.Root, directory, NativeDeliveryExportRules.InvalidDwg);
         var artifacts = CollectArtifacts(directory, ".dwg", NativeDeliveryExportRules.InvalidDwg);
+        if (doc.IsModified != modifiedBefore || RevitCommandRouter.Revision(doc) != input.ExpectedRevision)
+            throw new BridgeException("dwg_export_unverified", "Unchanged model state could not be verified.");
         if (!exported || artifacts.Count == 0)
             throw new BridgeException("dwg_export_failed", $"Revit DWG export did not produce any .dwg files in '{directory}'.");
 
@@ -240,11 +242,13 @@ internal static class NativeDeliveryExportService
             var info = new FileInfo(path);
             if ((info.Attributes & FileAttributes.ReparsePoint) != 0)
                 throw invalid("Export output cannot be a filesystem link.");
+            if (info.Length <= 0) throw invalid("Export output is empty.");
             using var stream = File.OpenRead(path);
             var sha256 = Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
             result.Add(new
             {
                 outputPath = path,
+                exists = true,
                 fileName = info.Name,
                 bytes = info.Length,
                 sha256

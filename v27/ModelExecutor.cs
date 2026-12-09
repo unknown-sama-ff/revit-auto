@@ -107,12 +107,21 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
     internal void VerifyMixedJunctions() { foreach (var verify in mixedJunctionVerifiers) verify(); }
     private readonly List<ConfigurePipeTypeService.ReadbackBinding> pipeTypeBindings = [];
     private readonly List<Action> ductFaceVerifiers = [];
+    private readonly MepCurveEndpointNudgeService mepNudge = new();
+    private readonly List<Action> native036Verifiers = [];
+    private OperationReceipt TrackNative036(OperationReceipt receipt)
+    {
+        if (receipt.VerifyBimReadback is { } verify) native036Verifiers.Add(verify);
+        return receipt;
+    }
     internal void VerifyMepAuthoring()
     {
         foreach (var binding in pipeTypeBindings) ConfigurePipeTypeService.Verify(Doc, binding);
         foreach (var verify in ductFaceVerifiers) verify();
+        foreach (var verify in native036Verifiers) verify();
+        mepNudge.Verify(Doc);
     }
-    private Element? CheckPipeTypeAlias(JsonElement value)
+    private Element? CheckDuplicatedTypeAlias(JsonElement value)
     {
         var visited = new HashSet<string>(StringComparer.Ordinal);
         while (Deferred(value))
@@ -120,7 +129,7 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
             var key = value.GetString()![1..];
             if (!visited.Add(key) || !predictedOperations.TryGetValue(key, out var source) ||
                 JsonDefaults.String(source, "operationType") != "duplicate_type")
-                throw Invalid("pipeTypeId @alias must refer to an earlier duplicate_type with a native PipeType source.");
+                throw Invalid("A type @alias must refer to an earlier duplicate_type with an existing native type source.");
             if (references.ContainsKey(key)) break;
             value = JsonDefaults.Get(source, "sourceTypeId");
         }
@@ -691,7 +700,15 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
             case "generate_parametric_family":
                 ParametricFamilyGeneratorService.Validate(Doc, op, CheckElementValue); break;
             case "configure_pipe_type":
-                ConfigurePipeTypeService.Validate(Doc, op, CheckPipeTypeAlias); break;
+                ConfigurePipeTypeService.Validate(Doc, op, CheckDuplicatedTypeAlias); break;
+            case "configure_mep_system_type":
+                var systemConfigSource = CheckDuplicatedTypeAlias(JsonDefaults.Get(op, "systemTypeId")) ?? throw Invalid("A native system type is required.");
+                MepSystemTypeConfigService.Validate(Doc, op, systemConfigSource.Id); break;
+            case "adjust_mep_curve_endpoint": MepCurveEndpointNudgeService.Validate(Doc, op); break;
+            case "configure_duct_type": case "configure_cable_tray_type":
+                MepRoutingPreferencesService.Validate(Doc, op); break;
+            case "resize_mep_run": MepCurveResizeService.Validate(Doc, op); break;
+            case "place_penetration_sleeves": MepPenetrationSleevesService.Validate(Doc, op); break;
             case "configure_wall_cross_section": case "set_coreless_compound_layers":
                 WallCrossSectionUpgradeService.Validate(Doc, op, CheckElementValue); break;
             case "create_analytical_member": case "create_analytical_panel":
@@ -844,6 +861,7 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                 var pipePreviewType = Check<PipeType>(op, "pipeTypeId");
                 Check<PipingSystemType>(op, "systemTypeId"); Level(op);
                 var pipePreviewLine = Line(op);
+                MepSlopedPipeService.Preflight(op, pipePreviewLine);
                 if (JsonDefaults.Has(op, "elbowTakeoutPreflight"))
                 {
                     if (pipePreviewType is null) throw Invalid("Measured elbow preflight needs a loaded pipe type.");
@@ -1072,7 +1090,7 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
             case "create_view_3d": case "create_view_section": case "set_view_display":
                 return ViewCreationAndDisplayService.Execute(Doc, op, Id);
             case "create_elevation_views": case "create_callout_view": case "apply_view_template": case "set_view_filter_override":
-                return ViewDocumentationUpgradeService.Execute(Doc, op, Id);
+                return TrackNative036(ViewDocumentationUpgradeService.Execute(Doc, op, Id));
             case "edit_curtain_grid": return CurtainGridEditService.Execute(Doc, op, Id);
             case "create_wall_sweep": return WallSweepService.Execute(Doc, op, Id);
             case "switch_join_order": case "unjoin_geometry": case "cut_geometry_void":
@@ -1091,6 +1109,25 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                 return StructuralAdvancedService.Execute(Doc, op, Id);
             case "generate_parametric_family":
                 return ParametricFamilyGeneratorService.Execute(Doc, op, Id);
+            case "configure_mep_system_type":
+            {
+                var systemConfigTarget = Id(op, "systemTypeId");
+                var data = MepSystemTypeConfigService.Execute(Doc, op, systemConfigTarget);
+                var reviewed = op.Clone();
+                native036Verifiers.Add(() => MepSystemTypeConfigService.Verify(Doc, reviewed, systemConfigTarget));
+                return new([], [systemConfigTarget.Value]) { Evidence = data };
+            }
+            case "adjust_mep_curve_endpoint": return mepNudge.Apply(Doc, op);
+            case "configure_duct_type": case "configure_cable_tray_type":
+                return TrackNative036(MepRoutingPreferencesService.Apply(Doc, op));
+            case "resize_mep_run":
+            {
+                var result = MepCurveResizeService.Execute(Doc, op);
+                if (result.ReadbackBinding is not MepCurveResizeService.Binding expectation) throw Invalid("Native run resize readback is missing.");
+                native036Verifiers.Add(() => MepCurveResizeService.Verify(Doc, expectation));
+                return result;
+            }
+            case "place_penetration_sleeves": return TrackNative036(MepPenetrationSleevesService.Apply(Doc, op));
             case "configure_pipe_type":
             {
                 var pipeConfig = ConfigurePipeTypeService.Execute(Doc, op, Id);
@@ -1550,6 +1587,23 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
             if (clashes.Length > 0) throw Invalid($"Equipment clearance/bounding-box overlap with {string.Join(",", clashes)}; adjust the layout.");
         }
         materializedOperations[created.Id.Value] = op.Clone();
+        if (kind == "create_pipe" && created is Pipe slopedPipe &&
+            (JsonDefaults.Has(op, "slopePercent") || JsonDefaults.Has(op, "invertElevationMm") || JsonDefaults.Get(op, "verifySlope").ValueKind == JsonValueKind.True))
+        {
+            Doc.Regenerate();
+            var reviewed = op.Clone();
+            var reviewedLine = Line(reviewed);
+            if (MepSlopedPipeService.Verify(reviewed, reviewedLine, slopedPipe) is { } slopeEvidence)
+            {
+                var pipeId = slopedPipe.Id;
+                native036Verifiers.Add(() =>
+                {
+                    if (Doc.GetElement(pipeId) is not Pipe actualPipe) throw Invalid("Sloped pipe disappeared before acceptance.");
+                    MepSlopedPipeService.Verify(reviewed, reviewedLine, actualPipe);
+                });
+                return OperationReceipt.New(pipeId.Value) with { Evidence = slopeEvidence };
+            }
+        }
         if (kind == "create_family_instance" && ArchitectureCopyForPlacement(op) is not null)
         {
             var placed = (FamilyInstance)created;

@@ -74,6 +74,8 @@ internal static class IfcExportService
         var info = new FileInfo(fullPath);
         if ((info.Attributes & FileAttributes.ReparsePoint) != 0)
             throw IfcExportRules.Invalid("IFC output cannot be a filesystem link.");
+        if (info.Length <= 0 || doc.IsModified != modifiedBefore || RevitCommandRouter.Revision(doc) != input.ExpectedRevision)
+            throw new BridgeException("ifc_export_unverified", "IFC file or unchanged model state could not be verified.");
         string sha256;
         using (var stream = File.OpenRead(fullPath))
             sha256 = Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
@@ -84,6 +86,7 @@ internal static class IfcExportService
             documentRevision = RevitCommandRouter.Revision(doc),
             exported = true,
             outputPath = fullPath,
+            exists = true,
             bytes = info.Length,
             sha256,
             ifcVersion = input.IfcVersion,

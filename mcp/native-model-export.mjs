@@ -1,0 +1,33 @@
+import {z} from 'zod';
+
+const safeId=z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
+const pin={documentIdentity:z.string().trim().min(1).max(200),expectedRevision:z.number().int().min(0).max(Number.MAX_SAFE_INTEGER)};
+const dir=z.string().min(1).max(1024).refine(p=>/^[a-z]:[\\/]/i.test(p)&&!p.slice(2).includes(':')&&!p.split(/[\\/]/).some(x=>x==='..'||x==='.'||/[\x00-\x1f]/.test(x)),'Use an absolute local path under the configured export directory.');
+export const ifcRequest=z.object({...pin,outputDirectory:dir,fileName:z.string().regex(/^[\p{L}\p{N}_ -]{1,80}\.ifc$/iu),viewId:safeId.optional(),ifcVersion:z.enum(['IFC2x3CV2','IFC4','IFC4RV','IFC4DTV']).optional()}).strict();
+export const dwgRequest=z.object({...pin,outputDirectory:dir,viewId:safeId.optional(),fileNamePrefix:z.string().regex(/^[\p{L}\p{N}_ -]{1,80}$/u).optional(),acadVersion:z.enum(['Default','R2013','R2018']).optional()}).strict();
+
+const failure=(code,message)=>Object.assign(new Error(message),{code});
+const feature={requiredFeatures:['native-model-export-v1']};
+export async function exportNativeModel(format,args,call,signal){
+  const ifc=format==='ifc';
+  if(!ifc&&format!=='dwg')throw new Error('Unsupported model export format.');
+  const {viewId,...request}=(ifc?ifcRequest:dwgRequest).parse(args);
+  let selected=viewId;
+  if(!ifc&&selected===undefined){
+    // Probe the native feature before reading the active view; no fallback to legacy cores.
+    const info=await call('revit.bridge.info',{},signal);
+    if(!info?.features?.includes('native-model-export-v1'))throw failure('feature_not_loaded','The active Revit core does not expose native model exports.');
+    const d=await call('revit.context.get',{},signal);
+    if(d.document?.identity!==request.documentIdentity||d.document?.revision!==request.expectedRevision)
+      throw failure('document_revision_changed','The active document or revision does not match the request.');
+    selected=safeId.parse(d.activeView?.id??d.view?.id);
+  }
+  const native=await call('revit.export.'+format,{...request,...(ifc?(selected===undefined?{}:{filterViewId:selected}):{viewIds:[selected]})},signal,feature);
+  const files=ifc?[native]:native?.files;
+  if(native?.documentIdentity!==request.documentIdentity||native.documentRevision!==request.expectedRevision||
+    native.exported!==true||native.saved!==false||typeof native.documentModifiedBefore!=='boolean'||native.documentModifiedBefore!==native.documentModifiedAfter||
+    !Array.isArray(files)||!files.length||files.some(f=>!f||typeof f.outputPath!=='string'||!f.outputPath.toLowerCase().endsWith('.'+format)||
+      !Number.isSafeInteger(f.bytes)||f.bytes<=0||!(/^[a-f0-9]{64}$/i).test(f.sha256)))
+    throw failure('native_model_export_unverified','Native export receipt did not prove artifacts and unchanged model state.');
+  return {...native,files:files.map(({outputPath,bytes,sha256})=>({outputPath,bytes,sha256,exists:true})),modelUnchanged:true};
+}

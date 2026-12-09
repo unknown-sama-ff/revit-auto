@@ -14,7 +14,7 @@ internal static class ParametricFamilyGeneratorService
     {
         ParametricFamilyGeneratorRules.Validate(op);
         var geomKind = JsonDefaults.String(op, "geometryKind") ?? "box_extrusion";
-        if (ParametricFamilyGeneratorRules.IsInlineAccessory(geomKind)) { InlineAccessoryFamilyService.ValidatePaths(op); return; }
+        if (ParametricFamilyGeneratorRules.IsIsolatedArtifact(geomKind)) { InlineAccessoryFamilyService.ValidatePaths(op); return; }
         if (ParametricFamilyGeneratorRules.IsFoundation(geomKind)) ValidateFoundationPaths(op);
         if (op.TryGetProperty("templatePath", out var tpEl))
         {
@@ -38,6 +38,7 @@ internal static class ParametricFamilyGeneratorService
         ParametricFamilyGeneratorRules.Validate(op);
         var familyName = JsonDefaults.String(op, "familyName")!;
         var geomKind = JsonDefaults.String(op, "geometryKind") ?? "box_extrusion";
+        if (geomKind == "mep_duct_terminal_flush") return FlushTerminalFamilyService.Execute(doc, op);
         if (ParametricFamilyGeneratorRules.IsInlineAccessory(geomKind)) return InlineAccessoryFamilyService.Execute(doc, op, geomKind);
         var widthFt = Mm(PlanRules.Number(op, "widthMm"));
         var depthFt = Mm(PlanRules.Number(op, "depthMm"));

@@ -5,7 +5,7 @@ namespace RevitAutoV27;
 // Pure validation rules for Slice #41 (+ R21 double_door upgrade): generate_parametric_family.
 internal static class ParametricFamilyGeneratorRules
 {
-    public static readonly string[] GeometryKinds = ["box_extrusion", "canopy_extrusion", "louver_array", "double_door", "round_pile", "rectangular_cap", "polygon_cap", "mep_inline_pipe_accessory", "mep_inline_duct_accessory"];
+    public static readonly string[] GeometryKinds = ["box_extrusion", "canopy_extrusion", "louver_array", "double_door", "round_pile", "rectangular_cap", "polygon_cap", "mep_inline_pipe_accessory", "mep_inline_duct_accessory", "mep_duct_terminal_flush"];
 
     private static BridgeException Invalid(string message) => new("invalid_operation", message);
 
@@ -29,29 +29,31 @@ internal static class ParametricFamilyGeneratorRules
         if (!GeometryKinds.Contains(geomKind, StringComparer.Ordinal))
             throw Invalid($"generate_parametric_family geometryKind must be one of: {string.Join(", ", GeometryKinds)}.");
 
-        if (IsInlineAccessory(geomKind))
+        if (IsIsolatedArtifact(geomKind))
         {
             var pipe = geomKind == "mep_inline_pipe_accessory";
-            ValidateAllowed(op, pipe
+            var flush = geomKind == "mep_duct_terminal_flush";
+            ValidateAllowed(op, flush ? ["operationType","id","dependencies","familyName","geometryKind","templatePath","saveRfaPath","loadIntoProject","widthMm","heightMm","depthMm","systemType"] : pipe
                 ? ["operationType","id","dependencies","familyName","geometryKind","templatePath","saveRfaPath","loadIntoProject","lengthMm","diameterMm","systemType","pressureClass"]
                 : ["operationType","id","dependencies","familyName","geometryKind","templatePath","saveRfaPath","loadIntoProject","lengthMm","widthMm","heightMm","systemType"]);
-            ValidateDimension(op, "lengthMm", 20, 50000);
+            if (flush) ValidateDimension(op, "depthMm", 1, 500);
+            else ValidateDimension(op, "lengthMm", 20, 50000);
             ValidateDimension(op, pipe ? "diameterMm" : "widthMm", 20, 50000);
             if (!pipe) ValidateDimension(op, "heightMm", 20, 50000);
             var system = JsonDefaults.String(op, "systemType");
             if (pipe ? system is not ("FireProtectWet" or "DomesticColdWater" or "Sanitary")
-                     : system is not ("ExhaustAir" or "SupplyAir"))
-                throw Invalid("Inline accessory systemType is missing or incompatible.");
+                     : !(system is "ExhaustAir" or "SupplyAir" || (flush && system == "ReturnAir")))
+                throw Invalid("Isolated MEP family systemType is missing or incompatible.");
             if (op.TryGetProperty("pressureClass", out var pressure) &&
                 (pressure.ValueKind != JsonValueKind.String || pressure.GetString() is not ("PN10" or "PN16" or "PN25" or "PN40")))
                 throw Invalid("pressureClass must be an acknowledged coordination label: PN10, PN16, PN25 or PN40.");
             if (!op.TryGetProperty("loadIntoProject", out var load) || load.ValueKind != JsonValueKind.False)
-                throw Invalid("Inline accessory generation requires loadIntoProject:false.");
+                throw Invalid("Isolated MEP family generation requires loadIntoProject:false.");
             foreach (var (field, extension) in new[] { ("templatePath", ".rft"), ("saveRfaPath", ".rfa") })
             {
                 var path = JsonDefaults.String(op, field);
                 if (string.IsNullOrWhiteSpace(path) || !path.EndsWith(extension, StringComparison.OrdinalIgnoreCase))
-                    throw Invalid($"Inline accessory requires explicit {field} ending in {extension}.");
+                    throw Invalid($"Isolated MEP family requires explicit {field} ending in {extension}.");
             }
             return;
         }
@@ -135,6 +137,15 @@ internal static class ParametricFamilyGeneratorRules
     }
 
 
+    // Readback values are measured in family coordinates, not taken from the requested inputs.
+    internal static bool FlushEnvelopeMatches(double minZMm, double maxZMm, double depthMm,
+        double portDistanceMm, double normalZ, int count) =>
+        double.IsFinite(minZMm) && double.IsFinite(maxZMm) && double.IsFinite(depthMm) &&
+        double.IsFinite(portDistanceMm) && double.IsFinite(normalZ) && count == 1 &&
+        Math.Abs(minZMm) <= .001 && Math.Abs(maxZMm - depthMm) <= .001 &&
+        portDistanceMm is >= 0 and <= .01 && normalZ is >= -1.000001 and <= -.999999;
+
+    internal static bool IsIsolatedArtifact(string kind) => IsInlineAccessory(kind) || kind == "mep_duct_terminal_flush";
     internal static bool IsInlineAccessory(string kind) => kind is "mep_inline_pipe_accessory" or "mep_inline_duct_accessory";
 
     internal static bool IsFoundation(string kind) => kind is "round_pile" or "rectangular_cap" or "polygon_cap";

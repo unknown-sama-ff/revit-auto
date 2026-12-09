@@ -171,6 +171,10 @@ internal static class RevitCapabilities
     {
         "mep-inline-accessory-family-v1", "duct-face-hosting-v1", "pipe-type-segments-v1"
     });
+    public static IReadOnlyList<string> Native036 { get; } = Array.AsReadOnly(new[]
+    {
+        "mep-system-type-config-v1", "view-parameter-filter-v1", "mep-curve-endpoint-nudge-v1", "mep-flush-terminal-family-v1", "mep-sloped-pipe-v1", "mep-routing-preferences-v1", "mep-curve-resize-v1", "mep-penetration-sleeves-v1", "native-model-export-v1"
+    });
 }
 
 internal static class PlanRules
@@ -181,7 +185,7 @@ internal static class PlanRules
         "move_lighting_fixtures", "adjust_structural_endpoints",
         "create_family_instance", "duplicate_type", "duplicate_architecture_type", "set_parameter", "delete_element", "load_family",
         "create_level", "create_grid", "create_structural_column", "create_structural_beam", "create_isolated_foundation", "create_wall_foundation", "create_rebar_set", "create_rebar_stirrup", "create_ceiling", "create_wall", "create_floor", "create_opening", "create_room", "create_stair", "create_railing", "configure_curtain_wall_type", "configure_railing_type", "create_material", "duplicate_material", "create_footprint_roof", "assign_material", "set_compound_layer_material", "set_compound_layer_width", "set_compound_layers", "create_fill_pattern", "set_material_appearance", "paint_face", "create_direct_shape", "edit_slab_shape", "create_toposolid", "create_room_separation", "create_model_line", "create_filled_region", "move_elements", "rotate_elements", "copy_elements", "mirror_elements", "join_geometry",
-        "create_circuit", "create_wire", "create_cable_tray", "create_conduit", "create_view_plan", "create_view_3d", "create_view_section", "set_view_display", "create_elevation_views", "create_callout_view", "apply_view_template", "set_view_filter_override", "edit_curtain_grid", "create_wall_sweep", "switch_join_order", "unjoin_geometry", "cut_geometry_void", "create_toposolid_subdivision", "set_toposolid_stability", "bind_shared_parameter", "write_element_storage_metadata", "break_mep_curve", "insert_inline_accessory", "add_mep_insulation", "create_flex_mep", "create_extrusion_roof", "create_roof_edge_element", "create_shaft_opening", "create_ramp", "create_spot_annotation", "configure_color_fill_scheme", "create_revision_cloud", "configure_schedule_formatting", "configure_project_coordinates", "create_model_group", "place_model_group", "purge_unused_elements", "create_area_reinforcement", "create_path_reinforcement", "create_beam_system", "create_structural_truss", "create_structural_brace", "generate_parametric_family", "configure_pipe_type", "configure_wall_cross_section", "set_coreless_compound_layers", "create_analytical_member", "create_analytical_panel", "create_mep_space", "create_hvac_zone", "create_mep_system", "set_element_phase", "manage_design_option", "create_sheet", "create_schedule",
+        "create_circuit", "create_wire", "create_cable_tray", "create_conduit", "create_view_plan", "create_view_3d", "create_view_section", "set_view_display", "create_elevation_views", "create_callout_view", "apply_view_template", "set_view_filter_override", "edit_curtain_grid", "create_wall_sweep", "switch_join_order", "unjoin_geometry", "cut_geometry_void", "create_toposolid_subdivision", "set_toposolid_stability", "bind_shared_parameter", "write_element_storage_metadata", "break_mep_curve", "insert_inline_accessory", "add_mep_insulation", "create_flex_mep", "create_extrusion_roof", "create_roof_edge_element", "create_shaft_opening", "create_ramp", "create_spot_annotation", "configure_color_fill_scheme", "create_revision_cloud", "configure_schedule_formatting", "configure_project_coordinates", "create_model_group", "place_model_group", "purge_unused_elements", "create_area_reinforcement", "create_path_reinforcement", "create_beam_system", "create_structural_truss", "create_structural_brace", "generate_parametric_family", "configure_pipe_type", "configure_mep_system_type", "adjust_mep_curve_endpoint", "configure_duct_type", "configure_cable_tray_type", "resize_mep_run", "place_penetration_sleeves", "configure_wall_cross_section", "set_coreless_compound_layers", "create_analytical_member", "create_analytical_panel", "create_mep_space", "create_hvac_zone", "create_mep_system", "set_element_phase", "manage_design_option", "create_sheet", "create_schedule",
         "create_panel_schedule", "configure_view", "place_viewport", "move_drawing_placement", "move_viewport_label", "change_titleblock_type", "change_hosted_opening_type", "create_pipe", "create_duct", "connect_elements", "create_fitting", "create_tag", "create_dimension", "create_text_note", "create_detail_line"
     };
     public static List<JsonElement> Validate(JsonElement input)
@@ -267,7 +271,19 @@ internal static class PlanRules
                     break;
                 case "create_pipe": case "create_duct":
                     Point(JsonDefaults.Get(op, "start")); Point(JsonDefaults.Get(op, "end"));
-                    if (type == "create_pipe") { Require(op, "pipeTypeId"); Require(op, "systemTypeId"); Positive(op, "diameterMm"); }
+                    if (type == "create_pipe")
+                    {
+                        Require(op, "pipeTypeId"); Require(op, "systemTypeId"); Positive(op, "diameterMm");
+                        var a = JsonDefaults.Get(op, "start"); var b = JsonDefaults.Get(op, "end");
+                        var sloped = JsonDefaults.Has(op, "slopePercent") || JsonDefaults.Has(op, "invertElevationMm") ||
+                            JsonDefaults.Get(op, "verifySlope").ValueKind == JsonValueKind.True;
+                        if (sloped) { _ = Number(a, "zMm"); _ = Number(b, "zMm"); }
+                        var dx = Number(b, "xMm") - Number(a, "xMm"); var dy = Number(b, "yMm") - Number(a, "yMm");
+                        _ = MepSlopedPipeRules.Parse(op, Math.Sqrt(dx * dx + dy * dy),
+                            (JsonDefaults.Double(b, "zMm") ?? 0) - (JsonDefaults.Double(a, "zMm") ?? 0));
+                    }
+                    else if (JsonDefaults.Has(op, "slopePercent") || JsonDefaults.Has(op, "invertElevationMm") || JsonDefaults.Has(op, "verifySlope"))
+                        throw new BridgeException("invalid_pipe_slope", "Slope verification fields belong to create_pipe.");
                     if (type == "create_duct") { Require(op, "ductTypeId"); Require(op, "systemTypeId"); DuctDimensions(op); }
                     break;
                 case "create_railing": RailingCreationRules.Validate(op); break;
@@ -286,9 +302,15 @@ internal static class PlanRules
                 case "configure_project_coordinates": case "create_model_group": case "place_model_group": case "purge_unused_elements": ProjectCoordinationAndPurgeRules.Validate(op); break;
                 case "create_area_reinforcement": case "create_path_reinforcement": case "create_beam_system": case "create_structural_truss": case "create_structural_brace": StructuralAdvancedRules.Validate(op); break;
                 case "configure_pipe_type": _ = ConfigurePipeTypeRules.Parse(op); break;
+                case "configure_mep_system_type": _ = MepSystemTypeConfigRules.Parse(op); break;
+                case "adjust_mep_curve_endpoint": _ = MepCurveEndpointNudgeRules.Parse(op); break;
+                case "configure_duct_type": _ = MepRoutingPreferencesRules.Parse(op); break;
+                case "configure_cable_tray_type": _ = MepRoutingPreferencesRules.Parse(op); break;
+                case "resize_mep_run": _ = MepCurveResizeRules.Parse(op); break;
+                case "place_penetration_sleeves": _ = MepPenetrationSleevesRules.Parse(op); break;
                 case "generate_parametric_family":
                     ParametricFamilyGeneratorRules.Validate(op);
-                    if (ParametricFamilyGeneratorRules.IsInlineAccessory(JsonDefaults.String(op, "geometryKind") ?? "") && operations.Count != 1)
+                    if (ParametricFamilyGeneratorRules.IsIsolatedArtifact(JsonDefaults.String(op, "geometryKind") ?? "") && operations.Count != 1)
                         throw new BridgeException("invalid_plan", "Inline MEP RFA generation must be a standalone atomic plan; file creation is outside the project transaction.");
                     if (ParametricFamilyGeneratorRules.IsFoundation(JsonDefaults.String(op, "geometryKind") ?? "") && operations.Count != 1)
                         throw new BridgeException("invalid_plan", "Foundation RFA generation must be a standalone plan because file creation is not a project transaction.");

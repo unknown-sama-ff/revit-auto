@@ -1,0 +1,124 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import os from 'node:os';
+import path from 'node:path';
+import fs from 'node:fs/promises';
+import {validateOperations} from '../workflows.mjs';
+import {mepAuthoringFeatures} from '../mep-authoring-input.mjs';
+import {scanLocalFamilies} from '../local-family-scan.mjs';
+import {exportNativeModel} from '../native-model-export.mjs';
+import {callRevit} from '../bridge.mjs';
+
+const pt=(xMm=0,yMm=0,zMm=0)=>({xMm,yMm,zMm});
+const check=(operation,feature)=>{assert.doesNotThrow(()=>validateOperations([operation]));assert.deepEqual(mepAuthoringFeatures([operation]),[feature]);};
+const rejects=o=>assert.throws(()=>validateOperations([o]));
+test('system settings require explicitly named fields and a native or preceding duplicate target',()=>{
+  const op={operationType:'configure_mep_system_type',systemTypeId:9,abbreviation:'DCW',calculationLevel:'None',lineColor:{r:0,g:127,b:255},lineWeight:6,materialId:5};
+  check({...op,groupKey:'cold-water'},'mep-system-type-config-v1');
+  assert.doesNotThrow(()=>validateOperations([{operationType:'duplicate_type',id:'coordinated',sourceTypeId:9,name:'Coordination',groupKey:'a'},{...op,systemTypeId:'@coordinated',groupKey:'a'}]));
+  rejects({...op,calculationLevel:'Volume'});rejects({...op,lineColor:{r:256,g:0,b:0}});rejects({...op,unknown:true});
+  rejects({operationType:op.operationType,systemTypeId:9});
+});
+test('existing filter rule stays compatible; multipart/filter removal extensions are gated',()=>{
+  const base={operationType:'set_view_filter_override',viewId:7,filterName:'West',categories:['OST_PipeCurves']};
+  const legacy={...base,rule:{parameterName:'Comments',evaluator:'contains',value:'Test'}};
+  assert.doesNotThrow(()=>validateOperations([legacy]));assert.deepEqual(mepAuthoringFeatures([legacy]),[]);
+  const op={...base,rules:[{parameterName:'Comments',evaluator:'notContains',value:'Test'},{parameterName:'Mark',evaluator:'notEquals',value:'1'}],logicalOp:'or',projectionLineColor:{red:0,green:100,blue:255},cutLineColor:{red:23,green:5,blue:8}};
+  check(op,'view-parameter-filter-v1');
+  check({operationType:base.operationType,viewId:7,filterName:'West',removeFromView:true},'view-parameter-filter-v1');
+  rejects({...op,removeFromView:true});rejects({...op,rule:legacy.rule});rejects({...op,logicalOp:'xor'});
+});
+test('end nudges require one coordinate form and bounded offset',()=>{
+  const op={operationType:'adjust_mep_curve_endpoint',elementId:12,endpoint:'end',offset:pt(0.35)};
+  check(op,'mep-curve-endpoint-nudge-v1');
+  rejects({...op,target:pt(5)});rejects({...op,offset:pt(10.1)});rejects({...op,maxDisplacementMm:50.01});
+  check({...op,maxDisplacementMm:50,offset:pt(50)},'mep-curve-endpoint-nudge-v1');
+});
+test('flush terminals are standalone read-backed families, with late loading disallowed',async()=>{
+  const op={operationType:'generate_parametric_family',geometryKind:'mep_duct_terminal_flush',familyName:'TestVent',widthMm:600,heightMm:400,depthMm:20,systemType:'ReturnAir',templatePath:'C:/fixtures/template.rft',saveRfaPath:'C:/fixtures/flush.rfa',loadIntoProject:false};
+  check(op,'mep-flush-terminal-family-v1');
+  rejects({...op,depthMm:0});rejects({...op,loadIntoProject:true});rejects({...op,systemType:'DomesticColdWater'});
+  assert.throws(()=>validateOperations([op,op]));
+  await assert.rejects(callRevit('revit.plan.create',{executionMode:'group_isolated',operations:[op]}),{code:'operation_requires_atomic'});
+});
+test('local family scan discovers adjacent library and dynamically found official root',async t=>{
+  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'local-family-scan-'));t.after(()=>fs.rm(dir,{force:true,recursive:true}));
+  const project=path.join(dir,'Project');const projectLib=path.join(project,'Families');const official=path.join(dir,'ProgramData','Autodesk','RVT 2080','Libraries','Duct Terminals');
+  await fs.mkdir(projectLib,{recursive:true});await fs.mkdir(official,{recursive:true});
+  await fs.writeFile(path.join(projectLib,'Office diffuser.rfa'),'rfa data');
+  await fs.writeFile(path.join(official,'Ceiling diffuser.rfa'),'rfa data');
+  await fs.writeFile(path.join(official,'Ceiling diffuser.rft'),'not RFA');
+  const r=await scanLocalFamilies({keywords:['DIFFUSER'],category:'duct_terminal'},{projectPath:path.join(project,'model.rvt'),env:{ProgramData:path.join(dir,'ProgramData')}});
+  assert.deepEqual(r.matches.map(f=>f.fileName).sort(),['Ceiling diffuser.rfa','Office diffuser.rfa']);
+  assert.ok(r.matches.every(f=>f.sizeBytes===8&&f.inferredCategory==='duct_terminal'));
+  await assert.rejects(scanLocalFamilies({keywords:['air'],extraDirs:[dir+path.sep+'..'+path.sep+'other']},{env:{}}),/traversal/);
+  await assert.rejects(scanLocalFamilies({keywords:['air'],extraDirs:['relative']},{env:{}}),/fully qualified/);
+  const alias=path.join(dir,'alias');
+  try{await fs.symlink(official,alias,process.platform==='win32'?'junction':'dir');await assert.rejects(scanLocalFamilies({keywords:['air'],extraDirs:[alias]},{env:{}}),/junction/);}
+  catch(e){if(!['EPERM','EACCES','ENOTSUP'].includes(e.code))throw e;}
+});
+test('local family scan reads UTF-16LE Revit.ini DataLibraryLocations including non-system roots',async t=>{
+  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'local-family-ini-'));t.after(()=>fs.rm(dir,{force:true,recursive:true}));
+  const appData=path.join(dir,'AppData');
+  const iniDir=path.join(appData,'Autodesk','Revit','Autodesk Revit 2081');
+  const customLib=path.join(dir,'NonSystemDrive','RVT 2081','Libraries','Chinese','Mechanical');
+  await fs.mkdir(iniDir,{recursive:true});await fs.mkdir(customLib,{recursive:true});
+  await fs.writeFile(path.join(customLib,'防火阀.rfa'),'rfa data');
+  const iniContent=`[Directories]\r\nDataLibraryLocations=公制库=${path.dirname(customLib)}\\, Bad=\\\\unc\\share\\lib, Traversal=${dir}\\..\\escape\r\n`;
+  await fs.writeFile(path.join(iniDir,'Revit.ini'),Buffer.concat([Buffer.from([0xff,0xfe]),Buffer.from(iniContent,'utf16le')]));
+  const r=await scanLocalFamilies({keywords:['防火阀']},{env:{APPDATA:appData},discoverInstalled:async()=>[]});
+  assert.deepEqual(r.matches.map(f=>f.fileName),['防火阀.rfa']);
+  assert.equal(r.rootsScanned,1);
+});
+test('sloped pipe sign and 0.05 point tolerance are explicit; legacy pipes remain ungated',()=>{
+  const pipe={operationType:'create_pipe',pipeTypeId:2,systemTypeId:3,levelId:4,start:pt(),end:pt(1000,0,-10),diameterMm:50};
+  check({...pipe,slopePercent:-1,invertElevationMm:-25},'mep-sloped-pipe-v1');
+  check({...pipe,verifySlope:true},'mep-sloped-pipe-v1');
+  rejects({...pipe,slopePercent:1});rejects({...pipe,slopePercent:-0.9});rejects({...pipe,end:pt(0,0,-10),verifySlope:true});
+  assert.doesNotThrow(()=>validateOperations([pipe]));assert.deepEqual(mepAuthoringFeatures([pipe]),[]);
+});
+test('duct and tray routing require an explicit native target and bounded fitting roles',()=>{
+  for(const operationType of ['configure_duct_type','configure_cable_tray_type']){
+    const op={operationType,typeId:8,fittings:{elbow:5,transition:10}};
+    check(op,'mep-routing-preferences-v1');rejects({...op,fittings:{unknown:5}});rejects({...op,fittings:{tee:-1}});
+  }
+});
+test('resize mode picks one run selection and valid anchored dimensions',()=>{
+  const op={operationType:'resize_mep_run',elementIds:[12,13],widthMm:200,heightMm:100,anchor:'top'};
+  check(op,'mep-curve-resize-v1');rejects({...op,diameterMm:50});rejects({...op,elementId:5});rejects({...op,elementIds:[12,12]});
+});
+test('sleeves require explicit registration, axes by identifiable native hosts, and no cutting flags',()=>{
+  const row={registrationId:'PEN-1',pipeId:30,linkInstanceId:11,linkedHostId:19,center:pt(),thicknessMm:200,diameterMm:50};
+  const op={operationType:'place_penetration_sleeves',symbolId:8,levelId:5,penetrations:[row]};
+  check(op,'mep-penetration-sleeves-v1');rejects({...op,penetrations:[row,row]});rejects({...op,cut:true});
+});
+test('rectangular duct sleeves accept width and height, with per-row symbol override and fallback',()=>{
+  const row={registrationId:'PEN-D',ductId:31,linkInstanceId:11,linkedHostId:19,center:pt(),
+    thicknessMm:200,widthMm:450,heightMm:250,symbolId:9};
+  const pipe={registrationId:'PEN-R',pipeId:32,linkInstanceId:11,linkedHostId:19,center:pt(),thicknessMm:200,diameterMm:65};
+  const mk=(...penetrations)=>({operationType:'place_penetration_sleeves',symbolId:8,levelId:5,penetrations});
+  check(mk(pipe,row),'mep-penetration-sleeves-v1');
+  const {symbolId,...fallback}=row;
+  check(mk(fallback),'mep-penetration-sleeves-v1');
+  const {widthMm,...noWidth}=row;const {heightMm,...noHeight}=row;const {ductId,...noDuct}=row;
+  for(const bad of [noWidth,noHeight,noDuct,{...row,pipeId:32},{...row,diameterMm:65},{...row,symbolId:null},
+    {...row,heightMm:0},{...pipe,widthMm:null}])rejects(mk(bad));
+  rejects(mk(row,{...row,registrationId:'PEN-S',symbolId:8}));
+  rejects(mk(row,{...pipe,pipeId:row.ductId}));
+  check(mk(row,{...row,registrationId:'PEN-S',linkedHostId:20}),'mep-penetration-sleeves-v1');
+});
+test('IFC/DWG wrappers require new native gate, exact scope and verifiable output artifacts',async()=>{
+  const args={documentIdentity:'copy',expectedRevision:7,outputDirectory:'C:/fixtures/exports',viewId:25};
+  const hash='b'.repeat(64), base={documentIdentity:'copy',documentRevision:7,saved:false,exported:true,documentModifiedBefore:false,documentModifiedAfter:false};
+  const calls=[];const call=async(method,p,_signal,options)=>{
+    calls.push({method,p,options});
+    if(method==='revit.export.ifc')return {...base,outputPath:'C:/fixtures/export.ifc',bytes:45,sha256:hash};
+    return {...base,files:[{outputPath:'C:/fixtures/export.dwg',bytes:77,sha256:hash}]};
+  };
+  assert.equal((await exportNativeModel('ifc',{...args,fileName:'test.ifc'},call)).files[0].exists,true);
+  assert.equal((await exportNativeModel('dwg',args,call)).modelUnchanged,true);
+  assert.equal(calls[0].p.filterViewId,25);assert.deepEqual(calls[1].p.viewIds,[25]);
+  for(const c of calls)assert.deepEqual(c.options.requiredFeatures,['native-model-export-v1']);
+  await assert.rejects(exportNativeModel('dwg',args,async()=>({...base,documentModifiedAfter:true,files:[]})),{code:'native_model_export_unverified'});
+  await assert.rejects(exportNativeModel('ifc',{...args,fileName:'test.ifc',outputDirectory:'C:/fixtures/../exports'},call));
+});

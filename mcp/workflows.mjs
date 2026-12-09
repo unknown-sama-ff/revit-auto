@@ -1,3 +1,4 @@
+import {isFlushTerminal,validateNative036Operation} from './native-036-input.mjs';
 import {bimOperationNames,validateBimOperation} from './bim-governance.mjs';
 import {isInlineAccessoryGeneration,validateInlineAccessoryGeneration,validateDuctFacePlacement,validatePipeTypeConfiguration} from './mep-authoring-input.mjs';
 import {validateLightingMove} from './lighting-move.mjs';
@@ -34,7 +35,7 @@ export const OPERATIONS = new Set([
   'create_extrusion_roof','create_roof_edge_element','create_shaft_opening','create_ramp',
   'create_spot_annotation','configure_color_fill_scheme','create_revision_cloud','configure_schedule_formatting',
   'configure_project_coordinates','create_model_group','place_model_group','purge_unused_elements',
-  'create_area_reinforcement','create_path_reinforcement','create_beam_system','create_structural_truss','create_structural_brace','generate_parametric_family','configure_pipe_type',
+  'create_area_reinforcement','create_path_reinforcement','create_beam_system','create_structural_truss','create_structural_brace','generate_parametric_family','configure_pipe_type','configure_mep_system_type','adjust_mep_curve_endpoint','configure_duct_type','configure_cable_tray_type','resize_mep_run','place_penetration_sleeves',
   'configure_wall_cross_section','set_coreless_compound_layers','create_analytical_member','create_analytical_panel',
   'create_mep_space','create_hvac_zone','create_mep_system','set_element_phase','manage_design_option',
   'create_sheet','create_schedule',
@@ -175,7 +176,7 @@ export function validateOperations(operations) {
   if(normalized.some(op=>op?.operationType==='move_viewport_label')&&normalized.length!==1)throw new Error('Viewport label changes must be the only operation in a reviewed plan.');
   if(normalized.some(op=>op?.operationType==='move_lighting_fixtures')&&normalized.length!==1)throw new Error('A lighting move must be the only operation in the reviewed plan.');
   if(normalized.some(isFoundationGeneration) && normalized.length!==1) throw new Error("Foundation RFA generation must be the only operation in a reviewed plan.");
-  if (normalized.some(isInlineAccessoryGeneration) && normalized.length !== 1)
+  if (normalized.some(op=>isInlineAccessoryGeneration(op)||isFlushTerminal(op)) && normalized.length !== 1)
     throw new Error('Inline MEP RFA generation must be a standalone atomic plan.');
   const known = new Set(), duplicateTypeAliases = new Set(),movedPlacements=new Set(),gridNames=new Set(),newSheetNumbers=new Set();
   for (const op of normalized) {
@@ -199,9 +200,12 @@ export function validateOperations(operations) {
       if (op.operationType === 'duplicate_type') duplicateTypeAliases.add(op.id);
     }
     if (bimOperationNames.includes(op.operationType)) { validateBimOperation(op,operations.length); continue; }
+    validateNative036Operation(op);
+    if(op.operationType==='configure_mep_system_type'&&typeof op.systemTypeId==='string'&&!duplicateTypeAliases.has(op.systemTypeId.slice(1)))throw new Error('A deferred systemTypeId must name an earlier duplicate_type.');
     switch (op.operationType) {
       case 'move_lighting_fixtures': validateLightingMove(op); break;
       case 'generate_parametric_family':
+        if (isFlushTerminal(op)) break;
         if (isInlineAccessoryGeneration(op)) validateInlineAccessoryGeneration(op);
         else if (isFoundationGeneration(op)) validateFoundationGeneration(op);
         else if (['systemType','pressureClass','lengthMm','diameterMm'].some(key => Object.hasOwn(op,key)))

@@ -44,4 +44,12 @@
   <ItemGroup><Compile Include="..\..\v27\ModelingKickoff.cs" Link="ModelingKickoff.cs"/></ItemGroup>
   <ItemGroup><Compile Include="..\..\v27\StructuralEndpointRules.cs" Link="StructuralEndpointRules.cs"/><Compile Include="..\..\v27\OutlierBounds.cs" Link="OutlierBounds.cs"/></ItemGroup>
   <ItemGroup><Compile Include="../../v27/ConfigurePipeTypeRules.cs" Link="ConfigurePipeTypeRules.cs" /></ItemGroup>
+  <ItemGroup>
+    <Compile Include="../../v27/MepSystemTypeConfigRules.cs" Link="MepSystemTypeConfigRules.cs" />
+    <Compile Include="../../v27/MepCurveEndpointNudgeRules.cs" Link="MepCurveEndpointNudgeRules.cs" />
+    <Compile Include="../../v27/MepSlopedPipeRules.cs" Link="MepSlopedPipeRules.cs" />
+    <Compile Include="../../v27/MepCurveResizeRules.cs" Link="MepCurveResizeRules.cs" />
+    <Compile Include="../../v27/MepRoutingPreferencesRules.cs" Link="MepRoutingPreferencesRules.cs" />
+    <Compile Include="../../v27/MepPenetrationSleevesRules.cs" Link="MepPenetrationSleevesRules.cs" />
+  </ItemGroup>
 </Project>

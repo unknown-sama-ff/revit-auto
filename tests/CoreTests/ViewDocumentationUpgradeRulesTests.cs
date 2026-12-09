@@ -7,6 +7,27 @@ internal static class ViewDocumentationUpgradeRulesTests
     {
         static JsonElement Json(string s) => JsonDocument.Parse(s).RootElement.Clone();
 
+        test("Extended view filter composes negative rules and accepts detach-only requests", () =>
+        {
+            foreach (var join in new[] { "and", "or" })
+                ViewDocumentationUpgradeRules.Validate(Json($$"""{"operationType":"set_view_filter_override","viewId":1,"filterName":"QA","categories":["OST_Walls"],"logicalOp":"{{join}}","rules":[{"parameterName":"Comments","evaluator":"notContains","value":"old"},{"parameterName":"Mark","evaluator":"notEquals","value":"X"}],"projectionLineColor":{"red":1,"green":2,"blue":3},"cutLineColor":{"red":4,"green":5,"blue":6} }"""));
+            ViewDocumentationUpgradeRules.Validate(Json("""{"operationType":"set_view_filter_override","viewId":1,"filterName":"QA","removeFromView":true}"""));
+        });
+        test("Extended view filter rejects ambiguous, malformed, and destructive combinations", () =>
+        {
+            foreach (var suffix in new[] {
+                """ "removeFromView":true,"visible":false """, """ "logicalOp":"or","categories":["OST_Walls"] """,
+                """ "categories":["OST_Walls"],"rules":[] """, """ "categories":["OST_Walls"],"projectionLineColor":{"red":-1,"green":0,"blue":0} """,
+                """ "categories":["OST_Walls"],"rules":[{"parameterName":"X","evaluator":"notContains","value":1}] """,
+                """ "categories":["OST_Walls"],"rule":{"parameterName":"X","evaluator":"equals","value":"a"},"rules":[{"parameterName":"Y","evaluator":"equals","value":"b"}] """
+            })
+            {
+                try { ViewDocumentationUpgradeRules.Validate(Json("""{"operationType":"set_view_filter_override","viewId":1,"filterName":"QA",""" + suffix + "}")); }
+                catch (BridgeException ex) when (ex.Code == "invalid_operation") { continue; }
+                throw new Exception("Invalid filter accepted: " + suffix);
+            }
+        });
+
         test("ViewDocumentationUpgradeRules accepts valid elevation, callout, template, and filter ops", () =>
         {
             var plan = Json("""

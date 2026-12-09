@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
+import {isFlushTerminal,validateNative036Operation} from './native-036-input.mjs';
 import { bimOperationNames } from './bim-governance.mjs';
 import { isInlineAccessoryGeneration, mepAuthoringFeatures, validateInlineAccessoryGeneration } from './mep-authoring-input.mjs';
 import { buildStallReceipt, classifyRevitBridgeStall, inspectRevitHostState } from './stall-recovery.mjs';
@@ -43,6 +44,9 @@ export async function callRevit(method,params = {},signal,{requiredFeatures=[],i
       invalid('invalid_execution_mode','executionMode must be atomic or group_isolated.');
     const operations=Array.isArray(params.operations)?params.operations:[];
     const inlineAccessory = operations.find(isInlineAccessoryGeneration);
+    const flush = operations.find(isFlushTerminal);
+    if(flush&&(mode==='group_isolated'||operations.length!==1))invalid('operation_requires_atomic','Flush terminal RFA generation must be a standalone atomic plan.');
+    for(const op of operations){if(op&&typeof op==='object'){const {groupKey,...operation}=op;validateNative036Operation(operation);}}
     if (inlineAccessory) {
       if (mode === 'group_isolated' || operations.length !== 1)
         invalid('operation_requires_atomic','Inline MEP RFA generation must be a standalone atomic plan.');

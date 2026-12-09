@@ -1,3 +1,4 @@
+import {native036Features} from './native-036-input.mjs';
 export const isInlineAccessoryGeneration = op => op?.operationType === 'generate_parametric_family' &&
   ['mep_inline_pipe_accessory','mep_inline_duct_accessory'].includes(op.geometryKind);
 const own = (op, key) => Object.hasOwn(op, key);
@@ -5,10 +6,10 @@ const positiveId = value => Number.isSafeInteger(value) && value > 0;
 const number = value => Number.isFinite(value) && Math.abs(value) <= 100_000_000;
 const some = (op, keys) => keys.some(key => own(op,key));
 export function mepAuthoringFeatures(operations) {
-  return [...new Set(operations.flatMap(op =>
+  return [...new Set([...native036Features(operations),...operations.flatMap(op =>
     isInlineAccessoryGeneration(op) ? ['mep-inline-accessory-family-v1'] :
     op?.operationType === 'create_family_instance' && own(op,'hostFace') ? ['duct-face-hosting-v1'] :
-    op?.operationType === 'configure_pipe_type' ? ['pipe-type-segments-v1'] : []))];
+    op?.operationType === 'configure_pipe_type' ? ['pipe-type-segments-v1'] : [])])];
 }
 export function validateInlineAccessoryGeneration(op) {
   const pipe = op.geometryKind === 'mep_inline_pipe_accessory';

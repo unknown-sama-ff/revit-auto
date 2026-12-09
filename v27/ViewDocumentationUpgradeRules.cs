@@ -7,7 +7,7 @@ namespace RevitAutoV27;
 internal static class ViewDocumentationUpgradeRules
 {
     public static readonly string[] ElevationDirections = ["North", "South", "East", "West"];
-    public static readonly string[] FilterEvaluators = ["equals", "contains", "beginsWith", "greater", "less"];
+    public static readonly string[] FilterEvaluators = ["equals", "notEquals", "notContains", "contains", "beginsWith", "greater", "less"];
     public const int MaxFilterCategories = 20;
 
     private static BridgeException Invalid(string message) => new("invalid_operation", message);
@@ -79,12 +79,31 @@ internal static class ViewDocumentationUpgradeRules
                 break;
 
             case "set_view_filter_override":
-                ValidateAllowed(op, ["operationType", "id", "dependencies", "viewId", "filterName", "categories", "rule", "visible", "surfaceColor", "cutColor", "transparency", "halftone"]);
+                ValidateAllowed(op, ["operationType", "id", "dependencies", "viewId", "filterName", "categories", "rule", "rules", "logicalOp", "removeFromView", "projectionLineColor", "cutLineColor", "visible", "surfaceColor", "cutColor", "transparency", "halftone"]);
                 RequireIdOrRef(op, "viewId");
                 var filterName = JsonDefaults.String(op, "filterName");
                 if (string.IsNullOrWhiteSpace(filterName) || filterName.Length > 100)
                     throw Invalid("set_view_filter_override requires filterName (1..100 chars).");
+                if (op.TryGetProperty("removeFromView", out var remove))
+                {
+                    if (remove.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) throw Invalid("removeFromView must be boolean.");
+                    if (remove.GetBoolean())
+                    {
+                        ValidateAllowed(op, ["operationType", "id", "dependencies", "viewId", "filterName", "removeFromView"]);
+                        break;
+                    }
+                }
                 ValidateCategories(op);
+                if (op.TryGetProperty("rules", out var rules))
+                {
+                    if (op.TryGetProperty("rule", out _) || rules.ValueKind != JsonValueKind.Array || rules.GetArrayLength() is < 1 or > 64)
+                        throw Invalid("Specify either rule or 1..64 rules.");
+                    foreach (var item in rules.EnumerateArray()) ValidateFilterRule(item);
+                }
+                if (op.TryGetProperty("logicalOp", out var logic) && (!op.TryGetProperty("rules", out _) || logic.ValueKind != JsonValueKind.String || logic.GetString() is not ("and" or "or")))
+                    throw Invalid("logicalOp must be and/or with rules.");
+                foreach (var key in new[] { "projectionLineColor", "cutLineColor" })
+                    if (op.TryGetProperty(key, out var rgb)) ValidateRgb(rgb,key);
                 if (op.TryGetProperty("rule", out var ruleEl)) ValidateFilterRule(ruleEl);
                 if (op.TryGetProperty("visible", out var vis) && vis.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
                     throw Invalid("set_view_filter_override visible must be a boolean.");
@@ -156,6 +175,7 @@ internal static class ViewDocumentationUpgradeRules
     {
         if (rule.ValueKind != JsonValueKind.Object)
             throw Invalid("rule must be an object with parameterName, evaluator, and value.");
+        ValidateAllowed(rule, ["parameterName", "evaluator", "value"]);
         var pName = JsonDefaults.String(rule, "parameterName");
         if (string.IsNullOrWhiteSpace(pName) || pName.Length > 100)
             throw Invalid("rule.parameterName must be a nonblank string up to 100 chars.");
@@ -164,12 +184,15 @@ internal static class ViewDocumentationUpgradeRules
             throw Invalid($"rule.evaluator must be one of: {string.Join(", ", FilterEvaluators)}.");
         if (!rule.TryGetProperty("value", out var val) || val.ValueKind is not (JsonValueKind.String or JsonValueKind.Number))
             throw Invalid("rule.value must be a string or number.");
+        if ((val.ValueKind == JsonValueKind.Number && (eval is "contains" or "notContains" or "beginsWith" || !double.IsFinite(val.GetDouble()))) ||
+            (val.ValueKind == JsonValueKind.String && eval is "greater" or "less")) throw Invalid("rule.value type is incompatible with evaluator.");
     }
 
     private static void ValidateRgb(JsonElement c, string field)
     {
         if (c.ValueKind != JsonValueKind.Object)
             throw Invalid($"{field} must be an RGB object.");
+        ValidateAllowed(c, ["red", "green", "blue"]);
         foreach (var ch in new[] { "red", "green", "blue" })
         {
             if (!c.TryGetProperty(ch, out var v) || v.ValueKind != JsonValueKind.Number || !v.TryGetInt32(out var iv) || iv < 0 || iv > 255)

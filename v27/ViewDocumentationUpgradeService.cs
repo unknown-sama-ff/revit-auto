@@ -54,7 +54,7 @@ internal static class ViewDocumentationUpgradeService
                 var fView = checkElement(JsonDefaults.Get(op, "viewId"));
                 if (fView is not null && fView is not View)
                     throw Invalid("set_view_filter_override viewId must refer to a View.");
-                ParseBuiltInCategories(op);
+                if (!JsonDefaults.Bool(op, "removeFromView")) ParseBuiltInCategories(op);
                 break;
         }
     }
@@ -194,12 +194,28 @@ internal static class ViewDocumentationUpgradeService
             throw Invalid($"viewId {viewId.Value} is not a valid View.");
 
         var filterName = JsonDefaults.String(op, "filterName")!;
-        var categoryIds = ParseBuiltInCategories(op);
+
 
         var createdIds = new List<long>();
         var filter = new FilteredElementCollector(doc).OfClass(typeof(ParameterFilterElement))
             .Cast<ParameterFilterElement>()
             .FirstOrDefault(f => string.Equals(f.Name, filterName, StringComparison.Ordinal));
+
+        if (JsonDefaults.Bool(op, "removeFromView"))
+        {
+            if (filter is null) throw Invalid("Named parameter filter does not exist.");
+            var wasApplied = view.IsFilterApplied(filter.Id);
+            if (wasApplied) view.RemoveFilter(filter.Id);
+            doc.Regenerate();
+            void VerifyRemoved()
+            {
+                if (view.IsFilterApplied(filter.Id) || doc.GetElement(filter.Id) is not ParameterFilterElement)
+                    throw Invalid("Filter removal readback mismatch.");
+            }
+            VerifyRemoved();
+            return new([], wasApplied ? [view.Id.Value] : []) { VerifyBimReadback = VerifyRemoved, Evidence = new { viewId = view.Id.Value, filterId = filter.Id.Value, filterName = filter.Name, wasApplied, applied = false } };
+        }
+        var categoryIds = ParseBuiltInCategories(op);
 
         if (filter is null)
         {
@@ -208,18 +224,26 @@ internal static class ViewDocumentationUpgradeService
         }
         else
         {
+            // Replacing rules and categories is one transaction. A rule that is valid only
+            // for the old categories must not prevent assignment of the new categories.
+            if (op.TryGetProperty("rule", out _) || op.TryGetProperty("rules", out _)) filter.ClearRules();
             filter.SetCategories(categoryIds);
         }
 
-        if (op.TryGetProperty("rule", out var ruleEl))
+        ElementFilter BuildLeaf(JsonElement rule)
         {
-            var paramName = JsonDefaults.String(ruleEl, "parameterName")!;
-            var evaluator = JsonDefaults.String(ruleEl, "evaluator")!;
-            var valEl = ruleEl.GetProperty("value");
-            var paramId = ResolveFilterParameterId(doc, categoryIds, paramName);
-            var filterRule = BuildFilterRule(paramId, evaluator, valEl);
-            filter.SetElementFilter(new ElementParameterFilter(filterRule));
+            var paramId = ResolveFilterParameterId(doc, categoryIds, JsonDefaults.String(rule, "parameterName")!);
+            return new ElementParameterFilter(BuildFilterRule(paramId, JsonDefaults.String(rule, "evaluator")!, rule.GetProperty("value")));
         }
+        ElementFilter? requestedFilter = null;
+        if (op.TryGetProperty("rule", out var ruleEl)) requestedFilter = BuildLeaf(ruleEl);
+        else if (op.TryGetProperty("rules", out var rules))
+        {
+            var leaves = rules.EnumerateArray().Select(BuildLeaf).ToList();
+            requestedFilter = leaves.Count == 1 ? leaves[0] : JsonDefaults.String(op, "logicalOp") == "or"
+                ? new LogicalOrFilter(leaves) : new LogicalAndFilter(leaves);
+        }
+        if (requestedFilter != null) filter.SetElementFilter(requestedFilter);
 
         if (!view.IsFilterApplied(filter.Id))
             view.AddFilter(filter.Id);
@@ -251,19 +275,74 @@ internal static class ViewDocumentationUpgradeService
         if (op.TryGetProperty("halftone", out var htEl))
             ogs.SetHalftone(htEl.GetBoolean());
 
+        if (op.TryGetProperty("projectionLineColor", out var plc)) ogs.SetProjectionLineColor(ReadColor(plc));
+        if (op.TryGetProperty("cutLineColor", out var clc)) ogs.SetCutLineColor(ReadColor(clc));
         view.SetFilterOverrides(filter.Id, ogs);
-
-        return new(createdIds, [view.Id.Value])
+        doc.Regenerate();
+        string? expectedTree = requestedFilter == null ? null : RuleTreeKey(requestedFilter);
+        void VerifyApplied()
         {
+            if (expectedTree != null && RuleTreeKey(filter.GetElementFilter()) != expectedTree)
+                throw Invalid("Native filter expression did not match the requested expression.");
+            var checkedGraphics = view.GetFilterOverrides(filter.Id);
+            var checkedVisibility = view.GetFilterVisibility(filter.Id);
+            bool ColorMatches(string field, Color color) => !op.TryGetProperty(field, out var c) ||
+                (color.IsValid && color.Red == c.GetProperty("red").GetInt32() && color.Green == c.GetProperty("green").GetInt32() && color.Blue == c.GetProperty("blue").GetInt32());
+            if (!view.IsFilterApplied(filter.Id) || !filter.GetCategories().ToHashSet().SetEquals(categoryIds) ||
+                (visEl.ValueKind != JsonValueKind.Undefined && checkedVisibility != visEl.GetBoolean()) ||
+                (trEl.ValueKind != JsonValueKind.Undefined && checkedGraphics.Transparency != trEl.GetInt32()) ||
+                (htEl.ValueKind != JsonValueKind.Undefined && checkedGraphics.Halftone != htEl.GetBoolean()) ||
+                !ColorMatches("projectionLineColor", checkedGraphics.ProjectionLineColor) || !ColorMatches("cutLineColor", checkedGraphics.CutLineColor) ||
+                (scEl.ValueKind != JsonValueKind.Undefined && (!checkedGraphics.IsSurfaceForegroundPatternVisible || checkedGraphics.SurfaceForegroundPatternId != solidFillId)) ||
+                (ccEl.ValueKind != JsonValueKind.Undefined && (!checkedGraphics.IsCutForegroundPatternVisible || checkedGraphics.CutForegroundPatternId != solidFillId)) ||
+                !ColorMatches("surfaceColor", checkedGraphics.SurfaceForegroundPatternColor) || !ColorMatches("cutColor", checkedGraphics.CutForegroundPatternColor))
+                throw Invalid("Native view filter readback mismatch.");
+        }
+        VerifyApplied();
+        var actual = view.GetFilterOverrides(filter.Id);
+        var visible = view.GetFilterVisibility(filter.Id);
+        static object? Rgb(Color c) => c.IsValid ? new { red = c.Red, green = c.Green, blue = c.Blue } : null;
+
+        return new(createdIds, createdIds.Count == 0 ? [view.Id.Value, filter.Id.Value] : [view.Id.Value])
+        {
+            VerifyBimReadback = VerifyApplied,
             Evidence = new
             {
                 viewId = view.Id.Value,
                 filterId = filter.Id.Value,
                 filterName = filter.Name,
                 categoryCount = categoryIds.Count,
-                visible = view.GetFilterVisibility(filter.Id)
+                applied = true, visible, halftone = actual.Halftone, transparency = actual.Transparency,
+                projectionLineColor = Rgb(actual.ProjectionLineColor), cutLineColor = Rgb(actual.CutLineColor),
+                surfaceColor = Rgb(actual.SurfaceForegroundPatternColor), cutColor = Rgb(actual.CutForegroundPatternColor)
             }
         };
+    }
+
+    // Native logical filters may reorder their children. Canonicalize commutative
+    // groups and collapse one-child containers, but never conflate AND with OR.
+    private static string RuleTreeKey(ElementFilter filter)
+    {
+        string Group(string op, IEnumerable<string> children)
+        {
+            var ordered = children.OrderBy(x => x, StringComparer.Ordinal).ToArray();
+            return ordered.Length == 1 ? ordered[0] : JsonSerializer.Serialize(new { op, ordered });
+        }
+        string Leaf(FilterRule r) => r switch
+        {
+            FilterInverseRule inv => "!" + Leaf(inv.GetInnerRule()),
+            FilterStringRule str => JsonSerializer.Serialize(new { id = r.GetRuleParameter().Value, ev = str.GetEvaluator().GetType().Name, str.RuleString }),
+            FilterDoubleRule num => JsonSerializer.Serialize(new { id = r.GetRuleParameter().Value, ev = num.GetEvaluator().GetType().Name, num.RuleValue, num.Epsilon }),
+            _ => throw Invalid("Unexpected native filter rule in readback.")
+        };
+        string key = filter switch
+        {
+            ElementParameterFilter e => Group("and", e.GetRules().Select(Leaf)),
+            LogicalAndFilter a => Group("and", a.GetFilters().Select(RuleTreeKey)),
+            LogicalOrFilter o => Group("or", o.GetFilters().Select(RuleTreeKey)),
+            _ => throw Invalid("Unexpected native filter expression in readback.")
+        };
+        return filter.Inverted ? "!" + key : key;
     }
 
     private static IList<ElementId> ParseBuiltInCategories(JsonElement op)
@@ -307,6 +386,7 @@ internal static class ViewDocumentationUpgradeService
             return evaluator switch
             {
                 "equals" => ParameterFilterRuleFactory.CreateEqualsRule(paramId, num, 1e-6),
+                "notEquals" => new FilterInverseRule(ParameterFilterRuleFactory.CreateEqualsRule(paramId, num, 1e-6)),
                 "greater" => ParameterFilterRuleFactory.CreateGreaterRule(paramId, num, 1e-6),
                 "less" => ParameterFilterRuleFactory.CreateLessRule(paramId, num, 1e-6),
                 _ => throw Invalid($"Numeric rule.value does not support evaluator '{evaluator}'.")
@@ -317,6 +397,8 @@ internal static class ViewDocumentationUpgradeService
         return evaluator switch
         {
             "equals" => ParameterFilterRuleFactory.CreateEqualsRule(paramId, text),
+            "notEquals" => new FilterInverseRule(ParameterFilterRuleFactory.CreateEqualsRule(paramId, text)),
+            "notContains" => new FilterInverseRule(ParameterFilterRuleFactory.CreateContainsRule(paramId, text)),
             "contains" => ParameterFilterRuleFactory.CreateContainsRule(paramId, text),
             "beginsWith" => ParameterFilterRuleFactory.CreateBeginsWithRule(paramId, text),
             _ => throw Invalid($"String rule.value does not support evaluator '{evaluator}'.")
