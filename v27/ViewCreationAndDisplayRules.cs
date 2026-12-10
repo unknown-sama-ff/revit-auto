@@ -48,7 +48,7 @@ internal static class ViewCreationAndDisplayRules
                 break;
 
             case "set_view_display":
-                ValidateAllowed(op, ["operationType", "id", "dependencies", "viewId", "displayStyle", "detailLevel", "sectionBox", "hideElementIds", "unhideElementIds", "elementOverrides"]);
+                ValidateAllowed(op, ["operationType", "id", "dependencies", "viewId", "displayStyle", "detailLevel", "sectionBox", "hideElementIds", "unhideElementIds", "elementOverrides", "hideClutterCategories"]);
                 RequireIdOrRef(op, "viewId");
                 var anySetting = false;
                 if (op.TryGetProperty("displayStyle", out _)) { ValidateEnum(op, "displayStyle", DisplayStyles); anySetting = true; }
@@ -57,6 +57,13 @@ internal static class ViewCreationAndDisplayRules
                 if (op.TryGetProperty("hideElementIds", out var hArr)) { ValidateIdArray(hArr, "hideElementIds"); anySetting = true; }
                 if (op.TryGetProperty("unhideElementIds", out var uArr)) { ValidateIdArray(uArr, "unhideElementIds"); anySetting = true; }
                 if (op.TryGetProperty("elementOverrides", out var ovArr)) { ValidateOverrides(ovArr); anySetting = true; }
+                if (op.TryGetProperty("hideClutterCategories",out var clutter)){
+                    if(clutter.ValueKind!=JsonValueKind.Array||clutter.GetArrayLength() is <1 or >2||
+                       clutter.EnumerateArray().Any(x=>x.ValueKind!=JsonValueKind.String||x.GetString() is not ("OST_Sections" or "OST_CLines"))||
+                       clutter.EnumerateArray().DistinctBy(x=>x.GetString()).Count()!=clutter.GetArrayLength())
+                        throw Invalid("Expected distinct reviewed section-marker or reference-plane categories.");
+                    anySetting=true;
+                }
                 if (!anySetting) throw Invalid("set_view_display requires at least one display, sectionBox, visibility, or override setting.");
                 break;
 

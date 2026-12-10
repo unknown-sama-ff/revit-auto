@@ -98,6 +98,9 @@ test('rectangular duct sleeves accept width and height, with per-row symbol over
   const pipe={registrationId:'PEN-R',pipeId:32,linkInstanceId:11,linkedHostId:19,center:pt(),thicknessMm:200,diameterMm:65};
   const mk=(...penetrations)=>({operationType:'place_penetration_sleeves',symbolId:8,levelId:5,penetrations});
   check(mk(pipe,row),'mep-penetration-sleeves-v1');
+  const {ductId: trayId,...dims}=row;const tray={...dims,cableTrayId:trayId};
+  check(mk(tray),'mep-penetration-sleeves-v1');rejects(mk({...tray,ductId:trayId}));rejects(mk({...tray,pipeId:trayId}));
+  rejects(mk(row,{...tray,registrationId:'PEN-T'}));rejects(mk({...tray,widthMm:null}));
   const {symbolId,...fallback}=row;
   check(mk(fallback),'mep-penetration-sleeves-v1');
   const {widthMm,...noWidth}=row;const {heightMm,...noHeight}=row;const {ductId,...noDuct}=row;
@@ -173,4 +176,13 @@ test('conservative sleeve bounds never certify native material or grant a clear 
   assert.match(source,/materialIntersectionVerified=preview.ExactGeometryFailure==null/);
   assert.match(source,/sleeve_structural_envelope_clash/);
   assert.match(source,/if\(preview\.ExactGeometryFailure!=null\).*?throw Invalid\("No native material proof:/);
+});
+
+test('reviewed tray stock reshape requires an independent native route gate and exact pins at server',()=>{
+  const op={operationType:'reshape_tray_route_stock',elementId:17,start:pt(10,20,30),end:pt(910,20,30),tagIds:[21]};
+  assert.throws(()=>validateOperations([op]),/native route gate/);
+  assert.doesNotThrow(()=>validateOperations([op],{mepRouteGate:true}));
+  assert.deepEqual(mepAuthoringFeatures([op]),['mep-preserve-tray-stock-v1']);
+  for(const bad of [{...op,tagIds:[21,21]},{...op,elementId:'@unsafe'},{...op,end:pt(20,20,30)},{...op,unknownAllowance:true}])
+    assert.throws(()=>validateOperations([bad],{mepRouteGate:true}));
 });

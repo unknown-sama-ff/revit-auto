@@ -19,7 +19,7 @@ internal static class ParametricFamilyGeneratorRules
             "operationType", "id", "dependencies", "familyName", "templatePath",
             "geometryKind", "widthMm", "depthMm", "heightMm", "count", "spacingMm",
             "loadIntoProject", "saveRfaPath", "frameWidthMm", "leafThicknessMm", "types", "profileMm", "materialName", "diameterMm", "lengthMm", "systemType", "pressureClass",
-             "innerDiameterMm", "innerWidthMm", "innerHeightMm", "wallThicknessMm", "connectorKind", "autonomous", "mountDatum"
+             "innerDiameterMm", "innerWidthMm", "innerHeightMm", "wallThicknessMm", "connectorKind", "autonomous", "mountDatum", "inletFace", "inletHeightMm"
         ]);
 
         var name = JsonDefaults.String(op, "familyName");
@@ -27,6 +27,16 @@ internal static class ParametricFamilyGeneratorRules
             throw Invalid("generate_parametric_family familyName must be 1..64 chars of letters, digits, '_', or '-'.");
 
         var geomKind = JsonDefaults.String(op, "geometryKind") ?? "box_extrusion";
+        if(op.TryGetProperty("inletFace",out var face) &&
+            (geomKind!="autonomous_coordination_device" || JsonDefaults.String(op,"connectorKind")!="wall_hydrant_dn65" ||
+             face.ValueKind!=JsonValueKind.String || face.GetString() is not ("bottom" or "top" or "left" or "right")))
+            throw Invalid("inletFace only supports bottom/top/left/right for a wall hydrant DN65.");
+        if(op.TryGetProperty("inletHeightMm",out var inletHeight) &&
+            (geomKind!="autonomous_coordination_device" || JsonDefaults.String(op,"connectorKind")!="wall_hydrant_dn65" ||
+             JsonDefaults.String(op,"inletFace") is not ("left" or "right") || inletHeight.ValueKind!=JsonValueKind.Number ||
+             !inletHeight.TryGetDouble(out double station) || !double.IsFinite(station) || station<35 ||
+             station>PlanRules.Number(op,"heightMm")-35))
+            throw Invalid("Explicit inletHeightMm requires a side inlet and at least 35 mm to both cabinet edges.");
         if (op.TryGetProperty("mountDatum", out _) && geomKind != "autonomous_coordination_device")
             throw Invalid("mountDatum requires an autonomous coordination envelope.");
         if (!GeometryKinds.Contains(geomKind, StringComparer.Ordinal))
@@ -39,10 +49,14 @@ internal static class ParametricFamilyGeneratorRules
                 !name.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-'))
                 throw Invalid("Autonomous coordination generation requires autonomous:true and a non-empty ASCII RA_Gen_ family name.");
             var connectorKind = JsonDefaults.String(op, "connectorKind");
-            if (connectorKind is not ("none" or "round_pipe" or "rectangular_duct"))
-                throw Invalid("connectorKind must be none, round_pipe or rectangular_duct.");
-            if (op.TryGetProperty("mountDatum", out var datum) && (connectorKind != "none" || datum.ValueKind != JsonValueKind.String || datum.GetString() != "wall_back_bottom"))
-                throw Invalid("mountDatum accepts wall_back_bottom only on connectorless coordination envelopes.");
+            if (connectorKind is not ("none" or "round_pipe" or "rectangular_duct" or "wall_hydrant_dn65"))
+                throw Invalid("Unsupported autonomous connectorKind.");
+            if (op.TryGetProperty("mountDatum", out var datum) && (connectorKind is not ("none" or "wall_hydrant_dn65") || datum.ValueKind != JsonValueKind.String || datum.GetString() != "wall_back_bottom"))
+                throw Invalid("mountDatum accepts wall_back_bottom only on wall envelopes.");
+            if (connectorKind=="wall_hydrant_dn65" &&
+                (JsonDefaults.String(op,"mountDatum")!="wall_back_bottom" || PlanRules.Number(op,"widthMm")<70 ||
+                 PlanRules.Number(op,"depthMm")<70 || (JsonDefaults.String(op,"inletFace") is "left" or "right" && PlanRules.Number(op,"heightMm")<70)))
+                throw Invalid("Wall hydrant requires a wall_back_bottom datum and at least 70 mm width/depth to contain the DN65 port.");
             var mapped = MapAutonomousDevice(op);
             Validate(mapped);
             if (JsonDefaults.Get(op,"loadIntoProject").ValueKind != JsonValueKind.False ||
@@ -211,10 +225,10 @@ internal static class ParametricFamilyGeneratorRules
     internal static JsonElement MapAutonomousDevice(JsonElement op)
     {
         var kind = JsonDefaults.String(op,"connectorKind") switch { "round_pipe"=>"mep_inline_pipe_accessory", "rectangular_duct"=>"mep_inline_duct_accessory", _=>"box_extrusion" };
-        var fields = op.EnumerateObject().Where(p=>p.Name is not ("geometryKind" or "connectorKind" or "autonomous" or "mountDatum")).ToDictionary(p=>p.Name,p=>p.Value);
+        var fields = op.EnumerateObject().Where(p=>p.Name is not ("geometryKind" or "connectorKind" or "autonomous" or "mountDatum" or "inletFace" or "inletHeightMm")).ToDictionary(p=>p.Name,p=>p.Value);
         fields["geometryKind"] = JsonSerializer.SerializeToElement(kind);
         if (kind == "box_extrusion")
-            ValidateAllowed(op, ["operationType","id","dependencies","familyName","geometryKind","templatePath","saveRfaPath","loadIntoProject","widthMm","depthMm","heightMm","connectorKind","autonomous","mountDatum"]);
+            ValidateAllowed(op, ["operationType","id","dependencies","familyName","geometryKind","templatePath","saveRfaPath","loadIntoProject","widthMm","depthMm","heightMm","connectorKind","autonomous","mountDatum","inletFace","inletHeightMm"]);
         return JsonSerializer.SerializeToElement(fields);
     }
     internal static bool IsIsolatedArtifact(string kind) => IsAutonomousDevice(kind) || IsSleeve(kind) || IsInlineAccessory(kind) || kind == "mep_duct_terminal_flush";

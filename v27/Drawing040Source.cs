@@ -55,7 +55,8 @@ internal static class Drawing040Source
             if(faces.Count>=256) throw new BridgeException("drawing_evidence_limit","Source exceeds 256 referenceable faces.");
             faces.Add(new{stable=pf.Reference.ConvertToStableRepresentation(d),normal=Vec(pf.FaceNormal),pointMm=Vec(pf.Origin,304.8)});
         }
-        return new{verticesMm=PolyhedronVertices(geometry),faces,id=e.Id.Value,uniqueId=e.UniqueId,category=e.Category?.Name,typeId=e.GetTypeId().Value,levelId=e.LevelId.Value,cornersMm=corners,axis=axis==null?null:Vec(axis),connectors=ends};
+        var materialNames=e.GetMaterialIds(false).Select(mid=>d.GetElement(mid) as Material).Where(m=>m!=null).Select(m=>m!.Name).Distinct().OrderBy(n=>n).ToArray();
+        return new{nativeTypeName=d.GetElement(e.GetTypeId())?.Name,materialNames,categoryId=e.Category?.Id.Value,verticesMm=PolyhedronVertices(geometry),faces,id=e.Id.Value,uniqueId=e.UniqueId,category=e.Category?.Name,typeId=e.GetTypeId().Value,levelId=e.LevelId.Value,cornersMm=corners,axis=axis==null?null:Vec(axis),connectors=ends};
     }
 
     private static double? PaperDimension(ILookup<long,Element> frames,FamilySymbol s,BuiltInParameter key)
@@ -87,7 +88,21 @@ internal static class Drawing040Source
         var levels=new FilteredElementCollector(doc).OfClass(typeof(Level)).Cast<Level>().Select(l=>new{id=l.Id.Value,name=l.Name,elevationMm=l.ProjectElevation*304.8}).ToArray();
         var sectionTypes=new FilteredElementCollector(doc).OfClass(typeof(ViewFamilyType)).Cast<ViewFamilyType>().Where(v=>v.ViewFamily==ViewFamily.Section).Select(v=>new{id=v.Id.Value,name=v.Name}).ToArray();
         var frames=new FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_TitleBlocks).WhereElementIsNotElementType().ToLookup(e=>e.GetTypeId().Value);
-        var titleBlocks=new FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_TitleBlocks).WhereElementIsElementType().Cast<FamilySymbol>().Select(s=>new{id=s.Id.Value,name=s.Name,family=s.FamilyName,widthMm=PaperDimension(frames,s,BuiltInParameter.SHEET_WIDTH),heightMm=PaperDimension(frames,s,BuiltInParameter.SHEET_HEIGHT)}).ToArray();
+        double[]? FrameOrigin(FamilySymbol symbol)
+        {
+            var points=new List<double[]>();
+            foreach(var frame in frames[symbol.Id.Value])
+            {
+                if(doc.GetElement(frame.OwnerViewId) is not ViewSheet view)continue;
+                using var box=frame.get_BoundingBox(view);
+                if(box==null)continue;
+                var pt=box.Transform.OfPoint(box.Min);
+                points.Add([pt.X*304.8,pt.Y*304.8]);
+            }
+            if(points.Count==0 || points.Any(p=>Math.Abs(p[0]-points[0][0])>0.1||Math.Abs(p[1]-points[0][1])>0.1))return null;
+            return points[0];
+        }
+        var titleBlocks=new FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_TitleBlocks).WhereElementIsElementType().Cast<FamilySymbol>().Select(s=>new{id=s.Id.Value,name=s.Name,family=s.FamilyName,paperOriginMm=FrameOrigin(s),widthMm=PaperDimension(frames,s,BuiltInParameter.SHEET_WIDTH),heightMm=PaperDimension(frames,s,BuiltInParameter.SHEET_HEIGHT)}).ToArray();
         object? sheet=null;
         if(args.TryGetProperty("sheetId",out var sid)){
             var sh=doc.GetElement(new ElementId(sid.GetInt64())) as ViewSheet??throw new BridgeException("invalid_input","Sheet not found.");

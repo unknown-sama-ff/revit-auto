@@ -33,6 +33,20 @@ internal static class InlineAccessoryFamilyRulesTests
                 throw new Exception("Unexpectedly accepted " + invalid);
             }
         });
+        test("flush DN65 hydrant only accepts exact coordination inlet contract", () =>
+        {
+            const string op = """{"operationType":"generate_parametric_family","familyName":"RA_Gen_Hydrant","geometryKind":"autonomous_coordination_device","connectorKind":"wall_hydrant_dn65","autonomous":true,"widthMm":300,"depthMm":200,"heightMm":100,"mountDatum":"wall_back_bottom","saveRfaPath":"RA_Gen_Hydrant.rfa","loadIntoProject":false}""";
+            Validate(op);
+            foreach(var face in new[]{"top","bottom","left","right"})
+                Validate(op.Replace("200,", "200," + JsonSerializer.Serialize("inletFace") + ":" + JsonSerializer.Serialize(face) + ","));
+            var back=op.Replace("200,", "200," + JsonSerializer.Serialize("inletFace") + ":" + JsonSerializer.Serialize("back") + ",");
+            foreach(var malformed in new[]{back,op.Replace("200","69"),op.Replace("wall_back_bottom","center"),
+                op.Replace("200,", "200," + JsonSerializer.Serialize("diameterMm") + ":80,")})
+            {
+                try { Validate(malformed); } catch (BridgeException e) when(e.Code=="invalid_operation") { continue; }
+                throw new Exception("Unexpected wall hydrant acceptance.");
+            }
+        });
         test("low wall devices use only three exact floor-relative mounting datums", () =>
         {
             const string p = "RevitAuto_Coord_QuickDefault: ";

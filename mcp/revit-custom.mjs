@@ -3,6 +3,12 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import { callRevit } from './bridge.mjs';
+import {planMepElevationZoning} from './mep-elevation-zoning.mjs';
+import {palettePlan} from './mep-service-palette.mjs';
+import {verticalCrossingBands,offsetStockFit} from './mep-crossing-stock.mjs';
+import {crossingAlternatives,crossingGapFeature,readCrossingTopologyReview} from './mep-crossing-gap.mjs';
+import {alignHorizontalReturnPreview} from './mep-horizontal-return.mjs';
+import {sprinklerHeaderReview} from './mep-branch-header-review.mjs';
 import {registerDrawing040Tools} from './drawing-040.mjs';
 import {scanLocalFamilies,localFamilyCategories} from './local-family-scan.mjs';
 import {ifcRequest,dwgRequest,exportNativeModel} from './native-model-export.mjs';
@@ -64,7 +70,7 @@ import {cadSafeBatchPreviewSchema,cadSafeBatchPreviewDescription,previewCadSafeB
 import {planRoofFraming,planHorizontalFraming} from './framing-layout.mjs';
 
 const executionAuthorization = await createExecutionAuthorization({repoRoot:path.resolve(import.meta.dirname,'..'),call:callRevit});
-const server = new McpServer({name:'revit-custom',version:'0.4.0'},{instructions:executionAuthorization.instructions('Generate hollow sleeves via standalone atomic generate_parametric_family: mep_penetration_sleeve_round (innerDiameterMm) or mep_penetration_sleeve_rectangular (innerWidthMm, innerHeightMm), lengthMm, optional wallThicknessMm (default 3 mm), optional templatePath, new saveRfaPath and explicit loadIntoProject:false. Load separately. Read context and operation guide first. Coordinates are millimeters at Revit internal origin with absolute Z. All writes require plan preview and explicit user approval of that exact plan in chat. After chat approval, invoke the commit tool once; Revit executes without another confirmation dialog. Do not ask again for the same unchanged approved plan. The trusted MCP client is responsible for verifying the chat approval; Revit cannot read the conversation. For missing families, search in order: project-loaded family, local disk libraries, public RFA, then a parametric coordination family. In fast modeling, coordinated reroutes require at least 2.20 m headroom, zero hard clashes, no new openings, and an entry in the final review register. Missing families/types/hosts cause errors; do not guess or bypass validation. After a timeout, query the same plan id, never automatically recreate the plan. Primary createdElementIds/changedElementIds describe operation results only, not complete native model changes. Review nativeChanges when present: extra ids, unknown/unreported modifications, deletions and truncation. Absent nativeChanges means unknown evidence, not no side effects; captureComplete does not certify net model differences or harmlessness. Failed stair execution may report rollbackStatus and cleanupEvidence instead of rolledBack. Cancel returning is not verified model restoration. A scope-commit-returned-unverified result requires native inspection; never automatically retry or recreate it. Ordinary model plans never save RVT files automatically. The separate local-test-copy lifecycle exception requires explicit chat approval of one fixed preview, verified backup and an external supervisor; it is not permission to save or restart other projects. Official Autodesk MCP must be configured Read-only; this custom add-in is the sole writer.')});
+const server = new McpServer({name:'revit-custom',version:'0.5.0'},{instructions:executionAuthorization.instructions('Generate hollow sleeves via standalone atomic generate_parametric_family: mep_penetration_sleeve_round (innerDiameterMm) or mep_penetration_sleeve_rectangular (innerWidthMm, innerHeightMm), lengthMm, optional wallThicknessMm (default 3 mm), optional templatePath, new saveRfaPath and explicit loadIntoProject:false. Load separately. Read context and operation guide first. Coordinates are millimeters at Revit internal origin with absolute Z. All writes require plan preview and explicit user approval of that exact plan in chat. After chat approval, invoke the commit tool once; Revit executes without another confirmation dialog. Do not ask again for the same unchanged approved plan. The trusted MCP client is responsible for verifying the chat approval; Revit cannot read the conversation. For missing families, search in order: project-loaded family, local disk libraries, public RFA, then a parametric coordination family. In fast modeling, coordinated reroutes require at least 2.20 m headroom, zero hard clashes, no new openings, and an entry in the final review register. Missing families/types/hosts cause errors; do not guess or bypass validation. After a timeout, query the same plan id, never automatically recreate the plan. Primary createdElementIds/changedElementIds describe operation results only, not complete native model changes. Review nativeChanges when present: extra ids, unknown/unreported modifications, deletions and truncation. Absent nativeChanges means unknown evidence, not no side effects; captureComplete does not certify net model differences or harmlessness. Failed stair execution may report rollbackStatus and cleanupEvidence instead of rolledBack. Cancel returning is not verified model restoration. A scope-commit-returned-unverified result requires native inspection; never automatically retry or recreate it. Ordinary model plans never save RVT files automatically. The separate local-test-copy lifecycle exception requires explicit chat approval of one fixed preview, verified backup and an external supervisor; it is not permission to save or restart other projects. Official Autodesk MCP must be configured Read-only; this custom add-in is the sole writer.')});
 const obj = z.record(z.string(),z.unknown());
 register('revit.structural.roof_framing_plan','Read-only single/double-slope roof layout from reviewed bearing points, with ridge and seating checks. Candidate geometry, not native solid verification.',{layout:obj},({layout})=>planRoofFraming(layout));
 register('revit.structural.horizontal_framing_plan','Read-only horizontal framing segmentation around projected opening and corner-column envelopes. Native clearance verification remains required.',{layout:obj},({layout})=>planHorizontalFraming(layout));
@@ -182,6 +188,79 @@ register('revit.changes.get','Read document transaction names and added/modified
 register('revit.saved.verify','Read current saved/unsaved state and bounded document change history. Never saves, opens another RVT or creates a plan.',savedVerificationSchema,(args,signal)=>verifySaved(args,callRevit,signal));
 register('revit.parameter_import.preview','Read a CSV/TSV/XLSX/JSON parameter table and create a pinned preview plan only. Mapping is explicit; no automatic family/type guessing or save.',{documentIdentity:z.string().min(1),expectedRevision:z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),summary:z.string().optional(),planningMode:z.enum(['explicit','ask','assisted']).optional(),assumptions:z.array(z.string().trim().min(1)).max(50).optional(),input:parameterImportRequestInputSchema.optional()},(args,signal)=>previewParameterImport(args,callRevit,signal));
 register('revit.connector.resolve','Resolve one unique physical connector by explicit domain, shape, point and tolerance. Zero or multiple matches are returned as status, never guessed.',{elementId:z.number().int().positive(),domain:z.enum(['DomainPiping','DomainHvac','DomainElectrical','DomainCableTrayConduit']).optional(),shape:z.enum(['Round','Rectangular','Oval','Invalid']).optional(),point:scenePoint.optional(),toleranceMm:z.number().finite().positive().max(10000),documentIdentity:z.string().optional(),expectedRevision:z.number().int().min(0).optional()},(args,signal)=>callRevit('revit.connector.resolve',args,signal));
+register('revit.mep.crossing_stock.preflight','Read-only conservative crossing-stock or vertical-band preflight. Borrowable stock must already be proven straight and same-service up to a preserved connection; do not count an owned fitting or a different network. No native route or authorization is inferred.',{
+ request:z.discriminatedUnion('kind',[
+  z.object({kind:z.literal('stock'),gapMm:z.number().finite().nonnegative().max(30000),
+   borrowBeforeMm:z.number().finite().nonnegative().max(30000).optional(),borrowAfterMm:z.number().finite().nonnegative().max(30000).optional(),
+   shiftMm:z.number().finite().min(-500).max(500),angle:z.union([z.literal(45),z.literal(90)]),
+   straightReserveMm:z.number().finite().nonnegative().max(4000)}).strict(),
+  z.object({kind:z.literal('bands'),centerMm:z.number().finite(),heightMm:z.number().finite().positive(),
+   obstacleBottomMm:z.number().finite(),obstacleTopMm:z.number().finite(),floorTopMm:z.number().finite(),ceilingBottomMm:z.number().finite(),
+   clearanceMm:z.number().finite().min(2200).optional(),separationMm:z.number().finite().nonnegative().optional(),
+   maxShiftMm:z.number().finite().nonnegative().max(300).optional()}).strict()
+ ])
+},({request:{kind,...input}})=>kind==='stock'?offsetStockFit(input):verticalCrossingBands(input));
+const visualMm=z.number().finite().min(-1e9).max(1e9);
+const visualPoint=z.tuple([visualMm,visualMm,visualMm]);
+const visualName=z.string().trim().min(1).max(160);
+const visualId=z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
+register('revit.mep.visual_topology.review','Read-only geometry review of a reciprocal ordered MEP chain or an aligned sprinkler row. Returns advisory candidates only and never grants write authority. A header requires a continuous CAD transversal and documented same-system feed. Always independently confirm CAD, protected anchors, clash, headroom and connectors.',{
+  request:z.discriminatedUnion('kind',[
+    z.object({kind:z.literal('horizontal_return'),points:z.array(z.object({xMm:visualMm,yMm:visualMm,zMm:visualMm}).strict()).min(4).max(512),
+      toleranceMm:z.number().finite().gt(0).max(5).optional()}).strict(),
+    z.object({kind:z.literal('sprinkler_header'),ports:z.array(z.object({owner:visualId,id:z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+      x:visualMm,y:visualMm,z:visualMm,dx:z.number().finite().min(-1).max(1),dy:z.number().finite().min(-1).max(1),dz:z.number().finite().min(-1).max(1),
+      open:z.boolean(),domain:z.literal('DomainPiping'),classification:z.literal('FireProtectWet'),service:z.literal('sprinkler'),shape:z.literal('Round'),system:visualName,
+      w:z.number().finite().positive().max(10000),h:z.number().finite().positive().max(10000)}).strict()).max(512),
+      cad:z.array(z.object({continuous:z.boolean(),system:visualName,ref:visualName,startMm:visualPoint,endMm:visualPoint}).strict()).max(512).optional(),
+      feeds:z.array(z.object({system:visualName,cadRef:visualName,ref:visualName,elementId:visualId,pointMm:visualPoint,documented:z.boolean()}).strict()).max(512).optional(),
+      toleranceMm:z.number().finite().gt(0).max(50).optional(),minSpacingMm:z.number().finite().gt(0).max(2000).optional()}).strict()
+  ])
+},({request})=>{
+  const {kind,points,ports,...options}=request;
+  if(kind==='horizontal_return')return alignHorizontalReturnPreview(points,options);
+  return {reviewOnly:true,candidates:sprinklerHeaderReview(ports,options)};
+});
+register('revit.mep.service_palette.plan','Build the standard MEP coordination filter preset from verified native system-name or service-comment evidence. Returns a bounded reviewable operation list, not a write or authority to infer discipline.',{
+ viewIds:z.array(z.number().int().positive().max(Number.MAX_SAFE_INTEGER)).min(1).max(20),
+ classes:z.record(z.string().max(40),z.array(z.object({
+   categories:z.array(z.string().regex(/^OST_\w+$/)).min(1).max(20),
+   rules:z.array(z.object({parameterName:z.enum(['ALL_MODEL_INSTANCE_COMMENTS','RBS_SYSTEM_NAME_PARAM']),
+     evaluator:z.enum(['equals','notEquals','contains','notContains','beginsWith']),value:z.string().trim().min(1).max(200)}).strict()).min(1).max(20),
+   logicalOp:z.enum(['and','or']).optional()
+ }).strict()).min(1).max(20))
+},args=>palettePlan(args));
+register('revit.mep.elevation_zoning.plan','Read-only vertical coordination envelopes by verified floor top, lowest structural underside and service outside heights on one datum. This is not geometric collision clearance or authorization to build. Returns electric above duct above water, or the vertical shortfall without suggested elevations.',{
+ minClearanceMm:z.number().finite().min(2200).max(5000).optional(),
+ structureReserveMm:z.number().finite().min(0).max(2000).optional(),
+ interLayerGapMm:z.number().finite().min(0).max(2000).optional(),
+ zones:z.array(z.object({
+  key:z.string().trim().min(1).max(80),floorTopMm:z.number().finite(),
+  structuralUndersidesMm:z.array(z.number().finite()).min(1).max(100),
+  runs:z.array(z.object({discipline:z.enum(['electrical','duct','water']),outsideHeightMm:z.number().finite().min(1).max(5000),
+    allowanceAboveMm:z.number().finite().min(0).max(2000).optional(),allowanceBelowMm:z.number().finite().min(0).max(2000).optional()}).strict()).min(1).max(100)
+ }).strict()).min(1).max(100)
+},args=>planMepElevationZoning(args));
+register('revit.mep.crossing.scan','Read-only native facing-port pairing and virtual solid obstacle scan. Specify the reviewed scope of open connector keys or omit it for bounded whole-document discovery. Results are not authorization to join or assume CAD topology.',{
+ documentIdentity:z.string().min(1),expectedRevision:z.number().int().nonnegative(),
+ portKeys:z.array(z.string().regex(/^[1-9][0-9]{0,15}:[0-9]{1,10}$/)).min(1).max(512).optional()
+},async ({portKeys,...pin},signal)=>{
+ const info=await callRevit('revit.bridge.info',{},signal);
+ if(!info.features?.includes(crossingGapFeature))throw new Error('The current Revit bridge does not support MEP crossing surveys.');
+ if(portKeys&&new Set(portKeys).size!==portKeys.length)throw new Error('Repeated connector key.');
+ const native=await callRevit('revit.inspect',{...pin,mepCrossingScan:portKeys?{portKeys}:{}},signal);
+ return {...native,pairs:native.pairs.map(p=>({...p,alternatives:crossingAlternatives(p)}))};
+});
+register('revit.mep.topology.review','Review native candidate L, T and eccentric MEP gaps in an exact scope. Accepts reviewed open connector keys and optional reviewed straight main IDs. No plan or write; native axis review is not CAD evidence or proof of clearance.',{
+ documentIdentity:z.string().min(1),expectedRevision:z.number().int().nonnegative(),
+ portKeys:z.array(z.string().regex(/^[1-9][0-9]{0,15}:[0-9]{1,10}$/)).min(1).max(512),
+ runIds:z.array(z.number().int().positive().max(Number.MAX_SAFE_INTEGER)).max(512).optional()
+},async ({portKeys,runIds,...pin},signal)=>{
+ const info=await callRevit('revit.bridge.info',{},signal);
+ if(!info.features?.includes(crossingGapFeature))throw new Error('The current Revit bridge does not support MEP crossing surveys.');
+ if(new Set(portKeys).size!==portKeys.length)throw new Error('Repeated connector key.');
+ return readCrossingTopologyReview((method,args)=>callRevit(method,args,signal),pin,{portKeys,runIds});
+});
 register('revit.inspect','Inspect existing element parameters and connector ids/positions. Optional includeBounds reads conservative native boxes (model or explicit boundsViewId), not exact solids or engineering clearance. Bounds require explicit document pins and 1..20 distinct safe IDs. connectionStatusSupported=false means unknown, not disconnected; other connector and circuit data are retained.',{elementIds:z.array(z.number().int().positive()).min(1).max(100),...documentPinFields,includeBounds:z.boolean().optional(),boundsViewId:z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional()},(args,signal)=>{
   const invalid=message=>Object.assign(new Error(message),{code:'invalid_element_bounds_request'});
   if(args.boundsViewId!==undefined&&args.includeBounds!==true) throw invalid('boundsViewId requires includeBounds=true.');
@@ -287,8 +366,8 @@ const planOperationInput=z.looseObject({
     .describe('Optional isolation key; dependent operations must share a key. In group_isolated, omitted keys are singletons.')
     .optional()
 });
-const planInput = {...modeKickoffFields,executionMode:z.enum(['atomic','group_isolated']).describe('Default atomic; group_isolated commits independent groups and rolls back failed groups. BIM governance requires atomic.').optional(),diagnosticPreviewOnly:z.boolean().optional(),summary:z.string().min(1),documentIdentity:z.string().min(1),source:z.string().optional(),expectedRevision:z.number().int().min(0).optional(),topologicalWallOrder:z.boolean().optional(),topologicalBuildOrder:z.boolean().optional(),operations:z.array(planOperationInput).min(1).max(1000)};
-register('revit.plan.create','Validate and preview a proposed plan without changing elements. Missing types, hosts and unit errors are rejected. An operator-approved modelingKickoffId and modelingScope are required for any executable preview. DiagnosticPreviewOnly permits inspection of BIM governance operations without a kickoff; those previews cannot be executed. Document identity/revision must still match. Native coordination operations split_and_offset_mep_run and connect_duct_terminal_branch each require one standalone atomic operation and exact document pins. They use an in-transaction native quality gate. Expiry is returned by the native plan.',planInput,(args,signal)=>{validateOperations(args.operations.map(({groupKey,...op})=>op)); return callRevit('revit.plan.create',args,signal);});
+const planInput = {...modeKickoffFields,rfiChanges:z.array(z.object({reference:z.string().min(1).max(1000),original:z.string().min(1).max(1000),adjusted:z.string().min(1).max(1000),basis:z.string().min(1).max(1000)}).strict()).min(1).max(100).optional(),mepRouteGate:z.object({minClearanceMm:z.number().min(2200),anchorElementIds:z.array(z.number().int().positive()).min(2).max(16),closePorts:z.array(z.object({elementId:z.number().int().positive(),connectorId:z.number().int().nonnegative()}).strict()).min(1).max(32)}).strict().optional(),executionMode:z.enum(['atomic','group_isolated']).describe('Default atomic; group_isolated commits independent groups and rolls back failed groups. BIM governance requires atomic.').optional(),diagnosticPreviewOnly:z.boolean().optional(),summary:z.string().min(1),documentIdentity:z.string().min(1),source:z.string().optional(),expectedRevision:z.number().int().min(0).optional(),topologicalWallOrder:z.boolean().optional(),topologicalBuildOrder:z.boolean().optional(),operations:z.array(planOperationInput).min(1).max(1000)};
+register('revit.plan.create','Validate and preview a proposed plan without changing elements. Missing types, hosts and unit errors are rejected. An operator-approved modelingKickoffId and modelingScope are required for any executable preview. DiagnosticPreviewOnly permits inspection of BIM governance operations without a kickoff; those previews cannot be executed. Document identity/revision must still match. Native coordination operations, including bridge_mep_crossing_gap, each require one standalone atomic operation and exact document pins. They use an in-transaction native quality gate. Expiry is returned by the native plan.',planInput,(args,signal)=>{validateOperations(args.operations.map(({groupKey,...op})=>op),{mepRouteGate:!!args.mepRouteGate}); return callRevit('revit.plan.create',args,signal);});
 register('revit.plan.get','Get status of an existing plan, especially after a timeout. Committed plans return their receipt; pending plans never write.',{planId:z.string().min(1)},(args,signal)=>callRevit('revit.plan.get',args,signal));
 register('revit.plan.confirm','After explicit user chat approval of the unchanged previewed plan, execute once without any Revit confirmation dialog. For BIM governance operations pass approvedPlanId equal to planId after exact chat approval. One transaction group, no automatic save.',{planId:z.string().min(1),approvedPlanId:z.string().regex(/^[a-f0-9]{32}$/).optional()},(args,signal)=>executionAuthorization.commit('revit.plan.confirm',args,signal),{readOnly:false});
 register('revit.plan.cancel','Cancel a pending preview. A committed plan cannot be cancelled; use Revit Undo instead.',{planId:z.string().min(1)},(args,signal)=>callRevit('revit.plan.cancel',args,signal));

@@ -2,6 +2,7 @@ using System.IO;
 using System.Text.Json;
 using System.Security.Cryptography;
 using Autodesk.Revit.DB;
+using Autodesk.Revit.DB.Plumbing;
 
 namespace RevitAutoV27;
 
@@ -164,7 +165,7 @@ internal static class ParametricFamilyGeneratorService
         if (!AutonomousFamilyPreference.Read(RuntimeFiles.DirectoryPath))
             throw new BridgeException("autonomous_family_disabled","Enable the independent autonomous family workflow before generating a coordination artifact.");
         var mapped = ParametricFamilyGeneratorRules.MapAutonomousDevice(op);
-        if (JsonDefaults.String(op,"connectorKind") == "none")
+        if (JsonDefaults.String(op,"connectorKind") is "none" or "wall_hydrant_dn65")
             _ = ResolveSleevePaths(doc, mapped);
         else
             InlineAccessoryFamilyService.ValidatePaths(mapped);
@@ -184,11 +185,21 @@ internal static class ParametricFamilyGeneratorService
             throw Invalid($"Sleeve template flag {flag} must be {expected} (actual={value.AsInteger()}).");
     }
 
+    internal static (XYZ center, XYZ normal) HydrantPort(string face,double w,double d,double h,double? sideHeight=null) => face switch
+    {
+        "bottom"=>(new XYZ(0,0,d/2),-XYZ.BasisY),
+        "top"=>(new XYZ(0,h,d/2),XYZ.BasisY),
+        "left"=>(new XYZ(-w/2,sideHeight??h/2,d/2),-XYZ.BasisX),
+        "right"=>(new XYZ(w/2,sideHeight??h/2,d/2),XYZ.BasisX),
+        _=>throw Invalid("Unsupported hydrant inlet face.")
+    };
+
     private static OperationReceipt ExecuteAutonomousDevice(Document doc, JsonElement op)
     {
         var mapped = ValidateAutonomousDevice(doc, op);
         var connectorKind = JsonDefaults.String(op,"connectorKind");
-        if (connectorKind != "none")
+        var hydrant = connectorKind == "wall_hydrant_dn65";
+        if (connectorKind != "none" && !hydrant)
         {
             var native = InlineAccessoryFamilyService.Execute(doc,mapped,JsonDefaults.String(mapped,"geometryKind")!);
             var fields = JsonSerializer.SerializeToElement(native.Evidence).EnumerateObject().ToDictionary(x=>x.Name,x=>x.Value);
@@ -203,6 +214,10 @@ internal static class ParametricFamilyGeneratorService
         var w = Mm(PlanRules.Number(op,"widthMm"));
         var d = Mm(PlanRules.Number(op,"depthMm"));
         var h = Mm(PlanRules.Number(op,"heightMm"));
+        var inletFace=JsonDefaults.String(op,"inletFace")??"bottom";
+        var specifiedHeight = JsonDefaults.Double(op,"inletHeightMm");
+        double? sideHeight=specifiedHeight.HasValue?Mm(specifiedHeight.Value):null;
+        var (inletCenter,inletNormal)=HydrantPort(inletFace,w,d,h,sideHeight);
         var folder = Path.Combine(Path.GetDirectoryName(paths.Output)!, ".revit-auto-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
         var temp = Path.Combine(folder, Path.GetFileName(paths.Output));
@@ -216,13 +231,18 @@ internal static class ParametricFamilyGeneratorService
                 new FilteredElementCollector(family).OfClass(typeof(ConnectorElement)).Any())
                 throw Invalid("Coordination proxy requires a blank unhosted Generic Model template with no existing body or connectors.");
             Extrusion body;
+            var auxiliaries=new List<Extrusion>();
+            ConnectorElement? inlet = null;
             using (var tx = new Transaction(family,"Generate standalone coordination envelope"))
             {
                 if (tx.Start() != TransactionStatus.Started) throw Invalid("Isolated coordination transaction could not start.");
+                if(hydrant)
+                    family.OwnerFamily!.FamilyCategory = Category.GetCategory(family,BuiltInCategory.OST_PlumbingFixtures)
+                        ?? throw Invalid("Native plumbing fixture category not found.");
                 var fm = family.FamilyManager;
                 if (fm.CurrentType is null) fm.NewType("Default");
                 fm.Set(fm.AddParameter("CoordinationPurpose",GroupTypeId.IdentityData,SpecTypeId.String.Text,false),
-                    "Coordination envelope only; NO native connectors; not product certified.");
+                    hydrant ? "Coordination cabinet with DN65 wet-fire inlet; not product certified." : "Coordination envelope only; NO native connectors; not product certified.");
                 var plane = SketchPlane.Create(family,Plane.CreateByNormalAndOrigin(XYZ.BasisZ,XYZ.Zero));
                 if (surface)
                 {
@@ -231,16 +251,63 @@ internal static class ParametricFamilyGeneratorService
                     CheckFamilyFlag(family.OwnerFamily!, BuiltInParameter.FAMILY_ALWAYS_VERTICAL, 0, true);
                     CheckFamilyFlag(family.OwnerFamily!, BuiltInParameter.FAMILY_ALLOW_CUT_WITH_VOIDS, 0, true);
                 }
-                body = family.FamilyCreate.NewExtrusion(true,BuildRectCurveArrArray(-w/2,w/2,surface?0:-d/2,surface?h:d/2),plane,surface?d:h);
-                body.StartOffset = surface?0:-h/2;
-                body.EndOffset = surface?d:h/2;
+                Extrusion MakeBand(double ymin,double ymax)
+                {
+                    var band=family.FamilyCreate.NewExtrusion(true,BuildRectCurveArrArray(-w/2,w/2,ymin,ymax),plane,surface?d:h);
+                    band.StartOffset=surface?0:-h/2; band.EndOffset=surface?d:h/2;
+                    return band;
+                }
+                if(sideHeight is double center) {
+                    // Center the native port without a protruding boss or changing the envelope.
+                    var lower=center-Mm(33); var upper=center+Mm(33);
+                    body=MakeBand(lower,upper);
+                    auxiliaries.Add(MakeBand(0,lower));
+                    auxiliaries.Add(MakeBand(upper,h));
+                    fm.Set(fm.AddParameter("CoordinationInletHeight",GroupTypeId.Geometry,SpecTypeId.Length,false),center);
+                }else
+                    body=MakeBand(surface?0:-d/2,surface?h:d/2);
+                if (hydrant)
+                {
+                    fm.Set(fm.AddParameter("CoordinationInletFace",GroupTypeId.IdentityData,SpecTypeId.String.Text,false),inletFace);
+                    family.Regenerate();
+                    using var geometry=body.get_Geometry(new Options{ComputeReferences=true,DetailLevel=ViewDetailLevel.Fine});
+                    var faces=geometry.OfType<Solid>().SelectMany(x=>x.Faces.Cast<Face>()).OfType<PlanarFace>()
+                        .Where(x=>x.Reference!=null && x.FaceNormal.DotProduct(inletNormal)>.999999 && Math.Abs((inletCenter-x.Origin).DotProduct(inletNormal))<Mm(.1)).ToArray();
+                    if(faces.Length!=1)throw Invalid("Cabinet requires one matching planar inlet face.");
+                    inlet=ConnectorElement.CreatePipeConnector(family,PipeSystemType.FireProtectWet,faces[0].Reference);
+                    inlet.AssignAsPrimary();
+                    var size=inlet.get_Parameter(BuiltInParameter.CONNECTOR_DIAMETER);
+                    var value=Mm(65);
+                    if(size is null || !fm.CanElementParameterBeAssociated(size)){
+                        size=inlet.get_Parameter(BuiltInParameter.CONNECTOR_RADIUS);
+                        value/=2;
+                    }
+                    if(size is null || !fm.CanElementParameterBeAssociated(size))
+                        throw Invalid("Cannot bind the native DN65 connector size.");
+                    var p=fm.AddParameter("CoordinationInletSize",GroupTypeId.Geometry,size.Definition.GetDataType(),false);
+                    fm.AssociateElementParameterToFamilyParameter(size,p);
+                    fm.Set(p,value);
+                    var flow=inlet.get_Parameter(BuiltInParameter.RBS_PIPE_FLOW_DIRECTION_PARAM);
+                    if(flow is null || flow.StorageType!=StorageType.Integer ||
+                       (flow.AsInteger()!=(int)FlowDirectionType.In && (flow.IsReadOnly || !flow.Set((int)FlowDirectionType.In))))
+                        throw Invalid("Cannot set native hydrant connector to inlet flow.");
+                    family.Regenerate();
+                    if(Math.Abs(size.AsDouble()-value)>Mm(.1))throw Invalid("DN65 connector size did not read back.");
+                }
                 if (tx.Commit() != TransactionStatus.Committed) throw Invalid("Isolated coordination transaction did not commit.");
             }
-            var solids = body.get_Geometry(new Options{DetailLevel=ViewDetailLevel.Fine}).OfType<Solid>().Where(s=>s.Volume>0).ToArray();
-            if (solids.Length != 1 || Math.Abs(solids[0].Volume-w*d*h)>Math.Max(1e-10,w*d*h*1e-6) ||
-                new FilteredElementCollector(family).OfClass(typeof(ConnectorElement)).Any())
-                throw Invalid("Coordination envelope did not verify one native solid and zero connectors.");
-            var pts = solids[0].Edges.Cast<Edge>().SelectMany(e=>e.Tessellate()).ToArray();
+            var solids = new[]{body}.Concat(auxiliaries).SelectMany(b=>b.get_Geometry(new Options{DetailLevel=ViewDetailLevel.Fine})
+                .OfType<Solid>()).Where(s=>s.Volume>0).ToArray();
+            if (solids.Length != 1+auxiliaries.Count || Math.Abs(solids.Sum(x=>x.Volume)-w*d*h)>Math.Max(1e-10,w*d*h*1e-6) ||
+                new FilteredElementCollector(family).OfClass(typeof(ConnectorElement)).GetElementCount()!=(hydrant?1:0))
+                throw Invalid("Coordination envelope native solid or connector count did not verify.");
+            if(hydrant && (inlet is null || !inlet.IsPrimary || inlet.Domain!=Domain.DomainPiping ||
+                inlet.Shape!=ConnectorProfileType.Round || inlet.Origin.DistanceTo(inletCenter)>Mm(.1) ||
+                inlet.CoordinateSystem.BasisZ.DotProduct(inletNormal)<.999999 ||
+                family.OwnerFamily!.FamilyCategory?.Id.Value!=(long)BuiltInCategory.OST_PlumbingFixtures ||
+                inlet.get_Parameter(BuiltInParameter.RBS_PIPE_FLOW_DIRECTION_PARAM)?.AsInteger()!=(int)FlowDirectionType.In))
+                throw Invalid("Native hydrant inlet origin, direction, flow or category did not verify.");
+            var pts = solids.SelectMany(s=>s.Edges.Cast<Edge>()).SelectMany(e=>e.Tessellate()).ToArray();
             var tol = Mm(.1);
             double Read(double size, Func<XYZ,double> get, bool fromZero=false)
             {
@@ -256,8 +323,9 @@ internal static class ParametricFamilyGeneratorService
             string sha256; using(var data=File.OpenRead(temp)) sha256=Convert.ToHexString(SHA256.HashData(data));
             File.Move(temp,paths.Output,overwrite:false);
             return new([],[]) {Evidence=new { geometryKind="autonomous_coordination_device", familyName=JsonDefaults.String(op,"familyName"),
-                connectorKind, connectorCount=0, projectConnectionVerified=false, internalLinkVerified=false,
-                nativeConnectorsVerified=false, manufacturerCertified=false, coordinationOnly=true, loadedIntoProject=false,
+                connectorKind, connectorCount=hydrant?1:0, projectConnectionVerified=false, internalLinkVerified=false,
+                inlet=hydrant?new {diameterMm=65,systemType="FireProtectWet",flowDirection="In",face=inletFace,localOriginMm=new {x=inletCenter.X*304.8,y=inletCenter.Y*304.8,z=inletCenter.Z*304.8},outwardAxis=new {x=inletNormal.X,y=inletNormal.Y,z=inletNormal.Z}}:null,
+                nativeConnectorsVerified=hydrant, manufacturerCertified=false, coordinationOnly=true, loadedIntoProject=false,
                 mountDatum=surface?"wall_back_bottom":"center", savedRfaPath=paths.Output, sha256, widthMm=mw,depthMm=md,heightMm=mh }};
         }
         finally

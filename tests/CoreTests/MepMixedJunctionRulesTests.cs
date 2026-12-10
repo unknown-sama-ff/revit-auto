@@ -23,6 +23,16 @@ internal static class MepMixedJunctionRulesTests
             Reject(() => MepMixedJunctionRules.Validate(Op("""{"operationType":"create_fitting","fittingType":"elbow","reducerSetbackMm":160}""")));
             Reject(() => MepMixedJunctionRules.Validate(Op("""{"operationType":"connect_elements","reducerSetbackMm":160}""")));
         });
+        test("adaptive duct measured takeout trims only required stock and protects remote end", () =>
+        {
+            if(MepMixedJunctionRules.AdaptiveTrimMm(1000,400,180,10,300,600)!=0 ||
+               MepMixedJunctionRules.AdaptiveTrimMm(500,400,180,10,100,600)!=100)
+                throw new Exception("Incorrect minimum measured trim.");
+            Reject(()=>MepMixedJunctionRules.AdaptiveTrimMm(500,400,180,10,99,600));
+            Reject(()=>MepMixedJunctionRules.AdaptiveTrimMm(500,400,180,10,100,110));
+            Reject(()=>MepMixedJunctionRules.AdaptiveTrimMm(500,double.NaN,180,10,100,600));
+            Reject(()=>MepMixedJunctionRules.AdaptiveTrimMm(500,400,180,10,2001,600));
+        });
         test("mixed junction rejects insufficient native or retained leg length", () =>
         {
             MepMixedJunctionRules.RequireSpace(1, 350, 180, 3);

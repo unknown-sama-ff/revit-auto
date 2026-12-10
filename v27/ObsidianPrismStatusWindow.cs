@@ -551,7 +551,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
         });
         modeLeft.Children.Add(CreateInfoBadge(
             "建模模式",
-            "控制 AI 遇到细节歧义时的推进节奏：\n· 快速出模：按图纸标注直接批量推进，常规构造自动处理。\n· 精细建模：遇到冲突、缺标注或样板节点先停下来问你。"));
+            "控制 AI 面对图纸缺漏与冲突时的处理策略：\n· 快速出模：按商业/工业标准自主分层协调与批量推进，完成后附深化变更台账。\n· 精细建模：把图纸冲突、缺标高与错漏逐项挑出来，交给你核对拍板后再落模。"));
         Grid.SetColumn(modeLeft, 0);
 
         var segmentTrack = new Border
@@ -727,7 +727,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
         });
         leftGroup.Children.Add(CreateInfoBadge(
             "深化协调",
-            "遇到管线撞梁、撞管或净高不够时怎么处理：\n· 关闭（默认）：严格按原图建，遇到冲突停下登记，不擅自改位。\n· 开启：允许 AI 自动翻弯避让、微调标高或补齐标准节点（仍保持 0 碰撞、不改链接模型）。"));
+            "遇到管线撞梁、撞管、断口错位或图纸错漏时怎么处理：\n· 关闭（默认）：严格按原图建，遇到冲突停下登记，不擅自改位。\n· 开启：允许 AI 按工业标准自主深化修正（翻弯避让、跨障桥接、贴墙平移、微调标高并记录变更台账），仍保持 0 碰撞、不改链接模型。"));
         Grid.SetColumn(leftGroup, 0);
 
         var rightGroup = new StackPanel

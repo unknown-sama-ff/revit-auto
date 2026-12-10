@@ -1,3 +1,4 @@
+import {tileFields,tiledPlan,fabricationSummary,sheetNotePlan} from './drawing-050.mjs';
 import {toleranceRule,resolveTolerance} from './drawing-040-policy.mjs';
 import {z} from 'zod';
 import {validateDrawingProjection,validateDrawingDimension} from './drawing-040-input.mjs';
@@ -134,7 +135,7 @@ export function projectionPlan(args,src){
  const points=e=>Array.isArray(e.verticesMm)&&e.verticesMm.length>=4?e.verticesMm:e.cornersMm;
  if(args.sectionElementIds&&(args.mode!=='construction'||new Set(args.sectionElementIds).size!==args.sectionElementIds.length||args.sectionElementIds.some(id=>!src.elements.some(e=>e.id===id))))throw Error('Section scope must be a unique subset of the reviewed native elements.');
  if(src.elements.some(e=>!Array.isArray(points(e))||points(e).length<4)||src.elements.flatMap(points).some(v=>!Array.isArray(v)||v.length!==3||!v.every(Number.isFinite)))throw Error('Missing native bounds.');
- const operations=[],views=[],review=[];let sequence=0;
+ let sheetNote=null;const operations=[],views=[],review=[];let sequence=0;
  const drafts=basis(args.mode,src.elements[0]).map(([name,right,up])=>{
   const axes=[right,up,cross(right,up)];
   const target=name==='Section'&&args.sectionElementIds?src.elements.filter(e=>args.sectionElementIds.includes(e.id)):src.elements;
@@ -180,9 +181,13 @@ export function projectionPlan(args,src){
  if(paper?.matchingTitleBlocks.length===1&&args.sheetNumber){
  const sheet=planSheetSet({priorOperations:operations,titleBlockId:paper.matchingTitleBlocks[0],paperSize:paper.paperSize,customSheets:[{name:args.namePrefix,number:args.sheetNumber,views:views.map((v,i)=>({...v,point:{xMm:layout.slots[i].center[0],yMm:layout.slots[i].center[1],zMm:0}}))}]});
  operations.push(...sheet.operations);
+ if(args.mode==='fabrication'&&args.textTypeId&&layout.notesArea){
+ const [l,b,r,t]=layout.notesArea;
+ sheetNote={textTypeId:args.textTypeId,text:fabricationSummary(src.elements[0]),point:{xMm:l+2,yMm:t-2,zMm:0},widthMm:r-l-4};
+ }
  }else review.push('No unique native titleblock fitting the layout, no sheet number, or views exceed the frame. Do not fabricate a titleblock.');
 
- return {operations,views,paper,layout,review,executionMode:'atomic',readOnly:true,requiresPlanConfirmation:true,compliance:'not_certified',sourceElements:src.elements};
+ return {operations,views,paper,layout,sheetNote,review,executionMode:'atomic',readOnly:true,requiresPlanConfirmation:true,compliance:'not_certified',sourceElements:src.elements};
 }
 
 export function auditDrawing(sheet,layout,policy={}){
@@ -230,6 +235,15 @@ async function read(args,call,signal){
  await pin();return src;
 }
 export function registerDrawing040Tools(register,call){
+ register('revit.drawing.sheet_note_plan','Prepare a native sheet note from a measured drawing draft after the created sheet ID is known.',{...common,sheetId:id,note:z.object({textTypeId:id,text:z.string().min(1).max(1000),point:z.object({xMm:z.number().finite(),yMm:z.number().finite(),zMm:z.literal(0)}).strict(),widthMm:z.number().positive()}).strict()},async(a,s)=>{const src=await read(a,call,s);if(src.sheet?.id!==a.sheetId)throw Error('Native sheet mismatch.');return {operations:[sheetNotePlan(a.sheetId,a.note)],readOnly:true,requiresPlanConfirmation:true};});
+ register('revit.drawing.tiled_plan','Plan individually auditable native floor-plan sheets with indexed overlaps and category-specific native tags from pinned geometry; no writes.',tileFields,async(a,s)=>{
+ let merged=null;
+ for(let k=0;k<a.elementIds.length;k+=250){
+ const src=await read({...a,elementIds:a.elementIds.slice(k,k+250)},call,s);
+ if(!merged)merged={...src,elements:[]};merged.elements.push(...src.elements);
+ }
+ return tiledPlan(a,merged);
+ });
  register('revit.drawing.source','Inspect native bounds, axes, profiles, face references and connector evidence without modifying the document.',common,(a,s)=>read(a,call,s));
  register('revit.drawing.plan','Prepare measured construction projections or fabrication three-view drawings; native sheet and dimension operations require separate plan approval.',planFields,async(a,s)=>projectionPlan(a,await read(a,call,s)));
  register('revit.drawing.audit','Read placed sheet, native geometry and annotation bounds; missing standards or dimensions require review.',{...common,sheetId:id,rightTitleWidthMm:z.number().positive().max(1000).optional(),dimensionBindings:z.array(dimensionBinding).max(1000).optional(),technicalNotes:z.array(noteRequirement).max(200).optional(),manufacturingTolerance:z.array(noteRequirement).max(200).optional(),templateIds:z.array(id).max(50).optional(),requiredTitleFields:z.array(z.enum(["drawnBy","checkedBy","issueDate"])).max(3).optional(),textTypeIds:z.array(id).max(50).optional(),scales:z.array(z.number().int().positive()).max(100).optional(),textSizesMm:z.array(z.number().positive()).max(50).optional()},async(a,s)=>{

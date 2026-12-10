@@ -172,7 +172,21 @@ internal static class ViewCreationAndDisplayService
             }
         }
 
-        return new([], [view.Id.Value]) { Evidence = new { viewId = view.Id.Value, displayStyle = view.DisplayStyle.ToString(), detailLevel = view.DetailLevel.ToString() } };
+        var clutter=JsonDefaults.Array(op,"hideClutterCategories").Select(x=>Enum.Parse<BuiltInCategory>(x.GetString()!)).ToArray();
+        var hidden=new List<ElementId>();
+        var unsupported=new List<string>();
+        foreach(var category in clutter){
+            var id=new ElementId(category);
+            if(!view.CanCategoryBeHidden(id)){unsupported.Add(category.ToString());continue;}
+
+            view.SetCategoryHidden(id,true);
+            hidden.Add(id);
+        }
+        void VerifyClutter(){
+            if(hidden.Any(id=>!view.GetCategoryHidden(id)))throw Invalid("Reviewed clutter visibility did not persist.");
+        }
+        VerifyClutter();
+        return new([], [view.Id.Value]) { Evidence = new { viewId = view.Id.Value, displayStyle = view.DisplayStyle.ToString(), detailLevel = view.DetailLevel.ToString(), hiddenClutterCategoryIds=hidden.Select(x=>x.Value).ToArray(), unsupportedClutterCategories=unsupported }, VerifyBimReadback=hidden.Count>0?VerifyClutter:null };
     }
 
     private static void ApplyCommonViewSettings(View view, JsonElement op)

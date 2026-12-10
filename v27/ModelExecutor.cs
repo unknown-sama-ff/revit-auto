@@ -109,6 +109,8 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
     private readonly List<Action> ductFaceVerifiers = [];
     private readonly MepCurveEndpointNudgeService mepNudge = new();
     private readonly List<Action> native036Verifiers = [];
+    private readonly List<Action> trayTagRestorations = [];
+    internal void RestoreReviewedTrayTagHeads() { foreach(var restore in trayTagRestorations)restore(); }
     private OperationReceipt TrackNative036(OperationReceipt receipt)
     {
         if (receipt.VerifyBimReadback is { } verify) native036Verifiers.Add(verify);
@@ -707,6 +709,10 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
             case "configure_mep_system_type":
                 var systemConfigSource = CheckDuplicatedTypeAlias(JsonDefaults.Get(op, "systemTypeId")) ?? throw Invalid("A native system type is required.");
                 MepSystemTypeConfigService.Validate(Doc, op, systemConfigSource.Id); break;
+            case "reshape_tray_route_stock": MepTrayReshapeService.Validate(Doc,op); break;
+            case RefinedCoordinationRfi.AdaptiveJunction: AdaptiveDuctJunctionService.Validate(Doc,op); break;
+            case MepCoordinationExecutionRules.HydrantBranch: ConnectWallHydrantBranchService.Validate(Doc, op); break;
+            case MepCoordinationExecutionRules.Bridge: MepGapBridgeService.Validate(Doc, op); break;
             case MepCoordinationExecutionRules.Reduce: SplitAndReduceDuctRunService.Validate(Doc, op); _ = MepCoordinationExecutionGuard.ReadWallTransfer(Doc, op); break;
             case MepCoordinationExecutionRules.Offset: SplitAndOffsetMepRunService.Validate(Doc, op); _ = MepCoordinationExecutionGuard.ReadWallTransfer(Doc, op); break;
             case MepCoordinationExecutionRules.Branch: ConnectDuctTerminalBranchService.Validate(Doc, op); break;
@@ -1078,6 +1084,7 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
         FittingCreationBinding? fittingExpected = null;
         MultiportFittingCreationBinding? multiportFittingExpected = null;
         object? ductHostEvidence = null;
+        long? replacedWallDeviceId = null;
         switch (kind)
         {
             case "move_lighting_fixtures": return lightingMoves.Apply(Doc, op);
@@ -1104,7 +1111,7 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                 return CurtainAndRailingService.Execute(Doc, op, Id);
             case "create_drawing_projection": return Drawing040Projection.Execute(Doc, op);
             case "create_view_3d": case "create_view_section": case "set_view_display":
-                return ViewCreationAndDisplayService.Execute(Doc, op, Id);
+                return TrackNative036(ViewCreationAndDisplayService.Execute(Doc, op, Id));
             case "create_elevation_views": case "create_callout_view": case "apply_view_template": case "set_view_filter_override":
                 return TrackNative036(ViewDocumentationUpgradeService.Execute(Doc, op, Id));
             case "edit_curtain_grid": return CurtainGridEditService.Execute(Doc, op, Id);
@@ -1133,6 +1140,16 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                 native036Verifiers.Add(() => MepSystemTypeConfigService.Verify(Doc, reviewed, systemConfigTarget));
                 return new([], [systemConfigTarget.Value]) { Evidence = data };
             }
+            case "reshape_tray_route_stock":
+            {
+                var result = MepTrayReshapeService.Apply(Doc, op);
+                native036Verifiers.Add(result.verify);
+                trayTagRestorations.Add(result.restoreTagHeads);
+                return new([], [result.id.Value]) { Evidence=result.evidence };
+            }
+            case RefinedCoordinationRfi.AdaptiveJunction:
+            case MepCoordinationExecutionRules.Bridge:
+            case MepCoordinationExecutionRules.HydrantBranch:
             case MepCoordinationExecutionRules.Reduce:
             case MepCoordinationExecutionRules.Offset:
             case MepCoordinationExecutionRules.Branch: return ExecuteCoordination(op);
@@ -1234,6 +1251,8 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                 {
                     var result=CoordinationDevicePlacementService.Place(Doc,symbol,op,point);
                     created=result.instance;
+                    ductHostEvidence=result.shiftEvidence;
+                    replacedWallDeviceId=result.replacedId;
                     deviceHostVerifiers.Add(result.verify);
                 }
                 else if (placement == FamilyPlacementType.WorkPlaneBased && JsonDefaults.String(op, "placementMode") == "legacyPoint")
@@ -1681,7 +1700,28 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                 dimensionReferenceBindings ?? throw Invalid("Dimension reference bindings are missing."));
         if (fittingExpected is { } expectedFitting) return fittingCreations.Remember(Doc, expectedFitting);
         if (multiportFittingExpected is { } expectedMultiport) return multiportFittingCreations.Remember(Doc, expectedMultiport);
-        return OperationReceipt.New(created.Id.Value) with { Evidence = ductHostEvidence };
+        if(replacedWallDeviceId is long original && JsonDefaults.Has(op,"hydrantBranch")){
+            var b=op.GetProperty("hydrantBranch");
+            var cfg=ModelingModePreference.Read(RuntimeFiles.DirectoryPath);
+            var clearance=b.GetProperty("minClearanceMm").GetDouble();
+            if(cfg.Mode!="coordination" || clearance<cfg.MinClearanceMm || Doc.GetWarnings().Count!=0)
+                throw Invalid("Nested hydrant branch requires coordination mode, configured clearance, and zero native warnings.");
+            var fixture=(FamilyInstance)created;
+            var port=fixture.MEPModel!.ConnectorManager.Connectors.Cast<Connector>().Single(x=>x.ConnectorType==ConnectorType.End && x.Domain==Domain.DomainPiping);
+            var source=b.GetProperty("pipeId").GetInt64();
+            var trim=JsonDefaults.Double(b,"trimMm")??0;
+            var spec=JsonSerializer.SerializeToElement(new {operationType=MepCoordinationExecutionRules.HydrantBranch,hydrantId=created.Id.Value,
+                hydrantConnectorId=port.Id,pipeId=source,pipeConnectorId=b.GetProperty("pipeConnectorId").GetInt32(),minClearanceMm=clearance,trimMm=trim});
+            var (affected, verify)=ConnectWallHydrantBranchService.Execute(Doc,spec);
+            object VerifyBranch(){verify();return MepCoordinationExecutionGuard.Verify(Doc,affected,clearance);}
+            var branchEvidence=VerifyBranch();
+            native036Verifiers.Add(()=>{_=VerifyBranch();});
+            return new OperationReceipt([created.Id.Value,..affected.Select(id=>id.Value).Where(id=>id!=source)],[original,source]) {
+                Evidence=new {placement=ductHostEvidence,branch=branchEvidence,replacedElementId=original,pipeId=source,inletConnected=true}
+            };
+        }
+        return replacedWallDeviceId is long replaced ? new OperationReceipt([created.Id.Value],[replaced]) { Evidence=ductHostEvidence }
+            : OperationReceipt.New(created.Id.Value) with { Evidence = ductHostEvidence };
     }
     private static StructuralType FixedPointRole(FamilySymbol symbol, string role)
     {
@@ -1937,18 +1977,29 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
     {
         var kind = JsonDefaults.String(op, "operationType");
         var run = kind is MepCoordinationExecutionRules.Offset or MepCoordinationExecutionRules.Reduce;
-        var existing = run
+        var existing = kind==RefinedCoordinationRfi.AdaptiveJunction
+            ? new List<long>{ op.GetProperty("mainInId").GetInt64(),op.GetProperty("mainOutId").GetInt64(),op.GetProperty("branchId").GetInt64() }
+            : kind == MepCoordinationExecutionRules.HydrantBranch
+            ? new List<long>{ op.GetProperty("hydrantId").GetInt64(),op.GetProperty("pipeId").GetInt64() }
+            : kind == MepCoordinationExecutionRules.Bridge
+            ? new List<long> { op.GetProperty("firstElementId").GetInt64(), op.GetProperty("secondElementId").GetInt64() }
+            : run
             ? new List<long> { op.GetProperty("elementId").GetInt64() }
             : new List<long> { op.GetProperty("hostDuctId").GetInt64(), op.GetProperty("terminalId").GetInt64() };
+        if (kind == MepCoordinationExecutionRules.Bridge && JsonDefaults.Int64(JsonDefaults.Get(op,"yieldRun"),"elementId") is long yielding) existing.Add(yielding);
         var crossing = run ? MepCoordinationExecutionGuard.ReadWallTransfer(Doc, op) : null;
+        object? adaptiveEvidence=null;
         var (affected, verify) = kind switch
         {
+            RefinedCoordinationRfi.AdaptiveJunction => AdaptiveDuctJunctionService.Execute(Doc,op),
+            MepCoordinationExecutionRules.HydrantBranch => ConnectWallHydrantBranchService.Execute(Doc,op),
+            MepCoordinationExecutionRules.Bridge => MepGapBridgeService.Execute(Doc, op),
             MepCoordinationExecutionRules.Reduce => SplitAndReduceDuctRunService.Execute(Doc, op),
             MepCoordinationExecutionRules.Offset => SplitAndOffsetMepRunService.Execute(Doc, op),
             _ => ConnectDuctTerminalBranchService.Execute(Doc, op)
         };
         coordinationExecution = (affected, verify, op.GetProperty("minClearanceMm").GetDouble(), crossing, crossing is null ? null : affected[2]);
-        return new OperationReceipt(affected.Select(id => id.Value).Distinct().Except(existing).ToList(), existing);
+        return new OperationReceipt(affected.Select(id => id.Value).Distinct().Except(existing).ToList(), existing) { Evidence=adaptiveEvidence };
     }
 
     public object? VerifyCoordinationExecution()

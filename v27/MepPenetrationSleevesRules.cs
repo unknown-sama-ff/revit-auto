@@ -3,11 +3,11 @@ namespace RevitAutoV27;
 
 internal static class MepPenetrationSleevesRules
 {
-    internal sealed record Row(string RegistrationId, long? PipeId, long? DuctId,
+    internal sealed record Row(string RegistrationId, long? PipeId, long? DuctId, long? CableTrayId,
         long LinkInstanceId, long LinkedHostId, double X, double Y, double Z, double ThicknessMm,
         double? DiameterMm, double? WidthMm, double? HeightMm, long? SymbolId)
     {
-        internal long CurveId => PipeId ?? DuctId!.Value;
+        internal long CurveId => PipeId ?? DuctId ?? CableTrayId!.Value;
     }
     internal sealed record Input(long SymbolId,long LevelId,Row[] Rows);
     internal static BridgeException Invalid(string message)=>new("invalid_penetration_sleeve",message);
@@ -29,20 +29,21 @@ internal static class MepPenetrationSleevesRules
         var items=JsonDefaults.Get(op,"penetrations"); if(items.ValueKind!=JsonValueKind.Array || items.GetArrayLength() is <1 or >100) throw Invalid("Supply 1..100 registrations.");
         var keys=new HashSet<string>(StringComparer.OrdinalIgnoreCase); var physical=new HashSet<(long,long,long)>();
         var rows=new List<Row>(); foreach(var item in items.EnumerateArray()) {
-            Fields(item,"registrationId","pipeId","ductId","linkInstanceId","linkedHostId","center","thicknessMm",
+            Fields(item,"registrationId","pipeId","ductId","cableTrayId","linkInstanceId","linkedHostId","center","thicknessMm",
                 "diameterMm","widthMm","heightMm","symbolId");
             bool hasPipe = item.TryGetProperty("pipeId", out _),
                  hasDuct = item.TryGetProperty("ductId", out _),
+                 hasTray = item.TryGetProperty("cableTrayId", out _),
                  hasDiameter = item.TryGetProperty("diameterMm", out _),
                  hasWidth = item.TryGetProperty("widthMm", out _),
                  hasHeight = item.TryGetProperty("heightMm", out _);
-            if (!(hasPipe && hasDiameter && !hasDuct && !hasWidth && !hasHeight ||
-                  hasDuct && hasWidth && hasHeight && !hasPipe && !hasDiameter))
-                throw Invalid("Each crossing requires exactly pipeId + diameterMm or ductId + widthMm + heightMm.");
+            if (!(hasPipe && hasDiameter && !hasDuct && !hasTray && !hasWidth && !hasHeight ||
+                  (hasDuct ^ hasTray) && hasWidth && hasHeight && !hasPipe && !hasDiameter))
+                throw Invalid("Each crossing requires exactly pipeId + diameterMm or one ductId/cableTrayId + widthMm + heightMm.");
             var id=JsonDefaults.String(item,"registrationId");
             if(id is not {Length:>0 and <=100} || id!=id.Trim() || id.Any(char.IsControl) || !keys.Add(id)) throw Invalid("Invalid or duplicate registration id.");
             var c=JsonDefaults.Get(item,"center"); Fields(c,"xMm","yMm","zMm");
-            var row = new Row(id, hasPipe ? Id(item, "pipeId") : null, hasDuct ? Id(item, "ductId") : null,
+            var row = new Row(id, hasPipe ? Id(item, "pipeId") : null, hasDuct ? Id(item, "ductId") : null, hasTray ? Id(item, "cableTrayId") : null,
                 Id(item, "linkInstanceId"), Id(item, "linkedHostId"), Number(c, "xMm"), Number(c, "yMm"),
                 Number(c, "zMm"), Number(item, "thicknessMm", true),
                 hasDiameter ? Number(item, "diameterMm", true) : null,

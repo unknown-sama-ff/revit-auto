@@ -251,9 +251,11 @@ internal static class ViewDocumentationUpgradeService
         if (op.TryGetProperty("visible", out var visEl))
             view.SetFilterVisibility(filter.Id, visEl.GetBoolean());
 
-        var solidFillId = new FilteredElementCollector(doc).OfClass(typeof(FillPatternElement))
+        var needsSolid = op.TryGetProperty("surfaceColor", out _) || op.TryGetProperty("cutColor", out _);
+        var solidFillId = !needsSolid ? ElementId.InvalidElementId : new FilteredElementCollector(doc).OfClass(typeof(FillPatternElement))
             .Cast<FillPatternElement>()
-            .FirstOrDefault(fp => fp.GetFillPattern().IsSolidFill)?.Id ?? ElementId.InvalidElementId;
+            .FirstOrDefault(fp => fp.GetFillPattern() is { IsSolidFill: true, Target: FillPatternTarget.Drafting })?.Id
+            ?? throw Invalid("No solid drafting fill pattern is available for the requested view filter.");
 
         var ogs = view.GetFilterOverrides(filter.Id);
         if (op.TryGetProperty("surfaceColor", out var scEl))
@@ -302,6 +304,22 @@ internal static class ViewDocumentationUpgradeService
         var actual = view.GetFilterOverrides(filter.Id);
         var visible = view.GetFilterVisibility(filter.Id);
         static object? Rgb(Color c) => c.IsValid ? new { red = c.Red, green = c.Green, blue = c.Blue } : null;
+        long[] matched = [];
+        if (needsSolid && requestedFilter != null && filterName.StartsWith("RA MEP Palette - ", StringComparison.Ordinal))
+        {
+            var relevant = new[]
+            {
+                BuiltInCategory.OST_DuctFitting, BuiltInCategory.OST_PipeFitting, BuiltInCategory.OST_CableTrayFitting,
+                BuiltInCategory.OST_DuctAccessory, BuiltInCategory.OST_PipeAccessory
+            }.Where(cat => categoryIds.Contains(new ElementId(cat))).ToList();
+            if (relevant.Count != 0)
+            {
+                using var multiCategory = new ElementMulticategoryFilter(relevant);
+                using var candidates = new FilteredElementCollector(doc);
+                matched = candidates.WhereElementIsNotElementType().WherePasses(multiCategory)
+                    .WherePasses(filter.GetElementFilter()).Take(128).Select(e => e.Id.Value).ToArray();
+            }
+        }
 
         return new(createdIds, createdIds.Count == 0 ? [view.Id.Value, filter.Id.Value] : [view.Id.Value])
         {
@@ -314,7 +332,11 @@ internal static class ViewDocumentationUpgradeService
                 categoryCount = categoryIds.Count,
                 applied = true, visible, halftone = actual.Halftone, transparency = actual.Transparency,
                 projectionLineColor = Rgb(actual.ProjectionLineColor), cutLineColor = Rgb(actual.CutLineColor),
-                surfaceColor = Rgb(actual.SurfaceForegroundPatternColor), cutColor = Rgb(actual.CutForegroundPatternColor)
+                surfaceColor = Rgb(actual.SurfaceForegroundPatternColor), cutColor = Rgb(actual.CutForegroundPatternColor),
+                categoryIds = filter.GetCategories().Select(id => id.Value).OrderBy(id => id).ToArray(),
+                surfaceSolidFill = needsSolid && actual.IsSurfaceForegroundPatternVisible && actual.SurfaceForegroundPatternId == solidFillId,
+                cutSolidFill = needsSolid && actual.IsCutForegroundPatternVisible && actual.CutForegroundPatternId == solidFillId,
+                matchedFittingAccessoryIds = matched
             }
         };
     }

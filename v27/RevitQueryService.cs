@@ -108,6 +108,7 @@ internal static class RevitQueryService
     public static object Inspect(UIApplication app, JsonElement p)
     {
         var doc = app.ActiveUIDocument?.Document ?? throw new BridgeException("no_active_document", "Open a project first.");
+        if (p.TryGetProperty("mepCrossingScan", out var crossingScan)) return MepGapSurveyService.Read(doc,p,crossingScan);
         var boundsInput = ElementBoundsRules.Parse(p);
         var boundsView = boundsInput.IncludeBounds ? ElementBoundsService.ResolveView(doc, boundsInput) : null;
         if (p.TryGetProperty("roundMemberEndSeats", out var seatRequest))

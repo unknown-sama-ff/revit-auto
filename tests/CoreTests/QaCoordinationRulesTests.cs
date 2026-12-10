@@ -2,6 +2,12 @@ using System.Text.Json;
 using RevitAutoV27;
 internal static class QaCoordinationRulesTests {
     internal static void Run(Action<string,Action> test){
+        test("Wall device same-face shifts are bounded nearest-first symmetric",()=>{
+            var a=MepCoordinationExecutionRules.WallSearchOffsetsMm().ToArray();
+            if(a.Length!=17 || a[0]!=0 || a.Distinct().Count()!=17 ||
+              !a.SequenceEqual(a.OrderBy(x=>Math.Abs(x))) || a.Max()!=800 || a.Min()!= -800)
+                throw new Exception("Unexpected wall search corridor.");
+        });
         const string valid="""{"operationType":"place_qa_issue_markers","viewId":4,"batchId":"QA_test","markers":[{"number":1,"reason":"clearance hold","xMm":-2,"yMm":0,"zMm":100}]}""";
         void Check(string s)=>QaCoordinationRules.Validate(JsonDocument.Parse(s).RootElement);
         test("QA marker preserves exact millimetre input",()=>Check(valid));

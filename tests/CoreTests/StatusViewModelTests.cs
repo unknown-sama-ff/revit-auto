@@ -17,7 +17,7 @@ static class StatusViewModelTests
             if (v1 != "0.4.0" || h1 != "") throw new Exception("Plain semver mismatch");
 
             var (v2, h2) = StatusViewModel.ParseBuildVersion(null);
-            if (v2 != "0.4.0" || h2 != "") throw new Exception("Null fallback mismatch");
+            if (v2 != "0.5.0" || h2 != "") throw new Exception("Null fallback mismatch");
         });
 
         test("StatusViewModel native Undo label carries batch count and bounded plan identifier", () =>

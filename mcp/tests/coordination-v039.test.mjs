@@ -84,3 +84,38 @@ test('sleeve native-symbol activation is an independently gated exact no-placeme
  assert.deepEqual(native036Features([op]),['sleeve-native-symbol-activation-v1']);
  await assert.rejects(callRevit('revit.plan.create',{operations:[op],documentIdentity:'fixture',expectedRevision:0,executionMode:'group_isolated'}),e=>e.code==='sleeve_activation_requires_pin');
 });
+
+test('same-face search accepts only an explicit registered low-wall device',()=>{
+ const op={operationType:'create_family_instance',symbolId:9,levelId:1,point:{xMm:0,yMm:0,zMm:500},coordinationDeviceKind:'wall',coordinationHost:{linkInstanceId:2,linkedWallId:3,searchAlongFace:true},parameters:{'BIP:ALL_MODEL_INSTANCE_COMMENTS':'RevitAuto_Coord_QuickDefault: wall_panel'}};
+ assert.doesNotThrow(()=>validateOperations([op]));
+ for(const searchAlongFace of [false,null,1,'yes'])assert.throws(()=>validateOperations([{...op,coordinationHost:{...op.coordinationHost,searchAlongFace}}]));
+ assert.throws(()=>validateOperations([{...op,parameters:{'BIP:ALL_MODEL_INSTANCE_COMMENTS':'RevitAuto_Coord_QuickDefault'}}]));
+});
+
+test('wall hydrant DN65 is a single fixed inlet on a flush envelope',()=>{
+ const op={...ra,connectorKind:'wall_hydrant_dn65',mountDatum:'wall_back_bottom'};
+ assert.doesNotThrow(()=>validateOperations([op]));
+ for(const invalid of [{depthMm:69},{widthMm:69},{mountDatum:undefined},{diameterMm:80},{systemType:'DomesticColdWater'}])
+   assert.throws(()=>validateOperations([{...op,...invalid}]));
+});
+
+test('hydrant replacement is exact and cannot combine with along-face search',()=>{
+ const op={operationType:'create_family_instance',symbolId:9,levelId:1,point:{xMm:0,yMm:0,zMm:500},coordinationDeviceKind:'wall',coordinationHost:{linkInstanceId:2,linkedWallId:3},parameters:{'BIP:ALL_MODEL_INSTANCE_COMMENTS':'RevitAuto_Coord_QuickDefault: wall_hydrant'},replaceElementId:7};
+ assert.doesNotThrow(()=>validateOperations([op]));
+ for(const invalid of [{replaceElementId:0},{coordinationDeviceKind:undefined},{coordinationHost:{...op.coordinationHost,searchAlongFace:true}},{parameters:{'BIP:ALL_MODEL_INSTANCE_COMMENTS':'RevitAuto_Coord_QuickDefault: wall_panel'}}])
+   assert.throws(()=>validateOperations([{...op,...invalid}]));
+});
+
+test('DN65 cabinet inlet orientation is explicit and bounded',()=>{
+ const op={...ra,connectorKind:'wall_hydrant_dn65',mountDatum:'wall_back_bottom'};
+ for(const inletFace of ['bottom','top','left','right'])assert.doesNotThrow(()=>validateOperations([{...op,inletFace}]));
+ for(const change of [{inletFace:'back'},{inletFace:'left',heightMm:69},{inletFace:'top',connectorKind:'none'}])
+   assert.throws(()=>validateOperations([{...op,...change}]));
+});
+
+test('explicit DN65 side inlet height preserves end clearances',()=>{
+ const op={...ra,connectorKind:'wall_hydrant_dn65',mountDatum:'wall_back_bottom',inletFace:'right',heightMm:1600,inletHeightMm:1380};
+ assert.doesNotThrow(()=>validateOperations([op]));
+ for(const change of [{inletHeightMm:34.99},{inletHeightMm:1565.01},{inletFace:'top'},{inletHeightMm:'1380'}])
+   assert.throws(()=>validateOperations([{...op,...change}]));
+});

@@ -7,8 +7,12 @@ export function validateAutonomousCoordinationFamily(op) {
   if(op.autonomous!==true||op.loadIntoProject!==false||!/^RA_Gen_[A-Za-z0-9_-]{1,48}$/.test(op.familyName??'')||
     !file(op.saveRfaPath,'.rfa')||op.saveRfaPath.split(/[\\/]/).at(-1)!==op.familyName+'.rfa'||
     (op.templatePath!==undefined&&!file(op.templatePath,'.rft')))throw new Error('Invalid autonomous coordination family name, trust attestation, or local artifact path.');
-  if(op.connectorKind==='none'){
-    const allowed=['operationType','geometryKind','id','dependencies','familyName','templatePath','saveRfaPath','loadIntoProject','autonomous','connectorKind','widthMm','depthMm','heightMm','mountDatum'];
+  if(Object.hasOwn(op,'inletFace')&&(op.connectorKind!=='wall_hydrant_dn65'||!['bottom','top','left','right'].includes(op.inletFace)))throw new Error('Invalid wall hydrant inlet face.');
+ if(Object.hasOwn(op,'inletHeightMm')&&(op.connectorKind!=='wall_hydrant_dn65'||!['left','right'].includes(op.inletFace)||
+    !Number.isFinite(op.inletHeightMm)||op.inletHeightMm<35||op.inletHeightMm>op.heightMm-35))throw new Error('Invalid side inlet height.');
+ if(['none','wall_hydrant_dn65'].includes(op.connectorKind)){
+  if(op.connectorKind==='wall_hydrant_dn65'&&(op.mountDatum!=='wall_back_bottom'||op.widthMm<70||op.depthMm<70||(['left','right'].includes(op.inletFace)&&op.heightMm<70)))throw new Error('Wall hydrant requires flush wall datum and sufficient DN65 inlet face.');
+    const allowed=['operationType','geometryKind','id','dependencies','familyName','templatePath','saveRfaPath','loadIntoProject','autonomous','connectorKind','widthMm','depthMm','heightMm','mountDatum','inletFace','inletHeightMm'];
     if((Object.hasOwn(op,'mountDatum') && op.mountDatum!=='wall_back_bottom') || Object.keys(op).some(k=>!allowed.includes(k))||['widthMm','depthMm','heightMm'].some(k=>!Number.isFinite(op[k])||op[k]<20||op[k]>50000))
       throw new Error('Invalid bounded coordination envelope.');
   }else if(['round_pipe','rectangular_duct'].includes(op.connectorKind)) {

@@ -21,6 +21,18 @@ internal static class MepMixedJunctionRules
     internal static bool IsRectangularDimensionReduced(double maxWidthMm, double maxHeightMm, double legWidthMm, double legHeightMm, double toleranceMm = 0.01) =>
         (maxWidthMm - legWidthMm) > toleranceMm || (maxHeightMm - legHeightMm) > toleranceMm;
 
+    internal static double AdaptiveTrimMm(double gap, double takeout, double transition, double stock, double approvedTrim, double existingLength)
+    {
+        if(new[]{gap,takeout,transition,stock,approvedTrim,existingLength}.Any(v=>!double.IsFinite(v)||v<0)
+            || gap<=0 || stock<=0 || approvedTrim<=0 || approvedTrim>2000)
+            throw new BridgeException("adaptive_duct_junction_rejected","Invalid adaptive duct stock bounds.");
+        var trim=Math.Max(0, takeout+2*stock+transition-gap);
+        if(trim>approvedTrim || trim+stock>=existingLength)
+            throw new BridgeException("adaptive_duct_junction_rejected",FormattableString.Invariant(
+                $"Measured takeout {takeout:F3} mm needs trim {trim:F3} mm; limit {approvedTrim:F3} mm, original stock {existingLength:F3} mm."));
+        return trim;
+    }
+
     internal static void RequireSpace(int leg, double lengthMm, double setbackMm, double minimumMm)
     {
         if (!double.IsFinite(lengthMm) || !double.IsFinite(setbackMm) || !double.IsFinite(minimumMm) ||

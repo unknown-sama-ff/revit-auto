@@ -17,6 +17,11 @@ flowchart LR
   E --> F["Readback, audit, images and quantities"]
 ```
 
+## v0.5.0: detailed coordination, service coloring, and engineering drawings
+- Refined routes and bounded same-wall placement use the existing Detailed Coordination preference and preserve structured RFI evidence. Unverified routing or geometry cannot pass the native gate.
+- Engineering drawing tools plan overlapping sheet crops, reciprocal match references, space-aware native tags, limited native dimension chains, and fabrication summaries from native data.
+- Coordination and QA do not constitute issued construction drawings or fabrication approval. Detailed validation boundaries are stated in the release notes.
+
 ## v0.4.0: MEP clash review and native drawing first articles
 
 - Batch location now filters out non-model elements before highlighting and changes views natively for a view-only batch. The panel can collapse to a compact readout and expand again.

@@ -41,6 +41,14 @@ internal static class MepPenetrationSleevesRulesTests
                 Parse(duct.Replace(",\"symbolId\":9", "")).Rows[0].SymbolId != null)
                 throw new Exception("Rectangular sleeve contract is not lossless.");
         });
+        test("tray sleeve uses an exclusive native tray identity",()=>{
+            var tray=duct.Replace("ductId","cableTrayId");
+            var r=Parse(tray).Rows.Single();
+            if(r.CableTrayId!=5||r.CurveId!=5||r.DuctId.HasValue||r.PipeId.HasValue||r.WidthMm!=400||r.HeightMm!=250)
+                throw new Exception("Lost native tray sleeve contract.");
+            foreach(var bad in new[]{tray.Replace("\"cableTrayId\":5","\"ductId\":5,\"cableTrayId\":5"),tray.Replace(",\"heightMm\":250",""),duct+","+tray.Replace("S-2","S-3")}){
+                try{Parse(bad);}catch(BridgeException){continue;}throw new Exception("Unsafe tray registration accepted.");}
+        });
         test("rectangle requires both dimensions and never accepts mixed round fields", () =>
         {
             foreach (var bad in new[]

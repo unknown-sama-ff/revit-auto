@@ -50,6 +50,8 @@
     <Compile Include="../../v27/MepSlopedPipeRules.cs" Link="MepSlopedPipeRules.cs" />
     <Compile Include="../../v27/MepCurveResizeRules.cs" Link="MepCurveResizeRules.cs" />
     <Compile Include="../../v27/MepRoutingPreferencesRules.cs" Link="MepRoutingPreferencesRules.cs" />
+    <Compile Include="../../v27/MepGapPairRules.cs" Link="MepGapPairRules.cs" />
+    <Compile Include="../../v27/RefinedCoordinationRfi.cs" Link="RefinedCoordinationRfi.cs" />
     <Compile Include="../../v27/MepCoordinationPriorityRules.cs" Link="MepCoordinationPriorityRules.cs" />
     <Compile Include="../../v27/BatchRollbackRules.cs" Link="BatchRollbackRules.cs" />
     <Compile Include="../../v27/MepPenetrationSleevesRules.cs" Link="MepPenetrationSleevesRules.cs" />

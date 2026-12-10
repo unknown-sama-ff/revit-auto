@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.DB.Plumbing;
+using Autodesk.Revit.DB.Electrical;
 using Autodesk.Revit.DB.Mechanical;
 using Autodesk.Revit.DB.Structure;
 
@@ -39,10 +40,15 @@ internal static class MepPenetrationSleevesService
             if(r.DiameterMm is not double dn || Math.Abs(p.Diameter-dn/Mm)>Tol) throw Invalid("Registered pipe diameter mismatch.");
             outer=p.get_Parameter(BuiltInParameter.RBS_PIPE_OUTER_DIAMETER)?.AsDouble() ?? 0;
             if(outer<=0) throw Invalid("Native pipe outside diameter unavailable.");
-        } else if(r.DuctId is not null && curve is Duct duct) {
-            var ends=duct.ConnectorManager.Connectors.Cast<Connector>().Where(x=>x.ConnectorType==ConnectorType.End).ToArray();
+        } else if((r.DuctId is not null && curve is Duct) || (r.CableTrayId is not null && curve is CableTray)) {
+            if(r.CableTrayId is not null && (host is not Wall wallHost || wallHost.WallType.Kind!=WallKind.Basic ||
+               wallHost.StructuralUsage!=StructuralWallUsage.NonBearing ||
+               wallHost.get_Parameter(BuiltInParameter.WALL_STRUCTURAL_SIGNIFICANT)?.AsInteger()!=0))
+                throw Invalid("Tray penetration requires a verified non-structural basic wall.");
+            var domain=r.CableTrayId is not null ? Domain.DomainCableTrayConduit : Domain.DomainHvac;
+            var ends=curve.ConnectorManager.Connectors.Cast<Connector>().Where(x=>x.ConnectorType==ConnectorType.End).ToArray();
             if(ends.Length!=2 || r.WidthMm is not double w || r.HeightMm is not double h ||
-                ends.Any(e=>e.Shape!=ConnectorProfileType.Rectangular || e.Domain!=Domain.DomainHvac ||
+                ends.Any(e=>e.Shape!=ConnectorProfileType.Rectangular || e.Domain!=domain ||
                 Math.Abs(e.Width-w/Mm)>Tol || Math.Abs(e.Height-h/Mm)>Tol ||
                 Math.Abs(e.CoordinateSystem.BasisZ.DotProduct(axis.Direction))<1-1e-8) ||
                 Math.Abs(ends[0].CoordinateSystem.BasisX.DotProduct(ends[1].CoordinateSystem.BasisX))<1-1e-8)
@@ -158,6 +164,8 @@ internal static class MepPenetrationSleevesService
 
     internal static void Validate(Document d,JsonElement op) {
         var input=MepPenetrationSleevesRules.Parse(op);
+        if(input.Rows.Any(r=>r.CableTrayId.HasValue) && ModelingModePreference.Read(RuntimeFiles.DirectoryPath).Mode!="coordination")
+            throw Invalid("Cable tray wall sleeves require detailed coordination.");
         var marks=new FilteredElementCollector(d).OfClass(typeof(FamilyInstance)).OfCategory(BuiltInCategory.OST_GenericModel)
             .Select(e=>e.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)?.AsString()).Where(t=>t!=null).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach(var r in input.Rows) {
@@ -299,7 +307,7 @@ internal static class MepPenetrationSleevesService
                 var local=corners.Select(p=>inv.OfPoint(p)).ToArray();
                 using var box=new Outline(new XYZ(local.Min(p=>p.X)-Tol,local.Min(p=>p.Y)-Tol,local.Min(p=>p.Z)-Tol),
                     new XYZ(local.Max(p=>p.X)+Tol,local.Max(p=>p.Y)+Tol,local.Max(p=>p.Z)+Tol));
-                using var cats=new ElementMulticategoryFilter(StructureCategories);
+                using var cats=new ElementMulticategoryFilter(row.CableTrayId.HasValue ? StructureCategories.Append(BuiltInCategory.OST_Walls).ToArray() : StructureCategories);
                 using var nearby=new BoundingBoxIntersectsFilter(box);
                 using var collector=new FilteredElementCollector(source);
                 foreach(var candidate in collector.WhereElementIsNotElementType().WherePasses(cats).WherePasses(nearby)) {
@@ -448,6 +456,9 @@ internal static class MepPenetrationSleevesService
             var e=Read(f,c); var delta=e.Center.DistanceTo(c.Center)*Mm; var dot=Math.Abs(e.Axis.DotProduct(c.Axis));
             if(c.WidthAxis!=null) {
                 var roll=Math.Abs(c.WidthAxis.DotProduct(e.WidthAxis!));
+                if(row.r.CableTrayId is long cableTrayId) return (object)new {registrationId=row.r.RegistrationId,sleeveId=row.id,placementPath=row.placementPath,datumId=row.datumId,cableTrayId,symbolId=f.Symbol.Id.Value,
+                    centerErrorMm=delta,axisAbsDot=dot,widthAxisAbsDot=roll,apertureWidthMm=e.Width*Mm,apertureHeightMm=e.Height*Mm,
+                    trayWidthMm=c.Width*Mm,trayHeightMm=c.Height*Mm,actualLengthMm=e.Length*Mm,crossingLengthMm=c.Length*Mm,throughPrismVerified=true};
                 return (object)new{registrationId=row.r.RegistrationId,sleeveId=row.id,placementPath=row.placementPath,datumId=row.datumId,ductId=row.r.DuctId,symbolId=f.Symbol.Id.Value,
                     centerErrorMm=delta,axisAbsDot=dot,widthAxisAbsDot=roll,apertureWidthMm=e.Width*Mm,apertureHeightMm=e.Height*Mm,
                     ductWidthMm=c.Width*Mm,ductHeightMm=c.Height*Mm,actualLengthMm=e.Length*Mm,crossingLengthMm=c.Length*Mm,throughPrismVerified=true};

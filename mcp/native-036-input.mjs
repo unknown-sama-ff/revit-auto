@@ -1,4 +1,5 @@
 import path from 'node:path';
+import {crossingGapFeature} from './mep-crossing-gap.mjs';
 const has=(o,k)=>Object.hasOwn(o,k);
 const positiveId=x=>Number.isSafeInteger(x)&&x>0;
 const idOrAlias=x=>positiveId(x)||typeof x==='string'&&/^@.{1,80}$/u.test(x);
@@ -14,9 +15,42 @@ const filterExtended=o=>['rules','logicalOp','projectionLineColor','cutLineColor
 export const isFlushTerminal=o=>o?.operationType==='generate_parametric_family'&&o.geometryKind==='mep_duct_terminal_flush';
 export const hasSlopedPipeInput=o=>o?.operationType==='create_pipe'&&['slopePercent','invertElevationMm','verifySlope'].some(k=>has(o,k));
 export const isCoordinationDevice=o=>o?.operationType==='create_family_instance'&&has(o,'coordinationDeviceKind');
-export const isCoordinationExecution=o=>['split_and_offset_mep_run','connect_duct_terminal_branch','split_and_reduce_duct_run'].includes(o?.operationType);
+export const isCoordinationExecution=o=>['connect_wall_hydrant_branch','connect_adaptive_duct_junction','bridge_mep_crossing_gap','split_and_offset_mep_run','connect_duct_terminal_branch','split_and_reduce_duct_run'].includes(o?.operationType);
 const bounded=(n,min,max)=>Number.isFinite(n)&&n>=min&&n<=max;
+function validateCrossing(o){
+ const common=['operationType','minClearanceMm','firstElementId','firstConnectorId','secondElementId','secondConnectorId','strategy','reviewedRouteRef'];
+ const extra=new Map([['straight',[]],['corner',[]],['offset',['startDistMm','endDistMm','offsetZMm','angleDegrees']],['reduce',['widthMm','heightMm','transitionLengthMm']],['yield',['yieldRun']]]).get(o.strategy);
+ if(!extra||Object.keys(o).length!==common.length+extra.length||!allowed(o,[...common,...extra])||
+    ![o.firstElementId,o.secondElementId].every(positiveId)||o.firstElementId===o.secondElementId||
+    ![o.firstConnectorId,o.secondConnectorId].every(n=>Number.isInteger(n)&&bounded(n,0,2147483647))||
+    !clean(o.reviewedRouteRef,120)||!bounded(o.minClearanceMm,2200,10000))fail(o.operationType);
+ if(o.strategy==='offset'&&(!bounded(o.startDistMm,1,30000)||!bounded(o.endDistMm,1,30000)||o.endDistMm<=o.startDistMm||
+    !bounded(o.offsetZMm,-300,300)||Math.abs(o.offsetZMm)<1||![45,90].includes(o.angleDegrees)))fail(o.operationType);
+ if(o.strategy==='reduce'&&(![o.widthMm,o.heightMm].every(n=>bounded(n,20,5000))||!bounded(o.transitionLengthMm,100,5000)))fail(o.operationType);
+ if(o.strategy==='yield'){
+   const y=o.yieldRun;
+   if(y?.operationType!=='split_and_offset_mep_run'||!positiveId(y.elementId)||[o.firstElementId,o.secondElementId].includes(y.elementId)||
+      y.minClearanceMm!==o.minClearanceMm||['wallRegistration','wallElementId','wallLinkId','offsetLateralMm'].some(k=>has(y,k)))fail(o.operationType);
+   validateCoordinationExecution(y);
+ }
+}
 function validateCoordinationExecution(o){
+ if(o.operationType==='connect_wall_hydrant_branch'){
+   if(!allowed(o,['operationType','hydrantId','hydrantConnectorId','pipeId','pipeConnectorId','minClearanceMm','trimMm'])||
+      ![o.hydrantId,o.pipeId].every(positiveId)||o.hydrantId===o.pipeId||
+      ![o.hydrantConnectorId,o.pipeConnectorId].every(n=>Number.isInteger(n)&&bounded(n,0,2147483647))||
+      !bounded(o.minClearanceMm,2200,10000)||!opt(o,'trimMm',n=>bounded(n,0,300)))fail(o.operationType);
+   return;
+ }
+ if(o.operationType==='bridge_mep_crossing_gap')return validateCrossing(o);
+ if(o.operationType==='connect_adaptive_duct_junction'){
+   const ids=['mainInId','mainOutId','branchId'], ports=['mainInPort','mainOutPort','branchPort'];
+   if(!allowed(o,['operationType',...ids,...ports,'maxSetbackMm','minClearanceMm'])||
+      !ids.every(k=>positiveId(o[k]))||new Set(ids.map(k=>o[k])).size!==3||
+      !ports.every(k=>Number.isInteger(o[k])&&bounded(o[k],0,2147483647))||
+      !bounded(o.maxSetbackMm,Number.MIN_VALUE,2000)||!bounded(o.minClearanceMm,2200,10000))fail(o.operationType);
+   return;
+ }
  const fields=o.operationType==='split_and_offset_mep_run'
    ? ['elementId','startDistMm','endDistMm','offsetZMm','offsetLateralMm','angleDegrees','wallRegistration','wallLinkId','wallElementId']
    : o.operationType==='split_and_reduce_duct_run' ? ['elementId','startDistMm','endDistMm','transitionLengthMm','widthMm','heightMm','wallRegistration','wallLinkId','wallElementId'] : ['hostDuctId','terminalId','terminalConnectorId','branchWidthMm','branchHeightMm','transitionLengthMm'];
@@ -39,6 +73,10 @@ function validateCoordinationExecution(o){
     !bounded(o.branchWidthMm,20,5000)||!bounded(o.branchHeightMm,20,5000)||!bounded(o.transitionLengthMm,1,5000))fail(o.operationType);
 }
 const features={
+  connect_wall_hydrant_branch:'wall-hydrant-branch-v1',
+  reshape_tray_route_stock:'mep-preserve-tray-stock-v1',
+  connect_adaptive_duct_junction:'refined-coordination-rfi-v1',
+  bridge_mep_crossing_gap:crossingGapFeature,
   activate_coordination_sleeve_symbol:'sleeve-native-symbol-activation-v1',
   split_and_reduce_duct_run:'mep-bottom-aligned-duct-reduction-v1',
   split_and_offset_mep_run:'mep-coordination-executors-v1',connect_duct_terminal_branch:'mep-coordination-executors-v1',
@@ -47,19 +85,34 @@ const features={
 };
 export function native036Features(operations){
   return [...new Set(operations.flatMap(o=>features[o?.operationType]?[features[o.operationType]]:
+    o?.operationType==='set_view_display'&&has(o,'hideClutterCategories')?['mep-review-clutter-visibility-v1']:
     o?.operationType==='set_view_filter_override'&&filterExtended(o)?['view-parameter-filter-v1']:
-    isCoordinationDevice(o)?['coordination-device-guard-v1']:isFlushTerminal(o)?['mep-flush-terminal-family-v1']:hasSlopedPipeInput(o)?['mep-sloped-pipe-v1']:[]))];
+    isCoordinationDevice(o)?['coordination-device-guard-v1',...(has(o,'hydrantBranch')?['wall-hydrant-branch-v1']:[])]:isFlushTerminal(o)?['mep-flush-terminal-family-v1']:hasSlopedPipeInput(o)?['mep-sloped-pipe-v1']:[]))];
 }
 export function validateNative036Operation(o){
+  if(o.operationType==="reshape_tray_route_stock"){
+    if(!allowed(o,["operationType","elementId","start","end","tagIds"])||!positiveId(o.elementId)||!point(o.start)||!point(o.end)||
+      !opt(o,"tagIds",x=>Array.isArray(x)&&x.length<=16&&new Set(x).size===x.length&&x.every(positiveId))||
+      Math.hypot(o.start.xMm-o.end.xMm,o.start.yMm-o.end.yMm,o.start.zMm-o.end.zMm)<100)fail(o.operationType);
+    return;
+  }
   if(o.operationType==='activate_coordination_sleeve_symbol'&&(!allowed(o,['operationType','symbolId'])||!positiveId(o.symbolId)))fail(o.operationType);
   if(isCoordinationExecution(o)) return validateCoordinationExecution(o);
+  if(o.operationType==='create_family_instance'&&(has(o,'replaceElementId')||has(o,'hydrantBranch'))&&!isCoordinationDevice(o)) fail(o.operationType);
   if(isCoordinationDevice(o)){
+    if(has(o,'hydrantBranch')){
+      const b=o.hydrantBranch;
+      if(!positiveId(o.replaceElementId)||!allowed(b,['pipeId','pipeConnectorId','minClearanceMm','trimMm'])||
+         !positiveId(b.pipeId)||!Number.isInteger(b.pipeConnectorId)||!bounded(b.pipeConnectorId,0,2147483647)||
+         !bounded(b.minClearanceMm,2200,10000)||!opt(b,'trimMm',n=>bounded(n,0,300)))fail(o.operationType);
+    }
     const h=o.coordinationHost, role=o.coordinationDeviceKind, label=o.parameters?.['BIP:ALL_MODEL_INSTANCE_COMMENTS'];
     if(!['wall','overhead'].includes(role)||!positiveId(o.symbolId)||!positiveId(o.levelId)||!point(o.point)||
        typeof label!=='string'||!(label==='RevitAuto_Coord_QuickDefault'||label.startsWith('RevitAuto_Coord_QuickDefault: '))||
        ['hostElementId','linkedFloorUnderside','hostFace','fixedStructuralRole','steelSeatNormal','clearanceMm'].some(k=>has(o,k))||
-       (role==='wall'&&(!allowed(h,['linkInstanceId','linkedWallId'])||!positiveId(h.linkInstanceId)||!positiveId(h.linkedWallId)))||
-       (role==='overhead'&&has(o,'coordinationHost')))fail(o.operationType);
+       (role==='wall'&&(!allowed(h,['linkInstanceId','linkedWallId','searchAlongFace'])||!positiveId(h.linkInstanceId)||!positiveId(h.linkedWallId)||has(h,'searchAlongFace')&&(h.searchAlongFace!==true||!/^RevitAuto_Coord_QuickDefault: wall_(hydrant|panel|evacuation_sign)$/.test(label))))||
+       (role==='overhead'&&has(o,'coordinationHost'))||
+       (has(o,'replaceElementId')&&(!positiveId(o.replaceElementId)||role!=='wall'||label!=='RevitAuto_Coord_QuickDefault: wall_hydrant'||has(h,'searchAlongFace'))))fail(o.operationType);
   }
   if(o.operationType==='create_duct'&&['slopePercent','invertElevationMm','verifySlope'].some(k=>has(o,k)))fail(o.operationType);
   let fields;
@@ -130,19 +183,19 @@ export function validateNative036Operation(o){
     case 'place_penetration_sleeves': {
       const dimension=v=>Number.isFinite(v)&&v>0&&v<=10000;
       const row=v=>{
-        if(!allowed(v,['registrationId','pipeId','ductId','linkInstanceId','linkedHostId','center','thicknessMm',
+        if(!allowed(v,['registrationId','pipeId','ductId','cableTrayId','linkInstanceId','linkedHostId','center','thicknessMm',
           'diameterMm','widthMm','heightMm','symbolId'])||!clean(v.registrationId,100)||
           !positiveId(v.linkInstanceId)||!positiveId(v.linkedHostId)||!point(v.center)||!dimension(v.thicknessMm)||
           !opt(v,'symbolId',positiveId))return false;
         if(has(v,'pipeId'))return positiveId(v.pipeId)&&dimension(v.diameterMm)&&
-          !['ductId','widthMm','heightMm'].some(k=>has(v,k));
-        return positiveId(v.ductId)&&dimension(v.widthMm)&&dimension(v.heightMm)&&!has(v,'diameterMm');
+          !['ductId','cableTrayId','widthMm','heightMm'].some(k=>has(v,k));
+        return has(v,'ductId')!==has(v,'cableTrayId')&&positiveId(v.ductId??v.cableTrayId)&&dimension(v.widthMm)&&dimension(v.heightMm)&&!has(v,'diameterMm');
       };
       if(!allowed(o,[...base,'symbolId','levelId','penetrations'])||!positiveId(o.symbolId)||!positiveId(o.levelId)||
          !Array.isArray(o.penetrations)||o.penetrations.length<1||o.penetrations.length>100||
          !o.penetrations.every(row)||
          new Set(o.penetrations.map(v=>v.registrationId.toLowerCase())).size!==o.penetrations.length||
-         new Set(o.penetrations.map(v=>[v.pipeId??v.ductId,v.linkInstanceId,v.linkedHostId].join(':'))).size!==o.penetrations.length)
+         new Set(o.penetrations.map(v=>[v.pipeId??v.ductId??v.cableTrayId,v.linkInstanceId,v.linkedHostId].join(':'))).size!==o.penetrations.length)
         fail(o.operationType);
       break;
     }

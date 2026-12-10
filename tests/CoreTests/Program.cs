@@ -316,6 +316,14 @@ MepPenetrationSleevesRulesTests.Run(Test);
 BatchRollbackRulesTests.Run(Test);
 QaCoordinationRulesTests.Run(Test);
 MepCoordinationPriorityRulesTests.Run(Test);
+Test("wall hydrant branch bounds are fail closed", () =>
+{
+    const string branch="""{"operationType":"connect_wall_hydrant_branch","hydrantId":1,"hydrantConnectorId":0,"pipeId":2,"pipeConnectorId":1,"minClearanceMm":2200,"trimMm":300}""";
+    MepCoordinationExecutionRules.Validate(Json(branch));
+    foreach(var bad in new[]{branch.Replace("300","301"),branch.Replace("2200","2199"),branch.Replace("\"pipeId\":2","\"pipeId\":1")})
+        Throws("invalid_wall_hydrant_branch",()=>MepCoordinationExecutionRules.Validate(Json(bad)));
+});
+MepGapPairRulesTests.Run(Test);
 Phase1UpgradeRulesTests.Run(Test);
 Phase2BatchARulesTests.Run(Test);
 Phase2BatchBRulesTests.Run(Test);
@@ -733,6 +741,16 @@ Test("catalog path metadata change requires new review even when RFA hash is unc
  Throws("family_catalog_changed",()=>FamilyLibraryRules.MatchCatalogHash(changed.Sha256,reviewedHash));
 }));
 
+
+Test("route internal categoryless metadata requires Modified-only native geometryless base element",()=>{
+  if(!NativeChangeReceipt.IsInternalCategorylessModification(false,false,true,false,false,false))
+    throw new Exception("Expected exact modified native metadata.");
+  for(int i=0;i<6;i++){
+    bool[] flags=[false,false,true,false,false,false];flags[i]=!flags[i];
+    if(NativeChangeReceipt.IsInternalCategorylessModification(flags[0],flags[1],flags[2],flags[3],flags[4],flags[5]))
+      throw new Exception("Unexpected internal metadata accepted: "+i);
+  }
+});
 
 Test("native receipt preserves eight actual additions and three unreported modifications behind three primary elements",()=>{
  var c=new NativeChangeReceipt("doc",0);

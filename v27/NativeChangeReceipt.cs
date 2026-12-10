@@ -44,6 +44,8 @@ internal static class NativeDeletionRules
 // session/command lifetime, never labels unknown native elements as harmless or predicts a net diff.
 internal sealed class NativeChangeReceipt
 {
+    internal static bool IsInternalCategorylessModification(bool added,bool deleted,bool exactBaseType,
+        bool hasCategory,bool hasGeometry,bool hasBounds)=>!added&&!deleted&&exactBaseType&&!hasCategory&&!hasGeometry&&!hasBounds;
     internal const int DefaultElementLimit = 10000, DefaultEventLimit = 128;
     private readonly HashSet<long> added = [], modified = [], deleted = [];
     private readonly List<NativeReceiptEvent> events = [];
