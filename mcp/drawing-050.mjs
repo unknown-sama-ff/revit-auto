@@ -5,7 +5,7 @@ import {planSheetSet} from './sheet-set-planner.mjs';
 const finite=Number.isFinite;
 const id=z.number().int().positive().safe(),pos=z.number().finite().positive();
 export const tileFields={documentIdentity:z.string().min(1).max(200),expectedRevision:z.number().int().nonnegative(),elementIds:z.array(id).min(1).max(10000).refine(v=>new Set(v).size===v.length),
- floorPlanTypeId:id,planLevelId:id,titleBlockId:id,textTypeId:id,sheetPrefix:z.string().trim().min(1).max(24),namePrefix:z.string().trim().min(1).max(60).refine(v=>![...v].some(c=>c.charCodeAt(0)<32||'{}[]|;<>?'.includes(c)||c===String.fromCharCode(47)||c===String.fromCharCode(92)||c===':'),'Native view name contains a prohibited character.'),
+ floorPlanTypeId:id,planLevelId:id,titleBlockId:id,textTypeId:id,sheetPrefix:z.string().trim().min(1).max(24),namePrefix:z.string().trim().min(1).max(60).refine(v=>![...v].some(c=>c.charCodeAt(0)<32||'{}[]|;<>?'.includes(c)||c===String.fromCharCode(47)||c===String.fromCharCode(92)||c===':'),'Native view name contains a prohibited character.').default('机电综合平面'),
  scale:z.union([z.literal(50),z.literal(100)]),overlapMm:pos.max(10000).default(1000),paddingMm:pos.max(5000).default(500),rightTitleWidthMm:pos.max(1000).default(95),
  dimensionChains:z.array(z.object({axis:z.enum(["right","up"]),elementIds:z.array(id).min(2).max(20).refine(v=>new Set(v).size===v.length)}).strict()).max(20).default([]),tagRules:z.array(z.object({categoryId:z.number().int().negative(),tagTypeId:id,widthPaperMm:pos.max(120),heightPaperMm:pos.max(40)}).strict()).max(40).default([])};
 const rect=(q)=>q.length===4&&q.every(finite)&&q[0]<q[2]&&q[1]<q[3];
@@ -46,7 +46,7 @@ export function tiledPlan(a,src){
  const z=(ext[2][0]+ext[2][1])/2,tagRules=new Map(a.tagRules.map(t=>[t.categoryId,t]));if(tagRules.size!==a.tagRules.length)throw Error('Ambiguous tag rules.');
  const used=new Set(),review=[],batches=[];
  for(const {n,bounds:B,adjacent} of tiles){
- const [l,b,r,t]=B,x=(l+r)/2,y=(b+t)/2,title=a.namePrefix+' '+n,number=a.sheetPrefix+n;
+ const [l,b,r,t]=B,x=(l+r)/2,y=(b+t)/2,title=(a.namePrefix??'机电综合平面')+(/[一-鿿]/u.test(a.namePrefix??'机电综合平面')?'-':' ')+n,number=a.sheetPrefix+n;
  const ops=[validateDrawingProjection({operationType:'create_drawing_projection',id:'tile',name:title,viewFamilyTypeId:a.floorPlanTypeId,planLevelId:a.planLevelId,scale:s,originMm:[x,y,z],right:[1,0,0],up:[0,1,0],spanMm:[r-l,t-b,ext[2][1]-ext[2][0]]})];
  const occupied=[];
  // Dimensions refer only to stable extreme faces actually returned for reviewed elements,

@@ -17,7 +17,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>RevitAutoV27</AssemblyName>
-    <Version>0.5.0</Version>
+    <Version>0.5.1</Version>
     <RootNamespace>RevitAutoV27</RootNamespace>
     <LangVersion>latest</LangVersion>
     <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>

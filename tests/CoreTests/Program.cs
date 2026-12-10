@@ -316,6 +316,14 @@ MepPenetrationSleevesRulesTests.Run(Test);
 BatchRollbackRulesTests.Run(Test);
 QaCoordinationRulesTests.Run(Test);
 MepCoordinationPriorityRulesTests.Run(Test);
+Test("reviewed wall hydrant route rejects unbound or duplicate penetrations", () =>
+{
+    const string payload="""{"waypoints":[{"xMm":50,"yMm":80,"zMm":-2300}],"wallSleeves":[{"legIndex":1,"symbolId":3,"linkInstanceId":4,"linkedHostId":5,"center":{"xMm":70,"yMm":80,"zMm":-2300},"thicknessMm":200,"registrationId":"PEN-A"}]}""";
+    if (!MepCoordinationExecutionRules.IsHydrantRouteInputValid(Json(payload))) throw new Exception("Expected reviewed waypoint and wall to be accepted.");
+    foreach(var invalid in new[]{payload.Replace("\"legIndex\":1","\"legIndex\":2"),payload.Replace("\"thicknessMm\":200","\"thicknessMm\":0"),
+        payload.Insert(1,"\"trimMm\":0,"),payload.Replace("\"waypoints\"","\"unreviewed\"")})
+        if(MepCoordinationExecutionRules.IsHydrantRouteInputValid(Json(invalid)))throw new Exception("Accepted invalid route option.");
+});
 Test("wall hydrant branch bounds are fail closed", () =>
 {
     const string branch="""{"operationType":"connect_wall_hydrant_branch","hydrantId":1,"hydrantConnectorId":0,"pipeId":2,"pipeConnectorId":1,"minClearanceMm":2200,"trimMm":300}""";
@@ -1036,7 +1044,69 @@ Test("sleeve activation accepts one existing numeric symbol ID without a placeme
  _=PlanRules.Validate(Json("""[{"operationType":"activate_coordination_sleeve_symbol","symbolId":6}]"""));
  Throws("invalid_sleeve_activation",()=>PlanRules.Validate(Json("""[{"operationType":"activate_coordination_sleeve_symbol","symbolId":6,"autoPlace":true}]""")));
 });
+Test("Watched route fitting types are explicitly bounded and unique",()=>{
+    if(!MepCoordinationExecutionRules.IsSafeWatchedTrayFittingTypeSet([11,22]))
+        throw new Exception("Valid type IDs were rejected.");
+    foreach(long[] ids in new long[][] {[],[0],[11,11],[9007199254740992L],[1,2,3,4,5,6,7,8,9]})
+        if(MepCoordinationExecutionRules.IsSafeWatchedTrayFittingTypeSet(ids))
+            throw new Exception("Invalid type IDs were accepted.");
+});
+Test("Lifted isolated tray may trim only against one exact existing elbow",()=>{
+    if(!MepCoordinationExecutionRules.IsSafeLiftedElbowStockTrim(50,.01,true) ||
+        MepCoordinationExecutionRules.IsSafeLiftedElbowStockTrim(50,.11,true) ||
+        MepCoordinationExecutionRules.IsSafeLiftedElbowStockTrim(100.1,0,true) ||
+        MepCoordinationExecutionRules.IsSafeLiftedElbowStockTrim(-5,0,true) ||
+        MepCoordinationExecutionRules.IsSafeLiftedElbowStockTrim(50,0,false))
+        throw new Exception("Lifted tray trim must remain bounded, exact and axial.");
+});
+Test("Unused native tray symbol deletion has a fail-closed evidence contract",()=>{
+    bool Allows(bool complete=true,bool instance=false,bool reference=false,bool direct=false,
+        bool nativeCommit=true,bool rawDeletion=true,bool other=false)=>
+        MepCoordinationExecutionRules.IsProvenUnusedTraySymbolPurge(complete,instance,reference,direct,nativeCommit,rawDeletion,other);
+    if(!Allows() || Allows(complete:false) || Allows(instance:true) || Allows(reference:true) ||
+        Allows(direct:true) || Allows(nativeCommit:false) || Allows(rawDeletion:false) || Allows(other:true))
+        throw new Exception("A required unused-symbol proof may not be bypassed.");
+});
+Test("Duct 22.5-degree offset keeps measured slope stock and a strict angle whitelist",()=>{
+    var max=MepCoordinationExecutionRules.OffsetAdvanceMm(250,22.5);
+    if(Math.Abs(max-603.5533905932738)>.01 || !double.IsPositiveInfinity(MepCoordinationExecutionRules.OffsetAdvanceMm(250,23)))
+        throw new Exception("Offset sweep has wrong slope or validates an unsupported angle.");
+    var op=Json("""{"operationType":"split_and_offset_mep_run","elementId":8,"startDistMm":700,"endDistMm":4500,"offsetZMm":250,"angleDegrees":22.5,"minClearanceMm":2200}""");
+    MepCoordinationExecutionRules.Validate(op);
+    Throws("invalid_coordination_execution",()=>MepCoordinationExecutionRules.Validate(Json(op.GetRawText().Replace("4500","1400"))));
+});
 Drawing040RulesTests.Run(Test);
+Test("MEP service markers are stable, discipline-bound and reject disagreement", () => {
+    if(MepServiceIdentityRules.Resolve("tray","强电桥架")!="powerTray" ||
+       MepServiceIdentityRules.Resolve("tray","CABLETRAY_RUODIAN")!="weakTray" ||
+       MepServiceIdentityRules.Resolve("tray","fire alarm","residential power")!=null ||
+       MepServiceIdentityRules.Resolve("pipe","RA-SERVICE:powerTray;")!=null ||
+       MepServiceIdentityRules.Resolve("pipe", "DomesticColdWater")!="domestic")
+        throw new Exception("Native service evidence must remain discipline-bound.");
+    var mark=MepServiceIdentityRules.Append("existing note","powerTray");
+    if(mark!="existing note RA-SERVICE:powerTray;" || MepServiceIdentityRules.Append(mark,"powerTray")!=mark)
+        throw new Exception("Canonical marker must preserve notes and be idempotent.");
+});
+Test("vertical corner pipe splice only accepts an exact different takeout witness", () => {
+    const string input="""{"operationType":"bridge_mep_crossing_gap","firstElementId":111,"firstConnectorId":1,"secondElementId":222,"secondConnectorId":0,"strategy":"vertical_corner","reviewedRouteRef":"synthetic-check","minClearanceMm":2200,"elbowWitnessId":333}""";
+    MepCoordinationExecutionRules.ValidateBridge(Json(input));
+    Throws("invalid_mep_gap_bridge",()=>MepCoordinationExecutionRules.ValidateBridge(Json(input.Replace("333","111"))));
+    Throws("invalid_mep_gap_bridge",()=>MepCoordinationExecutionRules.ValidateBridge(Json(input.Replace("333","0"))));
+    Throws("invalid_mep_gap_bridge",()=>MepCoordinationExecutionRules.ValidateBridge(Json(input.Replace("2200","2199"))));
+});
+Test("a native isolated pressure merge cannot delete unrelated assets or rewrite its membership",()=>{
+    if(!MepCoordinationExecutionRules.ExactIsolatedMerge([11,12],[21,22,23],[11,12,21,22,23],[33],33) ||
+       MepCoordinationExecutionRules.ExactIsolatedMerge([11,12],[21,22,23],[11,12,21,22,23],[33,99],33) ||
+       MepCoordinationExecutionRules.ExactIsolatedMerge([11,12],[21,22,23],[11,12,21,22,99],[33],33))
+         throw new Exception("Only exact native reassociation is safe.");
+});
+Test("flush duct terminal permits only an exact native seat and bounded clearance",()=>{
+    const string op="""{"operationType":"connect_duct_terminal_branch","hostDuctId":111,"terminalId":222,"terminalConnectorId":1,"connectionMode":"flush_native","minClearanceMm":2200}""";
+    MepCoordinationExecutionRules.Validate(Json(op));
+    Throws("invalid_coordination_execution",()=>MepCoordinationExecutionRules.Validate(Json(op.Replace("222","111"))));
+    Throws("invalid_coordination_execution",()=>MepCoordinationExecutionRules.Validate(Json(op.Replace("2200","2199"))));
+    Throws("invalid_coordination_execution",()=>MepCoordinationExecutionRules.Validate(Json(op.Replace("2200","2200,\"branchWidthMm\":50"))));
+});
 Console.WriteLine($"{tests} core validation/lifecycle tests passed.");
 
 sealed class NativeTestDocument { public bool Open { get; set; } = true; }

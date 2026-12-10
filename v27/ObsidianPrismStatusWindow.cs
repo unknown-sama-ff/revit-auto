@@ -550,8 +550,15 @@ internal sealed class ObsidianPrismStatusWindow : Window
             VerticalAlignment = VerticalAlignment.Center
         });
         modeLeft.Children.Add(CreateInfoBadge(
-            "建模模式",
-            "控制 AI 面对图纸缺漏与冲突时的处理策略：\n· 快速出模：按商业/工业标准自主分层协调与批量推进，完成后附深化变更台账。\n· 精细建模：把图纸冲突、缺标高与错漏逐项挑出来，交给你核对拍板后再落模。"));
+            "建模模式（节奏与拍板权）",
+            "控制 AI 推进节奏与是否交给你逐项拍板：\n" +
+            "· 快速出模：大批量自动推进，最后统一交台账验收。\n" +
+            "· 精细建模：遇冲突/错漏先停下交给你核对拍板再落模。\n\n" +
+            "与「深化协调」的 4 种组合：\n" +
+            "1. 快速出模 + 开启深化协调：全自动商业交付（自主避让/翻弯/套管 + 变更台账）。\n" +
+            "2. 精细建模 + 开启深化协调：AI 算好深化避让方案，逐项等你批准后落模。\n" +
+            "3. 精细建模 + 关闭深化协调：严格按图审错，不改位，逐项登记图纸问题单。\n" +
+            "4. 快速出模 + 关闭深化协调：快速按原图翻模，冲突处留空登记不擅改。"));
         Grid.SetColumn(modeLeft, 0);
 
         var segmentTrack = new Border
@@ -726,8 +733,15 @@ internal sealed class ObsidianPrismStatusWindow : Window
             VerticalAlignment = VerticalAlignment.Center
         });
         leftGroup.Children.Add(CreateInfoBadge(
-            "深化协调",
-            "遇到管线撞梁、撞管、断口错位或图纸错漏时怎么处理：\n· 关闭（默认）：严格按原图建，遇到冲突停下登记，不擅自改位。\n· 开启：允许 AI 按工业标准自主深化修正（翻弯避让、跨障桥接、贴墙平移、微调标高并记录变更台账），仍保持 0 碰撞、不改链接模型。"));
+            "深化协调（改图权限边界）",
+            "控制遇撞梁、撞管、断口错位或错漏时，是否允许 AI 修改原图：\n" +
+            "· 关闭（按图建模）：严禁擅自改位/改标高，忠实 CAD 原图，冲突仅登记。\n" +
+            "· 开启（深化协调）：授权按工业标准翻弯避让、变扁过梁、水平绕行、加套管与微调标高（严守 0 碰撞、净高 ≥ 2.20 m、不改链接）。\n\n" +
+            "与「建模模式」的 4 种组合：\n" +
+            "1. 快速出模 + 开启：全自动商业交付并附变更台账。\n" +
+            "2. 精细建模 + 开启：AI 先出深化方案，等你拍板后再落模。\n" +
+            "3. 精细建模 + 关闭：纯审图挑错，逐项出 RFI 问题单。\n" +
+            "4. 快速出模 + 关闭：无争议段快速翻模，冲突段留空登记。"));
         Grid.SetColumn(leftGroup, 0);
 
         var rightGroup = new StackPanel
@@ -1490,12 +1504,30 @@ internal sealed class ObsidianPrismStatusWindow : Window
     {
         if (activityText is not null) activityText.Text = activity;
         if (undoText is not null) undoText.Text = undo;
-        if (locateButton is not null) locateButton.IsEnabled = idle;
-        if (compactLocateButton is not null) compactLocateButton.IsEnabled = idle;
-        if (!sameDocument)
+        if (locateButton is not null)
+        {
+            locateButton.IsEnabled = idle;
+            locateButton.Opacity = idle ? 1.0 : 0.45;
+        }
+        if (compactLocateButton is not null)
+        {
+            compactLocateButton.IsEnabled = idle;
+            compactLocateButton.Opacity = idle ? 1.0 : 0.45;
+        }
+        if (!idle)
+        {
+            if (locateMessage is not null) locateMessage.Text = "AI 执行中，完成后可定位";
+            if (compactLocateMessage is not null) compactLocateMessage.Text = "AI 执行中，完成后可定位";
+        }
+        else if (!sameDocument)
         {
             if (locateMessage is not null) locateMessage.Text = "当前文档没有最近构件记录";
             if (compactLocateMessage is not null) compactLocateMessage.Text = "当前文档没有最近构件记录";
+        }
+        else
+        {
+            if (locateMessage?.Text == "AI 执行中，完成后可定位") locateMessage.Text = string.Empty;
+            if (compactLocateMessage?.Text == "AI 执行中，完成后可定位") compactLocateMessage.Text = string.Empty;
         }
         // Render priority stays above Input; do not allow arbitrary input events while a
         // native API operation/transaction is on the stack.
@@ -1659,7 +1691,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
         return new Border
         {
             Padding = new Thickness(10, 3, 10, 3),
-            CornerRadius = new CornerRadius(999),
+            CornerRadius = new CornerRadius(8),
             Background = FreezeBrush(Color.FromArgb(0x22, color.R, color.G, color.B)),
             BorderBrush = FreezeBrush(Color.FromArgb(0x40, color.R, color.G, color.B)),
             BorderThickness = new Thickness(1),
@@ -1671,7 +1703,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
     {
         Margin = new Thickness(leftMargin, 0, 0, 0),
         Padding = new Thickness(10, 3, 10, 3),
-        CornerRadius = new CornerRadius(999),
+        CornerRadius = new CornerRadius(8),
         Background = background,
         VerticalAlignment = VerticalAlignment.Center,
         Child = new TextBlock

@@ -13,7 +13,7 @@ const citation=z.string().trim().min(1).max(180);
 const dimensionBinding=z.object({viewId:id,role:z.enum(['overall','location','elevation']),annotationId:id,ruleSource:citation}).strict();
 const noteRequirement=z.object({viewId:id,exactText:z.string().trim().min(1).max(1500),ruleSource:citation}).strict();
 const common={documentIdentity:z.string().min(1).max(200),expectedRevision:z.number().int().nonnegative(),elementIds:z.array(id).min(1).max(500)};
-const planFields={...common,mode:z.enum(['construction','fabrication']),namePrefix:z.string().trim().min(1).max(70),scale:z.number().int().min(1).max(24000),sectionTypeId:id,floorPlanTypeId:id.optional(),planLevelId:id.optional(),paddingMm:z.number().positive().max(100000),titleBlockId:id.optional(),sheetNumber:z.string().trim().min(1).max(40).optional(),dimensionTypeId:id.optional(),textTypeId:id.optional(),tagTypeId:id.optional(),sectionElementIds:z.array(id).min(1).max(500).optional(),tagSizePaperMm:z.tuple([z.number().positive(),z.number().positive()]).optional(),toleranceRules:z.array(toleranceRule).max(40).optional(),paperSize:z.enum(['A0','A1','A2','A3']).optional()};
+const planFields={...common,mode:z.enum(['construction','fabrication']),namePrefix:z.string().trim().min(1).max(70).optional(),scale:z.number().int().min(1).max(24000),sectionTypeId:id,floorPlanTypeId:id.optional(),planLevelId:id.optional(),paddingMm:z.number().positive().max(100000),titleBlockId:id.optional(),sheetNumber:z.string().trim().min(1).max(40).optional(),dimensionTypeId:id.optional(),textTypeId:id.optional(),tagTypeId:id.optional(),sectionElementIds:z.array(id).min(1).max(500).optional(),tagSizePaperMm:z.tuple([z.number().positive(),z.number().positive()]).optional(),toleranceRules:z.array(toleranceRule).max(40).optional(),paperSize:z.enum(['A0','A1','A2','A3']).optional()};
 const area=r=>(r[2]-r[0])*(r[3]-r[1]);
 const hit=(a,b)=>Math.min(a[2],b[2])>Math.max(a[0],b[0])&&Math.min(a[3],b[3])>Math.max(a[1],b[1]);
 export function labelLane(anchor,w,h,obstacles,bounds){
@@ -127,6 +127,7 @@ function basis(mode,element){
  return [['Front',x,up],['Side',y,up],['Top',x,(cross(x,y)[2]>0?mul(y,-1):y)]];
 }
 export function projectionPlan(args,src){
+ const prefix=args.namePrefix??(args.mode==='fabrication'?'加工三视图':'机电综合施工图');
  if(args.tagTypeId&&!args.tagSizePaperMm)throw Error('Measured native tag paper bounds are required for lane placement.');
  if(!src.elements?.length||!src.sectionTypes.some(t=>t.id===args.sectionTypeId))throw Error('Native source/type unavailable.');
  if(args.mode==='fabrication'&&src.elements.length!==1)throw Error('Select exactly one fabrication component.');
@@ -151,7 +152,7 @@ export function projectionPlan(args,src){
  const scale=layout?.scale??args.scale;
  for(const {name,right,up,axes,bounds,originMm,spanMm,target} of drafts){
  const view='proj'+(++sequence);
- operations.push(validateDrawingProjection({operationType:'create_drawing_projection',id:view,name:args.namePrefix+' '+name,...(args.mode==='fabrication'?{isolateElementIds:target.map(e=>e.id)}:{}),viewFamilyTypeId:args.sectionTypeId,...(name==='Plan'&&args.floorPlanTypeId?{viewFamilyTypeId:args.floorPlanTypeId,planLevelId:args.planLevelId}:{}),originMm,right,up,spanMm,scale}));
+ operations.push(validateDrawingProjection({operationType:'create_drawing_projection',id:view,name:prefix+(/[一-鿿]/u.test(prefix)?'-'+({Front:'正视',Side:'侧视',Top:'俯视',Plan:'平面',Section:'剖面'}[name]??name):' '+name),...(args.mode==='fabrication'?{isolateElementIds:target.map(e=>e.id)}:{}),viewFamilyTypeId:args.sectionTypeId,...(name==='Plan'&&args.floorPlanTypeId?{viewFamilyTypeId:args.floorPlanTypeId,planLevelId:args.planLevelId}:{}),originMm,right,up,spanMm,scale}));
  views.push({scale,viewId:'@'+view,name,spanMm});
  const paperBounds=[-spanMm[0]/2/scale,-spanMm[1]/2/scale,spanMm[0]/2/scale,spanMm[1]/2/scale],obstacles=[];
  const position=([x,y])=>point(add(originMm,add(mul(right,x*scale),mul(up,y*scale))));
@@ -179,7 +180,7 @@ export function projectionPlan(args,src){
 
  }
  if(paper?.matchingTitleBlocks.length===1&&args.sheetNumber){
- const sheet=planSheetSet({priorOperations:operations,titleBlockId:paper.matchingTitleBlocks[0],paperSize:paper.paperSize,customSheets:[{name:args.namePrefix,number:args.sheetNumber,views:views.map((v,i)=>({...v,point:{xMm:layout.slots[i].center[0],yMm:layout.slots[i].center[1],zMm:0}}))}]});
+ const sheet=planSheetSet({priorOperations:operations,titleBlockId:paper.matchingTitleBlocks[0],paperSize:paper.paperSize,customSheets:[{name:prefix,number:args.sheetNumber,views:views.map((v,i)=>({...v,point:{xMm:layout.slots[i].center[0],yMm:layout.slots[i].center[1],zMm:0}}))}]});
  operations.push(...sheet.operations);
  if(args.mode==='fabrication'&&args.textTypeId&&layout.notesArea){
  const [l,b,r,t]=layout.notesArea;

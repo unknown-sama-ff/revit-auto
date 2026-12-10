@@ -25,9 +25,9 @@ internal static class SplitAndOffsetMepRunService
         if(Math.Abs(x.Z)>1e-7) throw Bad("only horizontal source runs supported");
         var start=N("startDistMm")/Mm;var end=N("endDistMm")/Mm;
         var dz=N("offsetZMm");var dy=N("offsetLateralMm");var angle=N("angleDegrees",45);
-        if(Math.Abs(dz)>300 || Math.Abs(dy)>500 || angle is not (45 or 90)) throw Bad("offset/angle outside coordination policy");
+        if(Math.Abs(dz)>300 || Math.Abs(dy)>500 || (angle is not (22.5 or 45 or 90) || angle==22.5&&(c is not Duct || dy!=0))) throw Bad("offset/angle outside coordination policy");
         var off=(XYZ.BasisZ*dz+XYZ.BasisZ.CrossProduct(x)*dy)/Mm;
-        var advance=angle==45?off.GetLength():0;
+        var advance=MepCoordinationExecutionRules.OffsetAdvanceMm(off.GetLength()*Mm,angle)/Mm;
         var p=new[]{a,a+x*start,a+x*(start+advance)+off,a+x*(end-advance)+off,a+x*end,b};
         if(start<=0 || end>=l.Length || end-start<=2*advance || Enumerable.Range(0,5).Any(i=>p[i].DistanceTo(p[i+1])<=d.Application.ShortCurveTolerance)) throw Bad("insufficient stock");
         return (c,p);

@@ -17,6 +17,12 @@ flowchart LR
   E --> F["Readback, audit, images and quantities"]
 ```
 
+## v0.5.1 candidate: continuous elevation review and Chinese defaults
+
+- Screen a continuous MEP route against verified slab, overhead, obstacle and anchor-stock evidence before native execution.
+- New coordination names default to Simplified Chinese while retaining explicit names and legacy references. See the candidate release notes for limits.
+
+
 ## v0.5.0: detailed coordination, service coloring, and engineering drawings
 - Refined routes and bounded same-wall placement use the existing Detailed Coordination preference and preserve structured RFI evidence. Unverified routing or geometry cannot pass the native gate.
 - Engineering drawing tools plan overlapping sheet crops, reciprocal match references, space-aware native tags, limited native dimension chains, and fabrication summaries from native data.

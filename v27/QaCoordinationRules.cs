@@ -2,7 +2,8 @@ using System.Text.Json;
 namespace RevitAutoV27;
 internal static class QaCoordinationRules
 {
-    internal const string ViewName="RevitAuto - QA Coordination 3D";
+    internal const string LegacyViewName="RevitAuto - QA Coordination 3D";
+    internal const string ViewName="机电综合协调复核三维图";
     internal static readonly string[] Groups=["mainElementIds","sleeveElementIds","newElementIds","openElementIds"];
     internal static BridgeException Bad(string s)=>new("invalid_qa_operation",s);
     internal static string Op(JsonElement j)=>j.GetProperty("operationType").GetString()!;

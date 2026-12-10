@@ -1,5 +1,6 @@
 using Autodesk.Revit.DB;
 using Autodesk.Revit.DB.Plumbing;
+using Autodesk.Revit.DB.Structure;
 using System.Text.Json;
 
 namespace RevitAutoV27;
@@ -54,6 +55,139 @@ internal static class ConnectWallHydrantBranchService
            (b-far).DotProduct(v)<stock || (k-(b+v*(k-b).DotProduct(v))).GetLength()>Tol)
             throw Bad("Insufficient forward axial stock for DN65 native elbow.");
         return(f,p,inlet.Id,a,b,k,far,trim>0,sys);
+    }
+    // Reviewed waypoints run from source to the cabinet. Each crossing is bound to
+    // one fresh leg, with native structure/through-bore verification in this transaction.
+    internal static (IReadOnlyList<ElementId> affected, Func<object> verify) ExecuteReviewedRoute(
+        Document d, FamilyInstance cabinet, Connector inlet, JsonElement spec, double clearance)
+    {
+        var sourceId=spec.GetProperty("pipeId").GetInt64();
+        if(!MepCoordinationExecutionRules.IsHydrantRouteInputValid(spec)||!Wet65(inlet)||inlet.IsConnected||
+           cabinet.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)?.AsString()!="RevitAuto_Coord_QuickDefault: wall_hydrant"||
+           d.GetElement(new ElementId(sourceId)) is not Pipe source||
+           source.Location is not LocationCurve {Curve:Line line}||source.ReferenceLevel is not Level level||
+           source.get_Parameter(BuiltInParameter.RBS_PIPING_SYSTEM_TYPE_PARAM)?.AsElementId() is not ElementId system||
+           d.GetElement(system) is not PipingSystemType {SystemClassification:MEPSystemClassification.FireProtectWet}||
+           Ports(source.ConnectorManager) is not [_,_]||
+           source.ConnectorManager.Lookup(spec.GetProperty("pipeConnectorId").GetInt32()) is not Connector initial||
+           initial.IsConnected||initial.ConnectorType!=ConnectorType.End||initial.Shape!=ConnectorProfileType.Round||
+           initial.PipeSystemType!=PipeSystemType.FireProtectWet||initial.Radius*2*Mm is <64.9 or >100.1||
+           source.Pinned||source.GroupId!=ElementId.InvalidElementId)
+            throw Bad("Reviewed route requires an exact unprotected open wet pipe port (DN65–DN100) and one open wet DN65 cabinet inlet.");
+        var far=Ports(source.ConnectorManager).Single(x=>x.Id!=initial.Id);
+        var farId=far.Id;var farPosition=far.Origin;var farAxis=far.CoordinateSystem.BasisZ;
+        var farPeers=Peers(far).Select(x=>(x.Owner.UniqueId,x.Id)).ToHashSet();
+        var sourcePort=initial.Id; var cabinetPort=inlet.Id;
+        XYZ Pt(JsonElement v)=>new(v.GetProperty("xMm").GetDouble()/Mm,v.GetProperty("yMm").GetDouble()/Mm,v.GetProperty("zMm").GetDouble()/Mm);
+        XYZ? tap=spec.TryGetProperty("tapPoint",out var tj)?Pt(tj):null;
+        if(tap!=null && (line.Distance(tap)>Tol||tap.DistanceTo(initial.Origin)*Mm<400||tap.DistanceTo(farPosition)*Mm<400||
+           source.GetDependentElements(null).Any(id=>d.GetElement(id) is InsulationLiningBase or FamilyInstance)))
+            throw Bad("Takeoff station needs reviewed straight stock of at least 400 mm on both sides and no hosted branch or insulation.");
+        var originalOpen=initial.Origin;
+        XYZ[] nodes=[tap??initial.Origin,..spec.GetProperty("waypoints").EnumerateArray().Select(Pt),inlet.Origin];
+        var axes=nodes.Zip(nodes.Skip(1),(a,b)=>b-a).ToArray();
+        if(axes.Any(v=>v.GetLength()*Mm<80)||axes.Sum(v=>v.GetLength())*Mm>60000||
+           (tap==null?axes[0].Normalize().DotProduct(initial.CoordinateSystem.BasisZ)<.999999:
+               Math.Abs(axes[0].Normalize().DotProduct(line.Direction))>1e-5)||
+           axes[^1].Normalize().DotProduct(inlet.CoordinateSystem.BasisZ)>-.999999||
+           axes.Zip(axes.Skip(1),(a,b)=>a.Normalize().DotProduct(b.Normalize())).Any(dot=>Math.Abs(dot)>.002&&Math.Abs(dot-Math.Sqrt(.5))>.002))
+            throw Bad("Insufficient route stock, invalid terminal tangents, or turn not supported (45°/90°).");
+        var nominal=source.Diameter*Mm;
+        if(Math.Abs(nominal-65)>.1&&Math.Abs(nominal-100)>.1)throw Bad("Reviewed source nominal size must be DN65 or DN100.");
+        var pipes=new List<Pipe>();var fittings=new List<FamilyInstance>();
+        foreach(var (a,b) in nodes.Zip(nodes.Skip(1))){
+            var p=Pipe.Create(d,system,source.GetTypeId(),level.Id,a,b);
+            if(!p.get_Parameter(BuiltInParameter.RBS_PIPE_DIAMETER_PARAM).Set(65/Mm))throw Bad("Cannot set native DN65 route.");
+            pipes.Add(p);
+        }
+        d.Regenerate();
+        for(int i=1;i<pipes.Count;i++){
+            fittings.Add(d.Create.NewElbowFitting(At(pipes[i-1],nodes[i]),At(pipes[i],nodes[i]))??throw Bad("Native reviewed-route elbow failed at leg "+i));
+            d.Regenerate();
+        }
+        var first=At(pipes[0],nodes[0]);
+        Pipe? split=null; FamilyInstance? tapFitting=null;
+        if(tap is {} station){
+            split=d.GetElement(PlumbingUtils.BreakCurve(d,source.Id,station)) as Pipe??throw Bad("Native wet main split failed.");
+            d.Regenerate();
+            tapFitting=d.Create.NewTeeFitting(At(source,station),At(split,station),At(pipes[0],station))
+                ??throw Bad("Native wet main tee failed.");
+            fittings.Add(tapFitting);
+        }else if(Math.Abs(nominal-65)<=.1)first.ConnectTo(source.ConnectorManager.Lookup(sourcePort));
+        else fittings.Add(d.Create.NewTransitionFitting(source.ConnectorManager.Lookup(sourcePort),first)??throw Bad("Native DN100 to DN65 transition failed."));
+        At(pipes[^1],nodes[^1]).ConnectTo(cabinet.MEPModel!.ConnectorManager.Lookup(cabinetPort));
+        d.Regenerate();
+        var acks=new List<OperationReceipt>();
+        var walls=new List<MepPenetrationSleevesRules.VerifiedTrayWallPair>();
+        if(spec.TryGetProperty("wallSleeves",out var crossings)){
+            foreach(var row in crossings.EnumerateArray()){
+                long N(string k)=>row.GetProperty(k).GetInt64();
+                if(d.GetElement(new ElementId(N("linkInstanceId"))) is not RevitLinkInstance l||
+                   l.GetLinkDocument()?.GetElement(new ElementId(N("linkedHostId"))) is not Wall w||w.WallType.Kind!=WallKind.Basic||
+                   w.StructuralUsage!=StructuralWallUsage.NonBearing||w.get_Parameter(BuiltInParameter.WALL_STRUCTURAL_SIGNIFICANT)?.AsInteger()!=0)
+                    throw Bad("Registered route crossing is not a native linked non-bearing basic wall.");
+                var leg=pipes[(int)N("legIndex")];
+                var r=MepPenetrationSleevesService.Apply(d,JsonSerializer.SerializeToElement(new {operationType="place_penetration_sleeves",
+                    symbolId=N("symbolId"),levelId=level.Id.Value,penetrations=new[]{new {
+                        registrationId=row.GetProperty("registrationId").GetString(),pipeId=leg.Id.Value,linkInstanceId=N("linkInstanceId"),
+                        linkedHostId=N("linkedHostId"),center=row.GetProperty("center"),thicknessMm=row.GetProperty("thicknessMm").GetDouble(),diameterMm=65
+                    }}}));
+                walls.Add(new(leg.Id.Value,r.Created.Single(),N("linkInstanceId"),N("linkedHostId")));
+                acks.Add(r);
+            }
+        }
+        var route=pipes.Select(p=>p.Id).Concat(fittings.Select(f=>f.Id)).ToHashSet();
+        if(tapFitting is not null && split is not null) {
+            var permitted=route.Append(source.Id).Append(split.Id).Append(cabinet.Id).ToHashSet();
+            var extra=Ports(tapFitting.MEPModel!.ConnectorManager).SelectMany(Peers).Select(q=>q.Owner)
+                .Where(e=>!permitted.Contains(e.Id)).DistinctBy(e=>e.Id).ToArray();
+            if(extra.Length>3)throw Bad("Too many unreported native tee adapters.");
+            foreach(var e in extra){
+                if(e is not FamilyInstance f||e.Category?.BuiltInCategory!=BuiltInCategory.OST_PipeFitting||
+                   f.MEPModel?.ConnectorManager is not ConnectorManager manager||Ports(manager) is not [var a,var b]||
+                   new[]{a,b}.Any(q=>Peers(q) is not [var peer]||!Reciprocal(q,peer)||!permitted.Contains(peer.Owner.Id))||
+                   !new[]{a,b}.Any(q=>Peers(q).Any(peer=>peer.Owner.Id==tapFitting.Id)))
+                    throw Bad("An implicit tee adapter was not an exact reciprocal two-port pipe fitting.");
+                route.Add(f.Id);
+            }
+        }
+        var affected=route.Concat(walls.Select(w=>new ElementId(w.SleeveId))).Append(source.Id)
+            .Concat(split is null?Array.Empty<ElementId>():new[]{split.Id}).ToArray();
+        object Verify(){
+            var f=split is null?source.ConnectorManager.Lookup(farId):
+                Ports(source.ConnectorManager).Concat(Ports(split.ConnectorManager)).Single(q=>q.Origin.DistanceTo(farPosition)<=Tol);
+            if(f.Origin.DistanceTo(farPosition)>0.01/Mm||f.CoordinateSystem.BasisZ.DotProduct(farAxis)<.999999||
+               !Peers(f).Select(x=>(x.Owner.UniqueId,x.Id)).ToHashSet().SetEquals(farPeers)||Peers(f).Any(q=>!Reciprocal(f,q)))
+                throw Bad("Source far end changed.");
+            var ends=new List<Connector>{cabinet.MEPModel!.ConnectorManager.Lookup(cabinetPort)};
+            if(split is null)ends.Add(source.ConnectorManager.Lookup(sourcePort));
+            else{
+                var paired=Ports(source.ConnectorManager).Concat(Ports(split.ConnectorManager)).ToArray();
+                if(paired.SingleOrDefault(q=>q.Origin.DistanceTo(originalOpen)<=Tol) is not {IsConnected:false}||
+                   paired.Count(q=>Peers(q).Any(peer=>route.Contains(peer.Owner.Id)))!=2)
+                    throw Bad("Native tee failed to retain both outer main ends.");
+                ends.AddRange(paired.Where(q=>Peers(q).Any(peer=>route.Contains(peer.Owner.Id))));
+            }
+            if(ends.Any(x=>Peers(x) is not [var next]||!route.Contains(next.Owner.Id)||!Reciprocal(x,next))||
+               ends[0].Origin.DistanceTo(nodes[^1])>Tol||ends.Skip(1).Any(x=>x.Origin.DistanceTo(nodes[0])*Mm>300))
+                throw Bad("Both reviewed route ends must join reciprocally within the approved station.");
+            var network=route.Append(source.Id).Append(cabinet.Id).ToHashSet();
+            if(split is not null)network.Add(split.Id);
+            foreach(var id in route){
+                var p=d.GetElement(id);
+                var m=p is Pipe pp?pp.ConnectorManager:(p as FamilyInstance)?.MEPModel?.ConnectorManager;
+                if(m is null||Ports(m).Length!=(id==tapFitting?.Id?3:2)||Ports(m).Any(q=>Peers(q) is not [var peer]||!network.Contains(peer.Owner.Id)||!Reciprocal(q,peer)||
+                    q.MEPSystem is { } s && s.GetTypeId()!=system)){
+                    var detail=m is null?"no connector manager":string.Join("; ",Ports(m).Select(q=>$"{q.Id}=>{string.Join(",",Peers(q).Select(peer=>$"{peer.Owner.Id.Value}:{peer.Id}/{Reciprocal(q,peer)}"))}, type={q.MEPSystem?.GetTypeId().Value}"));
+                    throw Bad($"Route contains an open, foreign, or one-way connection: {id.Value}, {detail}.");
+                }
+            }
+            foreach(var a in acks)a.VerifyBimReadback?.Invoke();
+            var geometry=MepCoordinationExecutionGuard.Verify(d,affected,clearance,verifiedPipeWalls:walls);
+            return new {geometry,sourceNominalMm=nominal,fixtureInletDiameterMm=65,sleeves=acks.Select(a=>a.Evidence).ToArray(),
+                holeCut=false,linkedModelModified=false};
+        }
+        return (affected,Verify);
     }
     internal static void Validate(Document d,JsonElement op)=>_=Resolve(d,op);
     internal static (IReadOnlyList<ElementId> affected,Action verify) Execute(Document d,JsonElement op)

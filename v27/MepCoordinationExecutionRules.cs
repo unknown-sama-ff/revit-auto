@@ -11,11 +11,59 @@ internal static class MepCoordinationExecutionRules
     public const string BridgeFeature = "mep-crossing-gap-v1";
     public const string HydrantBranch = "connect_wall_hydrant_branch";
     public const string HydrantBranchFeature = "wall-hydrant-branch-v1";
+    public const string ReviewedHydrantRouteFeature = "reviewed-wall-hydrant-route-v1";
     public const string Branch = "connect_duct_terminal_branch";
     public const string Feature = "mep-coordination-executors-v1";
     public static bool IsOperation(string? name) => name is Offset or Branch or Reduce or Bridge or HydrantBranch or RefinedCoordinationRfi.AdaptiveJunction;
+    internal static double OffsetAdvanceMm(double shiftMm,double angleDegrees) => angleDegrees switch {
+        90=>0,45=>shiftMm,22.5=>shiftMm/Math.Tan(Math.PI/8),_=>double.PositiveInfinity
+    };
+    internal static bool IsProvenUnusedTraySymbolPurge(bool safeSnapshot,bool hasInstance,bool hasRoutingReference,
+        bool permitsDirectDelete,bool disappearedAtNativeCommit,bool observedDeleted,bool conflictingLifecycleEvent) =>
+        safeSnapshot && !hasInstance && !hasRoutingReference && !permitsDirectDelete &&
+        disappearedAtNativeCommit && observedDeleted && !conflictingLifecycleEvent;
+    internal static bool IsSafeWatchedTrayFittingTypeSet(IReadOnlyCollection<long> ids) =>
+        ids.Count is >=1 and <=8 && ids.All(id=>id>0 && id<=9007199254740991L) && ids.Distinct().Count()==ids.Count;
+    internal static bool IsSafeOpenTrayBorrow(double inwardMm,double lateralMm,double farDriftMm,double retainedMm, bool explicitBorrow = false,bool horizontalTurn90 = false) =>
+        double.IsFinite(inwardMm) && double.IsFinite(lateralMm) && double.IsFinite(farDriftMm) && double.IsFinite(retainedMm) &&
+        inwardMm >= 0.1 && inwardMm <= (explicitBorrow ? 1800.0000001 : 500.0000001) && lateralMm >= 0 && lateralMm <= .1 &&
+        farDriftMm >= 0 && farDriftMm <= .1 && retainedMm >= (horizontalTurn90 ? 600 : 800);
+
+    internal static bool IsSafeOpenTrayLift(double riseA,double riseB,double planarDriftA,double planarDriftB,double lengthMm) =>
+        double.IsFinite(riseA) && double.IsFinite(riseB) && double.IsFinite(planarDriftA) &&
+        double.IsFinite(planarDriftB) && double.IsFinite(lengthMm) &&
+        riseA >= .1 && riseA <= 750 && riseB >= .1 && riseB <= 750 && Math.Abs(riseA-riseB)<=.1 &&
+        planarDriftA is >=0 and <=.1 && planarDriftB is >=0 and <=.1 && lengthMm>=800;
+    internal static bool IsSafeLiftedElbowStockTrim(double inwardMm,double residualMm,bool explicitFitting) =>
+        explicitFitting && double.IsFinite(inwardMm) && inwardMm>=.1 && inwardMm<=100.0000001 &&
+        double.IsFinite(residualMm) && residualMm>=0 && residualMm<=.1;
     internal static bool Device(JsonElement op) => JsonDefaults.String(op,"operationType")=="create_family_instance" && JsonDefaults.Has(op,"coordinationDeviceKind");
     internal static IEnumerable<int> WallSearchOffsetsMm() => new[]{0}.Concat(Enumerable.Range(1,8).SelectMany(i=>new[]{100*i,-100*i}));
+    internal static bool IsHydrantRouteInputValid(JsonElement branch)
+    {
+        bool Has(JsonElement o,string k)=>o.TryGetProperty(k,out _);
+        bool Integral(JsonElement o,string k,long lo,long hi)=>o.TryGetProperty(k,out var v)&&v.ValueKind==JsonValueKind.Number&&v.TryGetInt64(out var n)&&n>=lo&&n<=hi;
+        bool Point(JsonElement v)=>v.ValueKind==JsonValueKind.Object&&v.EnumerateObject().Count()==3&&
+            new[]{"xMm","yMm","zMm"}.All(k=>v.TryGetProperty(k,out var p)&&p.ValueKind==JsonValueKind.Number&&p.TryGetDouble(out var n)&&double.IsFinite(n)&&Math.Abs(n)<=1e8);
+        if(!branch.TryGetProperty("waypoints",out var points))return !Has(branch,"wallSleeves")&&!Has(branch,"tapPoint");
+        if(Has(branch,"trimMm") || points.ValueKind!=JsonValueKind.Array||points.GetArrayLength() is <1 or >12||points.EnumerateArray().Any(v=>!Point(v)))return false;
+        if(branch.TryGetProperty("tapPoint",out var tap)&&!Point(tap))return false;
+        if(!branch.TryGetProperty("wallSleeves",out var sleeves))return true;
+        if(sleeves.ValueKind!=JsonValueKind.Array||sleeves.GetArrayLength() is <1 or >4)return false;
+        var ids=new HashSet<string>(StringComparer.Ordinal);
+        var walls=new HashSet<(long,long,long)>();
+        foreach(var s in sleeves.EnumerateArray()){
+            if(s.ValueKind!=JsonValueKind.Object||s.EnumerateObject().Count()!=7||
+               !Integral(s,"legIndex",0,points.GetArrayLength())||
+               !new[]{"symbolId","linkInstanceId","linkedHostId"}.All(k=>Integral(s,k,1,9007199254740991))||
+               !s.TryGetProperty("center",out var c)||!Point(c)||
+               !s.TryGetProperty("thicknessMm",out var t)||t.ValueKind!=JsonValueKind.Number||!t.TryGetDouble(out var h)||!(h>0&&h<=1000)||
+               !s.TryGetProperty("registrationId",out var key)||key.ValueKind!=JsonValueKind.String||
+               key.GetString() is not {Length:>0 and <=100} id||id!=id.Trim()||id.Any(char.IsControl)||!ids.Add(id)||
+               !walls.Add((s.GetProperty("legIndex").GetInt64(),s.GetProperty("linkInstanceId").GetInt64(),s.GetProperty("linkedHostId").GetInt64())))return false;
+        }
+        return true;
+    }
     internal static void ValidateDevice(JsonElement op)
     {
         if (!Device(op)) {
@@ -25,7 +73,7 @@ internal static class MepCoordinationExecutionRules
         if(JsonDefaults.Has(op,"hydrantBranch")){
             var branch=JsonDefaults.Get(op,"hydrantBranch");
             if(JsonDefaults.Int64(op,"replaceElementId") is not >0 || branch.ValueKind!=JsonValueKind.Object ||
-               branch.EnumerateObject().Any(x=>x.Name is not ("pipeId" or "pipeConnectorId" or "minClearanceMm" or "trimMm")) ||
+               branch.EnumerateObject().Any(x=>x.Name is not ("pipeId" or "pipeConnectorId" or "minClearanceMm" or "trimMm" or "waypoints" or "wallSleeves" or "tapPoint")) || !IsHydrantRouteInputValid(branch) ||
                branch.EnumerateObject().GroupBy(x=>x.Name).Any(g=>g.Count()!=1) ||
                JsonDefaults.Int64(branch,"pipeId") is not (>0 and <=9007199254740991) ||
                JsonDefaults.Int64(branch,"pipeConnectorId") is not (>=0 and <=int.MaxValue) ||
@@ -57,12 +105,18 @@ internal static class MepCoordinationExecutionRules
         _ => null
     };
 
+    internal static bool ExactIsolatedMerge(IReadOnlyCollection<long> original, IReadOnlyCollection<long> created,
+        IEnumerable<long> final, IEnumerable<long> deleted, long retired)
+        => original.Count==2 && created.Count==3 && original.Concat(created).Distinct().Count()==5 &&
+           deleted.SequenceEqual(new[]{retired}) && !original.Contains(retired) && !created.Contains(retired) &&
+           final.ToHashSet().SetEquals(original.Concat(created));
+
     internal static void ValidateBridge(JsonElement op)
     {
         BridgeException Invalid() => new("invalid_mep_gap_bridge","One exact pair, a reviewed route reference, and a bounded bridge strategy are required.");
         var strategy=JsonDefaults.String(op,"strategy");
         string[] extra=strategy switch {
-            "straight" or "corner"=>[], "offset"=>["startDistMm","endDistMm","offsetZMm","angleDegrees"],
+            "straight" or "corner"=>[], "vertical_corner"=>["elbowWitnessId"], "offset"=>["startDistMm","endDistMm","offsetZMm","angleDegrees"],
             "reduce"=>["widthMm","heightMm","transitionLengthMm"], "yield"=>["yieldRun"], _=>throw Invalid()
         };
         string[] common=["operationType","firstElementId","firstConnectorId","secondElementId","secondConnectorId","strategy","reviewedRouteRef","minClearanceMm"];
@@ -81,6 +135,7 @@ internal static class MepCoordinationExecutionRules
         if(string.IsNullOrWhiteSpace(route) || route.Length>120 || route.Any(char.IsControl))throw Invalid();
         if(strategy=="offset" && (N("endDistMm",1,30000)<=N("startDistMm",1,30000) ||
             N("angleDegrees",45,90) is not (45 or 90) || Math.Abs(N("offsetZMm",-300,300))<1))throw Invalid();
+        if(strategy=="vertical_corner" && I("elbowWitnessId",1,9007199254740991) is var w && (w==a||w==b))throw Invalid();
         if(strategy=="reduce"){_=N("widthMm",20,5000);_=N("heightMm",20,5000);_=N("transitionLengthMm",100,5000);}
         if(strategy=="yield"){
             var sub=JsonDefaults.Get(op,"yieldRun");
@@ -122,9 +177,11 @@ internal static class MepCoordinationExecutionRules
                 throw new BridgeException("invalid_adaptive_duct_junction","Supply three distinct exact ports, bounded setback and headroom.");
             return;
         }
+        var isFlush=kind==Branch && JsonDefaults.String(op,"connectionMode")=="flush_native";
         var allowed = kind == Offset
             ? new[] { "operationType", "elementId", "startDistMm", "endDistMm", "offsetZMm", "offsetLateralMm", "angleDegrees", "minClearanceMm", "wallRegistration", "wallLinkId", "wallElementId" }
             : kind == Reduce ? new[] { "operationType", "elementId", "startDistMm", "endDistMm", "transitionLengthMm", "widthMm", "heightMm", "minClearanceMm", "wallRegistration", "wallLinkId", "wallElementId" }
+            : isFlush ? new[]{"operationType","hostDuctId","terminalId","terminalConnectorId","connectionMode","minClearanceMm"}
             : new[] { "operationType", "hostDuctId", "terminalId", "terminalConnectorId", "branchWidthMm", "branchHeightMm", "transitionLengthMm", "minClearanceMm" };
         BridgeException Invalid(string detail) => new("invalid_coordination_execution", $"{kind}: {detail}");
         if (op.EnumerateObject().Any(p => !allowed.Contains(p.Name)) || op.EnumerateObject().GroupBy(p => p.Name).Any(g => g.Count() != 1)) throw Invalid("Unexpected or duplicate fields.");
@@ -147,7 +204,7 @@ internal static class MepCoordinationExecutionRules
             var end = Number("endDistMm", 0.01, 1000000);
             var z = Number("offsetZMm", -300, 300, 0);
             var lateral = Number("offsetLateralMm", -500, 500, 0);
-            var angle = Number("angleDegrees", 45, 90, 45);
+            var angle = Number("angleDegrees", 22.5, 90, 45);
             if (op.TryGetProperty("wallRegistration", out _) || op.TryGetProperty("wallLinkId", out _) || op.TryGetProperty("wallElementId", out _))
             {
                 _ = Id("wallLinkId", 1);
@@ -158,7 +215,7 @@ internal static class MepCoordinationExecutionRules
                     throw Invalid("An existing wall registration is transferable only for a vertical shift without lateral displacement.");
             }
             var shift = Math.Sqrt(z*z + lateral*lateral);
-            if (shift < 1 || angle is not (45 or 90) || end - start <= (angle == 45 ? 2*shift : 0))
+            if (shift < 1 || (angle==22.5 && (lateral!=0 || JsonDefaults.Has(op,"wallRegistration"))) || end - start <= 2*OffsetAdvanceMm(shift,angle))
                 throw Invalid("Invalid displacement, angle or transition stock.");
         }
         else if (kind == Reduce)
@@ -182,6 +239,7 @@ internal static class MepCoordinationExecutionRules
         {
             if (Id("hostDuctId", 1) == Id("terminalId", 1)) throw Invalid("Host and terminal must differ.");
             _ = Id("terminalConnectorId", 0, int.MaxValue);
+            if(isFlush)return;
             _ = Number("branchWidthMm", 20, 5000);
             _ = Number("branchHeightMm", 20, 5000);
             _ = Number("transitionLengthMm", 1, 5000);

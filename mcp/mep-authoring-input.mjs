@@ -4,7 +4,7 @@ export const isInlineAccessoryGeneration = op => op?.operationType === 'generate
 export const isAutonomousCoordinationFamily = op => op?.operationType==='generate_parametric_family' && op.geometryKind==='autonomous_coordination_device';
 export function validateAutonomousCoordinationFamily(op) {
   const file=(v,ext)=>typeof v==='string'&&/^[a-z]:[\\/]/i.test(v)&&!v.split(/[\\/]/).includes('..')&&v.toLowerCase().endsWith(ext);
-  if(op.autonomous!==true||op.loadIntoProject!==false||!/^RA_Gen_[A-Za-z0-9_-]{1,48}$/.test(op.familyName??'')||
+  if(op.autonomous!==true||op.loadIntoProject!==false||!/^(?:RA_Gen_[A-Za-z0-9_-]{1,48}|RA_自建_[一-鿿A-Za-z0-9_-]{1,48})$/.test(op.familyName??'')||
     !file(op.saveRfaPath,'.rfa')||op.saveRfaPath.split(/[\\/]/).at(-1)!==op.familyName+'.rfa'||
     (op.templatePath!==undefined&&!file(op.templatePath,'.rft')))throw new Error('Invalid autonomous coordination family name, trust attestation, or local artifact path.');
   if(Object.hasOwn(op,'inletFace')&&(op.connectorKind!=='wall_hydrant_dn65'||!['bottom','top','left','right'].includes(op.inletFace)))throw new Error('Invalid wall hydrant inlet face.');
@@ -93,3 +93,22 @@ export function validatePipeTypeConfiguration(op) {
       throw new Error('Invalid configure_pipe_type ' + key + '.');
   }
 }
+
+const defaultRoles={panel:'明装配电箱',hydrant:'明装消火栓箱',roundSleeve:'圆形穿墙套管',rectangularSleeve:'矩形穿墙套管',parkingLight:'车位协调灯具',device:'协调设备',pipeAccessory:'管道附件',ductAccessory:'风管附件'};
+export function coordinationFamilyName(role,specification,explicit){
+ if(explicit!==undefined)return explicit;
+ if(!Object.hasOwn(defaultRoles,role)||!/^([A-Za-z0-9_-]{1,32})$/.test(specification??''))throw Error('Missing or unsafe verified coordination specification.');
+ return 'RA_自建_'+defaultRoles[role]+'_'+specification;
+}
+export function applyFamilyNameDefault(op){
+ if(op?.operationType!=='generate_parametric_family'||op.familyName!==undefined)return op;
+ const role=({mep_penetration_sleeve_round:'roundSleeve',mep_penetration_sleeve_rectangular:'rectangularSleeve',mep_inline_pipe_accessory:'pipeAccessory',mep_inline_duct_accessory:'ductAccessory',autonomous_coordination_device:op.connectorKind==='wall_hydrant_dn65'?'hydrant':op.connectorKind==='round_pipe'?'pipeAccessory':op.connectorKind==='rectangular_duct'?'ductAccessory':'device'})[op.geometryKind];
+ if(!role)return op;
+ const dims=role==='hydrant'?['DN65']:role==='roundSleeve'?[op.innerDiameterMm,op.lengthMm]:role==='rectangularSleeve'?[op.innerWidthMm,op.innerHeightMm,op.lengthMm]:role==='pipeAccessory'?[op.diameterMm,op.lengthMm]:role==='ductAccessory'?[op.widthMm,op.heightMm,op.lengthMm]:[op.widthMm,op.depthMm,op.heightMm];
+ if(dims.some(v=>v!=='DN65'&&(!Number.isFinite(v)||v<=0)))throw Error('Cannot name a family without verified dimensions.');
+ const spec=dims.map(v=>String(v).replace('.','p')).join('x');
+ return {...op,familyName:coordinationFamilyName(role,spec)};
+}
+
+export const validWatchedTrayFittingTypeIds = ids => Array.isArray(ids) && ids.length >= 1 &&
+  ids.length <= 8 && ids.every(id=>Number.isSafeInteger(id) && id>0) && new Set(ids).size===ids.length;

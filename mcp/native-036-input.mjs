@@ -19,13 +19,14 @@ export const isCoordinationExecution=o=>['connect_wall_hydrant_branch','connect_
 const bounded=(n,min,max)=>Number.isFinite(n)&&n>=min&&n<=max;
 function validateCrossing(o){
  const common=['operationType','minClearanceMm','firstElementId','firstConnectorId','secondElementId','secondConnectorId','strategy','reviewedRouteRef'];
- const extra=new Map([['straight',[]],['corner',[]],['offset',['startDistMm','endDistMm','offsetZMm','angleDegrees']],['reduce',['widthMm','heightMm','transitionLengthMm']],['yield',['yieldRun']]]).get(o.strategy);
+ const extra=new Map([['straight',[]],['corner',[]],['vertical_corner',['elbowWitnessId']],['offset',['startDistMm','endDistMm','offsetZMm','angleDegrees']],['reduce',['widthMm','heightMm','transitionLengthMm']],['yield',['yieldRun']]]).get(o.strategy);
  if(!extra||Object.keys(o).length!==common.length+extra.length||!allowed(o,[...common,...extra])||
     ![o.firstElementId,o.secondElementId].every(positiveId)||o.firstElementId===o.secondElementId||
     ![o.firstConnectorId,o.secondConnectorId].every(n=>Number.isInteger(n)&&bounded(n,0,2147483647))||
     !clean(o.reviewedRouteRef,120)||!bounded(o.minClearanceMm,2200,10000))fail(o.operationType);
  if(o.strategy==='offset'&&(!bounded(o.startDistMm,1,30000)||!bounded(o.endDistMm,1,30000)||o.endDistMm<=o.startDistMm||
     !bounded(o.offsetZMm,-300,300)||Math.abs(o.offsetZMm)<1||![45,90].includes(o.angleDegrees)))fail(o.operationType);
+ if(o.strategy==='vertical_corner'&&(!positiveId(o.elbowWitnessId)||[o.firstElementId,o.secondElementId].includes(o.elbowWitnessId)))fail(o.operationType);
  if(o.strategy==='reduce'&&(![o.widthMm,o.heightMm].every(n=>bounded(n,20,5000))||!bounded(o.transitionLengthMm,100,5000)))fail(o.operationType);
  if(o.strategy==='yield'){
    const y=o.yieldRun;
@@ -51,6 +52,12 @@ function validateCoordinationExecution(o){
       !bounded(o.maxSetbackMm,Number.MIN_VALUE,2000)||!bounded(o.minClearanceMm,2200,10000))fail(o.operationType);
    return;
  }
+ if(o.operationType==='connect_duct_terminal_branch'&&o.connectionMode==='flush_native'){
+  if(!allowed(o,['operationType','hostDuctId','terminalId','terminalConnectorId','minClearanceMm','connectionMode'])||
+     !positiveId(o.hostDuctId)||!positiveId(o.terminalId)||o.hostDuctId===o.terminalId||
+     !Number.isInteger(o.terminalConnectorId)||!bounded(o.terminalConnectorId,0,2147483647)||!bounded(o.minClearanceMm,2200,10000))fail(o.operationType);
+  return;
+ }
  const fields=o.operationType==='split_and_offset_mep_run'
    ? ['elementId','startDistMm','endDistMm','offsetZMm','offsetLateralMm','angleDegrees','wallRegistration','wallLinkId','wallElementId']
    : o.operationType==='split_and_reduce_duct_run' ? ['elementId','startDistMm','endDistMm','transitionLengthMm','widthMm','heightMm','wallRegistration','wallLinkId','wallElementId'] : ['hostDuctId','terminalId','terminalConnectorId','branchWidthMm','branchHeightMm','transitionLengthMm'];
@@ -60,7 +67,7 @@ function validateCoordinationExecution(o){
    const wall=['wallRegistration','wallLinkId','wallElementId'].some(k=>has(o,k));
    if(wall&&(y!==0||typeof o.wallRegistration!=='string'||!/^[A-Za-z0-9_-]{1,80}$/.test(o.wallRegistration)||!positiveId(o.wallLinkId)||!positiveId(o.wallElementId))) fail(o.operationType);
    if(!positiveId(o.elementId)||!bounded(o.startDistMm,.01,1e6)||!bounded(o.endDistMm,.01,1e6)||
-      !bounded(z,-300,300)||!bounded(y,-500,500)||![45,90].includes(angle)||shift<1||o.endDistMm-o.startDistMm<=(angle===45?2*shift:0))
+      !bounded(z,-300,300)||!bounded(y,-500,500)||![22.5,45,90].includes(angle)||angle===22.5&&(y!==0||wall)||shift<1||o.endDistMm-o.startDistMm<=(angle===90?0:angle===45?2*shift:2*shift/Math.tan(Math.PI/8)))
      fail(o.operationType);
  }else if(o.operationType==='split_and_reduce_duct_run'){
    if(!positiveId(o.elementId)||!bounded(o.startDistMm,.01,1e6)||!bounded(o.endDistMm,.01,1e6)||
@@ -87,11 +94,26 @@ export function native036Features(operations){
   return [...new Set(operations.flatMap(o=>features[o?.operationType]?[features[o.operationType]]:
     o?.operationType==='set_view_display'&&has(o,'hideClutterCategories')?['mep-review-clutter-visibility-v1']:
     o?.operationType==='set_view_filter_override'&&filterExtended(o)?['view-parameter-filter-v1']:
-    isCoordinationDevice(o)?['coordination-device-guard-v1',...(has(o,'hydrantBranch')?['wall-hydrant-branch-v1']:[])]:isFlushTerminal(o)?['mep-flush-terminal-family-v1']:hasSlopedPipeInput(o)?['mep-sloped-pipe-v1']:[]))];
+    isCoordinationDevice(o)?['coordination-device-guard-v1',...(has(o,'hydrantBranch')?['wall-hydrant-branch-v1',...(has(o.hydrantBranch,'waypoints')?['reviewed-wall-hydrant-route-v1']:[])]:[])]:isFlushTerminal(o)?['mep-flush-terminal-family-v1']:hasSlopedPipeInput(o)?['mep-sloped-pipe-v1']:[]))];
+}
+function validHydrantRoute(b){
+  if(!has(b,'waypoints'))return !has(b,'wallSleeves')&&!has(b,'tapPoint');
+  const w=b.waypoints, exactPoint=v=>allowed(v,['xMm','yMm','zMm'])&&point(v)&&[v.xMm,v.yMm,v.zMm].every(n=>bounded(n,-1e8,1e8));
+  if(has(b,'trimMm')||!Array.isArray(w)||w.length<1||w.length>12||!w.every(exactPoint))return false;
+  if(has(b,'tapPoint')&&!exactPoint(b.tapPoint))return false;
+  if(!has(b,'wallSleeves'))return true;
+  const s=b.wallSleeves;
+  return Array.isArray(s)&&s.length>=1&&s.length<=4&&new Set(s.map(v=>v?.registrationId)).size===s.length&&
+    new Set(s.map(v=>[v?.legIndex,v?.linkInstanceId,v?.linkedHostId].join(':'))).size===s.length&&s.every(v=>
+      allowed(v,['legIndex','symbolId','linkInstanceId','linkedHostId','center','thicknessMm','registrationId'])&&
+      Number.isInteger(v.legIndex)&&bounded(v.legIndex,0,w.length)&&['symbolId','linkInstanceId','linkedHostId'].every(k=>positiveId(v[k]))&&
+      exactPoint(v.center)&&bounded(v.thicknessMm,Number.MIN_VALUE,1000)&&typeof v.registrationId==='string'&&
+      v.registrationId.length>0&&v.registrationId.length<=100&&v.registrationId.trim()===v.registrationId&&!/[\x00-\x1f\x7f]/.test(v.registrationId));
 }
 export function validateNative036Operation(o){
   if(o.operationType==="reshape_tray_route_stock"){
-    if(!allowed(o,["operationType","elementId","start","end","tagIds"])||!positiveId(o.elementId)||!point(o.start)||!point(o.end)||
+    if(!allowed(o,["operationType","elementId","start","end","tagIds","openStockMode"])||!positiveId(o.elementId)||!point(o.start)||!point(o.end)||
+      !opt(o,"openStockMode",x=>["axial_borrow","axial_borrow_90","elevation_lift","elevation_lift_trim"].includes(x))||
       !opt(o,"tagIds",x=>Array.isArray(x)&&x.length<=16&&new Set(x).size===x.length&&x.every(positiveId))||
       Math.hypot(o.start.xMm-o.end.xMm,o.start.yMm-o.end.yMm,o.start.zMm-o.end.zMm)<100)fail(o.operationType);
     return;
@@ -102,7 +124,8 @@ export function validateNative036Operation(o){
   if(isCoordinationDevice(o)){
     if(has(o,'hydrantBranch')){
       const b=o.hydrantBranch;
-      if(!positiveId(o.replaceElementId)||!allowed(b,['pipeId','pipeConnectorId','minClearanceMm','trimMm'])||
+      if(!positiveId(o.replaceElementId)||!allowed(b,['pipeId','pipeConnectorId','minClearanceMm','trimMm','waypoints','wallSleeves','tapPoint'])||
+         !validHydrantRoute(b)||
          !positiveId(b.pipeId)||!Number.isInteger(b.pipeConnectorId)||!bounded(b.pipeConnectorId,0,2147483647)||
          !bounded(b.minClearanceMm,2200,10000)||!opt(b,'trimMm',n=>bounded(n,0,300)))fail(o.operationType);
     }

@@ -17,7 +17,7 @@ public sealed class ConnectionStatus : IExternalCommand
     private static string currentDocumentIdentity = "";
     private static long currentRevision;
     private static Activity? active;
-    private sealed record RecentBatch(string Identity, long Revision, string? UndoLabel, string[] UniqueIds, Guid Key);
+    private sealed record RecentBatch(string Identity, long Revision, string? UndoLabel, string[] UniqueIds, string ChoiceLabel, Guid Key);
 
     internal sealed class Activity : IDisposable
     {
@@ -58,7 +58,24 @@ public sealed class ConnectionStatus : IExternalCommand
         {
             var identity = RevitCommandRouter.Identity(doc);
             var revision = RevitCommandRouter.Revision(doc);
-            recent = new RecentBatch(identity, revision, undoLabel, changed.Where(id => id > 0).Distinct().Select(id=>doc.GetElement(new ElementId(id))).OfType<Element>().Where(e=>e is not ElementType).Select(e=>e.UniqueId).ToArray(), Guid.NewGuid());
+            var elements = changed.Where(id => id > 0).Distinct()
+                .Select(id => doc.GetElement(new ElementId(id)))
+                .OfType<Element>()
+                .Where(e => e is not ElementType)
+                .ToList();
+            var modelCount = 0;
+            var viewCount = 0;
+            var filterCount = 0;
+            var otherCount = 0;
+            foreach (var e in elements)
+            {
+                if (e is View) viewCount++;
+                else if (e is ParameterFilterElement) filterCount++;
+                else if (e.get_BoundingBox(null) is not null) modelCount++;
+                else otherCount++;
+            }
+            var choiceLabel = StatusViewModel.FormatBatchChoiceLabel(revision, undoLabel, modelCount, viewCount, filterCount, otherCount);
+            recent = new RecentBatch(identity, revision, undoLabel, elements.Select(e => e.UniqueId).ToArray(), choiceLabel, Guid.NewGuid());
             history.Insert(0,recent); if(history.Count>20)history.RemoveAt(history.Count-1);
             currentDocumentIdentity = identity;
             currentRevision = revision;
@@ -91,7 +108,7 @@ public sealed class ConnectionStatus : IExternalCommand
             var undo = recent?.Identity==currentDocumentIdentity && recent is { UndoLabel: not null } batch && batch.Revision == currentRevision
                 ? "最近批量撤销记录：" + batch.UndoLabel
                 : "当前没有可确认的近期批量撤销记录";
-            window?.SetBatchChoices(history.Where(x=>x.Identity==currentDocumentIdentity).Select(x=>new ObsidianPrismStatusWindow.BatchChoice(x.Key,$"#{x.Revision} · {x.UndoLabel ?? "AI 操作"}（{x.UniqueIds.Length} 项）")).ToArray());
+            window?.SetBatchChoices(history.Where(x => x.Identity == currentDocumentIdentity).Select(x => new ObsidianPrismStatusWindow.BatchChoice(x.Key, x.ChoiceLabel)).ToArray());
             window?.UpdateActivity(lastActivity, undo, active is null, sameDocument, render);
         }
         catch (Exception ex) { Log.Write("Status panel refresh failed: " + ex.Message); }
@@ -149,7 +166,7 @@ public sealed class ConnectionStatus : IExternalCommand
                 {
                     uiDoc.Selection.SetElementIds(modelIds);
                     uiDoc.ShowElements(modelIds);
-                    window?.ShowLocateMessage($"已定位 {modelIds.Count} 个构件");
+                    window?.ShowLocateMessage($"已高亮定位 {modelIds.Count} 个构件");
                     window?.EnterCompactMode();
                     return;
                 }
@@ -158,12 +175,12 @@ public sealed class ConnectionStatus : IExternalCommand
                 if (targetView is not null)
                 {
                     uiDoc.RequestViewChange(targetView);
-                    window?.ShowLocateMessage($"已切换到视图：{targetView.Name}");
+                    window?.ShowLocateMessage($"该批次仅涉及视图，已切换到：{targetView.Name}");
                     window?.EnterCompactMode();
                     return;
                 }
 
-                window?.ShowLocateMessage("该批次仅修改了视图或设置，无三维构件可高亮");
+                window?.ShowLocateMessage("该批次仅修改了视图过滤器或属性，无三维构件可高亮");
             }
             catch (Exception ex)
             {

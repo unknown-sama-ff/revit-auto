@@ -63,7 +63,7 @@ internal static class MepCoordinationExecutionGuard
             throw new InvalidOperationException("wall_transfer_requires_full_perpendicular_crossing");
         return(wall,(a+b)/2,a.DistanceTo(b));
     }
-    internal static object Verify(Document doc,IEnumerable<ElementId> affectedIds,double minClearanceMm,WallTransfer? crossing=null,ElementId? middleId=null,string? deviceRole=null){
+    internal static object Verify(Document doc,IEnumerable<ElementId> affectedIds,double minClearanceMm,WallTransfer? crossing=null,ElementId? middleId=null,string? deviceRole=null,MepPenetrationSleevesRules.VerifiedTrayWallPair? verifiedTrayWall=null,IReadOnlyList<MepPenetrationSleevesRules.VerifiedTrayWallPair>? verifiedPipeWalls=null){
         if(!double.IsFinite(minClearanceMm)||minClearanceMm<2200||doc.GetWarnings().Count!=0)throw new InvalidOperationException("quality_guard_warning_or_invalid_clearance");
         var ids=affectedIds.Distinct().ToArray();if(ids.Length==0)throw new InvalidOperationException("quality_guard_empty");
         var contexts=new List<(Document d,Transform t,long link)>{(doc,Transform.Identity,0)};
@@ -83,7 +83,7 @@ internal static class MepCoordinationExecutionGuard
         foreach(var id in ids){
             var e=doc.GetElement(id)??throw new InvalidOperationException("affected_element_missing");
             var connectors=e is MEPCurve c?c.ConnectorManager:(e as FamilyInstance)?.MEPModel?.ConnectorManager;
-            if(connectors==null && deviceRole==null)throw new InvalidOperationException("affected_connectors_unknown");
+            if(connectors==null && deviceRole==null && id.Value!=verifiedTrayWall?.SleeveId && verifiedPipeWalls?.Any(pair=>pair.SleeveId==id.Value)!=true)throw new InvalidOperationException("affected_connectors_unknown");
             foreach(Connector port in connectors?.Connectors.Cast<Connector>() ?? Enumerable.Empty<Connector>()){if(port.ConnectorType!=ConnectorType.End && port.ConnectorType!=ConnectorType.Curve)continue;
                 foreach(Connector other in port.AllRefs){if(other.Owner.Id==id||other.ConnectorType==ConnectorType.Logical)continue;
                     if(!port.IsConnectedTo(other)||!other.IsConnectedTo(port))throw new InvalidOperationException("one_way_connector:"+id.Value);}}
@@ -109,7 +109,7 @@ internal static class MepCoordinationExecutionGuard
                     foreach(var s in raw){using var ws=SolidUtils.CreateTransformed(s,ctx.t);
                         var approvedExistingWall = crossing is not null && id==middleId && ctx.link==crossing.LinkId.Value &&
                             other.Id==crossing.WallId && cat==BuiltInCategory.OST_Walls;
-                        if(overlaps&&!approvedExistingWall)foreach(var a in own){using var clash=BooleanOperationsUtils.ExecuteBooleanOperation(a,ws,BooleanOperationsType.Intersect);if(clash.Volume>1e-9)throw new InvalidOperationException($"hard_collision:{id.Value}:{ctx.link}:{other.Id.Value}:{clash.Volume*Mm*Mm*Mm:F3}mm3");}
+                        if(overlaps&&!approvedExistingWall&&!(cat==BuiltInCategory.OST_Walls && (verifiedTrayWall?.Matches(id.Value,ctx.link,other.Id.Value)==true || verifiedPipeWalls?.Any(pair=>pair.Matches(id.Value,ctx.link,other.Id.Value))==true)))foreach(var a in own){using var clash=BooleanOperationsUtils.ExecuteBooleanOperation(a,ws,BooleanOperationsType.Intersect);if(clash.Volume>1e-9)throw new InvalidOperationException($"hard_collision:{id.Value}:{ctx.link}:{other.Id.Value}:{clash.Volume*Mm*Mm*Mm:F3}mm3");}
                         if(!floor)continue;
                         for(int k=0;k<points.Length;k++){var p=points[k]; if(p.X<ow.MinimumPoint.X||p.X>ow.MaximumPoint.X||p.Y<ow.MinimumPoint.Y||p.Y>ow.MaximumPoint.Y)continue;
                             using var line=Line.CreateBound(p-XYZ.BasisZ*50,p);using var opt=new SolidCurveIntersectionOptions();using var inter=ws.IntersectWithCurve(line,opt);

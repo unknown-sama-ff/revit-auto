@@ -145,7 +145,7 @@ internal static class ElectricalRunRules
             if (!double.IsFinite(actual.LengthMm) || actual.LengthMm <= 0 || actual.LengthMm > expectedLength + ToleranceMm ||
                 !PointOnSegmentWithinTolerance(actual.StartMm, start, end, ToleranceMm) ||
                 !PointOnSegmentWithinTolerance(actual.EndMm, start, end, ToleranceMm))
-                throw Invalid($"Native {label} trimmed by a same-plan fitting moved off its reviewed axis or exceeded reviewed bounds; roll back.");
+                throw new BridgeException("invalid_electrical_run", FormattableString.Invariant($"Native {label} trimmed by a same-plan fitting moved off its reviewed axis or exceeded reviewed bounds; roll back. Element {actual.ElementId}; expected {start} to {end} ({expectedLength:F3} mm), native {actual.StartMm} to {actual.EndMm} ({actual.LengthMm:F3} mm)."));
             return;
         }
         var forward = Distance(actual.StartMm, start) <= ToleranceMm && Distance(actual.EndMm, end) <= ToleranceMm;

@@ -9,6 +9,13 @@ internal static class MepPenetrationSleevesRules
     {
         internal long CurveId => PipeId ?? DuctId ?? CableTrayId!.Value;
     }
+    // Valid only after native sleeve placement and readback in the same transaction.
+    internal sealed record VerifiedTrayWallPair(long TrayId,long SleeveId,long LinkId,long WallId)
+    {
+        internal bool Matches(long subjectId,long? linkId,long obstacleId) =>
+            TrayId>0 && SleeveId>0 && TrayId!=SleeveId && LinkId>0 && WallId>0 &&
+            (subjectId==TrayId || subjectId==SleeveId) && linkId==LinkId && obstacleId==WallId;
+    }
     internal sealed record Input(long SymbolId,long LevelId,Row[] Rows);
     internal static BridgeException Invalid(string message)=>new("invalid_penetration_sleeve",message);
     internal const double StructuralIntersectionToleranceFt3 = 1e-9;

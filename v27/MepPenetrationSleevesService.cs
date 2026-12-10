@@ -146,6 +146,13 @@ internal static class MepPenetrationSleevesService
     }
     private static Envelope Read(FamilyInstance f,Crossing c)=>c.WidthAxis is null?ReadEnvelope(f):RectEnvelope(f,c);
     private static string Mark(string id)=>"Sleeve registration: "+id;
+    private static string RegistrationOnly(string? text)=> (text??"").Split(" "+MepServiceIdentityRules.Prefix,2,StringSplitOptions.None)[0];
+    private static string Mark(Document d,MepPenetrationSleevesRules.Row r) {
+        var mark=Mark(r.RegistrationId);
+        if(d.GetElement(new ElementId(r.CurveId)) is {} e && MepServiceIdentity.Role(e) is string role)
+            return MepServiceIdentityRules.Append(mark,role);
+        return mark;
+    }
     internal static FamilySymbol ValidateActivation(Document d,JsonElement op)
     {
         if (d.GetElement(new ElementId(op.GetProperty("symbolId").GetInt64())) is not FamilySymbol symbol ||
@@ -170,7 +177,7 @@ internal static class MepPenetrationSleevesService
             .Select(e=>e.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)?.AsString()).Where(t=>t!=null).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach(var r in input.Rows) {
             var (symbol,_)=Assets(d,input,r);
-            if(marks.Contains(Mark(r.RegistrationId)))throw Invalid("Sleeve already registered.");
+            if(marks.Any(m=>RegistrationOnly(m)==Mark(r.RegistrationId)))throw Invalid("Sleeve already registered.");
             var c=ReadCrossing(d,r);
             EnsureStructureClear(d,r,stage=>PreviewMaterial(d,symbol,c,stage));
         }
@@ -437,6 +444,35 @@ internal static class MepPenetrationSleevesService
 
 
 
+    // Caller owns the provisional transaction. Inputs are the approved registration, not inferred replacements.
+    internal static (OperationReceipt Sleeve,MepPenetrationSleevesRules.VerifiedTrayWallPair Pair)
+        PlaceForNewTray(Document d,CableTray tray,long symbolId,long levelId,string registrationId,
+            long linkInstanceId,long linkedHostId,double xMm,double yMm,double zMm,double thicknessMm,double widthMm,double heightMm)
+    {
+        if(!d.IsModifiable || !tray.IsValidObject || !tray.Document.Equals(d))
+            throw Invalid("A live tray in the caller's open project transaction is required.");
+        d.Regenerate();
+        var op=JsonSerializer.SerializeToElement(new {operationType="place_penetration_sleeves", symbolId,levelId,
+            penetrations=new[]{new {registrationId,cableTrayId=tray.Id.Value,linkInstanceId,linkedHostId,
+                center=new{xMm,yMm,zMm},thicknessMm,widthMm,heightMm}}});
+        var receipt=Apply(d,op);
+        return (receipt,new(tray.Id.Value,receipt.Created.Single(),linkInstanceId,linkedHostId));
+    }
+    internal static (OperationReceipt Sleeve,MepPenetrationSleevesRules.VerifiedTrayWallPair Pair)
+        PlaceForNewWetPipe(Document d,Pipe pipe,long symbolId,long levelId,string registrationId,long linkInstanceId,
+            long linkedHostId,double xMm,double yMm,double zMm,double thicknessMm,double diameterMm)
+    {
+        if(!d.IsModifiable||!pipe.IsValidObject||!pipe.Document.Equals(d)||
+           pipe.get_Parameter(BuiltInParameter.RBS_PIPING_SYSTEM_TYPE_PARAM)?.AsElementId() is not ElementId st||
+           d.GetElement(st) is not PipingSystemType {SystemClassification:MEPSystemClassification.FireProtectWet}||
+           d.GetElement(new ElementId(linkInstanceId)) is not RevitLinkInstance l||
+           l.GetLinkDocument()?.GetElement(new ElementId(linkedHostId)) is not Wall w||w.WallType.Kind!=WallKind.Basic||
+           w.StructuralUsage!=StructuralWallUsage.NonBearing||w.get_Parameter(BuiltInParameter.WALL_STRUCTURAL_SIGNIFICANT)?.AsInteger()!=0)
+            throw Invalid("Round wall route sleeve requires an exact wet pipe and verified linked non-bearing basic wall.");
+        var receipt=Apply(d,JsonSerializer.SerializeToElement(new {operationType="place_penetration_sleeves",symbolId,levelId,
+            penetrations=new[]{new {registrationId,pipeId=pipe.Id.Value,linkInstanceId,linkedHostId,center=new{xMm,yMm,zMm},thicknessMm,diameterMm}}}));
+        return (receipt,new(pipe.Id.Value,receipt.Created.Single(),linkInstanceId,linkedHostId));
+    }
     internal static OperationReceipt Apply(Document d,JsonElement op) {
         var input=MepPenetrationSleevesRules.Parse(op); Validate(d,op);
         var rows=new List<(long id,MepPenetrationSleevesRules.Row r,string placementPath,long? datumId)>();
@@ -445,12 +481,12 @@ internal static class MepPenetrationSleevesService
                 ?PlaceOnControlledPlane(d,sym,c)
                 :(d.Create.NewFamilyInstance(c.Center,sym,level,StructuralType.NonStructural),"level-based",(long?)null);
             if(placementPath=="level-based") Align(d,f,c);
-            if(f.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS) is not Parameter comment || comment.IsReadOnly || !comment.Set(Mark(r.RegistrationId))) throw Invalid("Cannot persist registration marker.");
+            if(f.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS) is not Parameter comment || comment.IsReadOnly || !comment.Set(Mark(d,r))) throw Invalid("Cannot persist registration marker.");
             rows.Add((f.Id.Value,r,placementPath,datumId)); }
         d.Regenerate();
         object[] Verify(){return rows.Select(row=>{var c=ReadCrossing(d,row.r);
             if(d.GetElement(new ElementId(row.id)) is not FamilyInstance f || (f.Host!=null && (f.Host is not (SketchPlane or ReferencePlane) || f.Host.Id.Value!=row.datumId)) || f.Symbol.Id.Value!=(row.r.SymbolId ?? input.SymbolId) ||
-                f.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)?.AsString()!=Mark(row.r.RegistrationId)) throw Invalid("Native sleeve identity/host mismatch.");
+                f.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)?.AsString()!=Mark(d,row.r)) throw Invalid("Native sleeve identity/host mismatch.");
             CheckGeometry(f,c);
             EnsureStructureClear(d,row.r,_=>new PreviewBody(MaterialOf(f),"native_instance_material"));
             var e=Read(f,c); var delta=e.Center.DistanceTo(c.Center)*Mm; var dot=Math.Abs(e.Axis.DotProduct(c.Axis));

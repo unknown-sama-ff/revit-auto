@@ -43,7 +43,7 @@ public sealed record PluginStatusSnapshot(
 
 public static class StatusViewModel
 {
-    public static (string Version, string ShortHash) ParseBuildVersion(string? informationalVersion, string fallbackVersion = "0.5.0")
+    public static (string Version, string ShortHash) ParseBuildVersion(string? informationalVersion, string fallbackVersion = "0.5.1")
     {
         if (string.IsNullOrWhiteSpace(informationalVersion))
             return (fallbackVersion, string.Empty);
@@ -65,7 +65,33 @@ public static class StatusViewModel
         // plan identifiers originating outside the built-in plan factory.
         var shortId = new string(planId.Where(c => char.IsAsciiLetterOrDigit(c) || c == '-').Take(12).ToArray());
         if (shortId.Length == 0) shortId = "plan";
-        return $"Revit-Auto · {operationCount} 项 · {shortId}";
+        return $"Revit-Auto · {operationCount} 步操作 · {shortId}";
+    }
+
+    public static string FormatBatchChoiceLabel(
+        long revision, string? undoLabel, int modelCount, int viewCount, int filterCount, int otherCount)
+    {
+        var prefix = $"#{revision} · {(string.IsNullOrWhiteSpace(undoLabel) ? "AI 操作" : undoLabel)}";
+        var parts = new List<string>();
+        if (modelCount > 0)
+        {
+            parts.Add($"{modelCount} 个构件");
+            if (viewCount > 0) parts.Add($"{viewCount} 个视图");
+            if (filterCount > 0) parts.Add($"{filterCount} 个过滤器");
+            return $"{prefix}（{string.Join("，", parts)}）";
+        }
+        if (viewCount > 0 || filterCount > 0)
+        {
+            if (viewCount > 0) parts.Add($"{viewCount} 个视图");
+            if (filterCount > 0) parts.Add($"{filterCount} 个过滤器");
+            var scope = viewCount > 0 && filterCount > 0
+                ? "仅视图/过滤器"
+                : viewCount > 0 ? "仅视图" : "仅过滤器";
+            return $"{prefix}（{scope} · {string.Join("，", parts)}）";
+        }
+        return otherCount > 0
+            ? $"{prefix}（仅属性/设置 · {otherCount} 项）"
+            : $"{prefix}（无模型构件变更）";
     }
 
     public static string FormatActivityProgress(string stage, int current, int total, string? operation, TimeSpan elapsed) =>

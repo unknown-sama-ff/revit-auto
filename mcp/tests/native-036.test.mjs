@@ -181,8 +181,18 @@ test('conservative sleeve bounds never certify native material or grant a clear 
 test('reviewed tray stock reshape requires an independent native route gate and exact pins at server',()=>{
   const op={operationType:'reshape_tray_route_stock',elementId:17,start:pt(10,20,30),end:pt(910,20,30),tagIds:[21]};
   assert.throws(()=>validateOperations([op]),/native route gate/);
+  for(const openStockMode of ['axial_borrow','axial_borrow_90','elevation_lift','elevation_lift_trim']) assert.doesNotThrow(()=>validateOperations([{...op,openStockMode}],{mepRouteGate:true}));
+  assert.throws(()=>validateOperations([{...op,openStockMode:'unsafe'}],{mepRouteGate:true}));
   assert.doesNotThrow(()=>validateOperations([op],{mepRouteGate:true}));
   assert.deepEqual(mepAuthoringFeatures([op]),['mep-preserve-tray-stock-v1']);
   for(const bad of [{...op,tagIds:[21,21]},{...op,elementId:'@unsafe'},{...op,end:pt(20,20,30)},{...op,unknownAllowance:true}])
     assert.throws(()=>validateOperations([bad],{mepRouteGate:true}));
+});
+
+test('exact existing horizontal tray elbow requires a pinned route gate',()=>{
+  const op={operationType:'create_fitting',fittingType:'elbow',firstElementId:17,firstConnectorId:1,secondElementId:18,secondConnectorId:0,reuseTrayElbowSymbolId:29};
+  assert.throws(()=>validateOperations([op]),/pinned native route gate/);
+  assert.doesNotThrow(()=>validateOperations([op],{mepRouteGate:true}));
+  for(const invalid of [{...op,fittingType:'transition'},{...op,reuseTrayElbowSymbolId:0}])
+    assert.throws(()=>validateOperations([invalid],{mepRouteGate:true}),/pinned native route gate/);
 });

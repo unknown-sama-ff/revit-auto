@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {validateOperations} from '../workflows.mjs';
-import {mepAuthoringFeatures} from '../mep-authoring-input.mjs';
+import {mepAuthoringFeatures,validWatchedTrayFittingTypeIds} from '../mep-authoring-input.mjs';
 import {callRevit} from '../bridge.mjs';
 const ra={operationType:'generate_parametric_family',geometryKind:'autonomous_coordination_device',autonomous:true,
  connectorKind:'none',familyName:'RA_Gen_Coordination',saveRfaPath:'X:\\Sample\\RA_Gen_Coordination.rfa',
@@ -118,4 +118,31 @@ test('explicit DN65 side inlet height preserves end clearances',()=>{
  assert.doesNotThrow(()=>validateOperations([op]));
  for(const change of [{inletHeightMm:34.99},{inletHeightMm:1565.01},{inletFace:'top'},{inletHeightMm:'1380'}])
    assert.throws(()=>validateOperations([{...op,...change}]));
+});
+
+test('Chinese coordination family and explicit legacy artifact binding',()=>{const familyName='RA_自建_明装消火栓箱_DN65';assert.doesNotThrow(()=>validateOperations([{...ra,familyName,saveRfaPath:ra.saveRfaPath.replace(ra.familyName,familyName)}]));assert.throws(()=>validateOperations([{...ra,familyName}]));});
+
+import {applyFamilyNameDefault,coordinationFamilyName} from '../mep-authoring-input.mjs';
+test('new family defaults only use verified roles and dimensions',()=>{assert.equal(applyFamilyNameDefault(ra),ra);assert.equal(coordinationFamilyName('parkingLight','300x150'),'RA_自建_车位协调灯具_300x150');assert.equal(applyFamilyNameDefault({...ra,familyName:undefined}).familyName,'RA_自建_协调设备_120x160x180');assert.throws(()=>coordinationFamilyName('panel','..'));});
+
+test('Explicit watched cable tray fitting IDs reject duplicates and out-of-range IDs',()=>{
+ assert.equal(validWatchedTrayFittingTypeIds([11,22]),true);
+ for(const value of [[],[0],[-1],[1.5],[11,11],[Number.MAX_SAFE_INTEGER+1],[1,2,3,4,5,6,7,8,9]])
+   assert.equal(validWatchedTrayFittingTypeIds(value),false);
+});
+
+test('A 22.5-degree duct offset may join one guarded atomic tray route without opening ordinary batches',()=>{
+ const shift={operationType:'split_and_offset_mep_run',elementId:5,startDistMm:700,endDistMm:4400,offsetZMm:250,angleDegrees:22.5,minClearanceMm:2200};
+ const tray={operationType:'create_cable_tray',cableTrayTypeId:10,levelId:11,start:{xMm:0,yMm:0,zMm:0},end:{xMm:3200,yMm:0,zMm:0},widthMm:600,heightMm:200};
+ assert.doesNotThrow(()=>validateOperations([shift]));
+ assert.throws(()=>validateOperations([{...shift,endDistMm:1400}]));
+ assert.throws(()=>validateOperations([{...shift,offsetLateralMm:25}]));
+ assert.throws(()=>validateOperations([shift,tray]),/standalone atomic/);
+ assert.doesNotThrow(()=>validateOperations([shift,tray],{mepRouteGate:true}));
+});
+test('native flush exhaust seat refuses resizing, same owner and below-gate clearance',async()=>{
+ const {validateOperations}=await import('../workflows.mjs');
+ const o={operationType:'connect_duct_terminal_branch',hostDuctId:111,terminalId:222,terminalConnectorId:1,connectionMode:'flush_native',minClearanceMm:2200};
+ assert.doesNotThrow(()=>validateOperations([o]));
+ for(const x of [{terminalId:111},{minClearanceMm:2199},{branchWidthMm:50}])assert.throws(()=>validateOperations([{...o,...x}]));
 });

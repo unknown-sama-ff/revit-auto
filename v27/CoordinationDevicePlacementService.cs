@@ -84,11 +84,11 @@ internal static class CoordinationDevicePlacementService
             old.Location is not LocationPoint location || location.Point.DistanceTo(point)*Foot>0.1 ||
             (old.LevelId!=ElementId.InvalidElementId && old.LevelId.Value!=JsonDefaults.Int64(op,"levelId")) ||
             old.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)?.AsString()!=HydrantMarker ||
-            !old.Symbol.Family.Name.StartsWith("RA_Gen_",StringComparison.Ordinal) ||
+            !ParametricFamilyGeneratorRules.IsGeneratedName(old.Symbol.Family.Name) ||
             old.Symbol.LookupParameter("CoordinationMountDatum")?.AsString()!="wall_back_bottom" ||
 
             symbol.Family.FamilyPlacementType!=FamilyPlacementType.WorkPlaneBased ||
-            !symbol.Family.Name.StartsWith("RA_Gen_",StringComparison.Ordinal) ||
+            !ParametricFamilyGeneratorRules.IsGeneratedName(symbol.Family.Name) ||
             symbol.LookupParameter("CoordinationMountDatum")?.AsString()!="wall_back_bottom" ||
             symbol.Category?.Id.Value!=(long)BuiltInCategory.OST_PlumbingFixtures ||
             old.HostFace is not Reference oldFace || oldFace.ElementId!=seat.Reference.ElementId ||
@@ -187,7 +187,7 @@ internal static class CoordinationDevicePlacementService
             throw Invalid("Linked face placement requires a work-plane based family.");
         var marker=JsonDefaults.String(JsonDefaults.Get(op,"parameters"),"BIP:ALL_MODEL_INSTANCE_COMMENTS");
         if(MepCoordinationExecutionRules.WallDeviceDatumMm(marker).HasValue &&
-            (!symbol.Family.Name.StartsWith("RA_Gen_",StringComparison.Ordinal) ||
+            (!ParametricFamilyGeneratorRules.IsGeneratedName(symbol.Family.Name) ||
               symbol.LookupParameter("CoordinationMountDatum")?.AsString()!="wall_back_bottom"))
             throw Invalid("Low wall mount requires a generated zero-offset rear datum.");
         var fi = d.Create.NewFamilyInstance(seat.Reference, seat.Point, seat.Direction, symbol);

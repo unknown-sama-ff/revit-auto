@@ -15,6 +15,11 @@ internal static class MepConnectionInputRules
     internal static string[] Validate(JsonElement op)
     {
         MepMixedJunctionRules.Validate(op);
+        if(JsonDefaults.Has(op,"reuseTrayElbowSymbolId") &&
+            (JsonDefaults.String(op,"operationType")!="create_fitting" ||
+             JsonDefaults.String(op,"fittingType")!="elbow" ||
+             JsonDefaults.Int64(op,"reuseTrayElbowSymbolId") is not (>0 and <=9007199254740991)))
+            throw Invalid("Explicit tray elbow reuse needs a positive existing symbol ID on an elbow fitting.");
         var active = Prefixes(op);
         foreach (var side in All.Except(active)) foreach (var suffix in new[] { "ElementId", "ConnectorId", "Connector" })
             if (op.TryGetProperty(side + suffix, out _)) throw Invalid("Unused endpoint fields are not part of this connection or fitting.");

@@ -45,7 +45,7 @@ export async function callRevit(method,params = {},signal,{requiredFeatures=[],i
       invalid('invalid_execution_mode','executionMode must be atomic or group_isolated.');
     const operations=Array.isArray(params.operations)?params.operations:[];
     const guardedAdaptive=Boolean(params.mepRouteGate)&&operations.filter(isCoordinationExecution).length===1&&
-      operations.some(op=>op?.operationType==='connect_adaptive_duct_junction');
+      operations.some(op=>['connect_adaptive_duct_junction','split_and_offset_mep_run'].includes(op?.operationType));
     if(params.mepRouteGate||params.rfiChanges)requiredFeatures=[...requiredFeatures,'refined-coordination-rfi-v1'];
     if(operations.some(isCoordinationExecution)&&(mode==='group_isolated'||operations.length!==1&&!guardedAdaptive||
       typeof params.documentIdentity!=='string'||!params.documentIdentity.trim()||!Number.isSafeInteger(params.expectedRevision)||params.expectedRevision<0))

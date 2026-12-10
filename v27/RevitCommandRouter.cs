@@ -136,7 +136,7 @@ internal static class RevitCommandRouter
                 return CommandResult.Success(DocumentLifecycleService.Dispatch(app, method, parameters, cancellation)).PrepareBounded();
             return method switch
             {
-                "revit.bridge.info" => CommandResult.Success(new { protocol = "revit-auto-2027-v2", version = "0.5.0", informationalVersion = typeof(App).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion, moduleVersionId = typeof(App).Module.ModuleVersionId.ToString(), features = new[] { "build-fingerprint", "drawing-source-geometry-v1", "plan-group-isolated-v1", "modeling-kickoff-strategy-v1", "coordination-preferences-v1", "ai-batch-ledger-v1", "autonomous-coordination-family-v1", "qa-coordination-view-v1", MepCoordinationExecutionRules.Feature, MepCoordinationExecutionRules.ReduceFeature, MepCoordinationExecutionRules.DeviceFeature, MepCoordinationExecutionRules.BridgeFeature, MepCoordinationExecutionRules.HydrantBranchFeature, MepRouteTransactionGate.Feature, "mep-preserve-tray-stock-v1", "mep-review-clutter-visibility-v1", RefinedCoordinationRfi.Feature, "sleeve-native-symbol-activation-v1", "bim-governance-v030", "modeling-kickoff-v1", "modeling-kickoff-chat-v2", "model-outlier-preflight-v1", "material-resolve-or-clone", "catalog-type-fallback-v1", "collision-explicit-generic-connections-v1", "collision-explicit-mep-categories-v1", "structural-end-contact-v1", "cad-safe-batch-preview", "readonly-query-pins", "plan-confirm-document-path-pin", "document-change-history", "room-boundaries", "native-type-resolver", "view-image-export", "batch-view-image-export", "controlled-structural-columns", "controlled-structural-elements", "steel-creation-end-controls-v1", "steel-geometry-audit-v1", "foundation-plan-size-readback", "foundation-vertical-extent-readback", "controlled-structural-foundation-family-generation", "controlled-wall-foundation", "controlled-rebar-creation", "controlled-ceiling-creation", "controlled-material-creation", "controlled-material-assignment", "isolated-material-appearance", "controlled-compound-material-assignment", "controlled-compound-layers", "wall-profile-creation", "controlled-railing-creation", "controlled-curtain-wall-config", "curtain-wall-audit-geometry", "controlled-railing-type-config", "commercial-cad-to-bim-v1", "controlled-element-transforms", "controlled-face-painting", "controlled-material-appearance", "material-fill-patterns", "controlled-fill-pattern-creation", "controlled-direct-shape", "controlled-slab-shape", "controlled-toposolid", "controlled-room-separation", "controlled-model-lines", "controlled-view-creation", "controlled-view-display", "controlled-elevation-callout-views", "controlled-view-templates-and-filters", "controlled-roof-creation", "readonly-material-quantities", "readonly-facade-catalog", "readonly-links-audit", "readonly-cad-link-geometry", "confined-cad-jsonl-export", "controlled-geometry-join", "deterministic-join-cut-order", "wall-per-end-join-control", "multi-discipline-topology-and-mep-fittings", "controlled-ifc-export", "confined-ifc-export", "controlled-pdf-export", "controlled-dwg-export", "controlled-nwc-export", "r19-full-revit-api-suite", "readonly-analytical-audit", "readonly-mep-system-balance", "readonly-cad-trace-index", "readonly-boq-extract", "readonly-schedule-data", "controlled-2d-annotations", "controlled-electrical-runs", "readonly-mep-disconnects", "architecture-type-copy", "architecture-primary-readback", "structural-floor-readback", "room-creation-readback", "grid-creation-readback", "opening-creation-readback", "opening-profile-failure-evidence", "opening-host-surface-readback", "explicit-grid-geometry", "controlled-titleblock-change", "controlled-hosted-opening-type-change", "controlled-hosted-opening-resize", "legacy-point-placement", "lighting-evidence", "panel-schedule-naming", "plan-lifetime-policy", "view-settings", "view-configuration", "viewport-geometry", "drawing-placement-move", "viewport-label-offset", "tag-leader-readback", "tag-target-readback", "tag-head-position-snapshot", "room-tag-leader-geometry-snapshot", "annotation-input-contracts", "dimension-creation-readback", "grid-dimension-reference-snapshot", "explicit-crop-bounds", "connector-resolution", "connector-criteria-connections", "fitting-connection-readback", "finite-parameter-values", "connector-orientation-evidence", "assigned-piping-classification", "connection-port-reservations", "assigned-system-type-evidence", "mechanical-port-audit-tristate", "ui-thread-audit-snapshot", "bounded-element-dependencies", "element-bounds-snapshot", "controlled-lighting-move", "native-stair-connections", "family-text-notes", "family-text-known-empty-owner", "family-text-pagination-view-bounds", "element-storage-schema-audit", "document-version-diff", "sheet-layout-diagnostics", "native-opening", "electrical-circuit-audit", "collision-check", "collision-exact-clearance", "collision-boolean-diagnostics", "flow-direction-diagnostic", "controlled-family-loading", "external-family-metadata-audit", "external-template-metadata-audit", "duct-dimension-contracts", "multiport-fitting-readback", "known-unassigned-equipment-connection", "family-catalog-snapshot", "native-change-receipts", "linked-floor-underside-fire-alarm-v1", "mep-split-verified-v1", "elbow-takeout-preflight-v1", "mixed-pipe-junction-v1", "linked-vertical-solid-probe-v1", "surface-alarm-isolated-copy-v1", "parameter-noop-receipts", "stair-cleanup-evidence", "explicit-stair-geometry", "native-stair-tread-minimum", "controlled-stairs-edit-scope" }.Concat(RevitCapabilities.MepAuthoring).Concat(RevitCapabilities.Native036).Append(RevitCapabilities.PenetrationSleeveGeneration).Concat(typeof(Document).GetMethod("IsInEditMode", Type.EmptyTypes) is null
+                "revit.bridge.info" => CommandResult.Success(new { protocol = "revit-auto-2027-v2", version = "0.5.1", informationalVersion = typeof(App).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion, moduleVersionId = typeof(App).Module.ModuleVersionId.ToString(), features = new[] { "build-fingerprint", "drawing-source-geometry-v1", "plan-group-isolated-v1", "modeling-kickoff-strategy-v1", "coordination-preferences-v1", "ai-batch-ledger-v1", "autonomous-coordination-family-v1", "qa-coordination-view-v1", MepCoordinationExecutionRules.Feature, MepCoordinationExecutionRules.ReduceFeature, MepCoordinationExecutionRules.DeviceFeature, MepCoordinationExecutionRules.BridgeFeature, MepCoordinationExecutionRules.HydrantBranchFeature, MepCoordinationExecutionRules.ReviewedHydrantRouteFeature, MepRouteTransactionGate.Feature, "mep-preserve-tray-stock-v1", "mep-review-clutter-visibility-v1", RefinedCoordinationRfi.Feature, "sleeve-native-symbol-activation-v1", "bim-governance-v030", "modeling-kickoff-v1", "modeling-kickoff-chat-v2", "model-outlier-preflight-v1", "material-resolve-or-clone", "catalog-type-fallback-v1", "collision-explicit-generic-connections-v1", "collision-explicit-mep-categories-v1", "structural-end-contact-v1", "cad-safe-batch-preview", "readonly-query-pins", "plan-confirm-document-path-pin", "document-change-history", "room-boundaries", "native-type-resolver", "view-image-export", "batch-view-image-export", "controlled-structural-columns", "controlled-structural-elements", "steel-creation-end-controls-v1", "steel-geometry-audit-v1", "foundation-plan-size-readback", "foundation-vertical-extent-readback", "controlled-structural-foundation-family-generation", "controlled-wall-foundation", "controlled-rebar-creation", "controlled-ceiling-creation", "controlled-material-creation", "controlled-material-assignment", "isolated-material-appearance", "controlled-compound-material-assignment", "controlled-compound-layers", "wall-profile-creation", "controlled-railing-creation", "controlled-curtain-wall-config", "curtain-wall-audit-geometry", "controlled-railing-type-config", "commercial-cad-to-bim-v1", "controlled-element-transforms", "controlled-face-painting", "controlled-material-appearance", "material-fill-patterns", "controlled-fill-pattern-creation", "controlled-direct-shape", "controlled-slab-shape", "controlled-toposolid", "controlled-room-separation", "controlled-model-lines", "controlled-view-creation", "controlled-view-display", "controlled-elevation-callout-views", "controlled-view-templates-and-filters", "controlled-roof-creation", "readonly-material-quantities", "readonly-facade-catalog", "readonly-links-audit", "readonly-cad-link-geometry", "confined-cad-jsonl-export", "controlled-geometry-join", "deterministic-join-cut-order", "wall-per-end-join-control", "multi-discipline-topology-and-mep-fittings", "controlled-ifc-export", "confined-ifc-export", "controlled-pdf-export", "controlled-dwg-export", "controlled-nwc-export", "r19-full-revit-api-suite", "readonly-analytical-audit", "readonly-mep-system-balance", "readonly-cad-trace-index", "readonly-boq-extract", "readonly-schedule-data", "controlled-2d-annotations", "controlled-electrical-runs", "readonly-mep-disconnects", "architecture-type-copy", "architecture-primary-readback", "structural-floor-readback", "room-creation-readback", "grid-creation-readback", "opening-creation-readback", "opening-profile-failure-evidence", "opening-host-surface-readback", "explicit-grid-geometry", "controlled-titleblock-change", "controlled-hosted-opening-type-change", "controlled-hosted-opening-resize", "legacy-point-placement", "lighting-evidence", "panel-schedule-naming", "plan-lifetime-policy", "view-settings", "view-configuration", "viewport-geometry", "drawing-placement-move", "viewport-label-offset", "tag-leader-readback", "tag-target-readback", "tag-head-position-snapshot", "room-tag-leader-geometry-snapshot", "annotation-input-contracts", "dimension-creation-readback", "grid-dimension-reference-snapshot", "explicit-crop-bounds", "connector-resolution", "connector-criteria-connections", "fitting-connection-readback", "finite-parameter-values", "connector-orientation-evidence", "assigned-piping-classification", "connection-port-reservations", "assigned-system-type-evidence", "mechanical-port-audit-tristate", "ui-thread-audit-snapshot", "bounded-element-dependencies", "element-bounds-snapshot", "controlled-lighting-move", "native-stair-connections", "family-text-notes", "family-text-known-empty-owner", "family-text-pagination-view-bounds", "element-storage-schema-audit", "document-version-diff", "sheet-layout-diagnostics", "native-opening", "electrical-circuit-audit", "collision-check", "collision-exact-clearance", "collision-boolean-diagnostics", "flow-direction-diagnostic", "controlled-family-loading", "external-family-metadata-audit", "external-template-metadata-audit", "duct-dimension-contracts", "multiport-fitting-readback", "known-unassigned-equipment-connection", "family-catalog-snapshot", "native-change-receipts", "linked-floor-underside-fire-alarm-v1", "mep-split-verified-v1", "elbow-takeout-preflight-v1", "mixed-pipe-junction-v1", "linked-vertical-solid-probe-v1", "surface-alarm-isolated-copy-v1", "parameter-noop-receipts", "stair-cleanup-evidence", "explicit-stair-geometry", "native-stair-tread-minimum", "controlled-stairs-edit-scope" }.Concat(RevitCapabilities.MepAuthoring).Concat(RevitCapabilities.Native036).Append(RevitCapabilities.PenetrationSleeveGeneration).Concat(typeof(Document).GetMethod("IsInEditMode", Type.EmptyTypes) is null
                     ? Array.Empty<string>() : new[] { "local-test-copy-lifecycle" }).ToArray(), planLifetimeMinutes = RuntimeFiles.ReadSettings().PlanLifetimeMinutes, connectorInspectionPolicy = "capability-aware-v2", documentIdentityPolicy = "native-session-equality", confirmationMode = "chat", requiresRevitConfirmation = false, revitVersion = app.Application.VersionNumber, revitBuild = app.Application.VersionBuild, pid = Environment.ProcessId }),
                 "revit.modeling.kickoff.request" => CommandResult.Success(ModelingKickoffService.Request(app, parameters)),
                 "revit.modeling.kickoff.status" => CommandResult.Success(ModelingKickoffService.Status(app, parameters)),
@@ -293,7 +293,7 @@ internal static class RevitCommandRouter
         if(nativeOperations.Any(x=>MepCoordinationExecutionRules.IsOperation(JsonDefaults.String(x,"operationType"))))
         {
             var refinedOps=nativeOperations.Where(x=>MepCoordinationExecutionRules.IsOperation(JsonDefaults.String(x,"operationType"))).ToArray();
-            var joint=wantsRouteGate && refinedOps.Length==1 && JsonDefaults.String(refinedOps[0],"operationType")==RefinedCoordinationRfi.AdaptiveJunction;
+            var joint=wantsRouteGate && refinedOps.Length==1 && JsonDefaults.String(refinedOps[0],"operationType") is RefinedCoordinationRfi.AdaptiveJunction or MepCoordinationExecutionRules.Offset;
             if((nativeOperations.Count!=1 && !joint) || executionMode!=PlanExecutionRules.Atomic ||
                 JsonDefaults.String(parameters,"documentIdentity")!=Identity(doc) || JsonDefaults.Int64(parameters,"expectedRevision")!=Revision(doc))
                 throw new BridgeException("unsafe_coordination_execution","Coordination execution requires one atomic operation and an exact document pin.");
@@ -310,6 +310,7 @@ internal static class RevitCommandRouter
                 throw new BridgeException("unsafe_batch_rollback","Batch rollback requires one atomic operation and an exact document pin.");
         }
         var routeGate=JsonDefaults.Get(parameters,"mepRouteGate");
+        if(routeGate.ValueKind==JsonValueKind.Undefined && nativeOperations.Any(op=>JsonDefaults.Has(op,"reuseTrayElbowSymbolId")))throw new BridgeException("unsafe_mep_route_gate","Explicit tray fitting reuse requires a pinned native route gate.");
         if(routeGate.ValueKind!=JsonValueKind.Undefined){
             if(diagnostic||executionMode!=PlanExecutionRules.Atomic||
                 JsonDefaults.String(parameters,"documentIdentity")!=Identity(doc)||JsonDefaults.Int64(parameters,"expectedRevision")!=Revision(doc))
@@ -490,6 +491,30 @@ internal static class RevitCommandRouter
             return ConfirmInlineAccessory(plan, executor, operations[0]);
         executor.CaptureArchitectureCopySources(operations);
         var guardedRoute=MepRouteTransactionGate.Read(doc,plan.MepRouteGate??default,operations);
+        var guardedPressureMerge=MepGapBridgeService.ReadIsolatedPressureMerge(doc,operations);
+        var watchedTraySymbolUses=MepRouteTransactionGate.ReadWatchedTraySymbolUses(doc,guardedRoute,operations);
+        var watchedTraySymbols = guardedRoute is not null && operations.Any(op => JsonDefaults.String(op,"operationType")=="create_cable_tray")
+            ? new FilteredElementCollector(doc).OfClass(typeof(FamilySymbol))
+                .Cast<FamilySymbol>().Where(symbol=>symbol.Category?.BuiltInCategory==BuiltInCategory.OST_CableTrayFitting).ToDictionary(symbol=>symbol.Id,symbol=>symbol.UniqueId)
+            : new Dictionary<ElementId,string>();
+        foreach(var typeId in guardedRoute?.WatchTrayFittingTypeIds??[])
+            if(doc.GetElement(new ElementId(typeId)) is FamilySymbol type)
+                watchedTraySymbols[type.Id]=type.UniqueId;
+        var missingTraySymbols = new HashSet<long>();
+        var traySymbolEffects = new List<object>();
+        var traySymbolsFirstMissingAtNativeCommit=new HashSet<long>();
+        void ObserveTraySymbols(string phase,int? operationIndex=null,string? operationType=null)
+        {
+            foreach(var symbol in watchedTraySymbols)
+            {
+                if(doc.GetElement(symbol.Key) is FamilySymbol { IsValidObject:true } current && current.UniqueId==symbol.Value)
+                    continue;
+                if(missingTraySymbols.Add(symbol.Key.Value)){
+                    if(phase=="after_native_commit")traySymbolsFirstMissingAtNativeCommit.Add(symbol.Key.Value);
+                    traySymbolEffects.Add(new { symbolId=symbol.Key.Value,firstMissingAt=phase,operationIndex,operationType });
+                }
+            }
+        }
         using var capture = new ReceiptCaptureScope(doc);
         if (plan.Operations.Count == 1 && JsonDefaults.String(plan.Operations[0], "operationType") == "create_stair")
             return ConfirmStair(app, doc, plan, cancellation, executor, capture.Recorder);
@@ -530,6 +555,7 @@ internal static class RevitCommandRouter
                         throw new BridgeException("bim_preview_changed", "The native findings differ from the reviewed plan. Nothing will be committed; preview again.");
                 }
                 var receipt = executor.Execute(op);
+                ObserveTraySymbols("operation_returned",progress.CompletedOperationCount+1,failedOperationType);
                 if (isBim) bimReceipts.Add(receipt);
                 created.AddRange(receipt.Created); changed.AddRange(receipt.Changed);
                 if (receipt.Evidence is not null) operationEvidence.Add(new { operationIndex = progress.CompletedOperationCount + 1, operationType = JsonDefaults.String(op, "operationType"), evidence = receipt.Evidence });
@@ -542,8 +568,28 @@ internal static class RevitCommandRouter
                 progress.Complete();
                 failedOperationType=null;failedElementId=null;
             }
+            MepPenetrationSleevesRules.VerifiedTrayWallPair? verifiedTrayWall=null;
+            if (created.Count>0) doc.Regenerate();
+            var serviceIdentity = MepServiceIdentity.Apply(doc,created);
+            if(serviceIdentity.Length>0) operationEvidence.Add(new {operationType="inherit_mep_service_identity",evidence=serviceIdentity});
+            if(guardedRoute?.TrayWall is {} wall){
+                if(!references.TryGetValue(wall.TrayAlias,out var trayId))
+                    throw new BridgeException("mep_route_quality_gate","Reviewed route sleeve alias did not resolve.");
+                var sleeve=(wall.IsPipe,doc.GetElement(trayId)) switch {
+                    (false,Autodesk.Revit.DB.Electrical.CableTray tray)=>MepPenetrationSleevesService.PlaceForNewTray(doc,tray,wall.SymbolId,wall.LevelId,
+                        wall.RegistrationId,wall.LinkId,wall.WallId,wall.X,wall.Y,wall.Z,wall.Thickness,wall.Width,wall.Height),
+                    (true,Autodesk.Revit.DB.Plumbing.Pipe pipe)=>MepPenetrationSleevesService.PlaceForNewWetPipe(doc,pipe,wall.SymbolId,wall.LevelId,
+                        wall.RegistrationId,wall.LinkId,wall.WallId,wall.X,wall.Y,wall.Z,wall.Thickness,wall.Width),
+                    _=>throw new BridgeException("mep_route_quality_gate","Reviewed sleeve carrier is not the exact expected route class.")
+                };
+                verifiedTrayWall=sleeve.Pair;
+                created.AddRange(sleeve.Sleeve.Created);
+                bimReceipts.Add(sleeve.Sleeve);
+                operationEvidence.Add(new {operationType="place_penetration_sleeves",evidence=sleeve.Sleeve.Evidence});
+            }
             status.Progress(plan.Operations.Count, plan.Operations.Count, "正在校验模型");
             doc.Regenerate();
+            ObserveTraySymbols("explicit_regenerate_returned");
             cancellation.ThrowIfCancellationRequested();
             executor.VerifyArchitectureCopiesBeforeCommit();
             executor.VerifyArchitecturePrimary("before-transaction-commit");
@@ -573,7 +619,20 @@ internal static class RevitCommandRouter
             executor.VerifyMultiportFittingCreations("before-transaction-commit");
             executor.VerifyUnassignedConnections("before-transaction-commit");
             executor.VerifyLightingMoves("before-transaction-commit");
+            ObserveTraySymbols("before_native_commit");
             if (transaction.Commit() != TransactionStatus.Committed) throw new InvalidOperationException(string.Join("; ", failureCapture.Messages.Prepend("Revit rejected the transaction.")));
+            ObserveTraySymbols("after_native_commit");
+            MepServiceIdentity.Verify(doc,serviceIdentity);
+            var symbolDelta = watchedTraySymbolUses.Length==0 ? null : capture.Recorder.Snapshot(Revision(doc),"tray-symbol-provisional",created,changed);
+            var auditedPurges = watchedTraySymbolUses.Where(b=>symbolDelta is {CaptureComplete:true,ObservedEventCount:1} &&
+                MepCoordinationExecutionRules.IsProvenUnusedTraySymbolPurge(true,b.HasInstance,b.HasRoutingReference,false,
+                    traySymbolsFirstMissingAtNativeCommit.Contains(b.Id),
+                    symbolDelta.ObservedDeletedElementIds.Contains(b.Id)&&doc.GetElement(new ElementId(b.Id)) is null,
+                    symbolDelta.ObservedModifiedElementIds.Contains(b.Id)||symbolDelta.ObservedAddedElementIds.Contains(b.Id))).ToArray();
+            if(guardedRoute?.WatchTrayFittingTypeIds.Any(id=>missingTraySymbols.Contains(id)&&!auditedPurges.Any(q=>q.Id==id))==true)
+                throw new BridgeException("protected_tray_fitting_type_changed",
+                    "An expressly monitored tray fitting type disappeared without complete unused-symbol proof; the native group will roll back.",
+                    new { traySymbolEffects,watchedTraySymbolUses });
             // Commit runs native regeneration/failure processing. Verify its final result
             // while the containing group is still available for a complete rollback.
             var architectureCopyVerification = executor.VerifyArchitectureCopiesBeforeCommit();
@@ -609,14 +668,17 @@ internal static class RevitCommandRouter
                 if (failureCapture.WarningCount != "0")
                     throw new BridgeException("coordination_native_warnings","Native processing raised warnings; the coordination transaction group will roll back.");
                 var observed = capture.Recorder.Snapshot(Revision(doc),"coordination-provisional",created,[]);
+                var pressureMerge=MepGapBridgeService.VerifyIsolatedPressureMerge(doc,guardedPressureMerge,created,observed);
+                if(pressureMerge is not null)operationEvidence.Add(new {operationType="verify_isolated_pressure_system_merge",evidence=pressureMerge});
                 if (!observed.CaptureComplete || observed.ObservedEventCount==0 ||
-                    observed.DeletionClassification.BusinessElementIds.Length!=0 ||
-                    observed.DeletionClassification.UnknownElementIds.Length!=0)
+                    pressureMerge is null && (observed.DeletionClassification.BusinessElementIds.Length!=0 ||
+                    observed.DeletionClassification.UnknownElementIds.Length!=0))
                     throw new BridgeException("coordination_unverified_native_effect","Native change coverage is incomplete or a pre-existing element would be deleted.");
             }
+            if (verifiedTrayWall is not null) bimReceipts.Last().VerifyBimReadback?.Invoke();
             object? mepRouteVerification=guardedRoute is null ? null :
                 MepRouteTransactionGate.Verify(doc,guardedRoute,created,
-                    capture.Recorder.Snapshot(Revision(doc),"mep-route-provisional",created,changed),failureCapture.WarningCount);
+                    capture.Recorder.Snapshot(Revision(doc),"mep-route-provisional",created,changed),failureCapture.WarningCount,verifiedTrayWall,auditedPurges);
             foreach (var receipt in bimReceipts) receipt.VerifyBimReadback?.Invoke();
             if (bimReceipts.SelectMany(r => r.Created.Concat(r.Changed)).Any(id => doc.GetElement(new ElementId(id)) is not { IsValidObject: true }))
                 throw new BridgeException("bim_post_commit_readback", "A reviewed BIM result failed the post-transaction existence check.");
@@ -683,7 +745,7 @@ internal static class RevitCommandRouter
             status.End(rolledBack ? $"失败，已回滚 · 创建 0 · 修改 0 · 保留新增警告 0（事务报告 {failureCapture.WarningCount}）"
                 : $"失败，未能确认回滚 · 构件和警告状态未知（事务报告 {failureCapture.WarningCount}）");
             Log.Write($"Failed plan={plan.PlanId}; rolledBack={rolledBack}; error={ex}");
-            plan.Receipt = new { planId = plan.PlanId, status = plan.Status, rolledBack, completedOperationCount = progress.CompletedOperationCount, failedOperationIndex = progress.FailedOperationIndex, failedOperationType, failedElementId, createdElementIds = Array.Empty<long>(), nativeChanges = capture.Recorder.Snapshot(Revision(doc), "failed", created, changed), warnings = failureCapture.Messages, code = "execution_failed", causeCode = (ex as BridgeException)?.Code, causeDetails = (ex as BridgeException)?.Details, message = ex.Message };
+            plan.Receipt = new { planId = plan.PlanId, status = plan.Status, rolledBack, completedOperationCount = progress.CompletedOperationCount, failedOperationIndex = progress.FailedOperationIndex, failedOperationType, failedElementId, watchedTraySymbolCount=watchedTraySymbols.Count, traySymbolEffects, createdElementIds = Array.Empty<long>(), nativeChanges = capture.Recorder.Snapshot(Revision(doc), "failed", created, changed), warnings = failureCapture.Messages, code = "execution_failed", causeCode = (ex as BridgeException)?.Code, causeDetails = (ex as BridgeException)?.Details, message = ex.Message };
             Log.Write($"Plan={plan.PlanId}; completed={progress.CompletedOperationCount}; failedOperationIndex={progress.FailedOperationIndex}");
             return CommandResult.Failure("execution_failed", ex.Message, plan.Receipt);
         }
@@ -829,9 +891,12 @@ internal static class RevitCommandRouter
                 type = null; elementId = null;
                 doc.Regenerate();
                 cancellation.ThrowIfCancellationRequested();
+                var serviceIdentity = MepServiceIdentity.Apply(doc,localCreated);
+                if(serviceIdentity.Length>0) localEvidence.Add(new { operationIndex=spec.Operations[0].Index, operationType="inherit_mep_service_identity", evidence=serviceIdentity });
                 VerifyBeforeCommit(executor, "before-transaction-commit");
                 if (transaction.Commit() != TransactionStatus.Committed)
                     throw new BridgeException("native_transaction_rejected", string.Join("; ", failureCapture.Messages.Prepend("Revit rejected the transaction.")));
+                MepServiceIdentity.Verify(doc,serviceIdentity);
                 VerifyBeforeCommit(executor, "after-transaction-commit");
                 var deviceReadback=executor.VerifyCoordinationDevices();
                 if(deviceReadback.Length>0){

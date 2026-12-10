@@ -7,6 +7,9 @@ internal static class ParametricFamilyGeneratorRules
 {
     public static readonly string[] GeometryKinds = ["box_extrusion", "canopy_extrusion", "louver_array", "double_door", "round_pile", "rectangular_cap", "polygon_cap", "mep_inline_pipe_accessory", "mep_inline_duct_accessory", "mep_duct_terminal_flush", "mep_penetration_sleeve_round", "mep_penetration_sleeve_rectangular", "autonomous_coordination_device"];
 
+    internal static bool IsGeneratedName(string name) =>
+        name.StartsWith("RA_Gen_", StringComparison.Ordinal) && name.Length > 7 && name.All(c=>char.IsAsciiLetterOrDigit(c) || c is '_' or '-') ||
+        name.StartsWith("RA_自建_", StringComparison.Ordinal) && name.Length > 6 && name.All(c=>char.IsAsciiLetterOrDigit(c) || c is '_' or '-' || c is >= '一' and <= '鿿');
     private static BridgeException Invalid(string message) => new("invalid_operation", message);
 
     public static void Validate(JsonElement op)
@@ -45,9 +48,8 @@ internal static class ParametricFamilyGeneratorRules
         if (geomKind == "autonomous_coordination_device")
         {
             if (JsonDefaults.Get(op, "autonomous").ValueKind != JsonValueKind.True ||
-                !name.StartsWith("RA_Gen_", StringComparison.Ordinal) || name.Length <= 7 ||
-                !name.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-'))
-                throw Invalid("Autonomous coordination generation requires autonomous:true and a non-empty ASCII RA_Gen_ family name.");
+                !IsGeneratedName(name))
+                throw Invalid("Autonomous coordination generation requires autonomous:true and a valid RA_自建_ or legacy RA_Gen_ family name.");
             var connectorKind = JsonDefaults.String(op, "connectorKind");
             if (connectorKind is not ("none" or "round_pipe" or "rectangular_duct" or "wall_hydrant_dn65"))
                 throw Invalid("Unsupported autonomous connectorKind.");

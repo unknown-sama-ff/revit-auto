@@ -5,6 +5,13 @@ internal static class MepPenetrationSleevesRulesTests
 {
     internal static void Run(Action<string,Action> test)
     {
+        test("verified tray crossing admits only its two elements against the exact linked host",()=>{
+            var pair=new MepPenetrationSleevesRules.VerifiedTrayWallPair(11,12,13,14);
+            if(!pair.Matches(11,13,14) || !pair.Matches(12,13,14) || pair.Matches(15,13,14) ||
+                pair.Matches(11,null,14) || pair.Matches(11,14,13) || pair.Matches(11,15,14) ||
+                pair.Matches(11,13,15) || (pair with { SleeveId=0 }).Matches(11,13,14))
+                throw new Exception("Unexpected crossing exemption.");
+        });
         test("structural sleeve preflight rejects positive native intersection above tolerance",()=>{
             if(MepPenetrationSleevesRules.IsStructuralClash(0) ||
                MepPenetrationSleevesRules.IsStructuralClash(1e-9) ||

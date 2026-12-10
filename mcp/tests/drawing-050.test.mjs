@@ -19,7 +19,7 @@ test('fabrication summary uses native connector dimensions and declares absent m
 test('plan creates independent native floor projection, sheet, indexed notes and no duplicate tagged element',()=>{
  const ids=[1,2,3],args={titleBlockId:9,floorPlanTypeId:8,planLevelId:7,textTypeId:10,scale:100,overlapMm:1500,paddingMm:500,rightTitleWidthMm:95,namePrefix:'Plan',sheetPrefix:'T-',tagRules:[{categoryId:-1,tagTypeId:48,widthPaperMm:10,heightPaperMm:3}]};
  const src={titleBlocks:[{id:9,widthMm:420,heightMm:297}],levels:[{id:7}],floorPlanTypes:[{id:8}],elements:ids.map((id,i)=>({id,categoryId:-1,cornersMm:[[i*14000,0,0],[i*14000,500,0],[i*14000+100,0,100],[i*14000+100,500,100]]}))};
- const out=tiledPlan(args,src);assert.equal(out.batches.length,2);
+ assert.equal(tiledPlan({...args,namePrefix:undefined},src).batches[0].operations.find(o=>o.operationType==='create_sheet').name,'机电综合平面-1');const out=tiledPlan(args,src);assert.equal(out.batches.length,2);
  for(const b of out.batches)for(const op of ['create_drawing_projection','create_sheet','place_viewport'])assert.ok(b.operations.some(o=>o.operationType===op));
  for(const b of out.batches){const op=sheetNotePlan(212,b.sheetNote);assert.equal(op.viewId,212);assert.match(op.text,/接/);}
  const tagged=out.batches.flatMap(b=>b.operations.filter(o=>o.operationType==='create_tag').map(t=>t.elementId));assert.equal(new Set(tagged).size,tagged.length);assert.equal(out.compliance,'not_certified');

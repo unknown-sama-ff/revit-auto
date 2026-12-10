@@ -108,6 +108,8 @@ internal static class RevitQueryService
     public static object Inspect(UIApplication app, JsonElement p)
     {
         var doc = app.ActiveUIDocument?.Document ?? throw new BridgeException("no_active_document", "Open a project first.");
+        if (p.TryGetProperty("mepServicePaletteAudit", out var palette))
+            return MepServiceIdentity.PaletteAudit(doc,JsonDefaults.Array(palette,"viewIds").Select(x=>x.GetInt64()),JsonDefaults.Array(palette,"elementIds").Select(x=>x.GetInt64()));
         if (p.TryGetProperty("mepCrossingScan", out var crossingScan)) return MepGapSurveyService.Read(doc,p,crossingScan);
         var boundsInput = ElementBoundsRules.Parse(p);
         var boundsView = boundsInput.IncludeBounds ? ElementBoundsService.ResolveView(doc, boundsInput) : null;
@@ -117,6 +119,23 @@ internal static class RevitQueryService
             return RoundMemberEndSeatsService.ReadLines(doc, p, lineRequest);
         var includeCylinders = p.TryGetProperty("includeInstanceCylinders", out var geometry);
         var ids = JsonDefaults.Array(p, "elementIds").Take(100).ToArray();
+        if (JsonDefaults.Bool(p,"compactMepRead"))
+        {
+            if(includeCylinders || ids.Length==0)
+                throw new BridgeException("compact_mep_scope","Use one or more exact element IDs without cylinder reads.");
+            return new { items = ids.Select(id =>
+            {
+                if(!id.TryGetInt64(out var n))throw new BridgeException("invalid_id","Expected exact element IDs.");
+                if(doc.GetElement(new ElementId(n)) is not Element e) return (object)new { id=n,exists=false };
+                return new {
+                    summary=Summary(e), connectors=Connectors(e).ToList(),
+                    electricalService=e is CableTray ? (e.get_Parameter(BuiltInParameter.RBS_CTC_SERVICE_TYPE)?.AsString() ?? e.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)?.AsString()) : null,
+                    serviceIdentity=new {comments=MepServiceIdentity.Comments(e),trayService=MepServiceIdentity.TrayService(e),systemName=MepServiceIdentity.SystemName(e),systemTypeId=MepServiceIdentity.TypeId(e)?.Value},
+                    tagCreation=e is IndependentTag ? DocumentationCreationReadbackService.TagSnapshot(e) : null,
+                    bounds=boundsInput.IncludeBounds ? ElementBoundsService.Snapshot(e,boundsView) : null
+                };
+            }).ToList() };
+        }
         if (includeCylinders && (geometry.ValueKind != JsonValueKind.True || ids.Length is < 1 or > 4))
             throw new BridgeException("invalid_cylinder_scope", "Specify true and at most four explicit elements for analytic cylinder readback.");
         return new { items = ids.Select(id =>

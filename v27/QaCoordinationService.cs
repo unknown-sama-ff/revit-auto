@@ -12,7 +12,7 @@ internal static class QaCoordinationService {
     static State Read(View3D v){var s=Schema.Lookup(SchemaId)??throw QaCoordinationRules.Bad("Missing QA creator tag.");var e=v.GetEntity(s);
         if(!e.IsValid())throw QaCoordinationRules.Bad("Not a tool-owned QA view.");var st=JsonSerializer.Deserialize<State>(e.Get<string>("State"));if(st==null||st.Creator!=Owner||st.ViewId!=v.Id.Value||st.Batches==null||st.Colored==null)throw QaCoordinationRules.Bad("Invalid QA owner/view tag.");return st;}
     static void Save(View3D v,State st){var e=new Entity(Store());var json=JsonSerializer.Serialize(st);e.Set("State",json);v.SetEntity(e);if(JsonSerializer.Serialize(Read(v))!=json)throw QaCoordinationRules.Bad("QA batch readback mismatch.");}
-    static View3D? Find(Document d)=>new FilteredElementCollector(d).OfClass(typeof(View)).Cast<View>().Where(v=>v.Name==QaCoordinationRules.ViewName).Select(v=>v is View3D {IsTemplate:false, IsPerspective:false} q?q:throw QaCoordinationRules.Bad("Reserved QA view name is occupied.")).SingleOrDefault();
+    static View3D? Find(Document d)=>new FilteredElementCollector(d).OfClass(typeof(View)).Cast<View>().Where(v=>v.Name==QaCoordinationRules.ViewName || v.Name==QaCoordinationRules.LegacyViewName).Select(v=>v is View3D {IsTemplate:false, IsPerspective:false} q?q:throw QaCoordinationRules.Bad("Reserved QA view name is occupied.")).SingleOrDefault();
     static long[] Ids(JsonElement op,string key)=>op.TryGetProperty(key,out var a)?a.EnumerateArray().Select(x=>x.GetInt64()).ToArray():[];
     public static void Validate(Document d,JsonElement op){QaCoordinationRules.Validate(op);var v=Find(d);if(v!=null)Read(v);
         if(QaCoordinationRules.Op(op)=="refresh_qa_coordination_view"){

@@ -216,34 +216,39 @@ internal static class ViewDocumentationUpgradeService
             return new([], wasApplied ? [view.Id.Value] : []) { VerifyBimReadback = VerifyRemoved, Evidence = new { viewId = view.Id.Value, filterId = filter.Id.Value, filterName = filter.Name, wasApplied, applied = false } };
         }
         var categoryIds = ParseBuiltInCategories(op);
-
-        if (filter is null)
-        {
-            filter = ParameterFilterElement.Create(doc, filterName, categoryIds);
-            createdIds.Add(filter.Id.Value);
-        }
-        else
-        {
-            // Replacing rules and categories is one transaction. A rule that is valid only
-            // for the old categories must not prevent assignment of the new categories.
-            if (op.TryGetProperty("rule", out _) || op.TryGetProperty("rules", out _)) filter.ClearRules();
-            filter.SetCategories(categoryIds);
-        }
-
         ElementFilter BuildLeaf(JsonElement rule)
         {
             var paramId = ResolveFilterParameterId(doc, categoryIds, JsonDefaults.String(rule, "parameterName")!);
             return new ElementParameterFilter(BuildFilterRule(paramId, JsonDefaults.String(rule, "evaluator")!, rule.GetProperty("value")));
         }
-        ElementFilter? requestedFilter = null;
-        if (op.TryGetProperty("rule", out var ruleEl)) requestedFilter = BuildLeaf(ruleEl);
-        else if (op.TryGetProperty("rules", out var rules))
+
+        using ElementFilter? requestedFilter = op.TryGetProperty("rule", out var ruleEl) ? BuildLeaf(ruleEl)
+            : op.TryGetProperty("rules", out var rules) ? BuildExpression(rules) : null;
+        ElementFilter BuildExpression(JsonElement array)
         {
-            var leaves = rules.EnumerateArray().Select(BuildLeaf).ToList();
-            requestedFilter = leaves.Count == 1 ? leaves[0] : JsonDefaults.String(op, "logicalOp") == "or"
+            var leaves = array.EnumerateArray().Select(BuildLeaf).ToList();
+            return leaves.Count == 1 ? leaves[0] : JsonDefaults.String(op, "logicalOp") == "or"
                 ? new LogicalOrFilter(leaves) : new LogicalAndFilter(leaves);
         }
-        if (requestedFilter != null) filter.SetElementFilter(requestedFilter);
+        string? expectedTree = requestedFilter == null ? null : RuleTreeKey(requestedFilter);
+        if (filter is null)
+        {
+            filter = ParameterFilterElement.Create(doc, filterName, categoryIds);
+            createdIds.Add(filter.Id.Value);
+            if(requestedFilter is not null) filter.SetElementFilter(requestedFilter);
+        }
+        else
+        {
+            var sameCategories = filter.GetCategories().ToHashSet().SetEquals(categoryIds);
+            using var priorRules = expectedTree is null ? null : filter.GetElementFilter();
+            var sameRules = expectedTree is null || RuleTreeKey(priorRules!) == expectedTree;
+            if(!sameCategories)
+            {
+                if(requestedFilter is not null) filter.ClearRules();
+                filter.SetCategories(categoryIds);
+            }
+            if(requestedFilter is not null && (!sameCategories || !sameRules)) filter.SetElementFilter(requestedFilter);
+        }
 
         if (!view.IsFilterApplied(filter.Id))
             view.AddFilter(filter.Id);
@@ -280,11 +285,12 @@ internal static class ViewDocumentationUpgradeService
         if (op.TryGetProperty("projectionLineColor", out var plc)) ogs.SetProjectionLineColor(ReadColor(plc));
         if (op.TryGetProperty("cutLineColor", out var clc)) ogs.SetCutLineColor(ReadColor(clc));
         view.SetFilterOverrides(filter.Id, ogs);
-        doc.Regenerate();
-        string? expectedTree = requestedFilter == null ? null : RuleTreeKey(requestedFilter);
+        // These metadata setters are immediately readable. The router regenerates
+        // once before commit and repeats the native verification after commit.
         void VerifyApplied()
         {
-            if (expectedTree != null && RuleTreeKey(filter.GetElementFilter()) != expectedTree)
+            using var checkedRules=expectedTree is null?null:filter.GetElementFilter();
+            if (expectedTree != null && RuleTreeKey(checkedRules!) != expectedTree)
                 throw Invalid("Native filter expression did not match the requested expression.");
             var checkedGraphics = view.GetFilterOverrides(filter.Id);
             var checkedVisibility = view.GetFilterVisibility(filter.Id);

@@ -1614,7 +1614,9 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                 var aOwnerId = a.Owner.Id; var aPortId = a.Id; var aKnee = a.Origin;
                 var bOwnerId = b.Owner.Id; var bPortId = b.Id; var bKnee = b.Origin;
                 var fittingInput = FittingConnectionReadbackService.CaptureInput(Doc, JsonDefaults.StringOr(op, "fittingType", "elbow"), a, b);
-                created = JsonDefaults.StringOr(op, "fittingType", "elbow") switch
+                created = JsonDefaults.Int64(op,"reuseTrayElbowSymbolId") is long exactElbow
+                    ? MepTrayReshapeService.PlaceExactHorizontalElbow(Doc,a,b,exactElbow)
+                    : JsonDefaults.StringOr(op, "fittingType", "elbow") switch
                 {
                     "elbow" => Doc.Create.NewElbowFitting(a, b), "union" => Doc.Create.NewUnionFitting(a, b), "transition" => Doc.Create.NewTransitionFitting(a, b), _ => throw Invalid("Supported fittings: elbow, union, transition.")
                 };
@@ -1709,6 +1711,14 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
             var fixture=(FamilyInstance)created;
             var port=fixture.MEPModel!.ConnectorManager.Connectors.Cast<Connector>().Single(x=>x.ConnectorType==ConnectorType.End && x.Domain==Domain.DomainPiping);
             var source=b.GetProperty("pipeId").GetInt64();
+            if(JsonDefaults.Has(b,"waypoints")){
+                var (routeIds, verifyRoute)=ConnectWallHydrantBranchService.ExecuteReviewedRoute(Doc,fixture,port,b,clearance);
+                var routeEvidence=verifyRoute();
+                native036Verifiers.Add(()=>{_=verifyRoute();});
+                return new OperationReceipt([created.Id.Value,..routeIds.Select(id=>id.Value).Where(id=>id!=source)],[original,source]) {
+                    Evidence=new {placement=ductHostEvidence,branch=routeEvidence,replacedElementId=original,pipeId=source,inletConnected=true}
+                };
+            }
             var trim=JsonDefaults.Double(b,"trimMm")??0;
             var spec=JsonSerializer.SerializeToElement(new {operationType=MepCoordinationExecutionRules.HydrantBranch,hydrantId=created.Id.Value,
                 hydrantConnectorId=port.Id,pipeId=source,pipeConnectorId=b.GetProperty("pipeConnectorId").GetInt32(),minClearanceMm=clearance,trimMm=trim});
@@ -1894,6 +1904,10 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
     private void ValidateParameter(Element e, string name, JsonElement value)
     {
         var parameter = Parameter(e, name);
+        if (name is "BIP:ALL_MODEL_INSTANCE_COMMENTS" or "BIP:RBS_CTC_SERVICE_TYPE") {
+            if (value.ValueKind != JsonValueKind.String) throw Invalid("MEP service and Comments require a string.");
+            return;
+        }
         if (parameter.StorageType == StorageType.ElementId && Deferred(value) && !references.ContainsKey(value.GetString()![1..]))
         {
             if (!predicted.ContainsKey(value.GetString()![1..]))
@@ -1921,6 +1935,13 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
     }
     private bool SetParameter(Element e, string name, JsonElement value)
     {
+        if (name is "BIP:ALL_MODEL_INSTANCE_COMMENTS" or "BIP:RBS_CTC_SERVICE_TYPE") {
+            if(value.ValueKind!=JsonValueKind.String) throw Invalid("MEP service and Comments require a string.");
+            var key=name=="BIP:ALL_MODEL_INSTANCE_COMMENTS"?BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS:BuiltInParameter.RBS_CTC_SERVICE_TYPE;
+            var target=value.GetString()!;
+            if(e.get_Parameter(key)?.AsString()==target)return false;
+            MepServiceIdentity.WriteString(e,key,target); return true;
+        }
         var p = Parameter(e, name); var converted = ConvertValue(p, value);
         var same = converted switch { string s => p.AsString() == s, int i => p.AsInteger() == i, double d => Math.Abs(p.AsDouble() - d) <= 1e-10 * Math.Max(1, Math.Abs(d)), ElementId id => p.AsElementId() == id, _ => false };
         if (same) return false;
@@ -1947,7 +1968,7 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
         var cat=(BuiltInCategory)(positionSymbol.Category?.Id.Value ?? -1);
         var marker=JsonDefaults.String(JsonDefaults.Get(op,"parameters"),"BIP:ALL_MODEL_INSTANCE_COMMENTS");
         var lowWall=role=="wall" && MepCoordinationExecutionRules.WallDeviceDatumMm(marker).HasValue;
-        var provenGenerated=lowWall && positionSymbol.Family.Name.StartsWith("RA_Gen_",StringComparison.Ordinal) &&
+        var provenGenerated=lowWall && ParametricFamilyGeneratorRules.IsGeneratedName(positionSymbol.Family.Name) &&
             positionSymbol.LookupParameter("CoordinationMountDatum")?.AsString()=="wall_back_bottom";
         if(settings.Mode!="coordination" ||
             (role=="overhead" ? cat!=BuiltInCategory.OST_LightingFixtures :

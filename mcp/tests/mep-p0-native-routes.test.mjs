@@ -38,10 +38,21 @@ test('opaque dependent effects require same native ownership and immutable publi
   assert.match(native,/root\.GetDependentElements\(null\)/);
   assert.match(native,/e\.GetType\(\)!=typeof\(Element\).*e\.Category is not null/);
   assert.match(native,/GetEntitySchemaGuids\(\)\.Count!=0/);
-  assert.match(native,/!p\.IsReadOnly\|\|p\.Id\.Value>=0\|\|p\.IsShared/);
+  assert.doesNotMatch(native,/\b(e|raw|root)\.Parameters\b|\.StorageType\b/);
+  assert.match(native,/e\.LevelId!=ElementId\.InvalidElementId/);
+  assert.match(native,/physical\?\.Any\(\)==true/);
+  assert.match(native,/e\.UniqueId,e\.Name, workset=e\.WorksetId\.IntegerValue/);
   assert.match(native,/before\.Fingerprint==after\.Fingerprint&&before\.Owners\.SequenceEqual\(after\.Owners\)/);
   assert.match(native,/includeBranch && c\.ConnectorType==ConnectorType\.Curve/);
   assert.match(native,/PhysicalPorts\(element,true\);[\s\S]+ports\.Any\(q=>Peers\(q\)\.Length!=1\)/);
+});
+test('guarded wet junction preserves exact system membership and proof-scopes center lines',async()=>{
+  const native=await fs.readFile(new URL('../../v27/MepRouteTransactionGate.cs',import.meta.url),'utf8');
+  assert.match(native,/PipeCenterDependents\(d,removed\)/);
+  assert.match(native,/reviewed\.Systems\.SelectMany\(x=>x\.Members\)\.Except\(s\.Removed\)\.Concat\(fresh\)/);
+  assert.match(native,/expected\.SetEquals\(wetAfter\.Members\)/);
+  assert.match(native,/WetNeighborFingerprint\(element\)!=seal/);
+  assert.match(native,/Unexpected native route effects; the group will roll back/);
 });
 test('native route systems require original typed service and include network, terminal and base membership',async()=>{
   const native=await fs.readFile(new URL('../../v27/MepRouteTransactionGate.cs',import.meta.url),'utf8');

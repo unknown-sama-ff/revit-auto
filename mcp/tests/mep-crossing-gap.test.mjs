@@ -83,4 +83,12 @@ test('nested cabinet branch requires an exact wall replacement and both feature 
  assert.throws(()=>validateOperations([{...o,replaceElementId:undefined}]));
  assert.throws(()=>validateOperations([{...o,hydrantBranch:{...o.hydrantBranch,minClearanceMm:2100}}]));
  assert.throws(()=>validateOperations([{...o,hydrantBranch:{...o.hydrantBranch,hydrantId:24}}]));
+ const {trimMm,...plain}=o.hydrantBranch;
+ const point={xMm:50,yMm:80,zMm:-2300};
+ const sleeve={legIndex:1,symbolId:3,linkInstanceId:4,linkedHostId:5,center:point,thicknessMm:200,registrationId:'PEN-A'};
+ const reviewed={...plain,waypoints:[point],wallSleeves:[sleeve]};
+ assert.doesNotThrow(()=>validateOperations([{...o,hydrantBranch:reviewed}]));
+ for(const b of [{...reviewed,wallSleeves:[sleeve,{...sleeve,registrationId:'PEN-B'}]},
+   {...reviewed,wallSleeves:[{...sleeve,legIndex:2}]},{...reviewed,trimMm},{...plain,wallSleeves:[sleeve]}])
+   assert.throws(()=>validateOperations([{...o,hydrantBranch:b}]));
 });

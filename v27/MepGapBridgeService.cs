@@ -40,8 +40,8 @@ internal static class MepGapBridgeService
         var ra = MepGapSurveyService.ReadPort(d, aid, ai);
         var rb = MepGapSurveyService.ReadPort(d, bid, bi);
         var strategy = op.GetProperty("strategy").GetString()!;
-        bool corner = strategy == "corner";
-        if (ra is null || rb is null || !corner && !MepGapPairRules.Find([ra, rb]).Any(p => p.Reason == "unique_exact"))
+        bool corner = strategy == "corner", verticalCorner = strategy == "vertical_corner";
+        if (ra is null || rb is null || !corner && !verticalCorner && !MepGapPairRules.Find([ra, rb]).Any(p => p.Reason == "unique_exact"))
             throw Stop("Native open ports do not prove a same-system, facing, same-profile pair.");
         var ap = Port(a, ai); var bp = Port(b, bi);
         if (ap.IsConnected || bp.IsConnected || Peers(ap).Length != 0 || Peers(bp).Length != 0 ||
@@ -49,7 +49,7 @@ internal static class MepGapBridgeService
             ap.Shape is not (ConnectorProfileType.Round or ConnectorProfileType.Rectangular))
             throw Stop("Only supported open physical ports are allowed; gravity and vent are protected.");
         var p = ap.Origin; var q = bp.Origin; var x = (q - p).Normalize();
-        if (!corner && (Math.Abs(q.Z-p.Z)>Tol || Math.Abs(ap.CoordinateSystem.BasisZ.Z)>1e-7 ||
+        if (!corner && !verticalCorner && (Math.Abs(q.Z-p.Z)>Tol || Math.Abs(ap.CoordinateSystem.BasisZ.Z)>1e-7 ||
             (q-p).CrossProduct(ap.CoordinateSystem.BasisZ).GetLength()>Tol ||
             (q-p).CrossProduct(bp.CoordinateSystem.BasisZ).GetLength()>Tol ||
             ap.Shape == ConnectorProfileType.Rectangular &&
@@ -58,6 +58,32 @@ internal static class MepGapBridgeService
             ap.Shape == ConnectorProfileType.Round && Math.Abs(ap.Radius-bp.Radius)>Tol/2))
             throw Stop("Native execution requires a horizontal aligned splice within 0.1 mm with equal, unrolled sections.");
         var yield = JsonDefaults.Get(op, "yieldRun");
+        if (verticalCorner)
+        {
+            if(a is not Pipe || ra.System.Length==0 || ra.System!=rb.System ||
+                ap.Shape!=ConnectorProfileType.Round || bp.Shape!=ConnectorProfileType.Round || Math.Abs(ap.Radius-bp.Radius)>Tol/2 ||
+                new XYZ(p.X-q.X,p.Y-q.Y,0).GetLength()>Tol || Math.Abs(q.Z-p.Z)>600/Mm ||
+                Math.Abs(ap.CoordinateSystem.BasisZ.Z)>1e-6 || Math.Abs(bp.CoordinateSystem.BasisZ.Z)>1e-6 ||
+                Math.Abs(ap.CoordinateSystem.BasisZ.DotProduct(bp.CoordinateSystem.BasisZ))>1e-6)
+                throw Stop("Vertical corner requires same-type pressure pipe, equal bore, aligned XY, and orthogonal horizontal anchors.");
+            if(d.GetElement(new ElementId(Id("elbowWitnessId"))) is not FamilyInstance witness ||
+                witness.MEPModel is not MechanicalFitting {PartType:PartType.Elbow} ||
+                witness.Location is not LocationPoint lp)
+                throw Stop("Vertical corner requires an inspected native elbow as takeout evidence.");
+            var wp=witness.MEPModel.ConnectorManager.Connectors.Cast<Connector>().Where(c=>c.ConnectorType==ConnectorType.End).ToArray();
+            if(wp.Length!=2 || wp.Any(c=>c.Domain!=Domain.DomainPiping||c.Shape!=ConnectorProfileType.Round||Math.Abs(c.Radius-ap.Radius)>Tol/2) ||
+                Math.Abs(wp[0].CoordinateSystem.BasisZ.DotProduct(wp[1].CoordinateSystem.BasisZ))>1e-6)
+                throw Stop("Witness must be a true 90-degree elbow of the same bore.");
+            double takeout=wp.Max(c=>c.Origin.DistanceTo(lp.Point));
+            if(takeout<=Tol || 2*takeout+d.Application.ShortCurveTolerance+5/Mm>=p.DistanceTo(q) ||
+               ((LocationCurve)a.Location).Curve.Length<takeout+150/Mm || ((LocationCurve)b.Location).Curve.Length<takeout+150/Mm)
+                throw Stop("Measured takeout leaves insufficient pipe stock.");
+            var verticalEnd=new XYZ(p.X,p.Y,q.Z);
+            var clearance=MepGapSurveyService.Corridor(d,ap,bp,p,verticalEnd,b.Id);
+            if(clearance.unknown.Count!=0 || clearance.blockers.Count!=0)
+                throw new BridgeException("mep_crossing_corner_obstructed","Vertical pipe gap is obstructed or not proven clear.",new {clearance.unknown,clearance.blockers});
+            return new(a,b,ai,bi,p,q,[(p,verticalEnd)],strategy,yield,0,0);
+        }
         if (corner)
         {
             double stockMm = a is CableTray ? 600 : Math.Max(150, Math.Max(ra.W,rb.W));
@@ -123,6 +149,41 @@ internal static class MepGapBridgeService
         return new(a,b,ai,bi,p,q,[..stock],strategy,yield,w,h);
     }
 
+    internal sealed record ReviewedPressureMerge(long A,long B,long SystemA,long SystemB,long TypeId,string UniqueA,string UniqueB);
+    internal static ReviewedPressureMerge? ReadIsolatedPressureMerge(Document d,IReadOnlyList<JsonElement> operations)
+    {
+        if(operations.Count!=1 || JsonDefaults.String(operations[0],"operationType")!=MepCoordinationExecutionRules.Bridge ||
+           JsonDefaults.String(operations[0],"strategy")!="vertical_corner")return null;
+        var input=Layout(d,operations[0]);
+        if(input.A.MEPSystem is not PipingSystem a || input.B.MEPSystem is not PipingSystem b || a.Id==b.Id) return null;
+        if(a.GetType()!=typeof(PipingSystem)||b.GetType()!=typeof(PipingSystem)||a.GetTypeId()!=b.GetTypeId() ||
+           d.GetElement(a.GetTypeId()) is not PipingSystemType type || type.CalculationLevel!=SystemCalculationLevel.None ||
+           a.BaseEquipment is not null || b.BaseEquipment is not null ||
+           !a.PipingNetwork.Cast<Element>().Select(e=>e.Id.Value).ToHashSet().SetEquals([input.A.Id.Value]) ||
+           !b.PipingNetwork.Cast<Element>().Select(e=>e.Id.Value).ToHashSet().SetEquals([input.B.Id.Value]))
+            throw Stop("Only two isolated, same-type, calculation-disabled coordination pipe segments may merge native systems.");
+        return new(input.A.Id.Value,input.B.Id.Value,a.Id.Value,b.Id.Value,type.Id.Value,a.UniqueId,b.UniqueId);
+    }
+
+    internal static object? VerifyIsolatedPressureMerge(Document d,ReviewedPressureMerge? prior,IReadOnlyList<long> added,NativeChangeEvidence changes)
+    {
+        if(prior is null) return null;
+        var a=d.GetElement(new ElementId(prior.A)) as Pipe;
+        var b=d.GetElement(new ElementId(prior.B)) as Pipe;
+        if(a?.MEPSystem is not PipingSystem root || b?.MEPSystem?.Id!=root.Id ||
+           root.Category?.BuiltInCategory!=BuiltInCategory.OST_PipingSystem ||
+           (root.Id.Value==prior.SystemA?root.UniqueId!=prior.UniqueA:root.Id.Value!=prior.SystemB||root.UniqueId!=prior.UniqueB) ||
+           root.GetTypeId().Value!=prior.TypeId || root.BaseEquipment is not null ||
+           d.GetElement(root.GetTypeId()) is not PipingSystemType { CalculationLevel:SystemCalculationLevel.None })
+            throw Stop("Pressure merge did not preserve one exact baseline coordination system.");
+        var retired=root.Id.Value==prior.SystemA?prior.SystemB:prior.SystemA;
+        var members=root.PipingNetwork.Cast<Element>().Select(e=>e.Id.Value).ToArray();
+        if(d.GetElement(new ElementId(retired)) is not null || !changes.CaptureComplete || changes.ObservedEventCount!=1 ||
+           !MepCoordinationExecutionRules.ExactIsolatedMerge([prior.A,prior.B],added.Distinct().ToArray(),members,changes.ObservedDeletedElementIds,retired))
+            throw Stop("Unrelated native deletion or system membership drift; pressure splice rolled back.");
+        if(added.Any(id=>!changes.ObservedAddedElementIds.Contains(id)))throw Stop("Native pressure route additions are incomplete.");
+        return new { verified=true,systemTypeId=prior.TypeId,retainedSystemId=root.Id.Value,engineRetiredSystemId=retired,memberIds=members };
+    }
     internal static void Validate(Document d, JsonElement op) => _=Layout(d,op);
 
     internal static (IReadOnlyList<ElementId> affected, Action verify) Execute(Document d, JsonElement op)
@@ -176,6 +237,11 @@ internal static class MepGapBridgeService
             Fitting("transition",Port(l.A,l.PortA),At(made[0],l.Stock[0].Start));
             Fitting("transition",Port(l.B,l.PortB),At(made[0],l.Stock[0].End));
         }
+        else if(l.Strategy=="vertical_corner")
+        {
+            Fitting("elbow",Port(l.A,l.PortA),At(made[0],l.Stock[0].Start));
+            Fitting("elbow",Port(l.B,l.PortB),At(made[0],l.Stock[0].End));
+        }
         else
         {
             for(int i=1;i<made.Count;i++) Fitting("elbow",At(made[i-1],l.Stock[i-1].End),At(made[i],l.Stock[i].Start));
@@ -194,7 +260,7 @@ internal static class MepGapBridgeService
                 if(p.Origin.DistanceTo(e.Origin)>Tol || !e.Peers.SetEquals(Peers(p).Select(Key)) ||
                     Peers(p).Any(q=>!q.IsConnectedTo(p))) throw Stop("An existing remote connection or endpoint moved.");
             }
-            if(Port(l.A,l.PortA).Origin.DistanceTo(l.Start)>Tol||Port(l.B,l.PortB).Origin.DistanceTo(l.End)>Tol)
+            if(l.Strategy!="vertical_corner" && (Port(l.A,l.PortA).Origin.DistanceTo(l.Start)>Tol||Port(l.B,l.PortB).Origin.DistanceTo(l.End)>Tol))
                 throw Stop("An existing splice endpoint moved.");
             foreach(var pair in expect)
             {

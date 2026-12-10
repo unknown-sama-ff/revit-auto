@@ -18,6 +18,7 @@ internal static class InlineAccessoryFamilyRulesTests
         {
             const string box = """{"operationType":"generate_parametric_family","familyName":"RA_Gen_Envelope","geometryKind":"autonomous_coordination_device","connectorKind":"none","autonomous":true,"widthMm":300,"depthMm":200,"heightMm":100,"saveRfaPath":"RA_Gen_Envelope.rfa","loadIntoProject":false}""";
             Validate(box);
+            Validate(box.Replace("RA_Gen_Envelope","RA_自建_明装配电箱_320x240x120"));
             Validate(box.Replace("\"depthMm\"", "\"mountDatum\":\"wall_back_bottom\",\"depthMm\""));
             Validate(Pipe.Replace("PipeCoord","RA_Gen_Pipe").Replace("family.rfa","RA_Gen_Pipe.rfa")
                 .Replace("mep_inline_pipe_accessory","autonomous_coordination_device")

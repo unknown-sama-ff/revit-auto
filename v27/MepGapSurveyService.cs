@@ -22,7 +22,10 @@ internal static class MepGapSurveyService
             var note=e.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)?.AsString()??"";
             // Distinguish explicitly named routes; never infer tray service from its family/type or dimensions.
             var m=System.Text.RegularExpressions.Regex.Match(note,@"\bCABLETRAY_[A-Z0-9_]+\b",System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-            if(m.Success)sys=m.Value.ToUpperInvariant();
+            var known=MepServiceIdentity.Role(e);
+            if(known is not null)
+                sys=known switch {"powerTray"=>"CABLETRAY_DLZZ","fireTray"=>"CABLETRAY_BAOJING","weakTray"=>"CABLETRAY_RUODIAN",_=>""};
+            else if(m.Success)sys=m.Value.ToUpperInvariant();
             else {var n=System.Text.RegularExpressions.Regex.Match(note,@"\b(fire alarm|residential power|weak current|emergency power)\b",System.Text.RegularExpressions.RegexOptions.IgnoreCase);if(n.Success)sys=n.Value.ToUpperInvariant();}
         } else if(e.get_Parameter(k)?.AsElementId() is ElementId sid && sid.Value>0)sys="type:"+sid.Value;
         var p=c.Origin;var z=c.CoordinateSystem.BasisZ;
@@ -37,7 +40,9 @@ internal static class MepGapSurveyService
     internal sealed record Blocker(long? LinkInstanceId,long ElementId,string Category,double VolumeMm3,double[] MinMm,double[] MaxMm);
     internal static (List<Blocker> blockers,List<object> unknown) Corridor(Document d,Connector a,Connector b,XYZ? routeStart=null,XYZ? routeEnd=null,ElementId? otherAnchor=null){
         var hits=new List<Blocker>();var unknown=new List<object>();
-        var p=routeStart??a.Origin;var delta=(routeEnd??b.Origin)-p;var axis=delta.Normalize();var f=a.CoordinateSystem;var x=(f.BasisX-axis*f.BasisX.DotProduct(axis)).Normalize();var y=axis.CrossProduct(x);
+        var p=routeStart??a.Origin;var delta=(routeEnd??b.Origin)-p;var axis=delta.Normalize();var f=a.CoordinateSystem;var projection=f.BasisX-axis*f.BasisX.DotProduct(axis);
+        if(projection.GetLength()<1e-8)projection=f.BasisY-axis*f.BasisY.DotProduct(axis);
+        var x=projection.Normalize();var y=axis.CrossProduct(x);
         using var loop=new CurveLoop();
         if(a.Shape==ConnectorProfileType.Round){
             double Outer(Connector c)=>c.Owner is Pipe pipe?Math.Max(c.Radius,(pipe.get_Parameter(BuiltInParameter.RBS_PIPE_OUTER_DIAMETER)?.AsDouble()??0)/2):c.Radius; double r=Math.Max(Outer(a),Outer(b));loop.Append(Arc.Create(p,r,0,Math.PI,x,y));loop.Append(Arc.Create(p,r,Math.PI,2*Math.PI,x,y));

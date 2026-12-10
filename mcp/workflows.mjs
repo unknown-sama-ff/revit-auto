@@ -174,9 +174,13 @@ function stripGroupKey(op) {
 export function validateOperations(operations, {mepRouteGate=false}={}) {
   if (!Array.isArray(operations) || operations.length < 1 || operations.length > 1000) throw new Error('A plan needs 1..1000 operations.');
   const normalized = operations.map(stripGroupKey);
+  if(normalized.some(o=>o && Object.hasOwn(o,'reuseTrayElbowSymbolId') &&
+      (!mepRouteGate||o.operationType!=='create_fitting'||o.fittingType!=='elbow'||
+       !Number.isSafeInteger(o.reuseTrayElbowSymbolId)||o.reuseTrayElbowSymbolId<=0)))
+    throw new Error('Explicit tray elbow reuse requires a positive existing type ID and pinned native route gate.');
   if(!mepRouteGate&&normalized.some(o=>o?.operationType==="reshape_tray_route_stock"))
     throw new Error("In-place tray stock reshape needs a pinned native route gate.");
-  if(normalized.some(isCoordinationExecution)&&normalized.length!==1&&!(mepRouteGate&&normalized.filter(isCoordinationExecution).length===1&&normalized.some(o=>o.operationType==='connect_adaptive_duct_junction')))
+  if(normalized.some(isCoordinationExecution)&&normalized.length!==1&&!(mepRouteGate&&normalized.filter(isCoordinationExecution).length===1&&normalized.some(o=>['connect_adaptive_duct_junction','split_and_offset_mep_run'].includes(o.operationType))))
     throw new Error('Native coordination execution requires a standalone atomic plan.');
   if(normalized.some(op=>op?.operationType==='move_viewport_label')&&normalized.length!==1)throw new Error('Viewport label changes must be the only operation in a reviewed plan.');
   if(normalized.some(op=>op?.operationType==='move_lighting_fixtures')&&normalized.length!==1)throw new Error('A lighting move must be the only operation in the reviewed plan.');
