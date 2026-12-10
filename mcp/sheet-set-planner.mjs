@@ -42,6 +42,7 @@ function computeSlotCenters(paper, slotCount) {
  */
 export function planSheetSet({
   titleBlockId,
+  priorOperations = [],
   views = [],
   customSheets = null,
   paperSize = 'A1',
@@ -143,7 +144,7 @@ export function planSheetSet({
     });
   }
 
-  validateOperations(operations);
+  validateOperations([...priorOperations, ...operations]);
 
   return {
     paperSize: String(paperSize || 'A1').toUpperCase(),

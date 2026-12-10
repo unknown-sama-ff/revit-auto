@@ -47,7 +47,11 @@ test('recent-element modeless panel pins requests to the same batch and document
   assert.doesNotMatch(source,/ShowDialog\(|TaskDialog\.Show\(/);
   assert.match(source,/!history\.Contains\(requested\)/);
   assert.match(source,/requested\.Identity != RevitCommandRouter\.Identity\(uiDoc\.Document\)/);
-  assert.match(source,/requested\.UniqueIds\.Select\(uid=>uiDoc\.Document\.GetElement\(uid\)\)\.OfType<Element>\(\)\.Where\(e=>e is not ElementType\)/);
-  assert.match(source,/Selection\.SetElementIds\(ids\)/);
-  assert.match(source,/ShowElements\(ids\)/);
+  assert.match(source,/requested\.UniqueIds\s*\.Select\(uid\s*=>\s*uiDoc\.Document\.GetElement\(uid\)\)\s*\.OfType<Element>\(\)\s*\.Where\(e\s*=>\s*e is not ElementType\)/);
+  assert.match(source,/modelIds\s*=\s*matched\s*\.Where\(e\s*=>\s*e is not View && e\.get_BoundingBox\(null\) is not null\)/);
+  assert.match(source,/Selection\.SetElementIds\(modelIds\)/);
+  assert.match(source,/ShowElements\(modelIds\)/);
+  assert.match(source,/matched\.OfType<View>\(\)\.FirstOrDefault\(v\s*=>\s*!v\.IsTemplate && v\.CanBePrinted\)/);
+  assert.match(source,/RequestViewChange\(targetView\)/);
+  assert.match(source,/RequestViewChange\(targetView\)[\s\S]{0,200}EnterCompactMode\(\)/);
 });

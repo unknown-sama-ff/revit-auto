@@ -27,6 +27,14 @@ internal static class MepCoordinationExecutionRules
             (role=="overhead" && JsonDefaults.Has(op,"coordinationHost")))
             throw new BridgeException("invalid_coordination_device","Device placement requires one exact native type, point, level, coordination label and a linked wall for wall-mounted units.");
     }
+    internal static double? WallDeviceDatumMm(string? marker) => marker switch
+    {
+        "RevitAuto_Coord_QuickDefault: wall_hydrant" => 1100,
+        "RevitAuto_Coord_QuickDefault: wall_panel" => 1500,
+        "RevitAuto_Coord_QuickDefault: wall_evacuation_sign" => 500,
+        _ => null
+    };
+
     public static void Validate(JsonElement op)
     {
         var kind = JsonDefaults.String(op, "operationType");

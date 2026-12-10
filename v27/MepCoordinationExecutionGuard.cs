@@ -14,6 +14,7 @@ internal static class MepCoordinationExecutionGuard
         BuiltInCategory.OST_GenericModel,BuiltInCategory.OST_StructuralFraming,BuiltInCategory.OST_StructuralColumns,
         BuiltInCategory.OST_Columns,BuiltInCategory.OST_Walls,BuiltInCategory.OST_Floors,BuiltInCategory.OST_StructuralFoundation,
         BuiltInCategory.OST_Ceilings,BuiltInCategory.OST_ElectricalEquipment,BuiltInCategory.OST_LightingFixtures,BuiltInCategory.OST_FireAlarmDevices };
+    static readonly BuiltInCategory[] WallDeviceChecked = [..Checked, BuiltInCategory.OST_Doors, BuiltInCategory.OST_Windows];
     static IEnumerable<Solid> Solids(GeometryElement geometry){
         foreach(var o in geometry){if(o is Solid s && s.Faces.Size>0 && s.Volume>1e-10) yield return s;
             if(o is GeometryInstance i) foreach(var child in Solids(i.GetInstanceGeometry())) yield return child;}
@@ -97,7 +98,7 @@ internal static class MepCoordinationExecutionGuard
             foreach(var ctx in contexts){
                 var inv=ctx.t.Inverse;
                 var corners=Corners(bb).ToArray();using var search=Bounds(corners.Concat(corners.Select(p=>p-XYZ.BasisZ*50)).Select(inv.OfPoint));
-                using var near=new BoundingBoxIntersectsFilter(search);using var types=new ElementMulticategoryFilter(Checked);
+                using var near=new BoundingBoxIntersectsFilter(search);using var types=new ElementMulticategoryFilter(deviceRole=="wall"?WallDeviceChecked:Checked);
                 foreach(var other in new FilteredElementCollector(ctx.d).WhereElementIsNotElementType().WherePasses(types).WherePasses(near)){
                     if(ctx.link==0 && other.Id==id)continue;
                     var cat=(BuiltInCategory)other.Category.Id.Value;
@@ -117,6 +118,10 @@ internal static class MepCoordinationExecutionGuard
                 }
             }
             if(tops.Any(t=>!double.IsFinite(t)))throw new InvalidOperationException("clearance_floor_sample_missing:"+id.Value);
+            if(deviceRole=="wall" &&
+                MepCoordinationExecutionRules.WallDeviceDatumMm(e.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)?.AsString()) is double bottom &&
+                tops.Any(t=>Math.Abs((lo.Z-t)*Mm-bottom)>1))
+                throw new InvalidOperationException($"wall_device_bottom_datum_mismatch:{id.Value}:expected={bottom:F3}mm;measured={(lo.Z-tops.Max())*Mm:F3}mm");
             min=Math.Min(min,(lo.Z-tops.Max())*Mm);sampleCount+=points.Length;if(deviceRole!="wall" && min<minClearanceMm)throw new InvalidOperationException($"clearance_below_limit:{id.Value}:{min:F3}mm");
         }
         return new {nativeWarnings=0,oneWayConnections=0,hardCollisions=0,overheadClearanceVerified=deviceRole!="wall",minMeasuredClearanceMm=min,clearanceSamples=sampleCount,transferredWallRegistration=crossing is null ? null : new {registration=crossing.Registration, replacementElementId=middleId!.Value, linkInstanceId=crossing.LinkId.Value, linkedWallId=crossing.WallId.Value, holeCut=false, linkedModelModified=false}};

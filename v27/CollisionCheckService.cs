@@ -10,6 +10,13 @@ internal static class CollisionCheckService
 {
     private static readonly Dictionary<string, BuiltInCategory> NativeCategories = new(StringComparer.Ordinal)
     {
+        ["OST_CableTray"] = BuiltInCategory.OST_CableTray,
+        ["OST_CableTrayFitting"] = BuiltInCategory.OST_CableTrayFitting,
+        ["OST_DuctTerminal"] = BuiltInCategory.OST_DuctTerminal,
+        ["OST_Sprinklers"] = BuiltInCategory.OST_Sprinklers,
+        ["OST_DuctAccessory"] = BuiltInCategory.OST_DuctAccessory,
+        ["OST_PipeAccessory"] = BuiltInCategory.OST_PipeAccessory,
+        ["OST_PlumbingFixtures"] = BuiltInCategory.OST_PlumbingFixtures,
         ["OST_MechanicalEquipment"] = BuiltInCategory.OST_MechanicalEquipment,
         ["OST_PipeCurves"] = BuiltInCategory.OST_PipeCurves,
         ["OST_PipeFitting"] = BuiltInCategory.OST_PipeFitting,
@@ -365,7 +372,7 @@ internal static class CollisionCheckService
                     if (workTruncated) break;
                 }
                 var state = CollisionCheckRules.Classify(true, booleanComplete, maxVolume, input.ToleranceMm, input.ClearanceMm);
-                var pairInfo = new { target = Describe(pair.Target), candidate = Describe(pair.Candidate) };
+                var pairInfo = new { target = Describe(pair.Target, targetGeometry, true), candidate = Describe(pair.Candidate, candidateGeometry, pair.LinkInstanceId is null) };
                 switch (state)
                 {
                     case CollisionPairState.Collision:
@@ -776,8 +783,29 @@ internal static class CollisionCheckService
     private static bool Finite(XYZ point) => double.IsFinite(point.X) && double.IsFinite(point.Y) && double.IsFinite(point.Z);
     private static XYZ ToXyz(double xMm, double yMm, double zMm) => new(xMm / 304.8, yMm / 304.8, zMm / 304.8);
     private static object Point(XYZ point) => new { xMm = point.X * 304.8, yMm = point.Y * 304.8, zMm = point.Z * 304.8 };
-    private static object Describe(Element element) => new { id = element.Id.Value, category = element.Category?.Name,
-        categoryId = element.Category?.Id.Value, className = element.GetType().Name };
+    private static object Describe(Element element, GeometrySnapshot geometry, bool hostDocument)
+    {
+        object? hostAxisMm = null;
+        // Linked solid snapshots are already in host coordinates. Do not report a
+        // link-local location curve as a host axis.
+        if (hostDocument && element is MEPCurve && element.Location is LocationCurve lc)
+        {
+            using var curve = lc.Curve;
+            if (curve is Line { IsBound: true } line)
+                hostAxisMm = new { start = Point(line.GetEndPoint(0)), end = Point(line.GetEndPoint(1)) };
+        }
+        object? hostBoundsMm = null;
+        if (geometry.Complete)
+        {
+            var solids = geometry.Solids;
+            hostBoundsMm = new {
+                min = new { xMm = solids.Min(s => s.Bounds.MinX), yMm = solids.Min(s => s.Bounds.MinY), zMm = solids.Min(s => s.Bounds.MinZ) },
+                max = new { xMm = solids.Max(s => s.Bounds.MaxX), yMm = solids.Max(s => s.Bounds.MaxY), zMm = solids.Max(s => s.Bounds.MaxZ) }
+            };
+        }
+        return new { id = element.Id.Value, category = element.Category?.Name, categoryId = element.Category?.Id.Value,
+            builtInCategory = element.Category?.BuiltInCategory.ToString(), className = element.GetType().Name, hostAxisMm, hostBoundsMm };
+    }
     private static object Unknown(long? target, long? candidate, string role, string reason, CollisionBooleanFailureDetails? details = null, long? linkInstanceId = null, object? clearanceDiagnostic = null, object? contactDiagnostic = null)
         => new { targetElementId = target, candidateElementId = candidate, linkInstanceId, role, reason, details, clearanceDiagnostic, contactDiagnostic };
     private static void CheckBudget(Stopwatch clock, CancellationToken cancellation)

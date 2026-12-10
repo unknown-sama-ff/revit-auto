@@ -171,6 +171,19 @@ internal static class ParametricFamilyGeneratorService
         return mapped;
     }
 
+    private static void CheckFamilyFlag(Family ownerFamily, BuiltInParameter flag, int expected, bool enableWrite)
+    {
+        var value = ownerFamily.get_Parameter(flag);
+        // A missing flag means that this family category/template does not expose the feature.
+        if (value is null) return;
+        if (value.StorageType != StorageType.Integer)
+            throw Invalid("Sleeve family flag must be a native yes/no parameter: " + flag);
+        if (enableWrite && value.AsInteger() != expected && !value.IsReadOnly)
+            _ = value.Set(expected);
+        if (value.AsInteger() != expected)
+            throw Invalid($"Sleeve template flag {flag} must be {expected} (actual={value.AsInteger()}).");
+    }
+
     private static OperationReceipt ExecuteAutonomousDevice(Document doc, JsonElement op)
     {
         var mapped = ValidateAutonomousDevice(doc, op);
@@ -186,6 +199,7 @@ internal static class ParametricFamilyGeneratorService
             return native with { Evidence = fields };
         }
         var paths = ResolveSleevePaths(doc,mapped);
+        var surface = JsonDefaults.String(op,"mountDatum") == "wall_back_bottom";
         var w = Mm(PlanRules.Number(op,"widthMm"));
         var d = Mm(PlanRules.Number(op,"depthMm"));
         var h = Mm(PlanRules.Number(op,"heightMm"));
@@ -210,9 +224,16 @@ internal static class ParametricFamilyGeneratorService
                 fm.Set(fm.AddParameter("CoordinationPurpose",GroupTypeId.IdentityData,SpecTypeId.String.Text,false),
                     "Coordination envelope only; NO native connectors; not product certified.");
                 var plane = SketchPlane.Create(family,Plane.CreateByNormalAndOrigin(XYZ.BasisZ,XYZ.Zero));
-                body = family.FamilyCreate.NewExtrusion(true,BuildRectCurveArrArray(-w/2,w/2,-d/2,d/2),plane,h);
-                body.StartOffset = -h/2;
-                body.EndOffset = h/2;
+                if (surface)
+                {
+                    fm.Set(fm.AddParameter("CoordinationMountDatum",GroupTypeId.IdentityData,SpecTypeId.String.Text,false),"wall_back_bottom");
+                    CheckFamilyFlag(family.OwnerFamily!, BuiltInParameter.FAMILY_WORK_PLANE_BASED, 1, true);
+                    CheckFamilyFlag(family.OwnerFamily!, BuiltInParameter.FAMILY_ALWAYS_VERTICAL, 0, true);
+                    CheckFamilyFlag(family.OwnerFamily!, BuiltInParameter.FAMILY_ALLOW_CUT_WITH_VOIDS, 0, true);
+                }
+                body = family.FamilyCreate.NewExtrusion(true,BuildRectCurveArrArray(-w/2,w/2,surface?0:-d/2,surface?h:d/2),plane,surface?d:h);
+                body.StartOffset = surface?0:-h/2;
+                body.EndOffset = surface?d:h/2;
                 if (tx.Commit() != TransactionStatus.Committed) throw Invalid("Isolated coordination transaction did not commit.");
             }
             var solids = body.get_Geometry(new Options{DetailLevel=ViewDetailLevel.Fine}).OfType<Solid>().Where(s=>s.Volume>0).ToArray();
@@ -221,13 +242,15 @@ internal static class ParametricFamilyGeneratorService
                 throw Invalid("Coordination envelope did not verify one native solid and zero connectors.");
             var pts = solids[0].Edges.Cast<Edge>().SelectMany(e=>e.Tessellate()).ToArray();
             var tol = Mm(.1);
-            double Read(double size, Func<XYZ,double> get)
+            double Read(double size, Func<XYZ,double> get, bool fromZero=false)
             {
                 var min=pts.Min(get); var max=pts.Max(get);
-                if(Math.Abs(min+size/2)>tol || Math.Abs(max-size/2)>tol) throw Invalid("Coordination envelope bounds disagree with requested size or datum.");
+                if(Math.Abs(min-(fromZero?0:-size/2))>tol || Math.Abs(max-(fromZero?size:size/2))>tol) throw Invalid("Coordination envelope bounds disagree with requested size or datum.");
                 return UnitUtils.ConvertFromInternalUnits(max-min,UnitTypeId.Millimeters);
             }
-            var mw=Read(w,p=>p.X); var md=Read(d,p=>p.Y); var mh=Read(h,p=>p.Z);
+            if(surface && family.OwnerFamily!.FamilyPlacementType != FamilyPlacementType.WorkPlaneBased)
+                throw Invalid("Wall surface coordination datum did not produce a native work-plane family.");
+            var mw=Read(w,p=>p.X); var md=surface?Read(d,p=>p.Z,true):Read(d,p=>p.Y); var mh=surface?Read(h,p=>p.Y,true):Read(h,p=>p.Z);
             family.SaveAs(temp,new SaveAsOptions{OverwriteExistingFile=false});
             family.Close(false); family=null;
             string sha256; using(var data=File.OpenRead(temp)) sha256=Convert.ToHexString(SHA256.HashData(data));
@@ -235,7 +258,7 @@ internal static class ParametricFamilyGeneratorService
             return new([],[]) {Evidence=new { geometryKind="autonomous_coordination_device", familyName=JsonDefaults.String(op,"familyName"),
                 connectorKind, connectorCount=0, projectConnectionVerified=false, internalLinkVerified=false,
                 nativeConnectorsVerified=false, manufacturerCertified=false, coordinationOnly=true, loadedIntoProject=false,
-                savedRfaPath=paths.Output, sha256, widthMm=mw,depthMm=md,heightMm=mh }};
+                mountDatum=surface?"wall_back_bottom":"center", savedRfaPath=paths.Output, sha256, widthMm=mw,depthMm=md,heightMm=mh }};
         }
         finally
         {
@@ -306,18 +329,6 @@ internal static class ParametricFamilyGeneratorService
             if (new FilteredElementCollector(family).OfClass(typeof(GenericForm)).Any())
                 throw Invalid("Use a blank unhosted Generic Model family template without existing solid or void forms.");
             var owner = family.OwnerFamily;
-            static void CheckFamilyFlag(Family ownerFamily, BuiltInParameter flag, int expected, bool enableWrite)
-            {
-                var value = ownerFamily.get_Parameter(flag);
-                // A missing flag means that this family category/template does not expose the feature.
-                if (value is null) return;
-                if (value.StorageType != StorageType.Integer)
-                    throw Invalid("Sleeve family flag must be a native yes/no parameter: " + flag);
-                if (enableWrite && value.AsInteger() != expected && !value.IsReadOnly)
-                    _ = value.Set(expected);
-                if (value.AsInteger() != expected)
-                    throw Invalid($"Sleeve template flag {flag} must be {expected} (actual={value.AsInteger()}).");
-            }
             Extrusion outer;
             GeomCombination combined;
             using (var tx = new Transaction(family, "Create hollow penetration sleeve"))

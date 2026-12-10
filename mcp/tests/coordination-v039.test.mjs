@@ -9,6 +9,8 @@ const ra={operationType:'generate_parametric_family',geometryKind:'autonomous_co
  widthMm:120,depthMm:160,heightMm:180,loadIntoProject:false};
 test('autonomous family requires bounded independent RFA and correct bridge feature',()=>{
  assert.doesNotThrow(()=>validateOperations([ra]));
+ assert.doesNotThrow(()=>validateOperations([{...ra,mountDatum:'wall_back_bottom'}]));
+ assert.throws(()=>validateOperations([{...ra,mountDatum:'sideways'}]));
  assert.ok(mepAuthoringFeatures([ra]).includes('autonomous-coordination-family-v1'));
  for(const b of [{autonomous:false},{loadIntoProject:true},{familyName:'Default'},{saveRfaPath:'X:\\..\\RA_Gen_Coordination.rfa'},{diameterMm:20}])
    assert.throws(()=>validateOperations([{...ra,...b}]));

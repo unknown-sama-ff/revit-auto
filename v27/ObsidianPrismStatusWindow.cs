@@ -72,29 +72,65 @@ internal sealed class ObsidianPrismStatusWindow : Window
 
     private readonly PluginStatusSnapshot snapshot;
     private Button? copyButton;
+    private const double FullPanelWidth = 608;
+    private const double CompactPanelWidth = 348;
+
     internal sealed record BatchChoice(Guid Key, string Label);
     private ListBox? batchList;
+    private ListBox? compactBatchList;
     private TextBlock? batchEmptyHint;
+    private TextBlock? compactBatchEmptyHint;
     private BatchChoice[] currentBatchChoices = [];
-    internal Guid? SelectedBatchKey => (batchList?.SelectedItem as BatchChoice)?.Key;
+    private bool syncingBatchSelection;
+    internal Guid? SelectedBatchKey => ((isCompactMode ? compactBatchList : batchList)?.SelectedItem as BatchChoice)?.Key
+        ?? (batchList?.SelectedItem as BatchChoice)?.Key;
 
     internal void SetBatchChoices(BatchChoice[] choices)
     {
         if (batchList is null || currentBatchChoices.SequenceEqual(choices)) return;
         currentBatchChoices = choices;
         var key = SelectedBatchKey;
-        batchList.ItemsSource = choices;
-        batchList.SelectedItem = choices.FirstOrDefault(c => c.Key == key) ?? choices.FirstOrDefault();
+        var selected = choices.FirstOrDefault(c => c.Key == key) ?? choices.FirstOrDefault();
         var hasItems = choices.Length > 0;
-        batchList.Visibility = hasItems ? Visibility.Visible : Visibility.Collapsed;
-        if (batchEmptyHint is not null)
-            batchEmptyHint.Visibility = hasItems ? Visibility.Collapsed : Visibility.Visible;
+
+        syncingBatchSelection = true;
+        try
+        {
+            batchList.ItemsSource = choices;
+            batchList.SelectedItem = selected;
+            batchList.Visibility = hasItems ? Visibility.Visible : Visibility.Collapsed;
+            if (batchEmptyHint is not null)
+                batchEmptyHint.Visibility = hasItems ? Visibility.Collapsed : Visibility.Visible;
+
+            if (compactBatchList is not null)
+            {
+                compactBatchList.ItemsSource = choices;
+                compactBatchList.SelectedItem = selected;
+                compactBatchList.Visibility = hasItems ? Visibility.Visible : Visibility.Collapsed;
+            }
+            if (compactBatchEmptyHint is not null)
+                compactBatchEmptyHint.Visibility = hasItems ? Visibility.Collapsed : Visibility.Visible;
+        }
+        finally
+        {
+            syncingBatchSelection = false;
+        }
     }
 
     private Button? locateButton;
+    private Button? compactLocateButton;
     private TextBlock? activityText;
     private TextBlock? undoText;
     private TextBlock? locateMessage;
+    private TextBlock? compactLocateMessage;
+    private UIElement? fullBodyContainer;
+    private UIElement? compactBodyContainer;
+    private UIElement? ambientAuraElement;
+    private bool isCompactMode;
+    private double? savedFullLeft;
+    private double? savedFullTop;
+    private double? savedCompactLeft;
+    private double? savedCompactTop;
     private Func<bool>? savePreferences;
     private Action<int>? selectTab;
     internal event Action? LocateRequested;
@@ -269,12 +305,213 @@ internal sealed class ObsidianPrismStatusWindow : Window
 
         bodyStack.Children.Add(BuildFooter());
 
+        var compactBody = BuildCompactPanel();
+        compactBody.Visibility = Visibility.Collapsed;
+
+        fullBodyContainer = bodyStack;
+        compactBodyContainer = compactBody;
+        ambientAuraElement = ambientAura;
+
         clipGrid.Children.Add(ambientAura);
         clipGrid.Children.Add(prismBar);
         clipGrid.Children.Add(bodyStack);
+        clipGrid.Children.Add(compactBody);
 
         shell.Child = clipGrid;
         return shell;
+    }
+
+    private UIElement BuildCompactPanel()
+    {
+        var stack = new StackPanel { Margin = new Thickness(16, 14, 16, 14) };
+
+        // Draggable compact title bar
+        var header = new Grid { Margin = new Thickness(0, 0, 0, 10), Background = Brushes.Transparent, Cursor = Cursors.SizeAll };
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        header.MouseLeftButtonDown += (_, e) =>
+        {
+            if (e.ButtonState != MouseButtonState.Pressed) return;
+            try
+            {
+                DragMove();
+                savedCompactLeft = Left;
+                savedCompactTop = Top;
+            }
+            catch (InvalidOperationException)
+            {
+            }
+        };
+
+        var titleRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        titleRow.Children.Add(new Ellipse
+        {
+            Width = 7,
+            Height = 7,
+            Fill = EmeraldBrush,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 8, 0)
+        });
+        titleRow.Children.Add(new TextBlock
+        {
+            Text = "批次定位",
+            Foreground = TextPrimary,
+            FontSize = 14,
+            FontWeight = FontWeights.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        Grid.SetColumn(titleRow, 0);
+
+        var headerActions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var expandButton = CreateActionButton("展开面板", primary: false);
+        expandButton.Height = 28;
+        expandButton.FontSize = 12;
+        expandButton.Padding = new Thickness(10, 0, 10, 0);
+        expandButton.Margin = new Thickness(0, 0, 6, 0);
+        expandButton.ToolTip = CreatePrismToolTip(null, "恢复完整的 Revit-Auto 状态面板");
+        expandButton.Click += (_, _) => ExitCompactMode();
+        headerActions.Children.Add(expandButton);
+
+        var miniClose = new Button
+        {
+            Content = "✕",
+            Width = 28,
+            Height = 28,
+            Foreground = TextMuted,
+            FontSize = 12,
+            Cursor = Cursors.Hand,
+            Template = CloseButtonTemplate.Value,
+            ToolTip = CreatePrismToolTip(null, "关闭")
+        };
+        miniClose.Click += (_, _) => Close();
+        headerActions.Children.Add(miniClose);
+        Grid.SetColumn(headerActions, 1);
+
+        header.Children.Add(titleRow);
+        header.Children.Add(headerActions);
+        stack.Children.Add(header);
+
+        // Compact dark batch list
+        var listFrame = new Border
+        {
+            Background = SurfaceDeep,
+            BorderBrush = BorderCard,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(6),
+            MinHeight = 72
+        };
+        var listContainer = new Grid();
+
+        compactBatchList = new ListBox
+        {
+            DisplayMemberPath = "Label",
+            MaxHeight = 132,
+            Background = Brushes.Transparent,
+            BorderThickness = new Thickness(0),
+            Foreground = TextPrimary,
+            FontSize = 12.5,
+            ItemContainerStyle = DarkListBoxItemStyle.Value,
+            Visibility = Visibility.Collapsed
+        };
+        ScrollViewer.SetHorizontalScrollBarVisibility(compactBatchList, ScrollBarVisibility.Disabled);
+        compactBatchList.SelectionChanged += (_, _) =>
+        {
+            if (syncingBatchSelection || batchList is null) return;
+            syncingBatchSelection = true;
+            try { batchList.SelectedItem = compactBatchList.SelectedItem; }
+            finally { syncingBatchSelection = false; }
+        };
+
+        compactBatchEmptyHint = new TextBlock
+        {
+            Text = "当前还没有 AI 执行记录",
+            Foreground = TextMuted,
+            FontSize = 12.5,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+
+        listContainer.Children.Add(compactBatchList);
+        listContainer.Children.Add(compactBatchEmptyHint);
+        listFrame.Child = listContainer;
+        stack.Children.Add(listFrame);
+
+        // Compact action row
+        var actionRow = new Grid { Margin = new Thickness(0, 10, 0, 0) };
+        actionRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        actionRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        compactLocateButton = CreateActionButton("高亮选中", primary: true);
+        compactLocateButton.Height = 32;
+        compactLocateButton.FontSize = 12.5;
+        compactLocateButton.Padding = new Thickness(14, 0, 14, 0);
+        compactLocateButton.Click += (_, _) => LocateRequested?.Invoke();
+        Grid.SetColumn(compactLocateButton, 0);
+
+        compactLocateMessage = new TextBlock
+        {
+            Foreground = TextMuted,
+            FontSize = 12,
+            TextWrapping = TextWrapping.Wrap,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(10, 0, 0, 0)
+        };
+        Grid.SetColumn(compactLocateMessage, 1);
+
+        actionRow.Children.Add(compactLocateButton);
+        actionRow.Children.Add(compactLocateMessage);
+        stack.Children.Add(actionRow);
+
+        return stack;
+    }
+
+    internal void EnterCompactMode()
+    {
+        if (isCompactMode) return;
+        savedFullLeft = Left;
+        savedFullTop = Top;
+        isCompactMode = true;
+
+        if (fullBodyContainer is not null) fullBodyContainer.Visibility = Visibility.Collapsed;
+        if (ambientAuraElement is not null) ambientAuraElement.Visibility = Visibility.Collapsed;
+        if (compactBodyContainer is not null) compactBodyContainer.Visibility = Visibility.Visible;
+
+        Width = CompactPanelWidth;
+        UpdateLayout();
+
+        if (savedCompactLeft.HasValue && savedCompactTop.HasValue)
+        {
+            Left = savedCompactLeft.Value;
+            Top = savedCompactTop.Value;
+        }
+        else
+        {
+            var workArea = SystemParameters.WorkArea;
+            Left = Math.Max(workArea.Left + 16, workArea.Right - CompactPanelWidth - 28);
+            Top = workArea.Top + 76;
+        }
+    }
+
+    internal void ExitCompactMode()
+    {
+        if (!isCompactMode) return;
+        savedCompactLeft = Left;
+        savedCompactTop = Top;
+        isCompactMode = false;
+
+        if (compactBodyContainer is not null) compactBodyContainer.Visibility = Visibility.Collapsed;
+        if (ambientAuraElement is not null) ambientAuraElement.Visibility = Visibility.Visible;
+        if (fullBodyContainer is not null) fullBodyContainer.Visibility = Visibility.Visible;
+
+        Width = FullPanelWidth;
+        UpdateLayout();
+
+        if (savedFullLeft.HasValue && savedFullTop.HasValue)
+        {
+            Left = savedFullLeft.Value;
+            Top = savedFullTop.Value;
+        }
     }
 
     private UIElement BuildOverviewPage()
@@ -1199,6 +1436,13 @@ internal sealed class ObsidianPrismStatusWindow : Window
             Visibility = Visibility.Collapsed
         };
         ScrollViewer.SetHorizontalScrollBarVisibility(batchList, ScrollBarVisibility.Disabled);
+        batchList.SelectionChanged += (_, _) =>
+        {
+            if (syncingBatchSelection || compactBatchList is null) return;
+            syncingBatchSelection = true;
+            try { compactBatchList.SelectedItem = batchList.SelectedItem; }
+            finally { syncingBatchSelection = false; }
+        };
 
         batchEmptyHint = new TextBlock
         {
@@ -1247,8 +1491,12 @@ internal sealed class ObsidianPrismStatusWindow : Window
         if (activityText is not null) activityText.Text = activity;
         if (undoText is not null) undoText.Text = undo;
         if (locateButton is not null) locateButton.IsEnabled = idle;
-        if (locateMessage is not null && !sameDocument)
-            locateMessage.Text = "当前文档没有最近构件记录";
+        if (compactLocateButton is not null) compactLocateButton.IsEnabled = idle;
+        if (!sameDocument)
+        {
+            if (locateMessage is not null) locateMessage.Text = "当前文档没有最近构件记录";
+            if (compactLocateMessage is not null) compactLocateMessage.Text = "当前文档没有最近构件记录";
+        }
         // Render priority stays above Input; do not allow arbitrary input events while a
         // native API operation/transaction is on the stack.
         if (render && IsVisible)
@@ -1258,6 +1506,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
     internal void ShowLocateMessage(string message)
     {
         if (locateMessage is not null) locateMessage.Text = message;
+        if (compactLocateMessage is not null) compactLocateMessage.Text = message;
     }
 
     private UIElement BuildFooter()

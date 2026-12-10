@@ -19,7 +19,7 @@ internal static class ParametricFamilyGeneratorRules
             "operationType", "id", "dependencies", "familyName", "templatePath",
             "geometryKind", "widthMm", "depthMm", "heightMm", "count", "spacingMm",
             "loadIntoProject", "saveRfaPath", "frameWidthMm", "leafThicknessMm", "types", "profileMm", "materialName", "diameterMm", "lengthMm", "systemType", "pressureClass",
-             "innerDiameterMm", "innerWidthMm", "innerHeightMm", "wallThicknessMm", "connectorKind", "autonomous"
+             "innerDiameterMm", "innerWidthMm", "innerHeightMm", "wallThicknessMm", "connectorKind", "autonomous", "mountDatum"
         ]);
 
         var name = JsonDefaults.String(op, "familyName");
@@ -27,6 +27,8 @@ internal static class ParametricFamilyGeneratorRules
             throw Invalid("generate_parametric_family familyName must be 1..64 chars of letters, digits, '_', or '-'.");
 
         var geomKind = JsonDefaults.String(op, "geometryKind") ?? "box_extrusion";
+        if (op.TryGetProperty("mountDatum", out _) && geomKind != "autonomous_coordination_device")
+            throw Invalid("mountDatum requires an autonomous coordination envelope.");
         if (!GeometryKinds.Contains(geomKind, StringComparer.Ordinal))
             throw Invalid($"generate_parametric_family geometryKind must be one of: {string.Join(", ", GeometryKinds)}.");
 
@@ -39,6 +41,8 @@ internal static class ParametricFamilyGeneratorRules
             var connectorKind = JsonDefaults.String(op, "connectorKind");
             if (connectorKind is not ("none" or "round_pipe" or "rectangular_duct"))
                 throw Invalid("connectorKind must be none, round_pipe or rectangular_duct.");
+            if (op.TryGetProperty("mountDatum", out var datum) && (connectorKind != "none" || datum.ValueKind != JsonValueKind.String || datum.GetString() != "wall_back_bottom"))
+                throw Invalid("mountDatum accepts wall_back_bottom only on connectorless coordination envelopes.");
             var mapped = MapAutonomousDevice(op);
             Validate(mapped);
             if (JsonDefaults.Get(op,"loadIntoProject").ValueKind != JsonValueKind.False ||
@@ -207,10 +211,10 @@ internal static class ParametricFamilyGeneratorRules
     internal static JsonElement MapAutonomousDevice(JsonElement op)
     {
         var kind = JsonDefaults.String(op,"connectorKind") switch { "round_pipe"=>"mep_inline_pipe_accessory", "rectangular_duct"=>"mep_inline_duct_accessory", _=>"box_extrusion" };
-        var fields = op.EnumerateObject().Where(p=>p.Name is not ("geometryKind" or "connectorKind" or "autonomous")).ToDictionary(p=>p.Name,p=>p.Value);
+        var fields = op.EnumerateObject().Where(p=>p.Name is not ("geometryKind" or "connectorKind" or "autonomous" or "mountDatum")).ToDictionary(p=>p.Name,p=>p.Value);
         fields["geometryKind"] = JsonSerializer.SerializeToElement(kind);
         if (kind == "box_extrusion")
-            ValidateAllowed(op, ["operationType","id","dependencies","familyName","geometryKind","templatePath","saveRfaPath","loadIntoProject","widthMm","depthMm","heightMm","connectorKind","autonomous"]);
+            ValidateAllowed(op, ["operationType","id","dependencies","familyName","geometryKind","templatePath","saveRfaPath","loadIntoProject","widthMm","depthMm","heightMm","connectorKind","autonomous","mountDatum"]);
         return JsonSerializer.SerializeToElement(fields);
     }
     internal static bool IsIsolatedArtifact(string kind) => IsAutonomousDevice(kind) || IsSleeve(kind) || IsInlineAccessory(kind) || kind == "mep_duct_terminal_flush";

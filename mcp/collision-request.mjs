@@ -1,5 +1,11 @@
 import {z} from 'zod';
 export const collisionCategories = ['OST_MechanicalEquipment','OST_PipeCurves','OST_PipeFitting','OST_DuctCurves','OST_DuctFitting','OST_Walls','OST_Floors','OST_StructuralColumns','OST_StructuralFraming','OST_StructuralFoundation','OST_Columns','OST_Ceilings','OST_Roofs','OST_GenericModel','OST_StructConnections'];
+export const extendedMepCollisionCategories = ["OST_CableTray","OST_CableTrayFitting","OST_DuctTerminal","OST_Sprinklers","OST_DuctAccessory","OST_PipeAccessory","OST_PlumbingFixtures"];
+collisionCategories.push(...extendedMepCollisionCategories);
+export const collisionRequiredFeatures = args => [
+  ...(args.candidateCategories?.some(x=>x==='OST_GenericModel'||x==='OST_StructConnections') ? ['collision-explicit-generic-connections-v1'] : []),
+  ...(args.candidateCategories?.some(x=>extendedMepCollisionCategories.includes(x)) ? ['collision-explicit-mep-categories-v1'] : [])
+];
 const id = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const ids = max => z.array(id).max(max).refine(values => new Set(values).size === values.length, 'Duplicate element IDs are not allowed.');
 export const collisionInputSchema = z.object({

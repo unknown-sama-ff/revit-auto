@@ -2,6 +2,13 @@
 
 These instructions describe reusable plugin operation. They do not grant access to any model or permission to modify, save, close or restart a user's applications.
 
+## v0.4.0: MEP clash review and native drawing first articles
+
+- Batch location now filters out non-model elements before highlighting and changes views natively for a view-only batch. The panel can collapse to a compact readout and expand again.
+- Clash review scans an explicit pinned scope, separates registered non-bearing wall crossings, and derives review stations from native solid evidence. Optional MEP categories expand the scan. Reviewed offset or bottom-aligned reduction proposals require independent native approval and rollback gates; missing route, connection or clearance evidence stays on the review list. This is not unattended clash repair.
+- Drawing tools read native axes, profiles and face references, propose construction or fabrication views, and audit measured sheet and annotation bounds. Dimensions and tolerance notes require verified references and explicit project rules. In a live garage coordination model, three fabrication projections and their viewports were created on a QA sheet. Its layout audit found overlap and a label outside the frame; the export is for review only. Native floor-plan/crop and dimension-readback failures rolled back cleanly; construction sheets and manufacturing sign-off are not claimed.
+- A back-bottom datum supports generating separate wall-mount coordination families. One cabinet envelope was generated and checked as a standalone RFA, without loading it. No low-mounted cabinet or sign is asserted to clear a traffic envelope without geometric evidence.
+
 ## v0.3.9: MEP coordination and batch control
 
 - **Independent preferences and a three-tab dark panel:** Overview, Settings, and Batches. Detailed Coordination and Allow Creating Missing Families can be switched independently. The batch ledger can locate affected elements and provides a guarded, targeted rollback entry.

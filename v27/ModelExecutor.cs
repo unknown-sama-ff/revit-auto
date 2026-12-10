@@ -677,6 +677,9 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                 break;
             case "configure_curtain_wall_type": case "configure_railing_type":
                 CurtainAndRailingService.Validate(Doc, op, CheckElementValue); break;
+            case "create_drawing_projection":
+                Drawing040Projection.Validate(op); Check<ViewFamilyType>(op, "viewFamilyTypeId"); break;
+            case "create_drawing_dimension": Drawing040Rules.ValidateDimension(op); Check<View>(op,"viewId");Check<DimensionType>(op,"dimensionTypeId",false);break;
             case "create_view_3d": case "create_view_section": case "set_view_display":
                 ViewCreationAndDisplayService.Validate(Doc, op, CheckElementValue); break;
             case "create_elevation_views": case "create_callout_view": case "apply_view_template": case "set_view_filter_override":
@@ -959,7 +962,7 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                 "create_direct_shape" => typeof(DirectShape), "create_toposolid" => typeof(Toposolid),
                 "create_room_separation" or "create_model_line" => typeof(ModelCurve),
                 "create_filled_region" => typeof(FilledRegion),
-                "create_view_3d" => typeof(View3D), "create_view_section" or "create_elevation_views" or "create_callout_view" => typeof(ViewSection),
+                "create_view_3d" => typeof(View3D), "create_drawing_projection" or "create_view_section" or "create_elevation_views" or "create_callout_view" => typeof(ViewSection),
                 "create_opening" => typeof(Opening), "create_room" => typeof(Autodesk.Revit.DB.Architecture.Room), "create_circuit" => typeof(ElectricalSystem), "create_wire" => typeof(Wire),
                 "create_view_plan" => typeof(ViewPlan), "create_sheet" => typeof(ViewSheet), "create_schedule" => typeof(ViewSchedule), "create_panel_schedule" => typeof(PanelScheduleView),
                 "place_viewport" => typeof(Element), "create_pipe" => typeof(Pipe), "create_duct" => typeof(Duct), _ => typeof(Element)
@@ -1099,6 +1102,7 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                 return SurfaceAndShapeService.Execute(Doc, op, Id);
             case "configure_curtain_wall_type": case "configure_railing_type":
                 return CurtainAndRailingService.Execute(Doc, op, Id);
+            case "create_drawing_projection": return Drawing040Projection.Execute(Doc, op);
             case "create_view_3d": case "create_view_section": case "set_view_display":
                 return ViewCreationAndDisplayService.Execute(Doc, op, Id);
             case "create_elevation_views": case "create_callout_view": case "apply_view_template": case "set_view_filter_override":
@@ -1495,9 +1499,11 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                     tagView.Id.Value, JsonDefaults.Has(op, "tagTypeId") ? Id(op, "tagTypeId").Value : created.GetTypeId().Value,
                     false, new[] { new TagTargetReference(tagElement.Id.Value, -1, -1) });
                 break;
+            case "create_drawing_dimension":
             case "create_dimension":
             {
                 var dimensionView = Required<View>(op, "viewId");
+                if(kind=="create_drawing_dimension")op=Drawing040Projection.ResolveDimension(Doc,dimensionView,op);
                 var dimensionLine = Line(op);
                 var requestedDimensionAxis = DimensionNativeEvidence.Axis(dimensionLine);
                 var resolvedDimensionReferences = DimensionNativeEvidence.Resolve(Doc, op);
@@ -1899,8 +1905,13 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
         var role=JsonDefaults.String(op,"coordinationDeviceKind");
         var settings=ModelingModePreference.Read(RuntimeFiles.DirectoryPath);
         var cat=(BuiltInCategory)(positionSymbol.Category?.Id.Value ?? -1);
+        var marker=JsonDefaults.String(JsonDefaults.Get(op,"parameters"),"BIP:ALL_MODEL_INSTANCE_COMMENTS");
+        var lowWall=role=="wall" && MepCoordinationExecutionRules.WallDeviceDatumMm(marker).HasValue;
+        var provenGenerated=lowWall && positionSymbol.Family.Name.StartsWith("RA_Gen_",StringComparison.Ordinal) &&
+            positionSymbol.LookupParameter("CoordinationMountDatum")?.AsString()=="wall_back_bottom";
         if(settings.Mode!="coordination" ||
             (role=="overhead" ? cat!=BuiltInCategory.OST_LightingFixtures :
+                lowWall ? !provenGenerated || cat is not (BuiltInCategory.OST_GenericModel or BuiltInCategory.OST_ElectricalEquipment or BuiltInCategory.OST_PlumbingFixtures or BuiltInCategory.OST_MechanicalEquipment or BuiltInCategory.OST_LightingFixtures) :
                 cat is not (BuiltInCategory.OST_ElectricalEquipment or BuiltInCategory.OST_PlumbingFixtures or BuiltInCategory.OST_MechanicalEquipment)))
             throw Invalid("The coordinated placement role is not supported by this symbol or the model is not in coordination mode.");
         if(role=="wall") CoordinationDevicePlacementService.Validate(Doc,positionSymbol,op,point);

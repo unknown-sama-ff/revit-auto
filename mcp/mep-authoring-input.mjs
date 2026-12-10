@@ -8,8 +8,8 @@ export function validateAutonomousCoordinationFamily(op) {
     !file(op.saveRfaPath,'.rfa')||op.saveRfaPath.split(/[\\/]/).at(-1)!==op.familyName+'.rfa'||
     (op.templatePath!==undefined&&!file(op.templatePath,'.rft')))throw new Error('Invalid autonomous coordination family name, trust attestation, or local artifact path.');
   if(op.connectorKind==='none'){
-    const allowed=['operationType','geometryKind','id','dependencies','familyName','templatePath','saveRfaPath','loadIntoProject','autonomous','connectorKind','widthMm','depthMm','heightMm'];
-    if(Object.keys(op).some(k=>!allowed.includes(k))||['widthMm','depthMm','heightMm'].some(k=>!Number.isFinite(op[k])||op[k]<20||op[k]>50000))
+    const allowed=['operationType','geometryKind','id','dependencies','familyName','templatePath','saveRfaPath','loadIntoProject','autonomous','connectorKind','widthMm','depthMm','heightMm','mountDatum'];
+    if((Object.hasOwn(op,'mountDatum') && op.mountDatum!=='wall_back_bottom') || Object.keys(op).some(k=>!allowed.includes(k))||['widthMm','depthMm','heightMm'].some(k=>!Number.isFinite(op[k])||op[k]<20||op[k]>50000))
       throw new Error('Invalid bounded coordination envelope.');
   }else if(['round_pipe','rectangular_duct'].includes(op.connectorKind)) {
     const {autonomous,connectorKind,...args}=op;

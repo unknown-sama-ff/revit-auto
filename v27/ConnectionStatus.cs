@@ -91,7 +91,7 @@ public sealed class ConnectionStatus : IExternalCommand
             var undo = recent?.Identity==currentDocumentIdentity && recent is { UndoLabel: not null } batch && batch.Revision == currentRevision
                 ? "最近批量撤销记录：" + batch.UndoLabel
                 : "当前没有可确认的近期批量撤销记录";
-            window?.SetBatchChoices(history.Where(x=>x.Identity==currentDocumentIdentity).Select(x=>new ObsidianPrismStatusWindow.BatchChoice(x.Key,$"r{x.Revision} | {x.UndoLabel ?? "AI"} | {x.UniqueIds.Length}")).ToArray());
+            window?.SetBatchChoices(history.Where(x=>x.Identity==currentDocumentIdentity).Select(x=>new ObsidianPrismStatusWindow.BatchChoice(x.Key,$"#{x.Revision} · {x.UndoLabel ?? "AI 操作"}（{x.UniqueIds.Length} 项）")).ToArray());
             window?.UpdateActivity(lastActivity, undo, active is null, sameDocument, render);
         }
         catch (Exception ex) { Log.Write("Status panel refresh failed: " + ex.Message); }
@@ -130,15 +130,40 @@ public sealed class ConnectionStatus : IExternalCommand
                     window?.ShowLocateMessage("当前文档没有最近构件记录");
                     return;
                 }
-                var ids = requested.UniqueIds.Select(uid=>uiDoc.Document.GetElement(uid)).OfType<Element>().Where(e=>e is not ElementType).Select(e=>e.Id).ToList();
-                if (ids.Count == 0)
+                var matched = requested.UniqueIds
+                    .Select(uid => uiDoc.Document.GetElement(uid))
+                    .OfType<Element>()
+                    .Where(e => e is not ElementType)
+                    .ToList();
+                if (matched.Count == 0)
                 {
                     window?.ShowLocateMessage("最近构件已不存在，或本次仅修改了类型");
                     return;
                 }
-                uiDoc.Selection.SetElementIds(ids);
-                uiDoc.ShowElements(ids);
-                window?.ShowLocateMessage($"已定位 {ids.Count} 个构件");
+
+                var modelIds = matched
+                    .Where(e => e is not View && e.get_BoundingBox(null) is not null)
+                    .Select(e => e.Id)
+                    .ToList();
+                if (modelIds.Count > 0)
+                {
+                    uiDoc.Selection.SetElementIds(modelIds);
+                    uiDoc.ShowElements(modelIds);
+                    window?.ShowLocateMessage($"已定位 {modelIds.Count} 个构件");
+                    window?.EnterCompactMode();
+                    return;
+                }
+
+                var targetView = matched.OfType<View>().FirstOrDefault(v => !v.IsTemplate && v.CanBePrinted);
+                if (targetView is not null)
+                {
+                    uiDoc.RequestViewChange(targetView);
+                    window?.ShowLocateMessage($"已切换到视图：{targetView.Name}");
+                    window?.EnterCompactMode();
+                    return;
+                }
+
+                window?.ShowLocateMessage("该批次仅修改了视图或设置，无三维构件可高亮");
             }
             catch (Exception ex)
             {

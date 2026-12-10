@@ -17,6 +17,13 @@ flowchart LR
   E --> F["Readback, audit, images and quantities"]
 ```
 
+## v0.4.0: MEP clash review and native drawing first articles
+
+- Batch location now filters out non-model elements before highlighting and changes views natively for a view-only batch. The panel can collapse to a compact readout and expand again.
+- Clash review scans an explicit pinned scope, separates registered non-bearing wall crossings, and derives review stations from native solid evidence. Optional MEP categories expand the scan. Reviewed offset or bottom-aligned reduction proposals require independent native approval and rollback gates; missing route, connection or clearance evidence stays on the review list. This is not unattended clash repair.
+- Drawing tools read native axes, profiles and face references, propose construction or fabrication views with adaptive scale and title-block margin deduction, and audit measured sheet and annotation bounds. In a live garage coordination model, both native QA first articles passed layout audit with 0 out-of-frame items and 0 overlaps: a local construction plan + section first article, and a three-view fabrication first article with native dimension readback (`1,200 × 2,000 × 300 mm`), reference general tolerance (`GB/T 1804-2000, class m`), and technical notes. The local construction first article is not claimed as a full-floor construction drawing set or formal shop sign-off.
+- A back-bottom datum supports generating separate surface wall-mount coordination families (0 mm wall intrusion). In live testing, 10 panel cabinets and 3 hydrant cabinets passed per-element clash and warning gates (0 warnings, 0 hard clashes), while 2 pipe-clashing hydrant cabinets rolled back independently and points lacking a unique host face or orientation evidence remained on the review list.
+
 ## v0.3.9: MEP coordination and batch control
 
 - **Independent preferences and a three-tab dark panel:** Overview, Settings, and Batches. Detailed Coordination and Allow Creating Missing Families can be switched independently. The batch ledger can locate affected elements and provides a guarded, targeted rollback entry.

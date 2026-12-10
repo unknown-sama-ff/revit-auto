@@ -55,4 +55,5 @@
     <Compile Include="../../v27/MepPenetrationSleevesRules.cs" Link="MepPenetrationSleevesRules.cs" />
   </ItemGroup>
   <ItemGroup><Compile Include="../../v27/QaCoordinationRules.cs" Link="QaCoordinationRules.cs" /><Compile Include="../../v27/MepCoordinationExecutionRules.cs" Link="MepCoordinationExecutionRules.cs" /></ItemGroup>
+  <ItemGroup><Compile Include="../../v27/Drawing040Rules.cs" Link="Drawing040Rules.cs" /></ItemGroup>
 </Project>

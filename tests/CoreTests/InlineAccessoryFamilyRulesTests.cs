@@ -18,11 +18,12 @@ internal static class InlineAccessoryFamilyRulesTests
         {
             const string box = """{"operationType":"generate_parametric_family","familyName":"RA_Gen_Envelope","geometryKind":"autonomous_coordination_device","connectorKind":"none","autonomous":true,"widthMm":300,"depthMm":200,"heightMm":100,"saveRfaPath":"RA_Gen_Envelope.rfa","loadIntoProject":false}""";
             Validate(box);
+            Validate(box.Replace("\"depthMm\"", "\"mountDatum\":\"wall_back_bottom\",\"depthMm\""));
             Validate(Pipe.Replace("PipeCoord","RA_Gen_Pipe").Replace("family.rfa","RA_Gen_Pipe.rfa")
                 .Replace("mep_inline_pipe_accessory","autonomous_coordination_device")
                 .Replace("\"lengthMm\"","\"connectorKind\":\"round_pipe\",\"autonomous\":true,\"lengthMm\""));
             foreach (var invalid in new[] {
-                box.Replace("true","false"), box.Replace("RA_Gen_Envelope","Envelope"),
+                box.Replace("\"depthMm\"", "\"mountDatum\":\"sideways\",\"depthMm\""), box.Replace("true","false"), box.Replace("RA_Gen_Envelope","Envelope"),
                 box.Replace("RA_Gen_Envelope.rfa","Other.rfa"), box.Replace("none","fake_native"),
                 box.Replace("false","true"), box.Replace("depthMm","systemType")
             })
@@ -31,6 +32,15 @@ internal static class InlineAccessoryFamilyRulesTests
                 catch (BridgeException e) when (e.Code == "invalid_operation") {continue;}
                 throw new Exception("Unexpectedly accepted " + invalid);
             }
+        });
+        test("low wall devices use only three exact floor-relative mounting datums", () =>
+        {
+            const string p = "RevitAuto_Coord_QuickDefault: ";
+            if(MepCoordinationExecutionRules.WallDeviceDatumMm(p+"wall_hydrant")!=1100 ||
+               MepCoordinationExecutionRules.WallDeviceDatumMm(p+"wall_panel")!=1500 ||
+               MepCoordinationExecutionRules.WallDeviceDatumMm(p+"wall_evacuation_sign")!=500 ||
+               MepCoordinationExecutionRules.WallDeviceDatumMm(p+"wall_evacuation_sign_extra")!=null)
+                throw new Exception("Unexpected wall mount floor datum.");
         });
         test("inline coordination accessories accept exact pipe and duct profiles", () =>
         {

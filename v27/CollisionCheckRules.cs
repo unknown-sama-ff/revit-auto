@@ -29,7 +29,7 @@ internal static class CollisionCheckRules
     private static readonly string[] DefaultCategories = ["OST_MechanicalEquipment", "OST_PipeCurves", "OST_PipeFitting",
         "OST_DuctCurves", "OST_DuctFitting", "OST_Walls", "OST_Floors", "OST_StructuralColumns",
         "OST_StructuralFraming", "OST_StructuralFoundation", "OST_Columns", "OST_Ceilings", "OST_Roofs"];
-    public static readonly string[] Categories = [.. DefaultCategories, "OST_GenericModel", "OST_StructConnections"];
+    public static readonly string[] Categories = [.. DefaultCategories, "OST_GenericModel", "OST_StructConnections", "OST_CableTray", "OST_CableTrayFitting", "OST_DuctTerminal", "OST_Sprinklers", "OST_DuctAccessory", "OST_PipeAccessory", "OST_PlumbingFixtures"];
     private static readonly HashSet<string> Fields = new(StringComparer.Ordinal)
         { "documentIdentity", "expectedRevision", "targetElementIds", "excludeElementIds", "candidateCategories", "clearanceMm", "toleranceMm", "maxCandidates", "linkedCandidates", "linkInstanceId" };
     private static BridgeException Invalid(string message) => new("invalid_collision_request", message);

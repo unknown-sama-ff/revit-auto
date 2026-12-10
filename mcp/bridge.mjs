@@ -1,4 +1,5 @@
 import net from 'node:net';
+import {validateDrawingProjection} from './drawing-040-input.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -19,7 +20,7 @@ const READONLY_NATIVE_METHODS = new Set([
   'revit.family.library.get', 'revit.family.text_notes', 'revit.flow.diagnose', 'revit.inspect', 'revit.room.get', 'revit.material.quantities', 'revit.cad.facade_catalog',
   'revit.links.list', 'revit.links.elements', 'revit.links.vertical_probe', 'revit.links.cad_geometry', 'revit.schedule.data', 'revit.mep.disconnects',
   'revit.structural.analytical_audit', 'revit.mep.system_balance', 'revit.cad.trace_index', 'revit.boq.extract',
-  'revit.saved.verify', 'revit.search', 'revit.sheet.layout', 'revit.stairs.connections', 'revit.type.resolve', 'revit.view.get'
+  'revit.saved.verify', 'revit.search', 'revit.sheet.layout', 'revit.drawing.source', 'revit.stairs.connections', 'revit.type.resolve', 'revit.view.get'
 ]);
 const SAFE_READONLY_RETRY_METHODS = new Set([...READONLY_NATIVE_METHODS, 'revit.plan.get']);
 const WRITE_COMMIT_METHODS = new Set(['revit.plan.confirm', 'revit.import.commit']);
@@ -79,6 +80,12 @@ export async function callRevit(method,params = {},signal,{requiredFeatures=[],i
     }
     if(mode==='group_isolated' || grouped.length)
       requiredFeatures=[...new Set([...requiredFeatures,'plan-group-isolated-v1'])];
+  }
+  if(method==='revit.drawing.source'||(method==='revit.plan.create'&&params.operations?.some(op=>op?.operationType==='create_drawing_projection'))){
+    if(typeof params.documentIdentity!=='string'||!params.documentIdentity.trim()||!Number.isSafeInteger(params.expectedRevision)||params.expectedRevision<0)
+      throw Object.assign(new Error('Drawing geometry requires an exact document and revision pin.'),{code:'invalid_document_read_pin'});
+    if(method==='revit.plan.create')for(const {groupKey,...op} of params.operations.filter(op=>op?.operationType==='create_drawing_projection'))validateDrawingProjection(op);
+    requiredFeatures=[...new Set([...requiredFeatures,'drawing-source-geometry-v1'])];
   }
   if(method==='revit.inspect'&&params.includeBounds===true)
     requiredFeatures=[...new Set([...requiredFeatures,'element-bounds-snapshot'])];

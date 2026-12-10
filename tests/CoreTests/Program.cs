@@ -597,6 +597,11 @@ Test("native plan rejects repeated elbow/reducer endpoint",()=>Throws("connector
 Test("native new curve criteria rejects two endpoints in tolerance",()=>Throws("invalid_connector",()=>ConnectionPortReservationRules.NewCurveEndpoint(Json("""{"operationType":"create_pipe","diameterMm":200,"start":{"xMm":0,"yMm":0,"zMm":500},"end":{"xMm":10,"yMm":0,"zMm":500}}"""),Json("""{"domain":"DomainPiping","shape":"Round","point":{"xMm":5,"yMm":0,"zMm":500},"toleranceMm":20}"""))));
 Test("classification failure exposes both real sides in valid JSON",()=>{try{PipingCompatibilityRules.RequireCompatible(new(2295837,3,"SupplyHydronic",null,null),new(5,0,"UndefinedSystemType",6,"ReturnHydronic"));throw new Exception("Expected mismatch");}catch(BridgeException e)when(e.Code=="piping_classification_mismatch"){var text=CommandResult.Failure(e.Code,e.Message,e.Details).Serialize();if(!text.Contains("2295837")||!text.Contains("ReturnHydronic"))throw new Exception("Native evidence missing");Json(text);}});
 
+Test("collision explicit MEP categories opt in without changing defaults", () => {
+    var r = CollisionCheckRules.Parse(Json("""{"documentIdentity":"fixture","targetElementIds":[1],"candidateCategories":["OST_CableTray","OST_CableTrayFitting","OST_DuctTerminal","OST_Sprinklers","OST_DuctAccessory","OST_PipeAccessory","OST_PlumbingFixtures"]}"""));
+    if (r.CandidateCategories.Length != 7) throw new Exception("Explicit MEP categories lost");
+    Throws("invalid_collision_request", () => CollisionCheckRules.Parse(Json("""{"documentIdentity":"fixture","targetElementIds":[1],"candidateCategories":["OST_CableTray","OST_CableTray"]}""")));
+});
 Test("collision defaults remain local with no assumed maintenance clearance",()=>{var r=CollisionCheckRules.Parse(Json("{\"documentIdentity\":\"doc\",\"targetElementIds\":[1]}"));if(r.ClearanceMm!=0||r.ToleranceMm!=0.1||r.MaxCandidates!=500||r.CandidateCategories.Length!=13)throw new Exception("Wrong defaults");});
 Test("collision preserves verified ids, exclusions and revision zero",()=>{var r=CollisionCheckRules.Parse(Json("{\"documentIdentity\":\"doc\",\"expectedRevision\":0,\"targetElementIds\":[1,2],\"excludeElementIds\":[3],\"candidateCategories\":[\"OST_PipeCurves\"],\"clearanceMm\":300,\"toleranceMm\":1,\"maxCandidates\":10}"));if(r.ExpectedRevision!=0||r.ClearanceMm!=300||r.ExcludeElementIds.Single()!=3||r.MaxCandidates!=10)throw new Exception("Request changed");});
 Test("collision rejects missing blank and non-string document identity",()=>{foreach(var s in new[]{"{}","{\"documentIdentity\":null,\"targetElementIds\":[1]}","{\"documentIdentity\":\" \",\"targetElementIds\":[1]}"})Throws("invalid_collision_request",()=>CollisionCheckRules.Parse(Json(s)));});
@@ -1013,6 +1018,7 @@ Test("sleeve activation accepts one existing numeric symbol ID without a placeme
  _=PlanRules.Validate(Json("""[{"operationType":"activate_coordination_sleeve_symbol","symbolId":6}]"""));
  Throws("invalid_sleeve_activation",()=>PlanRules.Validate(Json("""[{"operationType":"activate_coordination_sleeve_symbol","symbolId":6,"autoPlace":true}]""")));
 });
+Drawing040RulesTests.Run(Test);
 Console.WriteLine($"{tests} core validation/lifecycle tests passed.");
 
 sealed class NativeTestDocument { public bool Open { get; set; } = true; }

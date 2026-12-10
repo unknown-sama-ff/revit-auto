@@ -143,6 +143,7 @@ internal static class SheetLayoutService
                     className = element.GetType().Name,
                     ownerViewId = element.OwnerViewId.Value,
                     viewId = element is ScheduleSheetInstance schedule ? schedule.ScheduleId.Value : ((PanelScheduleSheetInstance)element).ScheduleId.Value,
+                    titleBlockRevisionSchedule = element is ScheduleSheetInstance revision && revision.IsTitleblockRevisionSchedule,
                     geometry = ReadGeometry(() => element.get_BoundingBox(sheet))
                 };
             }).ToArray();

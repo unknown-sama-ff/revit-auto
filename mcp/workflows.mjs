@@ -1,3 +1,4 @@
+import {validateDrawingProjection,validateDrawingDimension} from './drawing-040-input.mjs';
 import {isFlushTerminal,isCoordinationExecution,validateNative036Operation} from './native-036-input.mjs';
 import {bimOperationNames,validateBimOperation} from './bim-governance.mjs';
 import {isAutonomousCoordinationFamily,validateAutonomousCoordinationFamily,isSleeveGeneration,validateSleeveGeneration,isInlineAccessoryGeneration,validateInlineAccessoryGeneration,validateDuctFacePlacement,validatePipeTypeConfiguration} from './mep-authoring-input.mjs';
@@ -27,7 +28,7 @@ export const OPERATIONS = new Set([
   ...bimOperationNames,
   'move_lighting_fixtures','adjust_structural_endpoints','create_family_instance','duplicate_type','duplicate_architecture_type','set_parameter','delete_element','rollback_ai_batch','refresh_qa_coordination_view','place_qa_issue_markers','clear_qa_issue_markers','load_family',
   'create_level','create_grid','create_structural_column','create_structural_beam','create_isolated_foundation','create_wall_foundation','create_rebar_set','create_rebar_stirrup','create_ceiling','create_wall','create_floor','create_opening','create_room','create_stair','create_railing','configure_curtain_wall_type','configure_railing_type','create_material','duplicate_material','create_footprint_roof','assign_material','set_compound_layer_material','set_compound_layer_width','set_compound_layers','create_fill_pattern','set_material_appearance','paint_face','create_direct_shape','edit_slab_shape','create_toposolid','create_room_separation','create_model_line','create_filled_region','move_elements','rotate_elements','copy_elements','mirror_elements','join_geometry',
-  'create_circuit','create_wire','split_and_offset_mep_run','split_and_reduce_duct_run','connect_duct_terminal_branch','create_cable_tray','create_conduit','create_view_plan','create_view_3d','create_view_section','set_view_display',
+  'create_circuit','create_wire','split_and_offset_mep_run','split_and_reduce_duct_run','connect_duct_terminal_branch','create_cable_tray','create_conduit','create_view_plan','create_view_3d','create_drawing_projection','create_drawing_dimension','create_view_section','set_view_display',
   'create_elevation_views','create_callout_view','apply_view_template','set_view_filter_override',
   'edit_curtain_grid','create_wall_sweep','switch_join_order','unjoin_geometry','cut_geometry_void',
   'create_toposolid_subdivision','set_toposolid_stability','bind_shared_parameter','write_element_storage_metadata',
@@ -518,6 +519,8 @@ export function validateOperations(operations) {
         requireField(op,'name');
         if (op.perspective !== undefined && typeof op.perspective !== 'boolean') throw new Error('create_view_3d: perspective must be boolean.');
         break;
+      case 'create_drawing_projection': validateDrawingProjection(op); break;
+      case 'create_drawing_dimension': validateDrawingDimension(op); break;
       case 'create_view_section':
         requireField(op,'name');
         point(op.start); point(op.end);

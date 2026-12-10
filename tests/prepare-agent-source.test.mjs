@@ -14,13 +14,16 @@ const required=[
  'v27/FlushTerminalFamilyService.cs',
  ...['MepSystemTypeConfig','MepCurveEndpointNudge','MepSlopedPipe','MepCurveResize','MepRoutingPreferences','MepPenetrationSleeves'].flatMap(n=>['Rules','Service'].map(k=>'v27/'+n+k+'.cs')),
  ...['FlushTerminalFamily','MepCurveEndpointNudge','MepPenetrationSleevesRules','MepRoutingPreferencesRules','MepSlopeResize','MepSystemTypeConfig'].map(n=>'tests/CoreTests/'+n+'Tests.cs'),
- 'tests/prepare-agent-source.test.mjs', 'docs/release-v0.3.9.md',
+ 'tests/prepare-agent-source.test.mjs', 'docs/release-v0.3.9.md', 'docs/release-v0.4.0.md',
+ 'mcp/drawing-040.mjs','mcp/drawing-040-input.mjs','mcp/drawing-040-policy.mjs','mcp/mep-clash-resolve.mjs',
+ 'mcp/tests/drawing-040.test.mjs','mcp/tests/mep-clash-resolve.test.mjs','tests/CoreTests/Drawing040RulesTests.cs',
+ 'v27/Drawing040Rules.cs','v27/Drawing040Source.cs','v27/Drawing040Projection.cs',
  'mcp/duct-terminal-adapter-plan.mjs', 'mcp/tests/duct-terminal-adapter-plan.test.mjs', 'mcp/tests/coordination-v039.test.mjs',
  ...['AutonomousFamilyPreference','BatchRollbackRules','ConnectDuctTerminalBranchService','CoordinationDevicePlacementService','MepCoordinationExecutionGuard','MepCoordinationExecutionRules','MepCoordinationPriorityRules','ModelingModePreference','QaCoordinationRules','QaCoordinationService','SplitAndOffsetMepRunService','SplitAndReduceDuctRunService'].map(n=>'v27/'+n+'.cs'),
  ...['BatchRollbackRules','MepCoordinationPriorityRules','QaCoordinationRules'].map(n=>'tests/CoreTests/'+n+'Tests.cs')
 ];
 
-test('public agent-source preparation includes v0.3.6 and v0.3.9 sources and validates file integrity',async t=>{
+test('public agent-source preparation includes v0.3.6, v0.3.9 and v0.4.0 sources and validates file integrity',async t=>{
  let out=checkout;
  try{
    await fs.access(path.join(checkout,'tools','prepare-agent-source.mjs'));
