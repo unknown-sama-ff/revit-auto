@@ -1,6 +1,6 @@
-import {isFlushTerminal,validateNative036Operation} from './native-036-input.mjs';
+import {isFlushTerminal,isCoordinationExecution,validateNative036Operation} from './native-036-input.mjs';
 import {bimOperationNames,validateBimOperation} from './bim-governance.mjs';
-import {isSleeveGeneration,validateSleeveGeneration,isInlineAccessoryGeneration,validateInlineAccessoryGeneration,validateDuctFacePlacement,validatePipeTypeConfiguration} from './mep-authoring-input.mjs';
+import {isAutonomousCoordinationFamily,validateAutonomousCoordinationFamily,isSleeveGeneration,validateSleeveGeneration,isInlineAccessoryGeneration,validateInlineAccessoryGeneration,validateDuctFacePlacement,validatePipeTypeConfiguration} from './mep-authoring-input.mjs';
 import {validateLightingMove} from './lighting-move.mjs';
 import {validateStair} from './stair-rules.mjs';
 import {validateOpening} from './opening-rules.mjs';
@@ -25,9 +25,9 @@ import {connectionPrefixes,validateConnectionTopology} from './mep-connection-co
 
 export const OPERATIONS = new Set([
   ...bimOperationNames,
-  'move_lighting_fixtures','adjust_structural_endpoints','create_family_instance','duplicate_type','duplicate_architecture_type','set_parameter','delete_element','load_family',
+  'move_lighting_fixtures','adjust_structural_endpoints','create_family_instance','duplicate_type','duplicate_architecture_type','set_parameter','delete_element','rollback_ai_batch','refresh_qa_coordination_view','place_qa_issue_markers','clear_qa_issue_markers','load_family',
   'create_level','create_grid','create_structural_column','create_structural_beam','create_isolated_foundation','create_wall_foundation','create_rebar_set','create_rebar_stirrup','create_ceiling','create_wall','create_floor','create_opening','create_room','create_stair','create_railing','configure_curtain_wall_type','configure_railing_type','create_material','duplicate_material','create_footprint_roof','assign_material','set_compound_layer_material','set_compound_layer_width','set_compound_layers','create_fill_pattern','set_material_appearance','paint_face','create_direct_shape','edit_slab_shape','create_toposolid','create_room_separation','create_model_line','create_filled_region','move_elements','rotate_elements','copy_elements','mirror_elements','join_geometry',
-  'create_circuit','create_wire','create_cable_tray','create_conduit','create_view_plan','create_view_3d','create_view_section','set_view_display',
+  'create_circuit','create_wire','split_and_offset_mep_run','split_and_reduce_duct_run','connect_duct_terminal_branch','create_cable_tray','create_conduit','create_view_plan','create_view_3d','create_view_section','set_view_display',
   'create_elevation_views','create_callout_view','apply_view_template','set_view_filter_override',
   'edit_curtain_grid','create_wall_sweep','switch_join_order','unjoin_geometry','cut_geometry_void',
   'create_toposolid_subdivision','set_toposolid_stability','bind_shared_parameter','write_element_storage_metadata',
@@ -35,7 +35,7 @@ export const OPERATIONS = new Set([
   'create_extrusion_roof','create_roof_edge_element','create_shaft_opening','create_ramp',
   'create_spot_annotation','configure_color_fill_scheme','create_revision_cloud','configure_schedule_formatting',
   'configure_project_coordinates','create_model_group','place_model_group','purge_unused_elements',
-  'create_area_reinforcement','create_path_reinforcement','create_beam_system','create_structural_truss','create_structural_brace','generate_parametric_family','configure_pipe_type','configure_mep_system_type','adjust_mep_curve_endpoint','configure_duct_type','configure_cable_tray_type','resize_mep_run','place_penetration_sleeves',
+  'create_area_reinforcement','create_path_reinforcement','create_beam_system','create_structural_truss','create_structural_brace','generate_parametric_family','configure_pipe_type','configure_mep_system_type','adjust_mep_curve_endpoint','configure_duct_type','configure_cable_tray_type','resize_mep_run','place_penetration_sleeves','activate_coordination_sleeve_symbol',
   'configure_wall_cross_section','set_coreless_compound_layers','create_analytical_member','create_analytical_panel',
   'create_mep_space','create_hvac_zone','create_mep_system','set_element_phase','manage_design_option',
   'create_sheet','create_schedule',
@@ -173,16 +173,19 @@ function stripGroupKey(op) {
 export function validateOperations(operations) {
   if (!Array.isArray(operations) || operations.length < 1 || operations.length > 1000) throw new Error('A plan needs 1..1000 operations.');
   const normalized = operations.map(stripGroupKey);
+  if(normalized.some(isCoordinationExecution)&&normalized.length!==1)
+    throw new Error('Native coordination execution requires a standalone atomic plan.');
   if(normalized.some(op=>op?.operationType==='move_viewport_label')&&normalized.length!==1)throw new Error('Viewport label changes must be the only operation in a reviewed plan.');
   if(normalized.some(op=>op?.operationType==='move_lighting_fixtures')&&normalized.length!==1)throw new Error('A lighting move must be the only operation in the reviewed plan.');
   if(normalized.some(isFoundationGeneration) && normalized.length!==1) throw new Error("Foundation RFA generation must be the only operation in a reviewed plan.");
-  if (normalized.some(op=>isInlineAccessoryGeneration(op)||isFlushTerminal(op)||isSleeveGeneration(op)) && normalized.length !== 1)
+  if (normalized.some(op=>isInlineAccessoryGeneration(op)||isFlushTerminal(op)||isSleeveGeneration(op)||isAutonomousCoordinationFamily(op)) && normalized.length !== 1)
     throw new Error('Inline MEP RFA generation must be a standalone atomic plan.');
   const known = new Set(), duplicateTypeAliases = new Set(),movedPlacements=new Set(),gridNames=new Set(),newSheetNumbers=new Set();
   for (const op of normalized) {
     if(Object.hasOwn(op,'allowUnassignedEquipmentPort')&&op.operationType!=='connect_elements')throw new Error('allowUnassignedEquipmentPort belongs only to connect_elements.');
     if (!op || typeof op !== 'object' || !OPERATIONS.has(op.operationType)) throw new Error(`Unsupported operation '${op?.operationType}'.`);
     for (const [field, value] of Object.entries(op)) {
+      if(field==='batchId'&&['rollback_ai_batch','place_qa_issue_markers','clear_qa_issue_markers'].includes(op.operationType))continue;
       if(op.operationType==='load_family'&&field==='expectedCategoryId')continue;
       if (op.operationType === 'set_material_appearance' && value === -1 && materialPatternIdFields.includes(field)) continue;
       if (field.endsWith('ConnectorId') && !(Number.isSafeInteger(value) && value >= 0)) throw new Error('Connector ids must be nonnegative integers.');
@@ -205,6 +208,7 @@ export function validateOperations(operations) {
     switch (op.operationType) {
       case 'move_lighting_fixtures': validateLightingMove(op); break;
       case 'generate_parametric_family':
+        if(isAutonomousCoordinationFamily(op)){validateAutonomousCoordinationFamily(op);break;}
         if(isSleeveGeneration(op)){validateSleeveGeneration(op);break;}
         if (isFlushTerminal(op)) break;
         if (isInlineAccessoryGeneration(op)) validateInlineAccessoryGeneration(op);
@@ -563,6 +567,34 @@ export function validateOperations(operations) {
       case 'create_room': validateRoomIdentity(op); point(op); break;
       case 'create_stair': validateStair(op); break;
       case 'duplicate_type': requireField(op,'sourceTypeId'); requireField(op,'name'); break;
+      case 'refresh_qa_coordination_view': {
+        const groups=['mainElementIds','sleeveElementIds','newElementIds','openElementIds'];
+        const ids=groups.flatMap(k=>op[k]??[]);
+        if(Object.keys(op).some(k=>!['operationType','id','dependencies',...groups].includes(k)) ||
+           groups.some(k=>op[k]!==undefined&&(!Array.isArray(op[k])||op[k].length>2000)) ||
+           new Set(ids).size!==ids.length||ids.some(n=>!Number.isSafeInteger(n)||n<=0))
+          throw new Error('QA highlight groups must use distinct exact native ids.');
+        break;
+      }
+      case 'place_qa_issue_markers': case 'clear_qa_issue_markers': {
+        const placing=op.operationType==='place_qa_issue_markers';
+        if(!Number.isSafeInteger(op.viewId)||op.viewId<=0||typeof op.batchId!=='string'||!/^[A-Za-z0-9_-]{1,64}$/.test(op.batchId)||
+           Object.keys(op).some(k=>!['operationType','id','dependencies','viewId','batchId',...(placing?['markers']:[])].includes(k)))
+          throw new Error('Exact QA view and batch required.');
+        if(placing){
+          const list=op.markers;
+          if(!Array.isArray(list)||list.length<1||list.length>200||list.some(m=>!m||Object.keys(m).length!==5||
+            !Number.isSafeInteger(m.number)||m.number<=0||m.number>2147483647||typeof m.reason!=='string'||m.reason.length>256||!m.reason.trim()||
+            /[\u0000-\u001f\u007f-\u009f]/.test(m.reason)||['xMm','yMm','zMm'].some(k=>!Number.isFinite(m[k])||Math.abs(m[k])>1e7))||
+            new Set(list.map(m=>m.number)).size!==list.length)
+            throw new Error('QA marker points/reasons must be bounded and have unique numbers.');
+        }
+        break;
+      }
+      case 'rollback_ai_batch':
+        if (!/^[a-f0-9]{32}$/i.test(op.batchId??'')||Object.keys(op).some(k=>!['operationType','batchId'].includes(k)))
+          throw new Error('Exact batchId required without additional fields.');
+        break;
       case 'delete_element': requireField(op,'elementId'); break;
       case 'set_parameter': requireField(op,'elementId'); requireField(op,'parameter'); requireField(op,'value'); break;
       case 'create_circuit':

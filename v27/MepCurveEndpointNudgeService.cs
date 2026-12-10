@@ -16,9 +16,9 @@ internal sealed class MepCurveEndpointNudgeService
     private static (MEPCurve Curve, LocationCurve Location, Line Axis) Resolve(Document doc, long id)
     {
         if (doc.GetElement(new ElementId(id)) is not MEPCurve c || c is not (Pipe or Duct or CableTray) ||
-            c.Location is not LocationCurve l || l.Curve is not Line line || !line.IsBound ||
-            c.GroupId != ElementId.InvalidElementId || c.Pinned)
+            c.Location is not LocationCurve l || l.Curve is not Line line || !line.IsBound)
             throw Invalid("Endpoint nudge requires a single unpinned, ungrouped straight native pipe, duct or cable tray.");
+        CheckEditability(c.Pinned,c.GroupId != ElementId.InvalidElementId);
         return (c, l, line);
     }
     private static Connector[] Ports(MEPCurve c, Line line)
@@ -67,8 +67,12 @@ internal sealed class MepCurveEndpointNudgeService
         var b = Build(doc,p); var q = b.Request;
         var (_, location, _) = Resolve(doc,q.ElementId);
         using var line = q.End == 0 ? Line.CreateBound(b.Target,b.Far) : Line.CreateBound(b.Far,b.Target);
-        location.Curve = line;
-        doc.Regenerate();
+        var stage="set_curve";
+        try { location.Curve = line; stage="regenerate"; doc.Regenerate(); }
+        catch (Autodesk.Revit.Exceptions.RegenerationFailedException ex) { throw Blocked(stage+": "+ex.Message); }
+        catch (Autodesk.Revit.Exceptions.InvalidOperationException ex) { throw Blocked(stage+": "+ex.Message); }
+        catch (Autodesk.Revit.Exceptions.ArgumentException ex) { throw Blocked(stage+": "+ex.Message); }
+        catch (InvalidOperationException ex) { throw Blocked(stage+": "+ex.Message); }
         var evidence = VerifyOne(doc,b);
         completed.Add(b);
         return new OperationReceipt([], [q.ElementId]) { ResultingElementId = q.ElementId, Evidence = evidence };
@@ -84,7 +88,9 @@ internal sealed class MepCurveEndpointNudgeService
             throw Invalid("Curve identity, type or connector identity changed.");
         var targetErrorMm = Math.Max(line.GetEndPoint(q.End).DistanceTo(b.Target),near.Origin.DistanceTo(b.Target))*Mm;
         var farDriftMm = Math.Max(line.GetEndPoint(1-q.End).DistanceTo(b.Far),far.Origin.DistanceTo(b.FarPort))*Mm;
-        var peers = Peers(far);
+        string[] peers;
+        try { peers = Peers(far); }
+        catch (BridgeException ex) { throw Cause("far_connections_changed",ex.Message); }
         CheckReadback(targetErrorMm,farDriftMm,b.Peers,peers);
         static object Pt(XYZ v) => new { xMm = v.X*Mm, yMm = v.Y*Mm, zMm = v.Z*Mm };
         return new { elementId = q.ElementId, endpoint = q.End == 0 ? "start" : "end", before = Pt(b.Before), target = Pt(b.Target),

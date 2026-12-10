@@ -43,7 +43,7 @@ public sealed record PluginStatusSnapshot(
 
 public static class StatusViewModel
 {
-    public static (string Version, string ShortHash) ParseBuildVersion(string? informationalVersion, string fallbackVersion = "0.3.8")
+    public static (string Version, string ShortHash) ParseBuildVersion(string? informationalVersion, string fallbackVersion = "0.3.9")
     {
         if (string.IsNullOrWhiteSpace(informationalVersion))
             return (fallbackVersion, string.Empty);
@@ -83,6 +83,8 @@ public static class StatusViewModel
               (snapshot.DocumentRevision is long rev ? $" (Rev #{rev})" : string.Empty) +
               (snapshot.DocumentSaved is bool saved ? (saved ? " [已保存]" : " [未保存]") : string.Empty);
         sb.AppendLine(docLine);
+        var settings = ModelingModePreference.Read(snapshot.RuntimeDirectory);
+        sb.AppendLine($"Coordination: {settings.Mode} | Min clearance: {settings.MinClearanceMm} mm | Autonomous RA_Gen families: {AutonomousFamilyPreference.Read(snapshot.RuntimeDirectory)}");
         sb.Append($"Runtime: {snapshot.RuntimeDirectory}");
         if (!string.IsNullOrWhiteSpace(snapshot.ErrorMessage))
         {

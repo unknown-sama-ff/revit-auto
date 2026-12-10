@@ -13,16 +13,54 @@ const fail=id=>{throw new Error('Invalid '+id+' operation fields.');};
 const filterExtended=o=>['rules','logicalOp','projectionLineColor','cutLineColor','removeFromView'].some(k=>has(o,k))||['notEquals','notContains'].includes(o?.rule?.evaluator);
 export const isFlushTerminal=o=>o?.operationType==='generate_parametric_family'&&o.geometryKind==='mep_duct_terminal_flush';
 export const hasSlopedPipeInput=o=>o?.operationType==='create_pipe'&&['slopePercent','invertElevationMm','verifySlope'].some(k=>has(o,k));
+export const isCoordinationDevice=o=>o?.operationType==='create_family_instance'&&has(o,'coordinationDeviceKind');
+export const isCoordinationExecution=o=>['split_and_offset_mep_run','connect_duct_terminal_branch','split_and_reduce_duct_run'].includes(o?.operationType);
+const bounded=(n,min,max)=>Number.isFinite(n)&&n>=min&&n<=max;
+function validateCoordinationExecution(o){
+ const fields=o.operationType==='split_and_offset_mep_run'
+   ? ['elementId','startDistMm','endDistMm','offsetZMm','offsetLateralMm','angleDegrees','wallRegistration','wallLinkId','wallElementId']
+   : o.operationType==='split_and_reduce_duct_run' ? ['elementId','startDistMm','endDistMm','transitionLengthMm','widthMm','heightMm','wallRegistration','wallLinkId','wallElementId'] : ['hostDuctId','terminalId','terminalConnectorId','branchWidthMm','branchHeightMm','transitionLengthMm'];
+ if(!allowed(o,['operationType','minClearanceMm',...fields])||!bounded(o.minClearanceMm,2200,10000))fail(o.operationType);
+ if(o.operationType==='split_and_offset_mep_run'){
+   const z=has(o,'offsetZMm')?o.offsetZMm:0, y=has(o,'offsetLateralMm')?o.offsetLateralMm:0, angle=has(o,'angleDegrees')?o.angleDegrees:45, shift=Math.hypot(z,y);
+   const wall=['wallRegistration','wallLinkId','wallElementId'].some(k=>has(o,k));
+   if(wall&&(y!==0||typeof o.wallRegistration!=='string'||!/^[A-Za-z0-9_-]{1,80}$/.test(o.wallRegistration)||!positiveId(o.wallLinkId)||!positiveId(o.wallElementId))) fail(o.operationType);
+   if(!positiveId(o.elementId)||!bounded(o.startDistMm,.01,1e6)||!bounded(o.endDistMm,.01,1e6)||
+      !bounded(z,-300,300)||!bounded(y,-500,500)||![45,90].includes(angle)||shift<1||o.endDistMm-o.startDistMm<=(angle===45?2*shift:0))
+     fail(o.operationType);
+ }else if(o.operationType==='split_and_reduce_duct_run'){
+   if(!positiveId(o.elementId)||!bounded(o.startDistMm,.01,1e6)||!bounded(o.endDistMm,.01,1e6)||
+      !bounded(o.transitionLengthMm,100,5000)||o.endDistMm-o.startDistMm<=2*o.transitionLengthMm+100||
+      !bounded(o.widthMm,20,5000)||!bounded(o.heightMm,20,5000)) fail(o.operationType);
+   if(['wallRegistration','wallLinkId','wallElementId'].some(k=>has(o,k))&&
+      (typeof o.wallRegistration!=='string'||!/^[A-Za-z0-9_-]{1,80}$/.test(o.wallRegistration)||!positiveId(o.wallLinkId)||!positiveId(o.wallElementId)))fail(o.operationType);
+ }else if(!positiveId(o.hostDuctId)||!positiveId(o.terminalId)||o.hostDuctId===o.terminalId||
+    !Number.isInteger(o.terminalConnectorId)||!bounded(o.terminalConnectorId,0,2147483647)||
+    !bounded(o.branchWidthMm,20,5000)||!bounded(o.branchHeightMm,20,5000)||!bounded(o.transitionLengthMm,1,5000))fail(o.operationType);
+}
 const features={
+  activate_coordination_sleeve_symbol:'sleeve-native-symbol-activation-v1',
+  split_and_reduce_duct_run:'mep-bottom-aligned-duct-reduction-v1',
+  split_and_offset_mep_run:'mep-coordination-executors-v1',connect_duct_terminal_branch:'mep-coordination-executors-v1',
   configure_mep_system_type:'mep-system-type-config-v1',adjust_mep_curve_endpoint:'mep-curve-endpoint-nudge-v1',configure_duct_type:'mep-routing-preferences-v1',
   configure_cable_tray_type:'mep-routing-preferences-v1',resize_mep_run:'mep-curve-resize-v1',place_penetration_sleeves:'mep-penetration-sleeves-v1'
 };
 export function native036Features(operations){
   return [...new Set(operations.flatMap(o=>features[o?.operationType]?[features[o.operationType]]:
     o?.operationType==='set_view_filter_override'&&filterExtended(o)?['view-parameter-filter-v1']:
-    isFlushTerminal(o)?['mep-flush-terminal-family-v1']:hasSlopedPipeInput(o)?['mep-sloped-pipe-v1']:[]))];
+    isCoordinationDevice(o)?['coordination-device-guard-v1']:isFlushTerminal(o)?['mep-flush-terminal-family-v1']:hasSlopedPipeInput(o)?['mep-sloped-pipe-v1']:[]))];
 }
 export function validateNative036Operation(o){
+  if(o.operationType==='activate_coordination_sleeve_symbol'&&(!allowed(o,['operationType','symbolId'])||!positiveId(o.symbolId)))fail(o.operationType);
+  if(isCoordinationExecution(o)) return validateCoordinationExecution(o);
+  if(isCoordinationDevice(o)){
+    const h=o.coordinationHost, role=o.coordinationDeviceKind, label=o.parameters?.['BIP:ALL_MODEL_INSTANCE_COMMENTS'];
+    if(!['wall','overhead'].includes(role)||!positiveId(o.symbolId)||!positiveId(o.levelId)||!point(o.point)||
+       typeof label!=='string'||!(label==='RevitAuto_Coord_QuickDefault'||label.startsWith('RevitAuto_Coord_QuickDefault: '))||
+       ['hostElementId','linkedFloorUnderside','hostFace','fixedStructuralRole','steelSeatNormal','clearanceMm'].some(k=>has(o,k))||
+       (role==='wall'&&(!allowed(h,['linkInstanceId','linkedWallId'])||!positiveId(h.linkInstanceId)||!positiveId(h.linkedWallId)))||
+       (role==='overhead'&&has(o,'coordinationHost')))fail(o.operationType);
+  }
   if(o.operationType==='create_duct'&&['slopePercent','invertElevationMm','verifySlope'].some(k=>has(o,k)))fail(o.operationType);
   let fields;
   switch(o.operationType){

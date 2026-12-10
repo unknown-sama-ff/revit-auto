@@ -3,9 +3,9 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
-import {isFlushTerminal,validateNative036Operation} from './native-036-input.mjs';
+import {isFlushTerminal,isCoordinationExecution,isCoordinationDevice,validateNative036Operation} from './native-036-input.mjs';
 import { bimOperationNames } from './bim-governance.mjs';
-import { isSleeveGeneration,validateSleeveGeneration,isInlineAccessoryGeneration, mepAuthoringFeatures, validateInlineAccessoryGeneration } from './mep-authoring-input.mjs';
+import { isAutonomousCoordinationFamily,validateAutonomousCoordinationFamily,isSleeveGeneration,validateSleeveGeneration,isInlineAccessoryGeneration, mepAuthoringFeatures, validateInlineAccessoryGeneration } from './mep-authoring-input.mjs';
 import { buildStallReceipt, classifyRevitBridgeStall, inspectRevitHostState } from './stall-recovery.mjs';
 const runtime = path.resolve(import.meta.dirname,'..','runtime','bridge.json');
 // Adapted from rvt-mcp ToolGateway.TransportGrace (e49c796, Apache-2.0).
@@ -15,7 +15,7 @@ const READONLY_RETRY_DELAY_MS = 150;
 const READONLY_NATIVE_METHODS = new Set([
   'revit.view.selection_filter', 'revit.parameter_table.resolve', 'revit.parameter_table.export',
   'revit.audit.run', 'revit.changes.get', 'revit.collision.check', 'revit.connector.resolve',
-  'revit.context.get', 'revit.electrical.audit', 'revit.element.dependencies', 'revit.element.storage_schemas', 'revit.document.version_diff',
+  'revit.ai.batch.list', 'revit.context.get', 'revit.electrical.audit', 'revit.element.dependencies', 'revit.element.storage_schemas', 'revit.document.version_diff',
   'revit.family.library.get', 'revit.family.text_notes', 'revit.flow.diagnose', 'revit.inspect', 'revit.room.get', 'revit.material.quantities', 'revit.cad.facade_catalog',
   'revit.links.list', 'revit.links.elements', 'revit.links.vertical_probe', 'revit.links.cad_geometry', 'revit.schedule.data', 'revit.mep.disconnects',
   'revit.structural.analytical_audit', 'revit.mep.system_balance', 'revit.cad.trace_index', 'revit.boq.extract',
@@ -43,7 +43,20 @@ export async function callRevit(method,params = {},signal,{requiredFeatures=[],i
     if(mode!==undefined && mode!=='atomic' && mode!=='group_isolated')
       invalid('invalid_execution_mode','executionMode must be atomic or group_isolated.');
     const operations=Array.isArray(params.operations)?params.operations:[];
+    if(operations.some(isCoordinationExecution)&&(mode==='group_isolated'||operations.length!==1||
+      typeof params.documentIdentity!=='string'||!params.documentIdentity.trim()||!Number.isSafeInteger(params.expectedRevision)||params.expectedRevision<0))
+      invalid('unsafe_coordination_execution','Coordination execution requires one atomic operation and an exact document pin.');
+    if(operations.some(op=>op?.operationType==='activate_coordination_sleeve_symbol')&&(mode==='group_isolated'||operations.length!==1||typeof params.documentIdentity!=='string'||!params.documentIdentity.trim()||!Number.isSafeInteger(params.expectedRevision)||params.expectedRevision<0))
+      invalid('sleeve_activation_requires_pin','Sleeve symbol preparation requires an exact pin and standalone atomic plan.');
+    if(operations.some(isCoordinationDevice)&&(mode!=='group_isolated'||typeof params.documentIdentity!=='string'||!params.documentIdentity.trim()||
+      !Number.isSafeInteger(params.expectedRevision)||params.expectedRevision<0||operations.some((op,i)=>isCoordinationDevice(op)&&
+      op.groupKey!==undefined&&operations.some((peer,j)=>i!==j&&peer?.groupKey===op.groupKey))))
+      invalid('device_requires_isolation','Each coordination device requires a singleton isolated group and an exact document pin.');
     const inlineAccessory = operations.find(isInlineAccessoryGeneration);
+    const autonomous=operations.find(isAutonomousCoordinationFamily);
+    if(autonomous){if(mode==='group_isolated'||operations.length!==1)invalid('operation_requires_atomic','Autonomous coordination RFA generation requires a standalone atomic plan.'); const {groupKey,...op}=autonomous;validateAutonomousCoordinationFamily(op);}
+    if(operations.some(op=>op?.operationType==='rollback_ai_batch')&&(mode==='group_isolated'||operations.length!==1))
+      invalid('operation_requires_atomic','Batch rollback requires a standalone atomic plan.');
     const sleeve=operations.find(isSleeveGeneration);
     if(sleeve){if(mode==='group_isolated'||operations.length!==1)invalid('operation_requires_atomic','Sleeve generation requires standalone atomic.');const {groupKey,...op}=sleeve;validateSleeveGeneration(op);}
     const flush = operations.find(isFlushTerminal);

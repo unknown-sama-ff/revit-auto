@@ -9,6 +9,18 @@ string RoomJson(string? name = "\"办公室\"", string? number = "\"101\"") =>
     "{\"operationType\":\"create_room\",\"levelId\":311,\"xMm\":10,\"yMm\":10" +
     (name is null ? "" : ",\"name\":" + name) +
     (number is null ? "" : ",\"number\":" + number) + "}";
+Test("coordination and autonomous family persistence are independent and fail closed", () =>
+{
+    var dir=Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString("N"));
+    try {
+        if(ModelingModePreference.Read(dir)!=new CoordinationSettings() || AutonomousFamilyPreference.Read(dir)) throw new Exception("defaults");
+        if(!AutonomousFamilyPreference.Write(dir,true) || ModelingModePreference.Read(dir).Mode!="as_drawn") throw new Exception("family independence");
+        if(!ModelingModePreference.Write(dir,"coordination",2250) || !AutonomousFamilyPreference.Read(dir) || ModelingModePreference.Read(dir)!=new CoordinationSettings("coordination",2250)) throw new Exception("roundtrip");
+        if(ModelingModePreference.Write(dir,"coordination",2199) || ModelingModePreference.Write(dir,"other",2200) || ModelingModePreference.Write(dir,"coordination",double.NaN)) throw new Exception("invalid accepted");
+        File.WriteAllText(Path.Combine(dir,ModelingModePreference.FileName),"{}");File.WriteAllText(Path.Combine(dir,AutonomousFamilyPreference.FileName),"broken");
+        if(ModelingModePreference.Read(dir)!=new CoordinationSettings() || AutonomousFamilyPreference.Read(dir)) throw new Exception("malformed");
+    } finally {if(Directory.Exists(dir))Directory.Delete(dir,true);}
+});
 Test("hot reload settings persist atomically and fail closed on malformed data", () =>
 {
     var directory = Path.Combine(Path.GetTempPath(), "hot-reload-tests-" + Guid.NewGuid().ToString("N"));
@@ -301,6 +313,9 @@ FlushTerminalFamilyTests.Run(Test);
 MepSlopeResizeTests.Run(Test);
 MepRoutingPreferencesRulesTests.Run(Test);
 MepPenetrationSleevesRulesTests.Run(Test);
+BatchRollbackRulesTests.Run(Test);
+QaCoordinationRulesTests.Run(Test);
+MepCoordinationPriorityRulesTests.Run(Test);
 Phase1UpgradeRulesTests.Run(Test);
 Phase2BatchARulesTests.Run(Test);
 Phase2BatchBRulesTests.Run(Test);
@@ -972,6 +987,31 @@ Test("direct native model exports require a pinned revision and confined file na
     if (ifc.FilterViewId != 7 || !dwg.ViewIds.SequenceEqual(new long[]{7})) throw new Exception("Export scope drift.");
     Throws("invalid_ifc_export_request", () => IfcExportRules.Parse(Json($$"""{"documentIdentity":"copy","expectedRevision":0,"outputDirectory":{{dir}},"fileName":"../model.ifc"}""")));
     Throws("invalid_dwg_export_request", () => NativeDeliveryExportRules.ParseDwg(Json($$"""{"documentIdentity":"copy","expectedRevision":0,"outputDirectory":{{dir}},"viewIds":[7],"save":true}""")));
+});
+Test("coordination executors require bounded explicit native input", ()=>{
+    const string offset = """{"operationType":"split_and_offset_mep_run","elementId":12,"startDistMm":200,"endDistMm":800,"offsetZMm":-60,"angleDegrees":45,"minClearanceMm":2220}""";
+    const string branch = """{"operationType":"connect_duct_terminal_branch","hostDuctId":21,"terminalId":22,"terminalConnectorId":0,"branchWidthMm":400,"branchHeightMm":200,"transitionLengthMm":300,"minClearanceMm":2200}""";
+    _ = PlanRules.Validate(Json("["+offset+"]"));
+    _ = PlanRules.Validate(Json("["+branch+"]"));
+    var transfer = offset[..^1] + ""","wallRegistration":"REG-001","wallLinkId":42,"wallElementId":43}""";
+    MepCoordinationExecutionRules.Validate(Json(transfer));
+    foreach (var badWall in new[]{transfer.Replace("\"wallElementId\":43","\"offsetLateralMm\":25"),transfer.Replace("\"wallLinkId\":42","\"wallLinkId\":0"),transfer.Replace("REG-001","REG/001")})
+        Throws("invalid_coordination_execution",()=>MepCoordinationExecutionRules.Validate(Json(badWall)));
+
+    foreach (var bad in new[]{offset.Replace("2220","2199"),offset.Replace("-60","0"),offset.Replace("800","310"),offset.Replace("-60","-301"),offset.Replace("45","30"),branch.Replace("22,","21,"),branch.Replace("300,","0,"),branch.Replace("\"terminalConnectorId\":0","\"terminalConnectorId\":-1"),branch.Replace("\"terminalConnectorId\":0","\"terminalConnectorId\":0,\"ignoreClash\":true")})
+        Throws("invalid_coordination_execution",()=>MepCoordinationExecutionRules.Validate(Json(bad)));
+});
+Test("bottom-aligned reduction and device guards require explicit bounded coordinated input",()=>{
+ const string reduce="""{"operationType":"split_and_reduce_duct_run","elementId":1,"startDistMm":500,"endDistMm":2500,"transitionLengthMm":400,"widthMm":500,"heightMm":250,"minClearanceMm":2200}""";
+ _ = PlanRules.Validate(Json("["+reduce+"]"));
+ Throws("invalid_coordination_execution",()=>MepCoordinationExecutionRules.Validate(Json(reduce.Replace("2500","800"))));
+ const string dev="""{"operationType":"create_family_instance","symbolId":1,"levelId":5,"point":{"xMm":5,"yMm":10,"zMm":20},"coordinationDeviceKind":"wall","coordinationHost":{"linkInstanceId":2,"linkedWallId":3},"parameters":{"BIP:ALL_MODEL_INSTANCE_COMMENTS":"RevitAuto_Coord_QuickDefault"}}""";
+ _ = PlanRules.Validate(Json("["+dev+"]"));
+ Throws("invalid_coordination_device",()=>MepCoordinationExecutionRules.ValidateDevice(Json(dev.Replace("linkedWallId","badWallId"))));
+});
+Test("sleeve activation accepts one existing numeric symbol ID without a placement payload",()=>{
+ _=PlanRules.Validate(Json("""[{"operationType":"activate_coordination_sleeve_symbol","symbolId":6}]"""));
+ Throws("invalid_sleeve_activation",()=>PlanRules.Validate(Json("""[{"operationType":"activate_coordination_sleeve_symbol","symbolId":6,"autoPlace":true}]""")));
 });
 Console.WriteLine($"{tests} core validation/lifecycle tests passed.");
 

@@ -15,6 +15,11 @@ internal static class RevitQueryService
     {
         var libraryPaths = ReadLocalLibraryPaths(app);
         var revitInstallDirectory = System.IO.Path.GetDirectoryName(Environment.ProcessPath);
+        var prefs = ModelingModePreference.Read(RuntimeFiles.DirectoryPath);
+        var coordinationMode = new { mode = prefs.Mode, minClearanceMm = prefs.MinClearanceMm,
+            policies = new { mep = MepCoordinationPriorityRules.Advisories, architectural = "reviewed-local-alignment-only",
+                structural = "no-automatic-structural-edit" } };
+        var autonomousFamilyEnabled = AutonomousFamilyPreference.Read(RuntimeFiles.DirectoryPath);
         var modelingMode = ModelingModeLocal.Session.Mode;
         var hotReloadAvailable = HotReloadPreference.HostAvailable;
         var hotReloadEnabled = hotReloadAvailable && HotReloadPreference.Read(RuntimeFiles.DirectoryPath);
@@ -27,12 +32,12 @@ internal static class RevitQueryService
             allowedDocumentCount = authPref.AllowedDocumentCount
         };
         var modelingPolicy = new { label = ModelingKickoff.Label(modelingMode), summary = ModelingKickoff.Summary(modelingMode), requiresKickoffConfirmation = true };
-        if (app.ActiveUIDocument?.Document is not { } doc) return new { active = false, modelingMode, modelingPolicy, hotReloadAvailable, hotReloadEnabled, standingAuthorization, libraryPaths, revitInstallDirectory, message = "Open a project in Revit first." };
+        if (app.ActiveUIDocument?.Document is not { } doc) return new { active = false, modelingMode, modelingPolicy, hotReloadAvailable, hotReloadEnabled, standingAuthorization, coordinationMode, autonomousFamilyEnabled, libraryPaths, revitInstallDirectory, message = "Open a project in Revit first." };
         var worksets = BimWorksets.Read(doc);
         return new
         {
             isWorkshared = worksets.IsWorkshared, activeWorksetId = worksets.ActiveWorksetId, worksets = worksets.Worksets,
-            active = true, modelingMode, modelingPolicy, hotReloadAvailable, hotReloadEnabled, standingAuthorization, libraryPaths, revitInstallDirectory, revitVersion = app.Application.VersionNumber, revitBuild = app.Application.VersionBuild,
+            active = true, modelingMode, modelingPolicy, hotReloadAvailable, hotReloadEnabled, standingAuthorization, coordinationMode, autonomousFamilyEnabled, libraryPaths, revitInstallDirectory, revitVersion = app.Application.VersionNumber, revitBuild = app.Application.VersionBuild,
             document = new { title = doc.Title, path = doc.PathName, identity = RevitCommandRouter.Identity(doc), revision = RevitCommandRouter.Revision(doc), isWorkshared = doc.IsWorkshared, isReadOnly = doc.IsReadOnly, isModified = doc.IsModified, isFamilyDocument = doc.IsFamilyDocument },
             // Document title and OwnerFamily.Name are distinct evidence; never guess one from the other.
             familyDocumentScope = doc.IsFamilyDocument ? FamilyTextService.Scope(doc) : null,

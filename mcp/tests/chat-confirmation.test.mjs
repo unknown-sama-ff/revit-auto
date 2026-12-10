@@ -45,9 +45,9 @@ test('recent-element modeless panel pins requests to the same batch and document
   const source=await fs.readFile(path.join(root,'v27/ConnectionStatus.cs'),'utf8');
   assert.match(source,/ExternalEvent\.Create\(new LocateRecent\(\)\)/);
   assert.doesNotMatch(source,/ShowDialog\(|TaskDialog\.Show\(/);
-  assert.match(source,/ReferenceEquals\(requested, recent\)/);
+  assert.match(source,/!history\.Contains\(requested\)/);
   assert.match(source,/requested\.Identity != RevitCommandRouter\.Identity\(uiDoc\.Document\)/);
-  assert.match(source,/GetElement\(id\) is Element and not ElementType/);
+  assert.match(source,/requested\.UniqueIds\.Select\(uid=>uiDoc\.Document\.GetElement\(uid\)\)\.OfType<Element>\(\)\.Where\(e=>e is not ElementType\)/);
   assert.match(source,/Selection\.SetElementIds\(ids\)/);
   assert.match(source,/ShowElements\(ids\)/);
 });

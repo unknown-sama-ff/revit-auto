@@ -5,7 +5,7 @@ namespace RevitAutoV27;
 // Pure validation rules for Slice #41 (+ R21 double_door upgrade): generate_parametric_family.
 internal static class ParametricFamilyGeneratorRules
 {
-    public static readonly string[] GeometryKinds = ["box_extrusion", "canopy_extrusion", "louver_array", "double_door", "round_pile", "rectangular_cap", "polygon_cap", "mep_inline_pipe_accessory", "mep_inline_duct_accessory", "mep_duct_terminal_flush", "mep_penetration_sleeve_round", "mep_penetration_sleeve_rectangular"];
+    public static readonly string[] GeometryKinds = ["box_extrusion", "canopy_extrusion", "louver_array", "double_door", "round_pile", "rectangular_cap", "polygon_cap", "mep_inline_pipe_accessory", "mep_inline_duct_accessory", "mep_duct_terminal_flush", "mep_penetration_sleeve_round", "mep_penetration_sleeve_rectangular", "autonomous_coordination_device"];
 
     private static BridgeException Invalid(string message) => new("invalid_operation", message);
 
@@ -19,7 +19,7 @@ internal static class ParametricFamilyGeneratorRules
             "operationType", "id", "dependencies", "familyName", "templatePath",
             "geometryKind", "widthMm", "depthMm", "heightMm", "count", "spacingMm",
             "loadIntoProject", "saveRfaPath", "frameWidthMm", "leafThicknessMm", "types", "profileMm", "materialName", "diameterMm", "lengthMm", "systemType", "pressureClass",
-            "innerDiameterMm", "innerWidthMm", "innerHeightMm", "wallThicknessMm"
+             "innerDiameterMm", "innerWidthMm", "innerHeightMm", "wallThicknessMm", "connectorKind", "autonomous"
         ]);
 
         var name = JsonDefaults.String(op, "familyName");
@@ -30,6 +30,22 @@ internal static class ParametricFamilyGeneratorRules
         if (!GeometryKinds.Contains(geomKind, StringComparer.Ordinal))
             throw Invalid($"generate_parametric_family geometryKind must be one of: {string.Join(", ", GeometryKinds)}.");
 
+        if (geomKind == "autonomous_coordination_device")
+        {
+            if (JsonDefaults.Get(op, "autonomous").ValueKind != JsonValueKind.True ||
+                !name.StartsWith("RA_Gen_", StringComparison.Ordinal) || name.Length <= 7 ||
+                !name.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-'))
+                throw Invalid("Autonomous coordination generation requires autonomous:true and a non-empty ASCII RA_Gen_ family name.");
+            var connectorKind = JsonDefaults.String(op, "connectorKind");
+            if (connectorKind is not ("none" or "round_pipe" or "rectangular_duct"))
+                throw Invalid("connectorKind must be none, round_pipe or rectangular_duct.");
+            var mapped = MapAutonomousDevice(op);
+            Validate(mapped);
+            if (JsonDefaults.Get(op,"loadIntoProject").ValueKind != JsonValueKind.False ||
+                !string.Equals(JsonDefaults.String(op,"saveRfaPath")?.Replace('\\','/').Split('/').Last(),name+".rfa",StringComparison.Ordinal))
+                throw Invalid("Autonomous coordination generation requires loadIntoProject:false and a new matching RA_Gen_ RFA filename.");
+            return;
+        }
         if (IsSleeve(geomKind))
         {
             var round = geomKind == "mep_penetration_sleeve_round";
@@ -75,7 +91,7 @@ internal static class ParametricFamilyGeneratorRules
             }
             return;
         }
-        foreach (var field in new[] { "diameterMm", "lengthMm", "systemType", "pressureClass", "innerDiameterMm", "innerWidthMm", "innerHeightMm", "wallThicknessMm" })
+        foreach (var field in new[] { "connectorKind", "autonomous", "diameterMm", "lengthMm", "systemType", "pressureClass", "innerDiameterMm", "innerWidthMm", "innerHeightMm", "wallThicknessMm" })
             if (op.TryGetProperty(field, out _)) throw Invalid($"'{field}' is exclusive to supported standalone MEP geometry.");
         ValidateDimension(op, "widthMm", 20.0, 50000.0);
         ValidateDimension(op, "depthMm", 20.0, 50000.0);
@@ -187,7 +203,17 @@ internal static class ParametricFamilyGeneratorRules
         return (width, height, wall, length);
     }
 
-    internal static bool IsIsolatedArtifact(string kind) => IsSleeve(kind) || IsInlineAccessory(kind) || kind == "mep_duct_terminal_flush";
+    internal static bool IsAutonomousDevice(string kind) => kind == "autonomous_coordination_device";
+    internal static JsonElement MapAutonomousDevice(JsonElement op)
+    {
+        var kind = JsonDefaults.String(op,"connectorKind") switch { "round_pipe"=>"mep_inline_pipe_accessory", "rectangular_duct"=>"mep_inline_duct_accessory", _=>"box_extrusion" };
+        var fields = op.EnumerateObject().Where(p=>p.Name is not ("geometryKind" or "connectorKind" or "autonomous")).ToDictionary(p=>p.Name,p=>p.Value);
+        fields["geometryKind"] = JsonSerializer.SerializeToElement(kind);
+        if (kind == "box_extrusion")
+            ValidateAllowed(op, ["operationType","id","dependencies","familyName","geometryKind","templatePath","saveRfaPath","loadIntoProject","widthMm","depthMm","heightMm","connectorKind","autonomous"]);
+        return JsonSerializer.SerializeToElement(fields);
+    }
+    internal static bool IsIsolatedArtifact(string kind) => IsAutonomousDevice(kind) || IsSleeve(kind) || IsInlineAccessory(kind) || kind == "mep_duct_terminal_flush";
     internal static bool IsInlineAccessory(string kind) => kind is "mep_inline_pipe_accessory" or "mep_inline_duct_accessory";
 
     internal static bool IsFoundation(string kind) => kind is "round_pile" or "rectangular_cap" or "polygon_cap";

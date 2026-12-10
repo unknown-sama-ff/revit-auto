@@ -15,7 +15,7 @@ namespace RevitAutoV27;
 
 internal sealed class ObsidianPrismStatusWindow : Window
 {
-    // Obsidian Prism design tokens (matching Antigravity Obsidian Prism dark palette)
+    // Obsidian Prism design tokens
     private static readonly Color Tonal0 = Color.FromRgb(0x08, 0x09, 0x0C);
     private static readonly Color Tonal1 = Color.FromRgb(0x0D, 0x0F, 0x14);
     private static readonly Color Tonal2 = Color.FromRgb(0x13, 0x16, 0x1E);
@@ -68,14 +68,35 @@ internal sealed class ObsidianPrismStatusWindow : Window
         FreezeBrush(Color.FromArgb(0x55, PrismSky.R, PrismSky.G, PrismSky.B)), 10));
     private static readonly Lazy<ControlTemplate> SegmentedRadioTemplate = new(BuildSegmentedRadioTemplate);
     private static readonly Lazy<ControlTemplate> ToggleSwitchTemplate = new(BuildToggleSwitchTemplate);
+    private static readonly Lazy<Style> DarkListBoxItemStyle = new(BuildDarkListBoxItemStyle);
 
     private readonly PluginStatusSnapshot snapshot;
     private Button? copyButton;
+    internal sealed record BatchChoice(Guid Key, string Label);
+    private ListBox? batchList;
+    private TextBlock? batchEmptyHint;
+    private BatchChoice[] currentBatchChoices = [];
+    internal Guid? SelectedBatchKey => (batchList?.SelectedItem as BatchChoice)?.Key;
+
+    internal void SetBatchChoices(BatchChoice[] choices)
+    {
+        if (batchList is null || currentBatchChoices.SequenceEqual(choices)) return;
+        currentBatchChoices = choices;
+        var key = SelectedBatchKey;
+        batchList.ItemsSource = choices;
+        batchList.SelectedItem = choices.FirstOrDefault(c => c.Key == key) ?? choices.FirstOrDefault();
+        var hasItems = choices.Length > 0;
+        batchList.Visibility = hasItems ? Visibility.Visible : Visibility.Collapsed;
+        if (batchEmptyHint is not null)
+            batchEmptyHint.Visibility = hasItems ? Visibility.Collapsed : Visibility.Visible;
+    }
+
     private Button? locateButton;
     private TextBlock? activityText;
     private TextBlock? undoText;
     private TextBlock? locateMessage;
     private Func<bool>? savePreferences;
+    private Action<int>? selectTab;
     internal event Action? LocateRequested;
     private DispatcherTimer? copyResetTimer;
 
@@ -163,7 +184,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
         };
 
         var clipGrid = new Grid();
-        var bodyStack = new StackPanel { Margin = new Thickness(26, 24, 26, 24) };
+        var bodyStack = new StackPanel { Margin = new Thickness(26, 22, 26, 22) };
 
         // 1. Prismatic top light bar (signature Obsidian Prism accent)
         var prismBar = new Border
@@ -186,14 +207,66 @@ internal sealed class ObsidianPrismStatusWindow : Window
         };
 
         bodyStack.Children.Add(BuildHeader());
-        bodyStack.Children.Add(BuildBridgeCard());
-        bodyStack.Children.Add(BuildDocumentCard());
 
-        if (snapshot.State == EngineState.Error && !string.IsNullOrWhiteSpace(snapshot.ErrorMessage))
-            bodyStack.Children.Add(BuildErrorCard(snapshot.ErrorMessage));
+        // 2. Paginated 3-tab navigation bar (Overview / Settings / Batches)
+        var overviewPage = BuildOverviewPage();
+        var settingsPage = BuildPreferencesCard();
+        var batchesPage = BuildActivityCard();
+        var pages = new UIElement[] { overviewPage, settingsPage, batchesPage };
 
-        bodyStack.Children.Add(BuildPreferencesCard());
-        bodyStack.Children.Add(BuildActivityCard());
+        var tabTrack = new Border
+        {
+            Background = SurfaceDeep,
+            BorderBrush = BorderCard,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(11),
+            Padding = new Thickness(3.5),
+            Margin = new Thickness(0, 0, 0, 14)
+        };
+        var tabGrid = new Grid();
+        var tabLabels = new[] { "概览", "设置", "批次" };
+        var tabButtons = new RadioButton[tabLabels.Length];
+
+        void SwitchTab(int index)
+        {
+            for (var i = 0; i < pages.Length; i++)
+            {
+                pages[i].Visibility = i == index ? Visibility.Visible : Visibility.Collapsed;
+                if (tabButtons[i] is not null)
+                    tabButtons[i].IsChecked = i == index;
+            }
+        }
+        selectTab = SwitchTab;
+
+        for (var i = 0; i < tabLabels.Length; i++)
+        {
+            tabGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            var idx = i;
+            var rb = new RadioButton
+            {
+                Content = tabLabels[i],
+                GroupName = "RevitAutoPanelPage",
+                Foreground = TextSecondary,
+                FontSize = 14,
+                Padding = new Thickness(14, 7, 14, 7),
+                Margin = new Thickness(i == 0 ? 0 : 3.5, 0, 0, 0),
+                Cursor = Cursors.Hand,
+                Template = SegmentedRadioTemplate.Value
+            };
+            rb.Click += (_, _) => SwitchTab(idx);
+            Grid.SetColumn(rb, i);
+            tabGrid.Children.Add(rb);
+            tabButtons[i] = rb;
+        }
+        tabTrack.Child = tabGrid;
+        bodyStack.Children.Add(tabTrack);
+
+        var pageHost = new Grid { MinHeight = 336 };
+        foreach (var page in pages)
+            pageHost.Children.Add(page);
+        SwitchTab(0);
+        bodyStack.Children.Add(pageHost);
+
         bodyStack.Children.Add(BuildFooter());
 
         clipGrid.Children.Add(ambientAura);
@@ -204,12 +277,24 @@ internal sealed class ObsidianPrismStatusWindow : Window
         return shell;
     }
 
+    private UIElement BuildOverviewPage()
+    {
+        var stack = new StackPanel();
+        stack.Children.Add(BuildBridgeCard());
+        stack.Children.Add(BuildDocumentCard());
+
+        if (snapshot.State == EngineState.Error && !string.IsNullOrWhiteSpace(snapshot.ErrorMessage))
+            stack.Children.Add(BuildErrorCard(snapshot.ErrorMessage));
+
+        return stack;
+    }
+
     private UIElement BuildPreferencesCard()
     {
-        var card = CreateSectionCard("工作流与协作设置", topMargin: 13);
+        var card = CreateSectionCard("建模与协作设置");
         var stack = (StackPanel)card.Child;
 
-        // 1. Modeling mode segmented control (how AI models — independent of write approval)
+        // 1. Modeling mode segmented control
         var modeHeader = new Grid { Margin = new Thickness(0, 12, 0, 0) };
         modeHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         modeHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -228,8 +313,8 @@ internal sealed class ObsidianPrismStatusWindow : Window
             VerticalAlignment = VerticalAlignment.Center
         });
         modeLeft.Children.Add(CreateInfoBadge(
-            "建模模式说明",
-            "控制 AI 遇到图纸歧义和细节时的决策方式：\n· 快速出模：标注优先，常规构造批量推进。\n· 精细建模：冲突、缺省与样板节点逐项确认。\n仅管建模策略，与下方「写入免逐次批准」相互独立。"));
+            "建模模式",
+            "控制 AI 遇到细节歧义时的推进节奏：\n· 快速出模：按图纸标注直接批量推进，常规构造自动处理。\n· 精细建模：遇到冲突、缺标注或样板节点先停下来问你。"));
         Grid.SetColumn(modeLeft, 0);
 
         var segmentTrack = new Border
@@ -292,7 +377,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
             FontSize = 12.5,
             TextWrapping = TextWrapping.Wrap,
             Visibility = Visibility.Collapsed,
-            Margin = new Thickness(0, 4, 0, 0)
+            Margin = new Thickness(0, 6, 0, 0)
         };
         stack.Children.Add(error);
 
@@ -319,43 +404,241 @@ internal sealed class ObsidianPrismStatusWindow : Window
         Closed += (_, _) => timer.Stop();
         UpdateDisplay();
 
-        // Divider between modeling mode and execution approval
-        stack.Children.Add(new Border
-        {
-            Height = 1,
-            Background = BorderCard,
-            Margin = new Thickness(0, 12, 0, 12)
-        });
+        // 2. Coordination mode independent toggle row
+        stack.Children.Add(CreateRowDivider());
+        var (coordRow, saveCoord) = BuildCoordinationRow(error);
+        stack.Children.Add(coordRow);
 
-        // 2. Standing execution authorization toggle row (who approves writes — independent of modeling mode)
+        // 3. Autonomous family creation independent toggle row
+        stack.Children.Add(CreateRowDivider());
+        var (familyRow, saveFamily) = BuildAutonomousFamilyRow(error);
+        stack.Children.Add(familyRow);
+
+        // 4. Standing execution authorization toggle row
+        stack.Children.Add(CreateRowDivider());
         var (approvalRow, saveApproval) = BuildExecutionApprovalRow();
         stack.Children.Add(approvalRow);
 
-        // Divider between execution approval and hot-reload preference
-        stack.Children.Add(new Border
-        {
-            Height = 1,
-            Background = BorderCard,
-            Margin = new Thickness(0, 12, 0, 12)
-        });
-
-        // 3. Hot-reload toggle row
+        // 5. Hot-reload toggle row
+        stack.Children.Add(CreateRowDivider());
         var (hotReloadRow, saveHotReload) = BuildHotReloadRow();
         stack.Children.Add(hotReloadRow);
 
         savePreferences = () =>
         {
+            error.Text = "";
+            error.Visibility = Visibility.Collapsed;
+
+            var coordOk = saveCoord();
+            if (!coordOk)
+            {
+                selectTab?.Invoke(1);
+                return false;
+            }
+
+            var familyOk = saveFamily();
+            if (!familyOk)
+            {
+                selectTab?.Invoke(1);
+                return false;
+            }
+
             var modeOk = !modeDirty || ModelingModeLocal.Session.Choose(selectedMode);
-            error.Text = modeOk ? "" : "未能保存本地建模模式。";
-            error.Visibility = modeOk ? Visibility.Collapsed : Visibility.Visible;
-            if (modeOk) modeDirty = false;
+            if (!modeOk)
+            {
+                error.Text = "未能保存本地建模模式。";
+                error.Visibility = Visibility.Visible;
+                selectTab?.Invoke(1);
+                return false;
+            }
+            modeDirty = false;
+
             var approvalOk = saveApproval();
             var hotReloadOk = saveHotReload();
-            return modeOk && approvalOk && hotReloadOk;
+            if (!approvalOk || !hotReloadOk)
+            {
+                selectTab?.Invoke(1);
+                return false;
+            }
+            return true;
         };
 
         return card;
     }
+
+    private static (UIElement Row, Func<bool> Save) BuildCoordinationRow(TextBlock sharedError)
+    {
+        var runtime = RuntimeFiles.DirectoryPath;
+        var initial = ModelingModePreference.Read(runtime);
+
+        var row = new Grid();
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var leftGroup = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        leftGroup.Children.Add(new TextBlock
+        {
+            Text = "深化协调",
+            Foreground = TextPrimary,
+            FontSize = 14,
+            FontWeight = FontWeights.Medium,
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        leftGroup.Children.Add(CreateInfoBadge(
+            "深化协调",
+            "遇到管线撞梁、撞管或净高不够时怎么处理：\n· 关闭（默认）：严格按原图建，遇到冲突停下登记，不擅自改位。\n· 开启：允许 AI 自动翻弯避让、微调标高或补齐标准节点（仍保持 0 碰撞、不改链接模型）。"));
+        Grid.SetColumn(leftGroup, 0);
+
+        var rightGroup = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        var stateText = new TextBlock
+        {
+            FontSize = 12.5,
+            FontWeight = FontWeights.Medium,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 10, 0)
+        };
+        var toggle = new CheckBox
+        {
+            IsChecked = initial.Mode == "coordination",
+            Cursor = Cursors.Hand,
+            VerticalAlignment = VerticalAlignment.Center,
+            Template = ToggleSwitchTemplate.Value,
+            ToolTip = CreatePrismToolTip(null, "开启或关闭全专业深化协调模式")
+        };
+        ToolTipService.SetInitialShowDelay(toggle, 0);
+        ToolTipService.SetBetweenShowDelay(toggle, 0);
+
+        void UpdateStateLabel()
+        {
+            var on = toggle.IsChecked == true;
+            stateText.Text = on ? "已开启" : "按图建模";
+            stateText.Foreground = on ? EmeraldBrush : TextMuted;
+        }
+        UpdateStateLabel();
+        toggle.Checked += (_, _) => { UpdateStateLabel(); sharedError.Visibility = Visibility.Collapsed; };
+        toggle.Unchecked += (_, _) => { UpdateStateLabel(); sharedError.Visibility = Visibility.Collapsed; };
+
+        rightGroup.Children.Add(stateText);
+        rightGroup.Children.Add(toggle);
+        Grid.SetColumn(rightGroup, 1);
+
+        row.Children.Add(leftGroup);
+        row.Children.Add(rightGroup);
+
+        bool SaveCoord()
+        {
+            var mode = toggle.IsChecked == true ? "coordination" : "as_drawn";
+            var next = new CoordinationSettings(mode, initial.MinClearanceMm);
+            if (next != initial && !ModelingModePreference.Write(runtime, mode, initial.MinClearanceMm))
+            {
+                sharedError.Text = "未能保存深化协调设置。";
+                sharedError.Visibility = Visibility.Visible;
+                return false;
+            }
+            initial = next;
+            return true;
+        }
+
+        return (row, SaveCoord);
+    }
+
+    private static (UIElement Row, Func<bool> Save) BuildAutonomousFamilyRow(TextBlock sharedError)
+    {
+        var runtime = RuntimeFiles.DirectoryPath;
+        var initial = AutonomousFamilyPreference.Read(runtime);
+
+        var row = new Grid();
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var leftGroup = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        leftGroup.Children.Add(new TextBlock
+        {
+            Text = "允许自创缺失族",
+            Foreground = TextPrimary,
+            FontSize = 14,
+            FontWeight = FontWeights.Medium,
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        leftGroup.Children.Add(CreateInfoBadge(
+            "允许自创缺失族",
+            "项目和本地族库里找不到某个设备或构件族时怎么办：\n· 关闭（默认）：只用现成族库，缺族就跳过登记。\n· 开启：优先用现成族；实在找不到时，允许 AI 按图纸实测尺寸生成带 RA_Gen_ 标记的替代族，方便后期一键替换。"));
+        Grid.SetColumn(leftGroup, 0);
+
+        var rightGroup = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        var stateText = new TextBlock
+        {
+            FontSize = 12.5,
+            FontWeight = FontWeights.Medium,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 10, 0)
+        };
+        var toggle = new CheckBox
+        {
+            IsChecked = initial,
+            Cursor = Cursors.Hand,
+            VerticalAlignment = VerticalAlignment.Center,
+            Template = ToggleSwitchTemplate.Value,
+            ToolTip = CreatePrismToolTip(null, "开启或关闭缺失设备与族的自主参数化创建")
+        };
+        ToolTipService.SetInitialShowDelay(toggle, 0);
+        ToolTipService.SetBetweenShowDelay(toggle, 0);
+
+        void UpdateStateLabel()
+        {
+            var on = toggle.IsChecked == true;
+            stateText.Text = on ? "已开启" : "已关闭";
+            stateText.Foreground = on ? EmeraldBrush : TextMuted;
+        }
+        UpdateStateLabel();
+        toggle.Checked += (_, _) => { UpdateStateLabel(); sharedError.Visibility = Visibility.Collapsed; };
+        toggle.Unchecked += (_, _) => { UpdateStateLabel(); sharedError.Visibility = Visibility.Collapsed; };
+
+        rightGroup.Children.Add(stateText);
+        rightGroup.Children.Add(toggle);
+        Grid.SetColumn(rightGroup, 1);
+
+        row.Children.Add(leftGroup);
+        row.Children.Add(rightGroup);
+
+        bool SaveFamily()
+        {
+            var enable = toggle.IsChecked == true;
+            if (enable != initial && !AutonomousFamilyPreference.Write(runtime, enable))
+            {
+                sharedError.Text = "未能保存自主造族设置。";
+                sharedError.Visibility = Visibility.Visible;
+                return false;
+            }
+            initial = enable;
+            return true;
+        }
+
+        return (row, SaveFamily);
+    }
+
+    private static Border CreateRowDivider() => new()
+    {
+        Height = 1,
+        Background = BorderCard,
+        Margin = new Thickness(0, 12, 0, 12)
+    };
 
     private static Border CreateInfoBadge(string title, string body)
     {
@@ -410,15 +693,15 @@ internal sealed class ObsidianPrismStatusWindow : Window
         };
         leftGroup.Children.Add(new TextBlock
         {
-            Text = "写入免逐次批准",
+            Text = "免逐次批准",
             Foreground = TextPrimary,
             FontSize = 14,
             FontWeight = FontWeights.Medium,
             VerticalAlignment = VerticalAlignment.Center
         });
         leftGroup.Children.Add(CreateInfoBadge(
-            "写入免逐次批准说明",
-            "控制 AI 预览写入计划后是否需要你每步回复「批准」：\n· 关闭（默认）：每次写入/导入均需聊天确认。\n· 开启：本机可编辑 .rvt 项目由 AI 预览自检后直接单次执行。\n与「快速出模 / 精细建模」相互独立；仍不自动保存或重启 Revit，BIM 治理高危操作仍需精确确认。切换后需重载一次 AI 客户端 MCP 生效。"));
+            "免逐次批准",
+            "AI 准备往模型里写构件时，要不要每一步都等你回复「批准」：\n· 关闭（默认）：每次修改前先发计划，等你确认再执行。\n· 开启：本机项目由 AI 自检通过后直接执行（依然不自动保存或重启 Revit；高危删改仍会询问）。切换后需重启一次 AI 客户端生效。"));
         Grid.SetColumn(leftGroup, 0);
 
         var rightGroup = new StackPanel
@@ -476,7 +759,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
             var on = toggle.IsChecked == true;
             if (!on)
             {
-                stateText.Text = "逐计划批准";
+                stateText.Text = "每次询问";
                 stateText.Foreground = TextMuted;
             }
             else if (initial.DocumentScope == "listed-documents" && initial.AllowedDocumentCount > 0)
@@ -567,8 +850,8 @@ internal sealed class ObsidianPrismStatusWindow : Window
         });
 
         leftGroup.Children.Add(CreateInfoBadge(
-            "热重载说明",
-            "agent在建模的时候自动改善插件，建议顺手帮忙提交fork，谢谢！"));
+            "热重载",
+            "允许 AI 在建模过程中自动修复并刷新插件，无需重启 Revit。如果觉得好用，欢迎去 GitHub 支持或提交改进！"));
         Grid.SetColumn(leftGroup, 0);
 
         var rightGroup = new StackPanel
@@ -649,7 +932,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
     {
         var headerGrid = new Grid
         {
-            Margin = new Thickness(0, 2, 0, 22),
+            Margin = new Thickness(0, 2, 0, 18),
             Background = Brushes.Transparent,
             Cursor = Cursors.SizeAll
         };
@@ -663,16 +946,15 @@ internal sealed class ObsidianPrismStatusWindow : Window
                 DragMove();
         };
 
-        // Mascot avatar badge (+30% scale)
         var avatarFrame = new Border
         {
-            Width = 68,
-            Height = 68,
+            Width = 64,
+            Height = 64,
             CornerRadius = new CornerRadius(15),
             Background = FreezeBrush(Tonal0),
             BorderBrush = FreezeBrush(Color.FromArgb(0x55, PrismSky.R, PrismSky.G, PrismSky.B)),
             BorderThickness = new Thickness(1),
-            Margin = new Thickness(0, 0, 18, 0),
+            Margin = new Thickness(0, 0, 16, 0),
             VerticalAlignment = VerticalAlignment.Center
         };
 
@@ -693,7 +975,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
             avatarFrame.Child = new TextBlock
             {
                 Text = "R",
-                FontSize = 28,
+                FontSize = 26,
                 FontWeight = FontWeights.Bold,
                 Foreground = AccentBrush,
                 HorizontalAlignment = HorizontalAlignment.Center,
@@ -702,7 +984,6 @@ internal sealed class ObsidianPrismStatusWindow : Window
         }
         Grid.SetColumn(avatarFrame, 0);
 
-        // Title + status pill
         var titleStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
 
         var titleRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
@@ -720,14 +1001,14 @@ internal sealed class ObsidianPrismStatusWindow : Window
         var statusRow = new StackPanel
         {
             Orientation = Orientation.Horizontal,
-            Margin = new Thickness(0, 8, 0, 0),
+            Margin = new Thickness(0, 7, 0, 0),
             VerticalAlignment = VerticalAlignment.Center
         };
         statusRow.Children.Add(CreateStatusBadge(snapshot.State, snapshot.StateLabel));
         statusRow.Children.Add(new TextBlock
         {
             Text = $"Revit {snapshot.RevitVersion} · 本地桥接",
-            FontSize = 14.5,
+            FontSize = 14,
             Foreground = TextMuted,
             Margin = new Thickness(10, 0, 0, 0),
             VerticalAlignment = VerticalAlignment.Center
@@ -735,7 +1016,6 @@ internal sealed class ObsidianPrismStatusWindow : Window
         titleStack.Children.Add(statusRow);
         Grid.SetColumn(titleStack, 1);
 
-        // Close button
         var closeBtn = CreateIconCloseButton();
         Grid.SetColumn(closeBtn, 2);
 
@@ -748,7 +1028,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
     private UIElement BuildBridgeCard()
     {
         var card = CreateSectionCard("桥接服务");
-        var grid = new Grid { Margin = new Thickness(0, 13, 0, 0) };
+        var grid = new Grid { Margin = new Thickness(0, 12, 0, 0) };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -756,8 +1036,8 @@ internal sealed class ObsidianPrismStatusWindow : Window
 
         AddMetricCell(grid, 0, 0, "监听地址", snapshot.EndpointDisplay, AccentBrush, isMono: true);
         AddMetricCell(grid, 0, 1, "构建版本", snapshot.VersionDisplay, TextSecondary, isMono: true);
-        AddMetricCell(grid, 1, 0, "通信协议", snapshot.Protocol, TextSecondary, isMono: true, topMargin: 13);
-        AddMetricCell(grid, 1, 1, "宿主进程", $"PID {snapshot.ProcessId}", TextMuted, isMono: true, topMargin: 13);
+        AddMetricCell(grid, 1, 0, "通信协议", snapshot.Protocol, TextSecondary, isMono: true, topMargin: 12);
+        AddMetricCell(grid, 1, 1, "宿主进程", $"PID {snapshot.ProcessId}", TextMuted, isMono: true, topMargin: 12);
 
         ((StackPanel)card.Child).Children.Add(grid);
         return card;
@@ -765,10 +1045,9 @@ internal sealed class ObsidianPrismStatusWindow : Window
 
     private UIElement BuildDocumentCard()
     {
-        var card = CreateSectionCard("当前工作区", topMargin: 13);
+        var card = CreateSectionCard("当前工作区", topMargin: 12);
         var stack = (StackPanel)card.Child;
 
-        // Document title row + saved badge
         var docRow = new Grid { Margin = new Thickness(0, 10, 0, 0) };
         docRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         docRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -777,13 +1056,13 @@ internal sealed class ObsidianPrismStatusWindow : Window
         docInfo.Children.Add(new TextBlock
         {
             Text = "活动文档",
-            FontSize = 14,
+            FontSize = 13.5,
             Foreground = TextMuted
         });
         docInfo.Children.Add(new TextBlock
         {
             Text = snapshot.DocumentDisplay,
-            FontSize = 17.5,
+            FontSize = 17,
             FontWeight = FontWeights.Medium,
             Foreground = snapshot.DocumentTitle is null ? TextMuted : TextPrimary,
             TextTrimming = TextTrimming.CharacterEllipsis,
@@ -814,26 +1093,24 @@ internal sealed class ObsidianPrismStatusWindow : Window
         }
         stack.Children.Add(docRow);
 
-        // Subtle divider
         stack.Children.Add(new Border
         {
             Height = 1,
             Background = BorderCard,
-            Margin = new Thickness(0, 13, 0, 12)
+            Margin = new Thickness(0, 12, 0, 11)
         });
 
-        // Runtime path row
         stack.Children.Add(new TextBlock
         {
             Text = "运行目录",
-            FontSize = 14,
+            FontSize = 13.5,
             Foreground = TextMuted
         });
         stack.Children.Add(new TextBlock
         {
             Text = snapshot.RuntimeDirectory,
             FontFamily = MonoFont,
-            FontSize = 14.5,
+            FontSize = 14,
             Foreground = TextSecondary,
             TextTrimming = TextTrimming.CharacterEllipsis,
             ToolTip = snapshot.RuntimeDirectory,
@@ -847,8 +1124,8 @@ internal sealed class ObsidianPrismStatusWindow : Window
     {
         var border = new Border
         {
-            Margin = new Thickness(0, 13, 0, 0),
-            Padding = new Thickness(16, 13, 16, 13),
+            Margin = new Thickness(0, 12, 0, 0),
+            Padding = new Thickness(16, 12, 16, 12),
             CornerRadius = new CornerRadius(12),
             Background = FreezeBrush(Color.FromArgb(0x1E, PrismCoral.R, PrismCoral.G, PrismCoral.B)),
             BorderBrush = FreezeBrush(Color.FromArgb(0x55, PrismCoral.R, PrismCoral.G, PrismCoral.B)),
@@ -857,7 +1134,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
         border.Child = new TextBlock
         {
             Text = errorMessage,
-            FontSize = 15,
+            FontSize = 14.5,
             Foreground = FreezeBrush(Color.FromRgb(0xFF, 0xB4, 0xAD)),
             TextWrapping = TextWrapping.Wrap
         };
@@ -866,19 +1143,103 @@ internal sealed class ObsidianPrismStatusWindow : Window
 
     private UIElement BuildActivityCard()
     {
-        var stack = new StackPanel { Margin = new Thickness(0, 14, 0, 0) };
-        activityText = new TextBlock { Foreground = TextPrimary, TextWrapping = TextWrapping.Wrap };
-        undoText = new TextBlock { Foreground = TextSecondary, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 0) };
-        locateMessage = new TextBlock { Foreground = TextMuted, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 0) };
-        locateButton = CreateActionButton("定位最近构件", primary: false);
-        locateButton.HorizontalAlignment = HorizontalAlignment.Left;
-        locateButton.Margin = new Thickness(0, 8, 0, 0);
-        locateButton.Click += (_, _) => LocateRequested?.Invoke();
+        var card = CreateSectionCard("近期执行记录");
+        var stack = (StackPanel)card.Child;
+
+        activityText = new TextBlock
+        {
+            Foreground = TextPrimary,
+            FontSize = 14.5,
+            FontWeight = FontWeights.Medium,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 12, 0, 0)
+        };
+        undoText = new TextBlock
+        {
+            Foreground = TextMuted,
+            FontSize = 13,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 5, 0, 0)
+        };
         stack.Children.Add(activityText);
         stack.Children.Add(undoText);
-        stack.Children.Add(locateButton);
-        stack.Children.Add(locateMessage);
-        return stack;
+
+        stack.Children.Add(CreateRowDivider());
+
+        var batchHeader = new TextBlock
+        {
+            Text = "近期 AI 执行批次",
+            Foreground = TextMuted,
+            FontSize = 13,
+            Margin = new Thickness(0, 0, 0, 8)
+        };
+        stack.Children.Add(batchHeader);
+
+        // Dark rounded container replacing native white ComboBox
+        var listFrame = new Border
+        {
+            Background = SurfaceDeep,
+            BorderBrush = BorderCard,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(8),
+            MinHeight = 128
+        };
+        var listContainer = new Grid();
+
+        batchList = new ListBox
+        {
+            DisplayMemberPath = "Label",
+            MaxHeight = 156,
+            Background = Brushes.Transparent,
+            BorderThickness = new Thickness(0),
+            Foreground = TextPrimary,
+            FontSize = 13.5,
+            ItemContainerStyle = DarkListBoxItemStyle.Value,
+            Visibility = Visibility.Collapsed
+        };
+        ScrollViewer.SetHorizontalScrollBarVisibility(batchList, ScrollBarVisibility.Disabled);
+
+        batchEmptyHint = new TextBlock
+        {
+            Text = "当前还没有 AI 执行记录",
+            Foreground = TextMuted,
+            FontSize = 13,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+
+        listContainer.Children.Add(batchList);
+        listContainer.Children.Add(batchEmptyHint);
+        listFrame.Child = listContainer;
+        stack.Children.Add(listFrame);
+
+        var actionRow = new Grid { Margin = new Thickness(0, 12, 0, 0) };
+        actionRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        actionRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        locateButton = CreateActionButton("在模型中高亮选中", primary: false);
+        locateButton.Height = 36;
+        locateButton.FontSize = 13.5;
+        locateButton.Padding = new Thickness(16, 0, 16, 0);
+        locateButton.Click += (_, _) => LocateRequested?.Invoke();
+        Grid.SetColumn(locateButton, 0);
+
+        locateMessage = new TextBlock
+        {
+            Foreground = TextMuted,
+            FontSize = 12.5,
+            TextWrapping = TextWrapping.Wrap,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(12, 0, 0, 0)
+        };
+        Grid.SetColumn(locateMessage, 1);
+
+        actionRow.Children.Add(locateButton);
+        actionRow.Children.Add(locateMessage);
+        stack.Children.Add(actionRow);
+
+        return card;
     }
 
     internal void UpdateActivity(string activity, string undo, bool idle, bool sameDocument, bool render)
@@ -901,7 +1262,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
 
     private UIElement BuildFooter()
     {
-        var grid = new Grid { Margin = new Thickness(0, 22, 0, 0) };
+        var grid = new Grid { Margin = new Thickness(0, 18, 0, 0) };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
@@ -978,7 +1339,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
         stack.Children.Add(new TextBlock
         {
             Text = heading,
-            FontSize = 14.5,
+            FontSize = 14,
             FontWeight = FontWeights.SemiBold,
             Foreground = TextMuted
         });
@@ -986,7 +1347,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
         return new Border
         {
             Margin = new Thickness(0, topMargin, 0, 0),
-            Padding = new Thickness(18, 16, 18, 16),
+            Padding = new Thickness(18, 15, 18, 15),
             CornerRadius = new CornerRadius(14),
             Background = SurfaceCard,
             BorderBrush = BorderCard,
@@ -1001,14 +1362,14 @@ internal sealed class ObsidianPrismStatusWindow : Window
         panel.Children.Add(new TextBlock
         {
             Text = label,
-            FontSize = 14,
+            FontSize = 13.5,
             Foreground = TextMuted
         });
         panel.Children.Add(new TextBlock
         {
             Text = value,
             FontFamily = isMono ? MonoFont : SansFont,
-            FontSize = 16,
+            FontSize = 15.5,
             FontWeight = FontWeights.Medium,
             Foreground = valueBrush,
             TextTrimming = TextTrimming.CharacterEllipsis,
@@ -1040,7 +1401,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
         panel.Children.Add(new TextBlock
         {
             Text = label,
-            FontSize = 14,
+            FontSize = 13.5,
             FontWeight = FontWeights.Medium,
             Foreground = FreezeBrush(color),
             VerticalAlignment = VerticalAlignment.Center
@@ -1048,7 +1409,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
 
         return new Border
         {
-            Padding = new Thickness(11, 3.5, 11, 3.5),
+            Padding = new Thickness(10, 3, 10, 3),
             CornerRadius = new CornerRadius(999),
             Background = FreezeBrush(Color.FromArgb(0x22, color.R, color.G, color.B)),
             BorderBrush = FreezeBrush(Color.FromArgb(0x40, color.R, color.G, color.B)),
@@ -1068,7 +1429,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
         {
             Text = text,
             FontFamily = isMono ? MonoFont : SansFont,
-            FontSize = 13.5,
+            FontSize = 13,
             Foreground = foreground
         }
     };
@@ -1099,9 +1460,9 @@ internal sealed class ObsidianPrismStatusWindow : Window
         var btn = new Button
         {
             Content = text,
-            Height = 42,
+            Height = 40,
             Padding = new Thickness(18, 0, 18, 0),
-            FontSize = 15,
+            FontSize = 14.5,
             FontWeight = primary ? FontWeights.SemiBold : FontWeights.Normal,
             Foreground = primary ? Brushes.White : TextSecondary,
             Cursor = Cursors.Hand
@@ -1138,6 +1499,43 @@ internal sealed class ObsidianPrismStatusWindow : Window
         template.Triggers.Add(pressedTrigger);
 
         return template;
+    }
+
+    private static Style BuildDarkListBoxItemStyle()
+    {
+        var style = new Style(typeof(ListBoxItem));
+        style.Setters.Add(new Setter(Control.ForegroundProperty, TextSecondary));
+        style.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(10, 7, 10, 7)));
+        style.Setters.Add(new Setter(FrameworkElement.MarginProperty, new Thickness(0, 1.5, 0, 1.5)));
+        style.Setters.Add(new Setter(FrameworkElement.CursorProperty, Cursors.Hand));
+
+        var template = new ControlTemplate(typeof(ListBoxItem));
+        var borderFactory = new FrameworkElementFactory(typeof(Border), "itemBg");
+        borderFactory.SetValue(Border.CornerRadiusProperty, new CornerRadius(8));
+        borderFactory.SetValue(Border.BackgroundProperty, Brushes.Transparent);
+        borderFactory.SetValue(Border.BorderBrushProperty, Brushes.Transparent);
+        borderFactory.SetValue(Border.BorderThicknessProperty, new Thickness(1));
+        borderFactory.SetValue(Border.SnapsToDevicePixelsProperty, true);
+
+        var presenterFactory = new FrameworkElementFactory(typeof(ContentPresenter));
+        presenterFactory.SetValue(FrameworkElement.MarginProperty, new TemplateBindingExtension(Control.PaddingProperty));
+        presenterFactory.SetValue(ContentPresenter.VerticalAlignmentProperty, VerticalAlignment.Center);
+        borderFactory.AppendChild(presenterFactory);
+
+        template.VisualTree = borderFactory;
+
+        var hoverTrigger = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
+        hoverTrigger.Setters.Add(new Setter(Border.BackgroundProperty, SurfacePill, "itemBg"));
+        template.Triggers.Add(hoverTrigger);
+
+        var selectedTrigger = new Trigger { Property = ListBoxItem.IsSelectedProperty, Value = true };
+        selectedTrigger.Setters.Add(new Setter(Border.BackgroundProperty, SurfaceAccentSoft, "itemBg"));
+        selectedTrigger.Setters.Add(new Setter(Border.BorderBrushProperty, BorderAccent, "itemBg"));
+        selectedTrigger.Setters.Add(new Setter(Control.ForegroundProperty, TextPrimary));
+        template.Triggers.Add(selectedTrigger);
+
+        style.Setters.Add(new Setter(Control.TemplateProperty, template));
+        return style;
     }
 
     private static ToolTip CreatePrismToolTip(string? title, string body)

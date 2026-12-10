@@ -1,6 +1,21 @@
 import {native036Features} from './native-036-input.mjs';
 export const isInlineAccessoryGeneration = op => op?.operationType === 'generate_parametric_family' &&
   ['mep_inline_pipe_accessory','mep_inline_duct_accessory'].includes(op.geometryKind);
+export const isAutonomousCoordinationFamily = op => op?.operationType==='generate_parametric_family' && op.geometryKind==='autonomous_coordination_device';
+export function validateAutonomousCoordinationFamily(op) {
+  const file=(v,ext)=>typeof v==='string'&&/^[a-z]:[\\/]/i.test(v)&&!v.split(/[\\/]/).includes('..')&&v.toLowerCase().endsWith(ext);
+  if(op.autonomous!==true||op.loadIntoProject!==false||!/^RA_Gen_[A-Za-z0-9_-]{1,48}$/.test(op.familyName??'')||
+    !file(op.saveRfaPath,'.rfa')||op.saveRfaPath.split(/[\\/]/).at(-1)!==op.familyName+'.rfa'||
+    (op.templatePath!==undefined&&!file(op.templatePath,'.rft')))throw new Error('Invalid autonomous coordination family name, trust attestation, or local artifact path.');
+  if(op.connectorKind==='none'){
+    const allowed=['operationType','geometryKind','id','dependencies','familyName','templatePath','saveRfaPath','loadIntoProject','autonomous','connectorKind','widthMm','depthMm','heightMm'];
+    if(Object.keys(op).some(k=>!allowed.includes(k))||['widthMm','depthMm','heightMm'].some(k=>!Number.isFinite(op[k])||op[k]<20||op[k]>50000))
+      throw new Error('Invalid bounded coordination envelope.');
+  }else if(['round_pipe','rectangular_duct'].includes(op.connectorKind)) {
+    const {autonomous,connectorKind,...args}=op;
+    validateInlineAccessoryGeneration({...args,geometryKind:connectorKind==='round_pipe'?'mep_inline_pipe_accessory':'mep_inline_duct_accessory'});
+  }else throw new Error('Unsupported autonomous connector kind.');
+}
 export const isSleeveGeneration = op => op?.operationType==='generate_parametric_family' && ['mep_penetration_sleeve_round','mep_penetration_sleeve_rectangular'].includes(op.geometryKind);
 export function validateSleeveGeneration(op){
   const aperture=op.geometryKind.endsWith('_round')?['innerDiameterMm']:['innerWidthMm','innerHeightMm'];
@@ -18,6 +33,9 @@ const number = value => Number.isFinite(value) && Math.abs(value) <= 100_000_000
 const some = (op, keys) => keys.some(key => own(op,key));
 export function mepAuthoringFeatures(operations) {
   return [...new Set([...native036Features(operations),...operations.flatMap(op =>
+    isAutonomousCoordinationFamily(op)?['autonomous-coordination-family-v1']:
+    op?.operationType==='rollback_ai_batch'?['ai-batch-ledger-v1']:
+    ['refresh_qa_coordination_view','place_qa_issue_markers','clear_qa_issue_markers'].includes(op?.operationType)?['qa-coordination-view-v1']:
     isSleeveGeneration(op)?['parametric-penetration-sleeve-family-v1']:
     isInlineAccessoryGeneration(op) ? ['mep-inline-accessory-family-v1'] :
     op?.operationType === 'create_family_instance' && own(op,'hostFace') ? ['duct-face-hosting-v1'] :

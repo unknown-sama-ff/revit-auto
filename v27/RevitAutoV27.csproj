@@ -22,7 +22,7 @@
   </ItemGroup>
   <PropertyGroup>
     <AssemblyName>RevitAutoV27</AssemblyName>
-    <Version>0.3.8</Version>
+    <Version>0.3.9</Version>
     <RootNamespace>RevitAutoV27</RootNamespace>
     <LangVersion>latest</LangVersion>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>

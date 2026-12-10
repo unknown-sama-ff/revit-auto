@@ -1,0 +1,84 @@
+
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {validateOperations} from '../workflows.mjs';
+import {mepAuthoringFeatures} from '../mep-authoring-input.mjs';
+import {callRevit} from '../bridge.mjs';
+const ra={operationType:'generate_parametric_family',geometryKind:'autonomous_coordination_device',autonomous:true,
+ connectorKind:'none',familyName:'RA_Gen_Coordination',saveRfaPath:'X:\\Sample\\RA_Gen_Coordination.rfa',
+ widthMm:120,depthMm:160,heightMm:180,loadIntoProject:false};
+test('autonomous family requires bounded independent RFA and correct bridge feature',()=>{
+ assert.doesNotThrow(()=>validateOperations([ra]));
+ assert.ok(mepAuthoringFeatures([ra]).includes('autonomous-coordination-family-v1'));
+ for(const b of [{autonomous:false},{loadIntoProject:true},{familyName:'Default'},{saveRfaPath:'X:\\..\\RA_Gen_Coordination.rfa'},{diameterMm:20}])
+   assert.throws(()=>validateOperations([{...ra,...b}]));
+});
+const rollback={operationType:'rollback_ai_batch',batchId:'1'.repeat(32)};
+test('batch rollback forbids alternate element IDs, grouping and combined plans',async()=>{
+ assert.doesNotThrow(()=>validateOperations([rollback]));
+ assert.throws(()=>validateOperations([{...rollback,elementId:12}]));
+ assert.ok(mepAuthoringFeatures([rollback]).includes('ai-batch-ledger-v1'));
+ await assert.rejects(callRevit('revit.plan.create',{operations:[rollback],executionMode:'group_isolated'}),e=>e.code==='operation_requires_atomic');
+ await assert.rejects(callRevit('revit.plan.create',{operations:[rollback,rollback]}),e=>e.code==='operation_requires_atomic');
+});
+test('QA actions are capability gated but do not use model issue elements',()=>{
+ assert.deepEqual(mepAuthoringFeatures([{operationType:'place_qa_issue_markers'}]),['qa-coordination-view-v1']);
+});
+
+
+const executorInputs = [
+ {operationType:'split_and_offset_mep_run',elementId:5,startDistMm:1000,endDistMm:6500,offsetZMm:-80,minClearanceMm:2220},
+ {operationType:'connect_duct_terminal_branch',hostDuctId:15,terminalId:16,terminalConnectorId:0,branchWidthMm:300,branchHeightMm:200,transitionLengthMm:200,minClearanceMm:2200}
+];
+test('executor operations are discovered, explicit and individually bounded',async()=>{
+ const {validateOperations}=await import('../workflows.mjs');
+ const {native036Features}=await import('../native-036-input.mjs');
+ for(const op of executorInputs){
+   assert.doesNotThrow(()=>validateOperations([op]));
+   for(const change of [{minClearanceMm:2199},{ignoreClash:true}])assert.throws(()=>validateOperations([{...op,...change}]));
+ }
+ assert.deepEqual(native036Features(executorInputs),['mep-coordination-executors-v1']);
+ assert.throws(()=>validateOperations(executorInputs),/standalone atomic/);
+ assert.throws(()=>validateOperations([{...executorInputs[0],offsetZMm:-301}]));
+ assert.throws(()=>validateOperations([{...executorInputs[0],endDistMm:1030}]));
+ assert.throws(()=>validateOperations([{...executorInputs[1],terminalId:15}]));
+});
+test('bridge rejects mixed, grouped and unpinned coordination writes before transport',async()=>{
+ const {callRevit}=await import('../bridge.mjs');
+ for(const change of [{executionMode:'group_isolated'},{operations:executorInputs},{expectedRevision:undefined},{documentIdentity:''}])
+   await assert.rejects(callRevit('revit.plan.create',{documentIdentity:'synthetic',expectedRevision:0,operations:[executorInputs[0]],...change}),e=>e.code==='unsafe_coordination_execution');
+});
+
+test('wall registration is explicit, independently identified and only transferable vertically',async()=>{
+ const {validateOperations}=await import('../workflows.mjs');
+ const valid={...executorInputs[0],wallRegistration:'REG-001',wallLinkId:42,wallElementId:43};
+ assert.doesNotThrow(()=>validateOperations([valid]));
+ for(const patch of [{wallElementId:undefined},{offsetLateralMm:5},{wallLinkId:0},{wallRegistration:'REG/001'}])
+  assert.throws(()=>validateOperations([{...valid,...patch}]));
+});
+
+test('bottom aligned reduction requires stock and its own loaded feature',async()=>{
+ const {validateOperations}=await import('../workflows.mjs'),{native036Features}=await import('../native-036-input.mjs');
+ const op={operationType:'split_and_reduce_duct_run',elementId:5,startDistMm:500,endDistMm:2500,transitionLengthMm:400,widthMm:500,heightMm:250,minClearanceMm:2200};
+ assert.doesNotThrow(()=>validateOperations([op]));
+ assert.throws(()=>validateOperations([{...op,endDistMm:1000}]));
+ assert.deepEqual(native036Features([op]),['mep-bottom-aligned-duct-reduction-v1']);
+});
+test('coordination devices require singleton groups and explicit wall evidence',async()=>{
+ const {validateOperations}=await import('../workflows.mjs'),{callRevit}=await import('../bridge.mjs');
+ const op={operationType:'create_family_instance',symbolId:5,levelId:6,point:{xMm:1,yMm:2,zMm:3},coordinationDeviceKind:'wall',coordinationHost:{linkInstanceId:4,linkedWallId:9},parameters:{'BIP:ALL_MODEL_INSTANCE_COMMENTS':'RevitAuto_Coord_QuickDefault'}};
+ assert.doesNotThrow(()=>validateOperations([op]));
+ assert.throws(()=>validateOperations([{...op,coordinationHost:{linkInstanceId:4}}]));
+ await assert.rejects(callRevit('revit.plan.create',{documentIdentity:'sample',expectedRevision:0,operations:[op]}),e=>e.code==='device_requires_isolation');
+ const repeated=[{...op,groupKey:'x'},{...op,groupKey:'x'}];
+ await assert.rejects(callRevit('revit.plan.create',{documentIdentity:'sample',expectedRevision:0,executionMode:'group_isolated',operations:repeated}),e=>e.code==='device_requires_isolation');
+});
+
+test('sleeve native-symbol activation is an independently gated exact no-placement operation',async()=>{
+ const {validateOperations}=await import('../workflows.mjs'), {native036Features}=await import('../native-036-input.mjs'),{callRevit}=await import('../bridge.mjs');
+ const op={operationType:'activate_coordination_sleeve_symbol',symbolId:6};
+ assert.doesNotThrow(()=>validateOperations([op]));
+ assert.throws(()=>validateOperations([{...op,autoPlace:true}]));
+ assert.deepEqual(native036Features([op]),['sleeve-native-symbol-activation-v1']);
+ await assert.rejects(callRevit('revit.plan.create',{operations:[op],documentIdentity:'fixture',expectedRevision:0,executionMode:'group_isolated'}),e=>e.code==='sleeve_activation_requires_pin');
+});

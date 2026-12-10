@@ -6,18 +6,18 @@ static class StatusViewModelTests
     {
         test("StatusViewModel parses semver and truncates long build hash to 7 chars", () =>
         {
-            var (version, hash) = StatusViewModel.ParseBuildVersion("0.3.8+87f30e41121eb53ad78f3accb918273b3abcde");
-            if (version != "0.3.8" || hash != "87f30e4")
+            var (version, hash) = StatusViewModel.ParseBuildVersion("0.3.9+87f30e41121eb53ad78f3accb918273b3abcde");
+            if (version != "0.3.9" || hash != "87f30e4")
                 throw new Exception($"Unexpected parsed version: {version} / {hash}");
         });
 
         test("StatusViewModel handles plain semver and empty build metadata", () =>
         {
-            var (v1, h1) = StatusViewModel.ParseBuildVersion("0.3.8");
-            if (v1 != "0.3.8" || h1 != "") throw new Exception("Plain semver mismatch");
+            var (v1, h1) = StatusViewModel.ParseBuildVersion("0.3.9");
+            if (v1 != "0.3.9" || h1 != "") throw new Exception("Plain semver mismatch");
 
             var (v2, h2) = StatusViewModel.ParseBuildVersion(null);
-            if (v2 != "0.3.8" || h2 != "") throw new Exception("Null fallback mismatch");
+            if (v2 != "0.3.9" || h2 != "") throw new Exception("Null fallback mismatch");
         });
 
         test("StatusViewModel native Undo label carries batch count and bounded plan identifier", () =>
@@ -40,7 +40,7 @@ static class StatusViewModelTests
         {
             var snapshot = new PluginStatusSnapshot(
                 State: EngineState.Running,
-                Version: "0.3.8",
+                Version: "0.3.9",
                 ShortBuildHash: "87f30e4",
                 Protocol: "revit-auto-2027-v2",
                 Port: 51927,
@@ -53,7 +53,7 @@ static class StatusViewModelTests
                 ErrorMessage: null);
 
             var text = StatusViewModel.FormatClipboardSummary(snapshot);
-            if (!text.Contains("Revit-Auto v0.3.8 · 87f30e4 (已连接)") ||
+            if (!text.Contains("Revit-Auto v0.3.9 · 87f30e4 (已连接)") ||
                 !text.Contains("127.0.0.1:51927") ||
                 !text.Contains("项目1 (Rev #2) [未保存]"))
                 throw new Exception("Unexpected summary: " + text);

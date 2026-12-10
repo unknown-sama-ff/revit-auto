@@ -17,7 +17,7 @@ Read `revit-custom://safety` and `revit-custom://operation-guide`. Then use:
 | `revit_plan_get` | Recover the same plan's status and receipt |
 | `revit_plan_confirm` | Execute the same authorized plan once |
 
-Tool schemas are authoritative. Do not invent parameters from this table. The logical native API names use dots, while the MCP server advertises underscores.
+Tool schemas are authoritative. Do not invent parameters from this table. The logical native API names use periods, while the MCP server advertises underscores.
 
 ## Pre-modeling CAD review gate
 

@@ -25,6 +25,58 @@ internal static class RevitCommandRouter
     internal static long Revision(Document doc) => Documents.Get(doc).Revision;
     private static readonly Dictionary<string,DocumentChangeJournal> Changes=new(StringComparer.Ordinal);
     private static NativeChangeReceipt? activeReceiptCapture;
+    private sealed record AiBatch(string BatchId,string Label,string DocumentIdentity,long Revision,long[] ElementIds,BatchRollbackRules.Stamp[] Stamps,bool Reverted);
+    private static readonly List<AiBatch> RecentAiBatches=[];
+    private static BatchRollbackRules.Stamp? Stamp(Document doc,long id)
+    {
+        using var e=doc.GetElement(new ElementId(id));
+        return e is { IsValidObject:true } ? new(id,e.UniqueId,e.VersionGuid) : null;
+    }
+    private static BatchRollbackRules.Stamp[] CurrentStamps(Document doc,IEnumerable<long> ids) =>
+        ids.Select(id=>Stamp(doc,id)).OfType<BatchRollbackRules.Stamp>().ToArray();
+    private static AiBatch? RecordAiBatch(Document doc,ModelPlan plan,IEnumerable<long> ids,NativeChangeEvidence evidence)
+    {
+        var reviewed=ids.Distinct().Order().Take(1001).ToArray();
+        if(reviewed.Length is 0 or >1000)return null;
+        var stamps=CurrentStamps(doc,reviewed);
+        var canRollback=evidence.ObservedEventCount>0 && BatchRollbackRules.CanOfferRollback(evidence.CaptureComplete, stamps,
+            evidence.ObservedAddedElementIds,evidence.ObservedModifiedElementIds,evidence.ObservedDeletedElementIds)
+            && reviewed.Length==stamps.Length;
+        var batch=new AiBatch(plan.PlanId,plan.Summary[..Math.Min(120,plan.Summary.Length)],Identity(doc),Revision(doc),reviewed,canRollback?stamps:[],false);
+        RecentAiBatches.Add(batch);
+        if(RecentAiBatches.Count>40)RecentAiBatches.RemoveAt(0);
+        return batch;
+    }
+    private static object BatchList(Document doc,JsonElement args)
+    {
+        if(JsonDefaults.String(args,"documentIdentity")!=Identity(doc)||JsonDefaults.Int64(args,"expectedRevision")!=Revision(doc))
+            throw new BridgeException("batch_pin_required","Read the exact active document and revision before listing transactions.");
+        return new {documentIdentity=Identity(doc),documentRevision=Revision(doc),scope="current-core-session",
+            batches=RecentAiBatches.Where(x=>x.DocumentIdentity==Identity(doc)).Reverse().Select(x=>new {
+                x.BatchId,x.Label,x.Revision,x.ElementIds,x.Reverted,rollbackEligible=!x.Reverted &&
+                BatchRollbackRules.MatchesCurrent(x.Stamps,CurrentStamps(doc,x.Stamps.Select(y=>y.Id)))})};
+    }
+    internal static string ReadRollbackId(JsonElement op) =>
+        JsonDefaults.String(op,"batchId") is { Length:32 } s && s.All(c=>char.IsAsciiHexDigit(c)) &&
+        op.EnumerateObject().All(x=>x.Name is "operationType" or "batchId") ? s :
+        throw new BridgeException("invalid_batch_id","A rollback must identify an exact batch ID only.");
+    private static AiBatch CheckedAiBatch(Document doc,JsonElement op)
+    {
+        var id=ReadRollbackId(op);
+        var row=RecentAiBatches.LastOrDefault(x=>x.BatchId==id&&x.DocumentIdentity==Identity(doc));
+        if(row is null || row.Reverted || !BatchRollbackRules.MatchesCurrent(row.Stamps,CurrentStamps(doc,row.Stamps.Select(y=>y.Id))))
+            throw new BridgeException("unsafe_batch_rollback","This batch is not a current creation-only batch with intact original elements.");
+        return row;
+    }
+    internal static void ValidateAiBatchRollback(Document doc,JsonElement op){_=CheckedAiBatch(doc,op);}
+    internal static OperationReceipt DeleteAiBatch(Document doc,JsonElement op)
+    {
+        var row=CheckedAiBatch(doc,op);
+        var effect=doc.Delete(row.ElementIds.Select(id=>new ElementId(id)).ToArray()).Select(id=>id.Value).ToArray();
+        if(!BatchRollbackRules.SafeDeleteEffect(row.Stamps,effect,[],[],true))
+            throw new BridgeException("unsafe_batch_cascade","Revit would delete objects beyond the exact owned batch.");
+        return new OperationReceipt([],effect.ToList()) { Evidence=new {row.BatchId,row.ElementIds} };
+    }
     // ExternalEvent uses one UI command queue. Keep this capture scoped to one execution,
     // and dispose it on every success/failure; it must not follow subsequent manual edits.
     private sealed class ReceiptCaptureScope : IDisposable
@@ -82,7 +134,7 @@ internal static class RevitCommandRouter
                 return CommandResult.Success(DocumentLifecycleService.Dispatch(app, method, parameters, cancellation)).PrepareBounded();
             return method switch
             {
-                "revit.bridge.info" => CommandResult.Success(new { protocol = "revit-auto-2027-v2", version = "0.3.8", informationalVersion = typeof(App).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion, moduleVersionId = typeof(App).Module.ModuleVersionId.ToString(), features = new[] { "build-fingerprint", "plan-group-isolated-v1", "modeling-kickoff-strategy-v1", "bim-governance-v030", "modeling-kickoff-v1", "modeling-kickoff-chat-v2", "model-outlier-preflight-v1", "material-resolve-or-clone", "catalog-type-fallback-v1", "collision-explicit-generic-connections-v1", "structural-end-contact-v1", "cad-safe-batch-preview", "readonly-query-pins", "plan-confirm-document-path-pin", "document-change-history", "room-boundaries", "native-type-resolver", "view-image-export", "batch-view-image-export", "controlled-structural-columns", "controlled-structural-elements", "steel-creation-end-controls-v1", "steel-geometry-audit-v1", "foundation-plan-size-readback", "foundation-vertical-extent-readback", "controlled-structural-foundation-family-generation", "controlled-wall-foundation", "controlled-rebar-creation", "controlled-ceiling-creation", "controlled-material-creation", "controlled-material-assignment", "isolated-material-appearance", "controlled-compound-material-assignment", "controlled-compound-layers", "wall-profile-creation", "controlled-railing-creation", "controlled-curtain-wall-config", "curtain-wall-audit-geometry", "controlled-railing-type-config", "commercial-cad-to-bim-v1", "controlled-element-transforms", "controlled-face-painting", "controlled-material-appearance", "material-fill-patterns", "controlled-fill-pattern-creation", "controlled-direct-shape", "controlled-slab-shape", "controlled-toposolid", "controlled-room-separation", "controlled-model-lines", "controlled-view-creation", "controlled-view-display", "controlled-elevation-callout-views", "controlled-view-templates-and-filters", "controlled-roof-creation", "readonly-material-quantities", "readonly-facade-catalog", "readonly-links-audit", "readonly-cad-link-geometry", "confined-cad-jsonl-export", "controlled-geometry-join", "deterministic-join-cut-order", "wall-per-end-join-control", "multi-discipline-topology-and-mep-fittings", "controlled-ifc-export", "confined-ifc-export", "controlled-pdf-export", "controlled-dwg-export", "controlled-nwc-export", "r19-full-revit-api-suite", "readonly-analytical-audit", "readonly-mep-system-balance", "readonly-cad-trace-index", "readonly-boq-extract", "readonly-schedule-data", "controlled-2d-annotations", "controlled-electrical-runs", "readonly-mep-disconnects", "architecture-type-copy", "architecture-primary-readback", "structural-floor-readback", "room-creation-readback", "grid-creation-readback", "opening-creation-readback", "opening-profile-failure-evidence", "opening-host-surface-readback", "explicit-grid-geometry", "controlled-titleblock-change", "controlled-hosted-opening-type-change", "controlled-hosted-opening-resize", "legacy-point-placement", "lighting-evidence", "panel-schedule-naming", "plan-lifetime-policy", "view-settings", "view-configuration", "viewport-geometry", "drawing-placement-move", "viewport-label-offset", "tag-leader-readback", "tag-target-readback", "tag-head-position-snapshot", "room-tag-leader-geometry-snapshot", "annotation-input-contracts", "dimension-creation-readback", "grid-dimension-reference-snapshot", "explicit-crop-bounds", "connector-resolution", "connector-criteria-connections", "fitting-connection-readback", "finite-parameter-values", "connector-orientation-evidence", "assigned-piping-classification", "connection-port-reservations", "assigned-system-type-evidence", "mechanical-port-audit-tristate", "ui-thread-audit-snapshot", "bounded-element-dependencies", "element-bounds-snapshot", "controlled-lighting-move", "native-stair-connections", "family-text-notes", "family-text-known-empty-owner", "family-text-pagination-view-bounds", "element-storage-schema-audit", "document-version-diff", "sheet-layout-diagnostics", "native-opening", "electrical-circuit-audit", "collision-check", "collision-exact-clearance", "collision-boolean-diagnostics", "flow-direction-diagnostic", "controlled-family-loading", "external-family-metadata-audit", "external-template-metadata-audit", "duct-dimension-contracts", "multiport-fitting-readback", "known-unassigned-equipment-connection", "family-catalog-snapshot", "native-change-receipts", "linked-floor-underside-fire-alarm-v1", "mep-split-verified-v1", "elbow-takeout-preflight-v1", "mixed-pipe-junction-v1", "linked-vertical-solid-probe-v1", "surface-alarm-isolated-copy-v1", "parameter-noop-receipts", "stair-cleanup-evidence", "explicit-stair-geometry", "native-stair-tread-minimum", "controlled-stairs-edit-scope" }.Concat(RevitCapabilities.MepAuthoring).Concat(RevitCapabilities.Native036).Append(RevitCapabilities.PenetrationSleeveGeneration).Concat(typeof(Document).GetMethod("IsInEditMode", Type.EmptyTypes) is null
+                "revit.bridge.info" => CommandResult.Success(new { protocol = "revit-auto-2027-v2", version = "0.3.9", informationalVersion = typeof(App).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion, moduleVersionId = typeof(App).Module.ModuleVersionId.ToString(), features = new[] { "build-fingerprint", "plan-group-isolated-v1", "modeling-kickoff-strategy-v1", "coordination-preferences-v1", "ai-batch-ledger-v1", "autonomous-coordination-family-v1", "qa-coordination-view-v1", MepCoordinationExecutionRules.Feature, MepCoordinationExecutionRules.ReduceFeature, MepCoordinationExecutionRules.DeviceFeature, "sleeve-native-symbol-activation-v1", "bim-governance-v030", "modeling-kickoff-v1", "modeling-kickoff-chat-v2", "model-outlier-preflight-v1", "material-resolve-or-clone", "catalog-type-fallback-v1", "collision-explicit-generic-connections-v1", "structural-end-contact-v1", "cad-safe-batch-preview", "readonly-query-pins", "plan-confirm-document-path-pin", "document-change-history", "room-boundaries", "native-type-resolver", "view-image-export", "batch-view-image-export", "controlled-structural-columns", "controlled-structural-elements", "steel-creation-end-controls-v1", "steel-geometry-audit-v1", "foundation-plan-size-readback", "foundation-vertical-extent-readback", "controlled-structural-foundation-family-generation", "controlled-wall-foundation", "controlled-rebar-creation", "controlled-ceiling-creation", "controlled-material-creation", "controlled-material-assignment", "isolated-material-appearance", "controlled-compound-material-assignment", "controlled-compound-layers", "wall-profile-creation", "controlled-railing-creation", "controlled-curtain-wall-config", "curtain-wall-audit-geometry", "controlled-railing-type-config", "commercial-cad-to-bim-v1", "controlled-element-transforms", "controlled-face-painting", "controlled-material-appearance", "material-fill-patterns", "controlled-fill-pattern-creation", "controlled-direct-shape", "controlled-slab-shape", "controlled-toposolid", "controlled-room-separation", "controlled-model-lines", "controlled-view-creation", "controlled-view-display", "controlled-elevation-callout-views", "controlled-view-templates-and-filters", "controlled-roof-creation", "readonly-material-quantities", "readonly-facade-catalog", "readonly-links-audit", "readonly-cad-link-geometry", "confined-cad-jsonl-export", "controlled-geometry-join", "deterministic-join-cut-order", "wall-per-end-join-control", "multi-discipline-topology-and-mep-fittings", "controlled-ifc-export", "confined-ifc-export", "controlled-pdf-export", "controlled-dwg-export", "controlled-nwc-export", "r19-full-revit-api-suite", "readonly-analytical-audit", "readonly-mep-system-balance", "readonly-cad-trace-index", "readonly-boq-extract", "readonly-schedule-data", "controlled-2d-annotations", "controlled-electrical-runs", "readonly-mep-disconnects", "architecture-type-copy", "architecture-primary-readback", "structural-floor-readback", "room-creation-readback", "grid-creation-readback", "opening-creation-readback", "opening-profile-failure-evidence", "opening-host-surface-readback", "explicit-grid-geometry", "controlled-titleblock-change", "controlled-hosted-opening-type-change", "controlled-hosted-opening-resize", "legacy-point-placement", "lighting-evidence", "panel-schedule-naming", "plan-lifetime-policy", "view-settings", "view-configuration", "viewport-geometry", "drawing-placement-move", "viewport-label-offset", "tag-leader-readback", "tag-target-readback", "tag-head-position-snapshot", "room-tag-leader-geometry-snapshot", "annotation-input-contracts", "dimension-creation-readback", "grid-dimension-reference-snapshot", "explicit-crop-bounds", "connector-resolution", "connector-criteria-connections", "fitting-connection-readback", "finite-parameter-values", "connector-orientation-evidence", "assigned-piping-classification", "connection-port-reservations", "assigned-system-type-evidence", "mechanical-port-audit-tristate", "ui-thread-audit-snapshot", "bounded-element-dependencies", "element-bounds-snapshot", "controlled-lighting-move", "native-stair-connections", "family-text-notes", "family-text-known-empty-owner", "family-text-pagination-view-bounds", "element-storage-schema-audit", "document-version-diff", "sheet-layout-diagnostics", "native-opening", "electrical-circuit-audit", "collision-check", "collision-exact-clearance", "collision-boolean-diagnostics", "flow-direction-diagnostic", "controlled-family-loading", "external-family-metadata-audit", "external-template-metadata-audit", "duct-dimension-contracts", "multiport-fitting-readback", "known-unassigned-equipment-connection", "family-catalog-snapshot", "native-change-receipts", "linked-floor-underside-fire-alarm-v1", "mep-split-verified-v1", "elbow-takeout-preflight-v1", "mixed-pipe-junction-v1", "linked-vertical-solid-probe-v1", "surface-alarm-isolated-copy-v1", "parameter-noop-receipts", "stair-cleanup-evidence", "explicit-stair-geometry", "native-stair-tread-minimum", "controlled-stairs-edit-scope" }.Concat(RevitCapabilities.MepAuthoring).Concat(RevitCapabilities.Native036).Append(RevitCapabilities.PenetrationSleeveGeneration).Concat(typeof(Document).GetMethod("IsInEditMode", Type.EmptyTypes) is null
                     ? Array.Empty<string>() : new[] { "local-test-copy-lifecycle" }).ToArray(), planLifetimeMinutes = RuntimeFiles.ReadSettings().PlanLifetimeMinutes, connectorInspectionPolicy = "capability-aware-v2", documentIdentityPolicy = "native-session-equality", confirmationMode = "chat", requiresRevitConfirmation = false, revitVersion = app.Application.VersionNumber, revitBuild = app.Application.VersionBuild, pid = Environment.ProcessId }),
                 "revit.modeling.kickoff.request" => CommandResult.Success(ModelingKickoffService.Request(app, parameters)),
                 "revit.modeling.kickoff.status" => CommandResult.Success(ModelingKickoffService.Status(app, parameters)),
@@ -135,6 +187,7 @@ internal static class RevitCommandRouter
                 "revit.flow.diagnose" => CommandResult.Success(FlowDirectionDiagnostic.Diagnose(app, parameters)),
                 "revit.operations.list" => CommandResult.Success(new { operations = PlanRules.Supported.Concat(BimOperationRules.Fields.Keys).Order().ToArray(), units = "mm", references = "Use @operation-id for earlier created elements", confirmation = "User approval in chat", confirmationMode = "chat", requiresRevitConfirmation = false }),
                 "revit.plan.create" => Create(app, parameters, requireMode: true),
+                "revit.ai.batch.list" => CommandResult.Success(BatchList(Active(app),parameters)),
                 "revit.cad.safe_batch.preview" => SafeCadBatch(app, parameters),
                 "revit.workflow.run" or "revit.import.preview" => Create(app, parameters, requireMode: true),
                 "revit.plan.get" => CommandResult.Success(Find(parameters).View()),
@@ -218,6 +271,32 @@ internal static class RevitCommandRouter
         if (operations.Any(o => JsonDefaults.String(o, "operationType") == "create_stair") && operations.Count != 1)
             throw new BridgeException("invalid_stair", "create_stair must be the only operation in its plan; StairsEditScope is an atomic native scope.");
         var nativeOperations = operations.Select(PlanExecutionRules.StripMetadata).ToList();
+        if (nativeOperations.Any(x=>JsonDefaults.String(x,"operationType")=="activate_coordination_sleeve_symbol") &&
+            (nativeOperations.Count!=1 || executionMode!=PlanExecutionRules.Atomic ||
+             JsonDefaults.String(parameters,"documentIdentity")!=Identity(doc) || JsonDefaults.Int64(parameters,"expectedRevision")!=Revision(doc)))
+            throw new BridgeException("sleeve_activation_requires_pin","Sleeve symbol preparation requires an exact pin and standalone atomic plan.");
+        if (nativeOperations.Any(MepCoordinationExecutionRules.Device) &&
+            (executionMode != PlanExecutionRules.GroupIsolated ||
+             JsonDefaults.String(parameters,"documentIdentity")!=Identity(doc) || JsonDefaults.Int64(parameters,"expectedRevision")!=Revision(doc) ||
+             PlanExecutionRules.Groups(operations,executionMode).Any(g=>g.Operations.Any(o=>MepCoordinationExecutionRules.Device(o.Operation)) && g.Operations.Length!=1)))
+            throw new BridgeException("device_requires_isolation","Each coordination device requires a singleton isolated group and an exact document pin.");
+        if(nativeOperations.Any(x=>MepCoordinationExecutionRules.IsOperation(JsonDefaults.String(x,"operationType"))))
+        {
+            if(nativeOperations.Count!=1 || executionMode!=PlanExecutionRules.Atomic ||
+                JsonDefaults.String(parameters,"documentIdentity")!=Identity(doc) || JsonDefaults.Int64(parameters,"expectedRevision")!=Revision(doc))
+                throw new BridgeException("unsafe_coordination_execution","Coordination execution requires one atomic operation and an exact document pin.");
+            var settings = ModelingModePreference.Read(RuntimeFiles.DirectoryPath);
+            if(settings.Mode!="coordination" || nativeOperations[0].GetProperty("minClearanceMm").GetDouble()<settings.MinClearanceMm)
+                throw new BridgeException("coordination_preference_required","Explicit coordination mode and configured clearance are required.");
+            if(doc.GetWarnings().Count != 0)
+                throw new BridgeException("coordination_baseline_warnings","Existing native warnings must be resolved before coordination execution.");
+        }
+        if(nativeOperations.Any(x=>JsonDefaults.String(x,"operationType")=="rollback_ai_batch"))
+        {
+            if(nativeOperations.Count!=1 || executionMode!=PlanExecutionRules.Atomic ||
+                JsonDefaults.String(parameters,"documentIdentity")!=Identity(doc) || JsonDefaults.Int64(parameters,"expectedRevision")!=Revision(doc))
+                throw new BridgeException("unsafe_batch_rollback","Batch rollback requires one atomic operation and an exact document pin.");
+        }
         var executor = new ModelExecutor(app, new Dictionary<string, ElementId>(StringComparer.Ordinal));
         foreach (var op in nativeOperations) executor.Validate(op);
         executor.ValidateArchitectureCopyPlan(nativeOperations);
@@ -368,6 +447,10 @@ internal static class RevitCommandRouter
         if (plan.BimOperationPreviews is not null && JsonDefaults.String(parameters, "approvedPlanId") != plan.PlanId)
             throw new BridgeException("exact_bim_approval_required", "Confirm the exact BIM operation plan in chat and provide its approvedPlanId.");
         var operations = plan.Operations.Select(PlanExecutionRules.StripMetadata).ToList();
+        var rollbackBatch=operations.Count==1 && JsonDefaults.String(operations[0],"operationType")=="rollback_ai_batch"
+            ? CheckedAiBatch(doc,operations[0]) : null;
+        if(rollbackBatch is not null && JsonDefaults.String(parameters,"approvedPlanId")!=plan.PlanId)
+            throw new BridgeException("exact_batch_approval_required","Approve the exact rollback preview and provide its approvedPlanId.");
         var references = new Dictionary<string, ElementId>(StringComparer.Ordinal);
         var executor = new ModelExecutor(app, references);
         foreach (var op in operations) executor.Validate(op);
@@ -494,13 +577,33 @@ internal static class RevitCommandRouter
             var multiportFittingCreationVerification = executor.VerifyMultiportFittingCreations("after-transaction-commit");
             var unassignedConnectionVerification = executor.VerifyUnassignedConnections("after-transaction-commit");
             var lightingMoveVerification = executor.VerifyLightingMoves("after-transaction-commit");
+            var coordinationVerification = executor.VerifyCoordinationExecution();
+            if (coordinationVerification is not null)
+            {
+                if (failureCapture.WarningCount != "0")
+                    throw new BridgeException("coordination_native_warnings","Native processing raised warnings; the coordination transaction group will roll back.");
+                var observed = capture.Recorder.Snapshot(Revision(doc),"coordination-provisional",created,[]);
+                if (!observed.CaptureComplete || observed.ObservedEventCount==0 ||
+                    observed.DeletionClassification.BusinessElementIds.Length!=0 ||
+                    observed.DeletionClassification.UnknownElementIds.Length!=0)
+                    throw new BridgeException("coordination_unverified_native_effect","Native change coverage is incomplete or a pre-existing element would be deleted.");
+            }
             foreach (var receipt in bimReceipts) receipt.VerifyBimReadback?.Invoke();
             if (bimReceipts.SelectMany(r => r.Created.Concat(r.Changed)).Any(id => doc.GetElement(new ElementId(id)) is not { IsValidObject: true }))
                 throw new BridgeException("bim_post_commit_readback", "A reviewed BIM result failed the post-transaction existence check.");
+            if(rollbackBatch is not null)
+            {
+                var scope=capture.Recorder.Snapshot(Revision(doc),"rollback-provisional",created,changed);
+                if(failureCapture.WarningCount!="0" || scope.ObservedEventCount==0 ||
+                    !BatchRollbackRules.SafeDeleteEffect(rollbackBatch.Stamps,scope.ObservedDeletedElementIds,
+                        scope.ObservedModifiedElementIds,scope.ObservedAddedElementIds,scope.CaptureComplete) ||
+                    CurrentStamps(doc,rollbackBatch.ElementIds).Length!=0)
+                    throw new BridgeException("unsafe_batch_side_effect","The provisional deletion affected other elements or lacks complete native verification.");
+            }
             var createdIds = created.Distinct().ToArray(); var changedIds = changed.Distinct().ToArray();
             var resolvedReferences = references.ToDictionary(x => x.Key, x => x.Value.Value);
             var warnings = plan.Warnings.Concat(failureCapture.Messages).Distinct().ToArray();
-            object Receipt(NativeChangeEvidence? nativeChanges) => new { planId = plan.PlanId, status = "committed", completedOperationCount = progress.CompletedOperationCount, createdElementIds = createdIds, changedElementIds = changedIds, references = resolvedReferences, operationEvidence, architectureCopyVerification, architecturePrimaryVerification, structuralElementVerification, wallFoundationVerification, rebarCreationVerification, ceilingCreationVerification, materialCreationVerification, roofCreationVerification, annotationCreationVerification, electricalRunVerification, geometryJoinVerification, gridCreationVerification, openingCreationVerification, hostedOpeningTypeVerification, viewportLabelVerification, documentationVerification, documentationMetadataVerification, documentationTitleBlockVerification, documentationCreationVerification, fittingCreationVerification, multiportFittingCreationVerification, unassignedConnectionVerification, lightingMoveVerification, nativeChanges, warnings, confirmationMode = "chat", saved = false };
+            object Receipt(NativeChangeEvidence? nativeChanges) => new { planId = plan.PlanId, status = "committed", completedOperationCount = progress.CompletedOperationCount, createdElementIds = createdIds, changedElementIds = changedIds, references = resolvedReferences, operationEvidence, architectureCopyVerification, architecturePrimaryVerification, structuralElementVerification, wallFoundationVerification, rebarCreationVerification, ceilingCreationVerification, materialCreationVerification, roofCreationVerification, annotationCreationVerification, electricalRunVerification, geometryJoinVerification, gridCreationVerification, openingCreationVerification, hostedOpeningTypeVerification, viewportLabelVerification, documentationVerification, documentationMetadataVerification, documentationTitleBlockVerification, documentationCreationVerification, fittingCreationVerification, multiportFittingCreationVerification, unassignedConnectionVerification, lightingMoveVerification, coordinationVerification, nativeChanges, warnings, confirmationMode = "chat", saved = false };
             // The full business evidence and recoverable plan view are measured using the
             // real serializer. Reserve a proven upper bound for all native events through
             // group assimilation, rather than freezing an incomplete event capture.
@@ -512,7 +615,10 @@ internal static class RevitCommandRouter
             plan.Status = "committed";
             ConnectionStatus.RecordCommitted(doc, undoLabel, createdIds.Concat(changedIds));
             status.End($"成功 · 创建 {createdIds.Length} · 修改 {changedIds.Except(createdIds).Count()} · 新增原生警告 {failureCapture.WarningCount}");
-            plan.Receipt = Receipt(capture.Recorder.Snapshot(Revision(doc), "committed", created, changed));
+            var committedDelta=capture.Recorder.Snapshot(Revision(doc),"committed",created,changed);
+            plan.Receipt = Receipt(committedDelta);
+            if(rollbackBatch is not null)RecentAiBatches[RecentAiBatches.IndexOf(rollbackBatch)]=rollbackBatch with {Reverted=true};
+            else RecordAiBatch(doc,plan,createdIds,committedDelta);
             var committedResult = CommandResult.Success(plan.Receipt).PrepareBounded();
             Log.Write($"Committed plan={plan.PlanId}; created={created.Count}; changed={changed.Count}; confirmation=chat");
             foreach (var warning in failureCapture.Messages.Distinct()) Log.Write($"Plan={plan.PlanId}; warning={warning}");
@@ -698,6 +804,11 @@ internal static class RevitCommandRouter
                 if (transaction.Commit() != TransactionStatus.Committed)
                     throw new BridgeException("native_transaction_rejected", string.Join("; ", failureCapture.Messages.Prepend("Revit rejected the transaction.")));
                 VerifyBeforeCommit(executor, "after-transaction-commit");
+                var deviceReadback=executor.VerifyCoordinationDevices();
+                if(deviceReadback.Length>0){
+                    if(failureCapture.WarningCount!="0")throw new BridgeException("coordination_native_warnings","A native warning occurred while placing the device.");
+                    localEvidence.Add(new { operationIndex=spec.Operations[0].Index, operationType="check_coordination_device", evidence=deviceReadback });
+                }
                 cancellation.ThrowIfCancellationRequested();
                 if (savepoint.Assimilate() != TransactionStatus.Committed)
                     throw new InvalidOperationException("Unable to commit isolated group.");
@@ -706,7 +817,7 @@ internal static class RevitCommandRouter
             {
                 if (transaction.GetStatus() == TransactionStatus.Started) transaction.RollBack();
                 if (savepoint.GetStatus() == TransactionStatus.Started) savepoint.RollBack();
-                if (ex is OperationCanceledException || ex is Autodesk.Revit.Exceptions.RegenerationFailedException || failureCapture.DocumentCorrupted ||
+                if (ex is OperationCanceledException || ex is Autodesk.Revit.Exceptions.RegenerationFailedException || (ex as BridgeException)?.Code=="constraint_blocked" || failureCapture.DocumentCorrupted ||
                     transaction.GetStatus() is not (TransactionStatus.Uninitialized or TransactionStatus.Committed or TransactionStatus.RolledBack) ||
                     savepoint.GetStatus() is not (TransactionStatus.Uninitialized or TransactionStatus.RolledBack))
                     throw;
@@ -738,7 +849,9 @@ internal static class RevitCommandRouter
             cancellation.ThrowIfCancellationRequested();
             if (outer.Assimilate() != TransactionStatus.Committed) throw new InvalidOperationException("Unable to commit transaction group.");
             plan.Status = "committed";
-            plan.Receipt = Receipt(true, false, capture.Recorder.Snapshot(Revision(doc), "committed", created, changed));
+            var committedDelta=capture.Recorder.Snapshot(Revision(doc),"committed",created,changed);
+            plan.Receipt = Receipt(true, false, committedDelta);
+            RecordAiBatch(doc,plan,created,committedDelta);
             ConnectionStatus.RecordCommitted(doc, undoLabel, created.Concat(changed));
             status.End($"{groupResults.Count(r => r.Status == "committed")} committed, {groupResults.Count(r => r.Status != "committed")} rolled back");
             return CommandResult.Success(plan.Receipt).PrepareBounded();

@@ -10,6 +10,13 @@ internal static class MepCurveEndpointNudgeRules
     }
     internal sealed record Input(long ElementId, int End, bool IsOffset, Vector Value, double MaxMm);
     internal static BridgeException Invalid(string message) => new("invalid_operation", message);
+    internal static BridgeException Cause(string code,string message) => new(code,message);
+    internal static void CheckEditability(bool pinned,bool grouped)
+    {
+        if (pinned) throw Cause("element_pinned","Pinned element; leave it pinned.");
+        if (grouped) throw Cause("element_grouped","Grouped element; do not edit its endpoint.");
+    }
+    internal static BridgeException Blocked(string nativeReason) => Cause("constraint_blocked","Native constraints prevented endpoint adjustment or regeneration: "+nativeReason);
     private static void Fields(JsonElement p, params string[] allowed)
     {
         var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -41,8 +48,11 @@ internal static class MepCurveEndpointNudgeRules
     }
     internal static void CheckReadback(double targetError, double farDrift, IEnumerable<string> before, IEnumerable<string> after)
     {
-        if (!double.IsFinite(targetError) || targetError is < 0 or > .1 || !double.IsFinite(farDrift) || farDrift is < 0 or > .01 ||
-            !new HashSet<string>(before, StringComparer.Ordinal).SetEquals(after))
-            throw Invalid("Native endpoint target, far-end drift, or reciprocal peer set failed readback.");
+        if (!double.IsFinite(farDrift) || farDrift is < 0 or > .01)
+            throw new BridgeException("far_end_drifted", $"Far endpoint drift: {farDrift} mm (limit 0.01 mm).");
+        if (!double.IsFinite(targetError) || targetError is < 0 or > .1)
+            throw new BridgeException("target_not_reached", $"Target endpoint error: {targetError} mm (limit 0.1 mm).");
+        if (!new HashSet<string>(before, StringComparer.Ordinal).SetEquals(after))
+            throw new BridgeException("far_connections_changed", "Far-end reciprocal peer identities changed.");
     }
 }

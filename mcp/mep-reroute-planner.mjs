@@ -56,6 +56,7 @@ function protect(a,b) {
   if (b.system === 'gravity' && a.system !== 'gravity') return -1;
   if (a.system === 'pressure' && b.system !== 'pressure') return 1;
   if (b.system === 'pressure' && a.system !== 'pressure') return -1;
+  if (typeof a.isMain==='boolean'&&typeof b.isMain==='boolean'&&a.isMain!==b.isMain)return a.isMain?1:-1;
   if ((a.areaMm2 ?? 0) !== (b.areaMm2 ?? 0)) return (a.areaMm2 ?? 0) - (b.areaMm2 ?? 0);
   const priority = { gravity: 5, pressure: 4, duct: 3, tray: 2, conduit: 1 };
   return (priority[a.system] ?? 0) - (priority[b.system] ?? 0);
@@ -188,4 +189,54 @@ export function planMepReroute({documentIdentity, documentRevision, collisionRes
   }
   return {status:'no_safe_proposal', documentIdentity, expectedRevision:documentRevision, operations:[],
     reason:'No bounded translation of a complete, verified, closed movable component; local dogleg not attempted'};
+}
+
+// Bounded, nominal local detour. The evidence must cover each swept envelope,
+// including each bend; native post-execution solid and reciprocal-port checks remain mandatory.
+export function certifyMepLocalOffset(request) {
+  const hold = errorCode => ({status:'hold',errorCode,operations:[]});
+  const {system, verticesMm:v, endpoints:e, pin, evidence:p, sectionRadiusMm:r,
+    bendEnvelopeRadiusMm:b, minimumStockMm:s, bendTakeoutMm:t}=request??{};
+  const point=q=>axes.every(k=>Number.isFinite(q?.[k]));
+  if (!['pressure','duct','tray'].includes(system)||!Array.isArray(v)||v.length<4||v.length>8||
+      !v.every(point)||![r,b,s,t].every(n=>Number.isFinite(n)&&n>0)||b<r||b<t)
+    return hold('invalid_geometry');
+  if (!pin?.documentIdentity||!integer(pin.expectedRevision,0,Number.MAX_SAFE_INTEGER)||
+      p?.documentIdentity!==pin.documentIdentity||p.expectedRevision!==pin.expectedRevision)
+    return hold('evidence_revision_mismatch');
+  const vector=(a,b)=>axes.map(k=>b[k]-a[k]), dot=(a,b)=>a.reduce((z,n,i)=>z+n*b[i],0);
+  const segments=v.slice(1).map((q,i)=>vector(v[i],q));
+  const lengths=segments.map(a=>Math.hypot(...a));
+  if (lengths.reduce((sum,n)=>sum+n,0)>30000) return hold('outside_local_route_budget');
+  if (lengths.some((n,i)=>n<s+t*(i===0||i===lengths.length-1?1:2))) return hold('insufficient_fitting_stock');
+  const unit=segments.map((a,i)=>a.map(n=>n/lengths[i]));
+  if (!Array.isArray(e)||e.length!==2||e[0]?.elementId===e[1]?.elementId||
+      !e.every((a,i)=>id(a?.elementId)&&integer(a.connectorId,0,2147483647)&&a.open===true&&
+        point(a.pointMm)&&Math.hypot(...vector(a.pointMm,v[i?v.length-1:0]))<=0.1&&
+        point(a.direction)&&Math.abs(Math.hypot(...axes.map(k=>a.direction[k]))-1)<1e-6&&
+        Math.abs(dot(axes.map(k=>a.direction[k]),unit[i?unit.length-1:0])-(i?-1:1))<1e-6))
+    return hold('endpoint_topology_or_direction_unverified');
+  const angles=unit.slice(1).map((a,i)=>Math.acos(Math.max(-1,Math.min(1,dot(a,unit[i]))))*180/Math.PI);
+  if (!angles.every(a=>[45,90].some(n=>Math.abs(a-n)<1e-5))) return hold('unsupported_fitting_angle');
+  if (p.nativeBoundsComplete!==true||!bound(p.coverageMm)||!Array.isArray(p.obstacles)||
+      p.obstacles.length>5000||!p.obstacles.every(o=>bound(o?.boundsMm))||
+      !Array.isArray(p.floorPatches)||p.floorPatches.length>5000)
+    return hold('incomplete_native_envelope_evidence');
+  const envelope=(a,c,radius)=>Object.fromEntries(axes.map(k=>[k,[Math.min(a[k],c[k])-radius,Math.max(a[k],c[k])+radius]]));
+  const swept=v.slice(1).map((q,i)=>envelope(v[i],q,r));
+  for(const bend of v.slice(1,-1)) swept.push(envelope(bend,bend,b));
+  let minHeadroomMm=Infinity;
+  for(const a of swept){
+    if(!axes.every(k=>a[k][0]>=p.coverageMm.min[k]&&a[k][1]<=p.coverageMm.max[k])) return hold('outside_native_coverage');
+    if(p.obstacles.some(({boundsMm:q})=>axes.every(k=>a[k][0]<=q.max[k]&&a[k][1]>=q.min[k]))) return hold('obstacle_envelope_overlap');
+    const floors=p.floorPatches.filter(f=>f?.native===true&&id(f.linkInstanceId)&&id(f.elementId)&&
+      ['OST_Floors','OST_StructuralFoundation'].includes(f.category)&&Number.isFinite(f.upperTopMm)&&
+      ['xMm','yMm'].every(k=>Number.isFinite(f.min?.[k])&&Number.isFinite(f.max?.[k])&&f.min[k]<=a[k][0]&&f.max[k]>=a[k][1]));
+    if(!floors.length) return hold('floor_coverage_missing');
+    minHeadroomMm=Math.min(minHeadroomMm,a.zMm[0]-Math.max(...floors.map(f=>f.upperTopMm)));
+    if(minHeadroomMm<2200) return hold('insufficient_headroom');
+  }
+  return {status:'candidate',operations:[],pin,verticesMm:v,endpointConstraints:e,
+    bendAnglesDegrees:angles.map(Math.round),minHeadroomMm,
+    requiredNativeChecks:['preview_exact_family','readback_reciprocal_endpoints','full_solids_and_headroom','native_warnings']};
 }

@@ -704,10 +704,14 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
             case "configure_mep_system_type":
                 var systemConfigSource = CheckDuplicatedTypeAlias(JsonDefaults.Get(op, "systemTypeId")) ?? throw Invalid("A native system type is required.");
                 MepSystemTypeConfigService.Validate(Doc, op, systemConfigSource.Id); break;
+            case MepCoordinationExecutionRules.Reduce: SplitAndReduceDuctRunService.Validate(Doc, op); _ = MepCoordinationExecutionGuard.ReadWallTransfer(Doc, op); break;
+            case MepCoordinationExecutionRules.Offset: SplitAndOffsetMepRunService.Validate(Doc, op); _ = MepCoordinationExecutionGuard.ReadWallTransfer(Doc, op); break;
+            case MepCoordinationExecutionRules.Branch: ConnectDuctTerminalBranchService.Validate(Doc, op); break;
             case "adjust_mep_curve_endpoint": MepCurveEndpointNudgeService.Validate(Doc, op); break;
             case "configure_duct_type": case "configure_cable_tray_type":
                 MepRoutingPreferencesService.Validate(Doc, op); break;
             case "resize_mep_run": MepCurveResizeService.Validate(Doc, op); break;
+            case "activate_coordination_sleeve_symbol": _=MepPenetrationSleevesService.ValidateActivation(Doc,op); break;
             case "place_penetration_sleeves": MepPenetrationSleevesService.Validate(Doc, op); break;
             case "configure_wall_cross_section": case "set_coreless_compound_layers":
                 WallCrossSectionUpgradeService.Validate(Doc, op, CheckElementValue); break;
@@ -737,6 +741,11 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                 if (!JsonDefaults.Has(op, "hostFace") || JsonDefaults.Has(op, "levelId") || JsonDefaults.Has(op, "level")) Level(op);
                 var host = Check<Element>(op, "hostElementId", false);
                 if (symbol is not null) ValidateFamilyTypeReference(op, symbol);
+                if (MepCoordinationExecutionRules.Device(op))
+                {
+                    if (symbol is null) throw Invalid("Coordination device requires a loaded symbol.");
+                    ValidateCoordinationDevice(op,symbol,Point(op));
+                }
                 if (JsonDefaults.Has(op, "hostFace"))
                 {
                     if (JsonDefaults.Has(op, "linkedFloorUnderside") || JsonDefaults.Has(op, "steelSeatNormal") ||
@@ -763,7 +772,7 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                     if (placement is FamilyPlacementType.OneLevelBasedHosted or FamilyPlacementType.WorkPlaneBased)
                     {
                         var legacyPoint = placement == FamilyPlacementType.WorkPlaneBased && JsonDefaults.String(op, "placementMode") == "legacyPoint";
-                        if (!JsonDefaults.Has(op, "hostElementId") && !legacyPoint && !JsonDefaults.Has(op, "linkedFloorUnderside")) throw Invalid("Hosted/work-plane family requires hostElementId, or an explicit placementMode=legacyPoint for the preserved point-only workflow.");
+                        if (!JsonDefaults.Has(op, "hostElementId") && !legacyPoint && !JsonDefaults.Has(op, "linkedFloorUnderside") && !JsonDefaults.Has(op,"coordinationHost")) throw Invalid("Hosted/work-plane family requires hostElementId, or an explicit placementMode=legacyPoint for the preserved point-only workflow.");
                         if (placement == FamilyPlacementType.WorkPlaneBased && JsonDefaults.Has(op,"steelSeatNormal") && host is FamilyInstance steel)
                             _ = ResolveSteelBoltSeat(steel,symbol,op,Point(op));
                         else if (JsonDefaults.Has(op,"steelSeatNormal") || placement == FamilyPlacementType.WorkPlaneBased && host is not null && host is not Wall && !JsonDefaults.Has(op,"hostFace"))
@@ -817,6 +826,9 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                 var element = Check<Element>(op, "elementId");
                 if (element is not null) ValidateParameter(element, JsonDefaults.String(op, "parameter")!, JsonDefaults.Get(op, "value"));
                 break;
+            case "refresh_qa_coordination_view": case "place_qa_issue_markers": case "clear_qa_issue_markers":
+                QaCoordinationService.Validate(Doc,op); break;
+            case "rollback_ai_batch": RevitCommandRouter.ValidateAiBatchRollback(Doc,op); break;
             case "delete_element":
                 if (Deferred(JsonDefaults.Get(op, "elementId"))) throw Invalid("Delete must refer to an existing element, not a newly created reference.");
                 Check<Element>(op, "elementId"); break;
@@ -1117,6 +1129,9 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                 native036Verifiers.Add(() => MepSystemTypeConfigService.Verify(Doc, reviewed, systemConfigTarget));
                 return new([], [systemConfigTarget.Value]) { Evidence = data };
             }
+            case MepCoordinationExecutionRules.Reduce:
+            case MepCoordinationExecutionRules.Offset:
+            case MepCoordinationExecutionRules.Branch: return ExecuteCoordination(op);
             case "adjust_mep_curve_endpoint": return mepNudge.Apply(Doc, op);
             case "configure_duct_type": case "configure_cable_tray_type":
                 return TrackNative036(MepRoutingPreferencesService.Apply(Doc, op));
@@ -1127,6 +1142,7 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                 native036Verifiers.Add(() => MepCurveResizeService.Verify(Doc, expectation));
                 return result;
             }
+            case "activate_coordination_sleeve_symbol": return MepPenetrationSleevesService.Activate(Doc,op);
             case "place_penetration_sleeves": return TrackNative036(MepPenetrationSleevesService.Apply(Doc, op));
             case "configure_pipe_type":
             {
@@ -1210,6 +1226,12 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                         nativeReadbackVerified = true };
                     created = terminal;
                 }
+                else if (placement == FamilyPlacementType.WorkPlaneBased && JsonDefaults.Has(op,"coordinationHost"))
+                {
+                    var result=CoordinationDevicePlacementService.Place(Doc,symbol,op,point);
+                    created=result.instance;
+                    deviceHostVerifiers.Add(result.verify);
+                }
                 else if (placement == FamilyPlacementType.WorkPlaneBased && JsonDefaults.String(op, "placementMode") == "legacyPoint")
                 {
                     // Preserve place-lighting.csx exactly: this overload intentionally does not attach a level or host.
@@ -1267,6 +1289,20 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                     created = instance;
                 }
                 else created = Doc.Create.NewFamilyInstance(point, symbol, level, StructuralType.NonStructural);
+                if (MepCoordinationExecutionRules.Device(op) && placement == FamilyPlacementType.OneLevelBased &&
+                    created is FamilyInstance device)
+                {
+                    Doc.Regenerate();
+                    if (device.Location is not LocationPoint actualPoint ||
+                        Math.Abs(actualPoint.Point.X-point.X)>Mm(.1) || Math.Abs(actualPoint.Point.Y-point.Y)>Mm(.1))
+                        throw new BridgeException("coordination_device_readback","Native level-based device did not preserve its reviewed CAD XY point.");
+                    var dz=point.Z-actualPoint.Point.Z;
+                    if (Math.Abs(dz)>Mm(.01))
+                    {
+                        ElementTransformUtils.MoveElement(Doc,device.Id,XYZ.BasisZ*dz);
+                        Doc.Regenerate();
+                    }
+                }
                 if (ArchitecturePrimaryReadbackService.IsHostedArchitecture(symbol))
                 {
                     Doc.Regenerate();
@@ -1276,7 +1312,7 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                     hostedExpected = new(symbol.Id.Value, Id(op,"hostElementId").Value, level.Id.Value, symbol.Category!.Id.Value,
                         new(JsonDefaults.InternalToMm(point.X), JsonDefaults.InternalToMm(point.Y), JsonDefaults.InternalToMm(point.Z), familyExpectedRotationRadians.Value));
                 }
-                if (!JsonDefaults.Has(op, "fixedStructuralRole") && !JsonDefaults.Has(op, "hostFace") && JsonDefaults.Double(op, "rotationDegrees") is double rotation && rotation != 0)
+                if (!JsonDefaults.Has(op, "fixedStructuralRole") && !JsonDefaults.Has(op, "hostFace") && !(JsonDefaults.Has(op,"coordinationHost") && placement==FamilyPlacementType.WorkPlaneBased) && JsonDefaults.Double(op, "rotationDegrees") is double rotation && rotation != 0)
                     ElementTransformUtils.RotateElement(Doc, created.Id, Autodesk.Revit.DB.Line.CreateBound(point, point + XYZ.BasisZ), rotation * Math.PI / 180);
                 break;
             case "duplicate_type": created = Required<ElementType>(op, "sourceTypeId").Duplicate(JsonDefaults.String(op, "name")!); break;
@@ -1288,6 +1324,13 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                 if (parameterName is "BIP:SHEET_NUMBER" or "BIP:SHEET_NAME" or "BIP:VIEW_NAME" or "BIP:VIEW_SCALE_PULLDOWN_METRIC")
                     documentationMetadata.Add((op.Clone(), wroteParameter));
                 return OperationReceipt.ForParameter(target.Id.Value, parameterName, wroteParameter);
+            case "refresh_qa_coordination_view": case "place_qa_issue_markers": case "clear_qa_issue_markers":
+                var qa=QaCoordinationService.Execute(Doc,op);
+                var qe=JsonSerializer.SerializeToElement(qa,JsonDefaults.Options);
+                long qi=qe.GetProperty("viewId").GetInt64();
+                bool isNew=qe.TryGetProperty("created",out var qaCreated)&&qaCreated.GetBoolean();
+                return new OperationReceipt(isNew?[qi]:[],isNew?[]:[qi]) {Evidence=qa};
+            case "rollback_ai_batch": return RevitCommandRouter.DeleteAiBatch(Doc,op);
             case "delete_element": return new([], Doc.Delete(Id(op, "elementId")).Select(id => id.Value).ToList());
             case "create_level": created = Autodesk.Revit.DB.Level.Create(Doc, Mm(PlanRules.Number(op, "elevationMm"))); created.Name = JsonDefaults.String(op, "name")!; break;
             case "create_grid": created = ArchitectureService.CreateGrid(Doc, op); break;
@@ -1578,6 +1621,11 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
         }
         foreach (var property in JsonDefaults.ObjectOrEmpty(op, "parameters").EnumerateObject()) SetParameter(created, property.Name, property.Value);
         if (JsonDefaults.String(op, "mark") is { } mark) SetParameter(created, "BIP:ALL_MODEL_MARK", JsonSerializer.SerializeToElement(mark));
+        if (MepCoordinationExecutionRules.Device(op))
+        {
+            var role=JsonDefaults.String(op,"coordinationDeviceKind")!;
+            devicePlacements.Add((created.Id,Id(op,"symbolId"),role,Point(op),JsonDefaults.String(JsonDefaults.Get(op,"parameters"),"BIP:ALL_MODEL_INSTANCE_COMMENTS")!,op.Clone()));
+        }
         if (JsonDefaults.Double(op, "clearanceMm") is double gap && created.Category?.Id.Value == (long)BuiltInCategory.OST_MechanicalEquipment)
         {
             Doc.Regenerate(); var bounds = created.get_BoundingBox(null) ?? throw Invalid("Equipment has no model bounding box for clearance check.");
@@ -1844,4 +1892,59 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
         var p = e.get_Parameter(name) ?? throw Invalid($"Parameter {name} is missing.");
         if (p.IsReadOnly || !p.Set(value)) throw Invalid($"Revit refused parameter {name}.");
     }
+    private readonly List<Action> deviceHostVerifiers=[];
+    private readonly List<(ElementId Id,ElementId Symbol,string Role,XYZ Point,string Label,JsonElement Op)> devicePlacements=[];
+    private void ValidateCoordinationDevice(JsonElement op,FamilySymbol positionSymbol,XYZ point)
+    {
+        var role=JsonDefaults.String(op,"coordinationDeviceKind");
+        var settings=ModelingModePreference.Read(RuntimeFiles.DirectoryPath);
+        var cat=(BuiltInCategory)(positionSymbol.Category?.Id.Value ?? -1);
+        if(settings.Mode!="coordination" ||
+            (role=="overhead" ? cat!=BuiltInCategory.OST_LightingFixtures :
+                cat is not (BuiltInCategory.OST_ElectricalEquipment or BuiltInCategory.OST_PlumbingFixtures or BuiltInCategory.OST_MechanicalEquipment)))
+            throw Invalid("The coordinated placement role is not supported by this symbol or the model is not in coordination mode.");
+        if(role=="wall") CoordinationDevicePlacementService.Validate(Doc,positionSymbol,op,point);
+    }
+    public object[] VerifyCoordinationDevices()
+    {
+        foreach(var check in deviceHostVerifiers)check();
+        return devicePlacements.Select(row=>{
+            if(Doc.GetElement(row.Id) is not FamilyInstance actual || actual.Symbol.Id!=row.Symbol ||
+               actual.Location is not LocationPoint point || (actual.HostFace is null && point.Point.DistanceTo(row.Point)>Mm(row.Role=="wall"?35:1)) ||
+               actual.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)?.AsString()!=row.Label)
+                throw new BridgeException("coordination_device_readback",$"Placed device did not match point, type, or label: expectedPoint={row.Point}; actualPoint={(Doc.GetElement(row.Id)?.Location as LocationPoint)?.Point}.");
+            if(row.Role=="wall" && actual.Symbol.Family.FamilyPlacementType!=FamilyPlacementType.WorkPlaneBased) CoordinationDevicePlacementService.VerifyProximity(Doc,actual,actual.Symbol,row.Op,row.Point);
+            var clear=ModelingModePreference.Read(RuntimeFiles.DirectoryPath).MinClearanceMm;
+            var evidence=MepCoordinationExecutionGuard.Verify(Doc,[row.Id],clear,deviceRole:row.Role);
+            return (object)new {elementId=row.Id.Value,symbolId=row.Symbol.Value,role=row.Role,verification=evidence};
+        }).ToArray();
+    }
+
+    private (IReadOnlyList<ElementId> Affected, Action Verify, double MinClearance, MepCoordinationExecutionGuard.WallTransfer? Transfer, ElementId? MiddleId)? coordinationExecution;
+
+    private OperationReceipt ExecuteCoordination(JsonElement op)
+    {
+        var kind = JsonDefaults.String(op, "operationType");
+        var run = kind is MepCoordinationExecutionRules.Offset or MepCoordinationExecutionRules.Reduce;
+        var existing = run
+            ? new List<long> { op.GetProperty("elementId").GetInt64() }
+            : new List<long> { op.GetProperty("hostDuctId").GetInt64(), op.GetProperty("terminalId").GetInt64() };
+        var crossing = run ? MepCoordinationExecutionGuard.ReadWallTransfer(Doc, op) : null;
+        var (affected, verify) = kind switch
+        {
+            MepCoordinationExecutionRules.Reduce => SplitAndReduceDuctRunService.Execute(Doc, op),
+            MepCoordinationExecutionRules.Offset => SplitAndOffsetMepRunService.Execute(Doc, op),
+            _ => ConnectDuctTerminalBranchService.Execute(Doc, op)
+        };
+        coordinationExecution = (affected, verify, op.GetProperty("minClearanceMm").GetDouble(), crossing, crossing is null ? null : affected[2]);
+        return new OperationReceipt(affected.Select(id => id.Value).Distinct().Except(existing).ToList(), existing);
+    }
+
+    public object? VerifyCoordinationExecution()
+    {
+        if (coordinationExecution is not { } result) return null;
+        result.Verify();
+        return MepCoordinationExecutionGuard.Verify(Doc, result.Affected, result.MinClearance, result.Transfer, result.MiddleId);
+    }
+
 }

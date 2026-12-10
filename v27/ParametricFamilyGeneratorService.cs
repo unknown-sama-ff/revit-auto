@@ -15,6 +15,7 @@ internal static class ParametricFamilyGeneratorService
     {
         ParametricFamilyGeneratorRules.Validate(op);
         var geomKind = JsonDefaults.String(op, "geometryKind") ?? "box_extrusion";
+        if (ParametricFamilyGeneratorRules.IsAutonomousDevice(geomKind)) { _ = ValidateAutonomousDevice(doc, op); return; }
         if (ParametricFamilyGeneratorRules.IsSleeve(geomKind)) { _ = ResolveSleevePaths(doc, op); return; }
         if (ParametricFamilyGeneratorRules.IsIsolatedArtifact(geomKind)) { InlineAccessoryFamilyService.ValidatePaths(op); return; }
         if (ParametricFamilyGeneratorRules.IsFoundation(geomKind)) ValidateFoundationPaths(op);
@@ -40,6 +41,7 @@ internal static class ParametricFamilyGeneratorService
         ParametricFamilyGeneratorRules.Validate(op);
         var familyName = JsonDefaults.String(op, "familyName")!;
         var geomKind = JsonDefaults.String(op, "geometryKind") ?? "box_extrusion";
+        if (ParametricFamilyGeneratorRules.IsAutonomousDevice(geomKind)) return ExecuteAutonomousDevice(doc, op);
         if (ParametricFamilyGeneratorRules.IsSleeve(geomKind)) return ExecuteSleeve(doc, op, geomKind);
         if (geomKind == "mep_duct_terminal_flush") return FlushTerminalFamilyService.Execute(doc, op);
         if (ParametricFamilyGeneratorRules.IsInlineAccessory(geomKind)) return InlineAccessoryFamilyService.Execute(doc, op, geomKind);
@@ -157,6 +159,90 @@ internal static class ParametricFamilyGeneratorService
     }
 
 
+    private static JsonElement ValidateAutonomousDevice(Document doc, JsonElement op)
+    {
+        if (!AutonomousFamilyPreference.Read(RuntimeFiles.DirectoryPath))
+            throw new BridgeException("autonomous_family_disabled","Enable the independent autonomous family workflow before generating a coordination artifact.");
+        var mapped = ParametricFamilyGeneratorRules.MapAutonomousDevice(op);
+        if (JsonDefaults.String(op,"connectorKind") == "none")
+            _ = ResolveSleevePaths(doc, mapped);
+        else
+            InlineAccessoryFamilyService.ValidatePaths(mapped);
+        return mapped;
+    }
+
+    private static OperationReceipt ExecuteAutonomousDevice(Document doc, JsonElement op)
+    {
+        var mapped = ValidateAutonomousDevice(doc, op);
+        var connectorKind = JsonDefaults.String(op,"connectorKind");
+        if (connectorKind != "none")
+        {
+            var native = InlineAccessoryFamilyService.Execute(doc,mapped,JsonDefaults.String(mapped,"geometryKind")!);
+            var fields = JsonSerializer.SerializeToElement(native.Evidence).EnumerateObject().ToDictionary(x=>x.Name,x=>x.Value);
+            fields["geometryKind"] = JsonSerializer.SerializeToElement("autonomous_coordination_device");
+            fields["connectorKind"] = JsonSerializer.SerializeToElement(connectorKind);
+            fields["projectConnectionVerified"] = JsonSerializer.SerializeToElement(false);
+            fields["manufacturerCertified"] = JsonSerializer.SerializeToElement(false);
+            return native with { Evidence = fields };
+        }
+        var paths = ResolveSleevePaths(doc,mapped);
+        var w = Mm(PlanRules.Number(op,"widthMm"));
+        var d = Mm(PlanRules.Number(op,"depthMm"));
+        var h = Mm(PlanRules.Number(op,"heightMm"));
+        var folder = Path.Combine(Path.GetDirectoryName(paths.Output)!, ".revit-auto-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        var temp = Path.Combine(folder, Path.GetFileName(paths.Output));
+        Document? family = null;
+        try
+        {
+            family = doc.Application.NewFamilyDocument(paths.Template) ?? throw Invalid("Could not create isolated coordination family.");
+            if (family.OwnerFamily?.FamilyCategory?.Id.Value != (long)BuiltInCategory.OST_GenericModel ||
+                family.OwnerFamily.FamilyPlacementType != FamilyPlacementType.OneLevelBased ||
+                new FilteredElementCollector(family).OfClass(typeof(GenericForm)).Any() ||
+                new FilteredElementCollector(family).OfClass(typeof(ConnectorElement)).Any())
+                throw Invalid("Coordination proxy requires a blank unhosted Generic Model template with no existing body or connectors.");
+            Extrusion body;
+            using (var tx = new Transaction(family,"Generate standalone coordination envelope"))
+            {
+                if (tx.Start() != TransactionStatus.Started) throw Invalid("Isolated coordination transaction could not start.");
+                var fm = family.FamilyManager;
+                if (fm.CurrentType is null) fm.NewType("Default");
+                fm.Set(fm.AddParameter("CoordinationPurpose",GroupTypeId.IdentityData,SpecTypeId.String.Text,false),
+                    "Coordination envelope only; NO native connectors; not product certified.");
+                var plane = SketchPlane.Create(family,Plane.CreateByNormalAndOrigin(XYZ.BasisZ,XYZ.Zero));
+                body = family.FamilyCreate.NewExtrusion(true,BuildRectCurveArrArray(-w/2,w/2,-d/2,d/2),plane,h);
+                body.StartOffset = -h/2;
+                body.EndOffset = h/2;
+                if (tx.Commit() != TransactionStatus.Committed) throw Invalid("Isolated coordination transaction did not commit.");
+            }
+            var solids = body.get_Geometry(new Options{DetailLevel=ViewDetailLevel.Fine}).OfType<Solid>().Where(s=>s.Volume>0).ToArray();
+            if (solids.Length != 1 || Math.Abs(solids[0].Volume-w*d*h)>Math.Max(1e-10,w*d*h*1e-6) ||
+                new FilteredElementCollector(family).OfClass(typeof(ConnectorElement)).Any())
+                throw Invalid("Coordination envelope did not verify one native solid and zero connectors.");
+            var pts = solids[0].Edges.Cast<Edge>().SelectMany(e=>e.Tessellate()).ToArray();
+            var tol = Mm(.1);
+            double Read(double size, Func<XYZ,double> get)
+            {
+                var min=pts.Min(get); var max=pts.Max(get);
+                if(Math.Abs(min+size/2)>tol || Math.Abs(max-size/2)>tol) throw Invalid("Coordination envelope bounds disagree with requested size or datum.");
+                return UnitUtils.ConvertFromInternalUnits(max-min,UnitTypeId.Millimeters);
+            }
+            var mw=Read(w,p=>p.X); var md=Read(d,p=>p.Y); var mh=Read(h,p=>p.Z);
+            family.SaveAs(temp,new SaveAsOptions{OverwriteExistingFile=false});
+            family.Close(false); family=null;
+            string sha256; using(var data=File.OpenRead(temp)) sha256=Convert.ToHexString(SHA256.HashData(data));
+            File.Move(temp,paths.Output,overwrite:false);
+            return new([],[]) {Evidence=new { geometryKind="autonomous_coordination_device", familyName=JsonDefaults.String(op,"familyName"),
+                connectorKind, connectorCount=0, projectConnectionVerified=false, internalLinkVerified=false,
+                nativeConnectorsVerified=false, manufacturerCertified=false, coordinationOnly=true, loadedIntoProject=false,
+                savedRfaPath=paths.Output, sha256, widthMm=mw,depthMm=md,heightMm=mh }};
+        }
+        finally
+        {
+            if (family is not null) {try {family.Close(false);} catch {}}
+            try {Directory.Delete(folder,true);} catch {}
+        }
+    }
     private static (string Template, string Output) ResolveSleevePaths(Document doc, JsonElement op)
     {
         var output = JsonDefaults.String(op, "saveRfaPath")!;

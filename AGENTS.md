@@ -2,6 +2,13 @@
 
 These instructions describe reusable plugin operation. They do not grant access to any model or permission to modify, save, close or restart a user's applications.
 
+## v0.3.9: MEP coordination and batch control
+
+- **Independent preferences and a three-tab dark panel:** Overview, Settings, and Batches. Detailed Coordination and Allow Creating Missing Families can be switched independently. The batch ledger can locate affected elements and provides a guarded, targeted rollback entry.
+- **Native coordination executors:** `split_and_reduce_duct_run` created a local bottom-aligned eccentric reduction under a beam in a large underground garage MEP test model, with no headroom loss at the crossing. All 8 registered penetration sleeves were in place after verification. `split_and_offset_mep_run` (local offset) and `connect_duct_terminal_branch` (terminal takeoff and transition) passed offline regression and Revit 2027/2025 Release builds; more live routing cases still need verification.
+- **Coordination families and QA:** `RA_Gen_` supports parametric coordination families with native connectors or geometry-only envelopes. A dedicated QA 3D view and a standalone RFI SVG support review without putting the SVG into the model. In the live test, 74 parking-area coordination lights were batch-placed with zero clashes in the checked scope. The lights were not wired into circuits. Coordination families are not certified products.
+- **Fail-closed endpoint nudge:** `adjust_mep_curve_endpoint` now distinguishes `element_pinned`, `element_grouped`, `constraint_blocked`, `far_end_drifted`, `target_not_reached`, and `far_connections_changed`. A failure rolls back the edit transaction; pinned elements are never unpinned automatically.
+
 ## v0.3.8: library discovery and sleeve preflight
 
 - Local family scans prefer Revit-configured library paths and discover Autodesk content on non-system drives through installer metadata and common layouts. Scans remain read-only, bounded, and reject network and linked paths.

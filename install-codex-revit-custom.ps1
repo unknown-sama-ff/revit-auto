@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
   [ValidateSet('CheckOnly','Install','Restore')]
   [string]$Mode = 'CheckOnly',

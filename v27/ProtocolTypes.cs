@@ -184,9 +184,9 @@ internal static class PlanRules
     public static readonly HashSet<string> Supported = new(StringComparer.Ordinal)
     {
         "move_lighting_fixtures", "adjust_structural_endpoints",
-        "create_family_instance", "duplicate_type", "duplicate_architecture_type", "set_parameter", "delete_element", "load_family",
+        "create_family_instance", "duplicate_type", "duplicate_architecture_type", "set_parameter", "delete_element", "rollback_ai_batch", "refresh_qa_coordination_view", "place_qa_issue_markers", "clear_qa_issue_markers", "load_family",
         "create_level", "create_grid", "create_structural_column", "create_structural_beam", "create_isolated_foundation", "create_wall_foundation", "create_rebar_set", "create_rebar_stirrup", "create_ceiling", "create_wall", "create_floor", "create_opening", "create_room", "create_stair", "create_railing", "configure_curtain_wall_type", "configure_railing_type", "create_material", "duplicate_material", "create_footprint_roof", "assign_material", "set_compound_layer_material", "set_compound_layer_width", "set_compound_layers", "create_fill_pattern", "set_material_appearance", "paint_face", "create_direct_shape", "edit_slab_shape", "create_toposolid", "create_room_separation", "create_model_line", "create_filled_region", "move_elements", "rotate_elements", "copy_elements", "mirror_elements", "join_geometry",
-        "create_circuit", "create_wire", "create_cable_tray", "create_conduit", "create_view_plan", "create_view_3d", "create_view_section", "set_view_display", "create_elevation_views", "create_callout_view", "apply_view_template", "set_view_filter_override", "edit_curtain_grid", "create_wall_sweep", "switch_join_order", "unjoin_geometry", "cut_geometry_void", "create_toposolid_subdivision", "set_toposolid_stability", "bind_shared_parameter", "write_element_storage_metadata", "break_mep_curve", "insert_inline_accessory", "add_mep_insulation", "create_flex_mep", "create_extrusion_roof", "create_roof_edge_element", "create_shaft_opening", "create_ramp", "create_spot_annotation", "configure_color_fill_scheme", "create_revision_cloud", "configure_schedule_formatting", "configure_project_coordinates", "create_model_group", "place_model_group", "purge_unused_elements", "create_area_reinforcement", "create_path_reinforcement", "create_beam_system", "create_structural_truss", "create_structural_brace", "generate_parametric_family", "configure_pipe_type", "configure_mep_system_type", "adjust_mep_curve_endpoint", "configure_duct_type", "configure_cable_tray_type", "resize_mep_run", "place_penetration_sleeves", "configure_wall_cross_section", "set_coreless_compound_layers", "create_analytical_member", "create_analytical_panel", "create_mep_space", "create_hvac_zone", "create_mep_system", "set_element_phase", "manage_design_option", "create_sheet", "create_schedule",
+        "create_circuit", "create_wire", "create_cable_tray", "create_conduit", "create_view_plan", "create_view_3d", "create_view_section", "set_view_display", "create_elevation_views", "create_callout_view", "apply_view_template", "set_view_filter_override", "edit_curtain_grid", "create_wall_sweep", "switch_join_order", "unjoin_geometry", "cut_geometry_void", "create_toposolid_subdivision", "set_toposolid_stability", "bind_shared_parameter", "write_element_storage_metadata", "break_mep_curve", "insert_inline_accessory", "add_mep_insulation", "create_flex_mep", "create_extrusion_roof", "create_roof_edge_element", "create_shaft_opening", "create_ramp", "create_spot_annotation", "configure_color_fill_scheme", "create_revision_cloud", "configure_schedule_formatting", "configure_project_coordinates", "create_model_group", "place_model_group", "purge_unused_elements", "create_area_reinforcement", "create_path_reinforcement", "create_beam_system", "create_structural_truss", "create_structural_brace", "generate_parametric_family", "configure_pipe_type", "configure_mep_system_type", "adjust_mep_curve_endpoint", MepCoordinationExecutionRules.Offset, MepCoordinationExecutionRules.Branch, MepCoordinationExecutionRules.Reduce, "configure_duct_type", "configure_cable_tray_type", "resize_mep_run", "place_penetration_sleeves", "activate_coordination_sleeve_symbol", "configure_wall_cross_section", "set_coreless_compound_layers", "create_analytical_member", "create_analytical_panel", "create_mep_space", "create_hvac_zone", "create_mep_system", "set_element_phase", "manage_design_option", "create_sheet", "create_schedule",
         "create_panel_schedule", "configure_view", "place_viewport", "move_drawing_placement", "move_viewport_label", "change_titleblock_type", "change_hosted_opening_type", "create_pipe", "create_duct", "connect_elements", "create_fitting", "create_tag", "create_dimension", "create_text_note", "create_detail_line"
     };
     public static List<JsonElement> Validate(JsonElement input)
@@ -215,6 +215,7 @@ internal static class PlanRules
                 case "adjust_structural_endpoints": StructuralEndpointRules.Operation(op); break;
                 case "load_family": FamilyLibraryRules.Operation(op); break;
                 case "create_family_instance":
+                    MepCoordinationExecutionRules.ValidateDevice(op);
                     RequireAny(op, "symbolId", "family");
                     if (!JsonDefaults.Has(op, "symbolId")) Require(op, "type");
                     Point(JsonDefaults.Has(op, "point") ? JsonDefaults.Get(op, "point") : op);
@@ -238,6 +239,8 @@ internal static class PlanRules
                             throw new BridgeException("invalid_placement", "Steel seat normal must be a finite unit vector.");
                     }
                     break;
+                case "refresh_qa_coordination_view": case "place_qa_issue_markers": case "clear_qa_issue_markers":
+                    QaCoordinationRules.Validate(op); break;
                 case "create_level": Number(op, "elevationMm"); Require(op, "name"); break;
                 case "create_structural_column": ArchitectureRules.StructuralColumn(op); break;
                 case "create_structural_beam": case "create_isolated_foundation": StructuralElementRules.Validate(op); break;
@@ -305,10 +308,17 @@ internal static class PlanRules
                 case "create_area_reinforcement": case "create_path_reinforcement": case "create_beam_system": case "create_structural_truss": case "create_structural_brace": StructuralAdvancedRules.Validate(op); break;
                 case "configure_pipe_type": _ = ConfigurePipeTypeRules.Parse(op); break;
                 case "configure_mep_system_type": _ = MepSystemTypeConfigRules.Parse(op); break;
+                case MepCoordinationExecutionRules.Reduce:
+                case MepCoordinationExecutionRules.Offset:
+                case MepCoordinationExecutionRules.Branch: MepCoordinationExecutionRules.Validate(op); break;
                 case "adjust_mep_curve_endpoint": _ = MepCurveEndpointNudgeRules.Parse(op); break;
                 case "configure_duct_type": _ = MepRoutingPreferencesRules.Parse(op); break;
                 case "configure_cable_tray_type": _ = MepRoutingPreferencesRules.Parse(op); break;
                 case "resize_mep_run": _ = MepCurveResizeRules.Parse(op); break;
+                case "activate_coordination_sleeve_symbol":
+                    if(op.EnumerateObject().Count()!=2 || JsonDefaults.Int64(op,"symbolId") is not >0)
+                        throw new BridgeException("invalid_sleeve_activation","One exact sleeve symbol ID is required.");
+                    break;
                 case "place_penetration_sleeves": _ = MepPenetrationSleevesRules.Parse(op); break;
                 case "generate_parametric_family":
                     ParametricFamilyGeneratorRules.Validate(op);
@@ -378,6 +388,7 @@ internal static class PlanRules
     {
         foreach (var property in op.EnumerateObject())
         {
+            if (property.Name=="batchId" && JsonDefaults.String(op,"operationType") is ("rollback_ai_batch" or "place_qa_issue_markers" or "clear_qa_issue_markers")) continue;
             if (property.Name == "worksetId" && BimOperationRules.IsWorkset(JsonDefaults.String(op, "operationType") ?? "")) continue;
             // Built-in category IDs are negative constants, not element references. The load schema validates them.
             if (JsonDefaults.String(op, "operationType") == "load_family" && property.Name == "expectedCategoryId") continue;

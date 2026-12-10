@@ -17,6 +17,13 @@ flowchart LR
   E --> F["Readback, audit, images and quantities"]
 ```
 
+## v0.3.9: MEP coordination and batch control
+
+- **Independent preferences and a three-tab dark panel:** Overview, Settings, and Batches. Detailed Coordination and Allow Creating Missing Families can be switched independently. The batch ledger can locate affected elements and provides a guarded, targeted rollback entry.
+- **Native coordination executors:** `split_and_reduce_duct_run` created a local bottom-aligned eccentric reduction under a beam in a large underground garage MEP test model, with no headroom loss at the crossing. All 8 registered penetration sleeves were in place after verification. `split_and_offset_mep_run` (local offset) and `connect_duct_terminal_branch` (terminal takeoff and transition) passed offline regression and Revit 2027/2025 Release builds; more live routing cases still need verification.
+- **Coordination families and QA:** `RA_Gen_` supports parametric coordination families with native connectors or geometry-only envelopes. A dedicated QA 3D view and a standalone RFI SVG support review without putting the SVG into the model. In the live test, 74 parking-area coordination lights were batch-placed with zero clashes in the checked scope. The lights were not wired into circuits. Coordination families are not certified products.
+- **Fail-closed endpoint nudge:** `adjust_mep_curve_endpoint` now distinguishes `element_pinned`, `element_grouped`, `constraint_blocked`, `far_end_drifted`, `target_not_reached`, and `far_connections_changed`. A failure rolls back the edit transaction; pinned elements are never unpinned automatically.
+
 ## v0.3.8: library discovery and sleeve preflight
 
 - Local family scans prefer Revit-configured library paths and discover Autodesk content on non-system drives through installer metadata and common layouts. Scans remain read-only, bounded, and reject network and linked paths.
@@ -46,7 +53,7 @@ flowchart LR
 
 The controlled CAD-to-MEP replay rebuilt one closed route per discipline (duct, pipe and cable tray), with all 48 physical ports connected. It used reviewed mappings from the exported drawing, not unattended recognition of a complete floor. Snowdon also verified a closed L1–L2 pipe loop generated from aligned floor inputs, with all 16 physical ports connected and no added Revit warnings. The Chinese CAD preflight separates reviewed plan regions from details, schedules and borders, and reports possible proprietary proxy entities for review. Chinese MEP layer and size labels were exercised with synthetic data, not a complete domestic MEP drawing set.
 
-Exact nearest points are reported only for certified solid features. Automatic avoidance in the verified case moves a complete host-side connected component in Z, after preview; it does not create a split-and-reconnect dogleg or certify engineering compliance. The matrix describes tested cases, not universal model or drawing coverage.
+Exact nearest points are reported only for certified solid features. Automatic avoidance in the verified case moves a complete host-side connected component in Z, after preview; the example did not exercise the separate native offset executor. These results do not certify engineering compliance. The matrix describes tested cases, not universal model or drawing coverage.
 
 ## Showcase
 
@@ -106,7 +113,7 @@ When the active template or document lacks a required family, the agent must sea
 
 ### One-click deployment with an AI Agent (Recommended)
 
-Send this prompt to your AI coding agent (Claude Code, Codex, Cursor, Antigravity, Windsurf, Cline, etc.):
+Send this prompt to your AI coding agent (Claude Code, Codex, Cursor, Windsurf, Cline, etc.):
 
 > Read `https://github.com/unknown-sama-ff/revit-auto` and deploy it to my local Revit.
 
@@ -148,7 +155,7 @@ When asked to install or deploy `revit-auto` locally, follow these steps in orde
        ```powershell
        codex mcp add revit-custom -- node "<ABSOLUTE_CHECKOUT_DIRECTORY>\mcp\revit-custom.mjs"
        ```
-     - **Claude Desktop / Cursor / Windsurf / Antigravity / other MCP clients:** merge [scripts/revit2027-mcp.example.json](scripts/revit2027-mcp.example.json) into the client's MCP configuration with `<ABSOLUTE_CHECKOUT_DIRECTORY>` replaced by the actual repo path.
+     - **Claude Desktop / Cursor / Windsurf / other MCP clients:** merge [scripts/revit2027-mcp.example.json](scripts/revit2027-mcp.example.json) into the client's MCP configuration with `<ABSOLUTE_CHECKOUT_DIRECTORY>` replaced by the actual repo path.
    - *(Optional)* Install the bundled skill [skills/revit-cad-auto-modeling/SKILL.md](skills/revit-cad-auto-modeling/SKILL.md) into the agent's skills directory for guided CAD-to-BIM preflight checks.
 5. **Verify the live bridge**
    - Ask the user to **manually launch Revit**, accept the `RevitAutoV27` add-in load prompt (**Always Load** or **Load Once**), and open a **disposable `.rvt` copy**.

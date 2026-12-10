@@ -11,12 +11,13 @@ public sealed class ConnectionStatus : IExternalCommand
     private static ObsidianPrismStatusWindow? window;
     private static ExternalEvent? locateEvent;
     private static RecentBatch? recent;
+    private static readonly List<RecentBatch> history=new();
     private static RecentBatch? requestedBatch;
     private static string lastActivity = "尚无执行记录";
     private static string currentDocumentIdentity = "";
     private static long currentRevision;
     private static Activity? active;
-    private sealed record RecentBatch(string Identity, long Revision, string? UndoLabel, long[] Ids);
+    private sealed record RecentBatch(string Identity, long Revision, string? UndoLabel, string[] UniqueIds, Guid Key);
 
     internal sealed class Activity : IDisposable
     {
@@ -57,9 +58,11 @@ public sealed class ConnectionStatus : IExternalCommand
         {
             var identity = RevitCommandRouter.Identity(doc);
             var revision = RevitCommandRouter.Revision(doc);
-            recent = new RecentBatch(identity, revision, undoLabel, changed.Where(id => id > 0).Distinct().ToArray());
+            recent = new RecentBatch(identity, revision, undoLabel, changed.Where(id => id > 0).Distinct().Select(id=>doc.GetElement(new ElementId(id))).OfType<Element>().Where(e=>e is not ElementType).Select(e=>e.UniqueId).ToArray(), Guid.NewGuid());
+            history.Insert(0,recent); if(history.Count>20)history.RemoveAt(history.Count-1);
             currentDocumentIdentity = identity;
             currentRevision = revision;
+            Refresh();
         }
         catch (Exception ex) { Log.Write("Status recent batch observation failed: " + ex.Message); }
     }
@@ -84,10 +87,11 @@ public sealed class ConnectionStatus : IExternalCommand
     {
         try
         {
-            var sameDocument = recent is not null && currentDocumentIdentity == recent.Identity;
-            var undo = sameDocument && recent is { UndoLabel: not null } batch && batch.Revision == currentRevision
+            var sameDocument = history.Any(x=>x.Identity==currentDocumentIdentity);
+            var undo = recent?.Identity==currentDocumentIdentity && recent is { UndoLabel: not null } batch && batch.Revision == currentRevision
                 ? "最近批量撤销记录：" + batch.UndoLabel
                 : "当前没有可确认的近期批量撤销记录";
+            window?.SetBatchChoices(history.Where(x=>x.Identity==currentDocumentIdentity).Select(x=>new ObsidianPrismStatusWindow.BatchChoice(x.Key,$"r{x.Revision} | {x.UndoLabel ?? "AI"} | {x.UniqueIds.Length}")).ToArray());
             window?.UpdateActivity(lastActivity, undo, active is null, sameDocument, render);
         }
         catch (Exception ex) { Log.Write("Status panel refresh failed: " + ex.Message); }
@@ -103,7 +107,7 @@ public sealed class ConnectionStatus : IExternalCommand
             try { locateEvent?.Dispose(); }
             catch (Exception ex) { Log.Write("Status panel external event cleanup failed: " + ex.Message); }
             locateEvent = null;
-            recent = null;
+            recent = null; history.Clear();
             requestedBatch = null;
         }
     }
@@ -120,14 +124,13 @@ public sealed class ConnectionStatus : IExternalCommand
             try
             {
                 var uiDoc = app.ActiveUIDocument;
-                if (requested is null || !ReferenceEquals(requested, recent)
+                if (requested is null || !history.Contains(requested)
                     || uiDoc is null || requested.Identity != RevitCommandRouter.Identity(uiDoc.Document))
                 {
                     window?.ShowLocateMessage("当前文档没有最近构件记录");
                     return;
                 }
-                var ids = requested.Ids.Select(id => new ElementId(id))
-                    .Where(id => uiDoc.Document.GetElement(id) is Element and not ElementType).ToList();
+                var ids = requested.UniqueIds.Select(uid=>uiDoc.Document.GetElement(uid)).OfType<Element>().Where(e=>e is not ElementType).Select(e=>e.Id).ToList();
                 if (ids.Count == 0)
                 {
                     window?.ShowLocateMessage("最近构件已不存在，或本次仅修改了类型");
@@ -185,12 +188,13 @@ public sealed class ConnectionStatus : IExternalCommand
                 try
                 {
                     if (active is not null || requestedBatch is not null) return;
-                    if (recent is null || recent.Identity != currentDocumentIdentity)
+                    var chosen=history.FirstOrDefault(x=>x.Key==opened.SelectedBatchKey && x.Identity==currentDocumentIdentity);
+                    if (chosen is null)
                     {
                         opened.ShowLocateMessage("当前文档没有最近构件记录");
                         return;
                     }
-                    requestedBatch = recent;
+                    requestedBatch = chosen;
                     if (locateEvent?.Raise() != ExternalEventRequest.Accepted)
                     {
                         requestedBatch = null;

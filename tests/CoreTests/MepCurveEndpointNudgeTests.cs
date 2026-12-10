@@ -6,11 +6,11 @@ internal static class MepCurveEndpointNudgeTests
 {
     private const string V = """{"xMm":0,"yMm":0.35,"zMm":0}""";
     private static JsonElement P(string args) => JsonDocument.Parse("{\"elementId\":17,\"endpoint\":\"end\"," + args + "}").RootElement.Clone();
-    private static void Reject(Action action)
+    private static void Reject(Action action, string code = "invalid_operation")
     {
         try { action(); }
-        catch (BridgeException e) when (e.Code == "invalid_operation") { return; }
-        throw new Exception("Expected invalid_operation.");
+        catch (BridgeException e) when (e.Code == code) { return; }
+        throw new Exception($"Expected {code}.");
     }
     internal static void Run(Action<string,Action> test)
     {
@@ -44,12 +44,26 @@ internal static class MepCurveEndpointNudgeTests
             Reject(() => Parse(P("\"target\":" + V + ",\"maxDisplacementMm\":0")));
             CheckDistance(50,50); Reject(() => CheckDistance(50.001,50)); Reject(() => CheckDistance(double.NaN,10));
         });
+        test("MEP endpoint differentiates pinned and grouped", () =>
+        {
+            CheckEditability(false,false);
+            Reject(() => CheckEditability(true,false), "element_pinned");
+            Reject(() => CheckEditability(false,true), "element_grouped");
+        });
+        test("MEP endpoint identifies the failing native constraint stage", () =>
+        {
+            foreach (var stage in new[] { "set_curve", "regenerate" })
+            {
+                var e = Blocked(stage + ": native lock");
+                if (e.Code != "constraint_blocked" || !e.Message.Contains(stage) || !e.Message.Contains("native lock")) throw new Exception();
+            }
+        });
         test("MEP endpoint readback verifies far peer identities not just the count", () =>
         {
             CheckReadback(.1,.01,["a:1","b:0"],["b:0","a:1"]);
-            Reject(() => CheckReadback(.10001,0,[],[])); Reject(() => CheckReadback(0,.01001,[],[]));
-            Reject(() => CheckReadback(0,0,["a:1"],["a:0"])); Reject(() => CheckReadback(0,0,["a:1"],[]));
-            Reject(() => CheckReadback(double.NaN,0,[],[]));
+            Reject(() => CheckReadback(.10001,0,[],[]), "target_not_reached"); Reject(() => CheckReadback(0,.01001,[],[]), "far_end_drifted");
+            Reject(() => CheckReadback(0,0,["a:1"],["a:0"]), "far_connections_changed"); Reject(() => CheckReadback(0,0,["a:1"],[]), "far_connections_changed");
+            Reject(() => CheckReadback(double.NaN,0,[],[]), "target_not_reached");
         });
     }
 }

@@ -14,10 +14,13 @@ const required=[
  'v27/FlushTerminalFamilyService.cs',
  ...['MepSystemTypeConfig','MepCurveEndpointNudge','MepSlopedPipe','MepCurveResize','MepRoutingPreferences','MepPenetrationSleeves'].flatMap(n=>['Rules','Service'].map(k=>'v27/'+n+k+'.cs')),
  ...['FlushTerminalFamily','MepCurveEndpointNudge','MepPenetrationSleevesRules','MepRoutingPreferencesRules','MepSlopeResize','MepSystemTypeConfig'].map(n=>'tests/CoreTests/'+n+'Tests.cs'),
- 'tests/prepare-agent-source.test.mjs'
+ 'tests/prepare-agent-source.test.mjs', 'docs/release-v0.3.9.md',
+ 'mcp/duct-terminal-adapter-plan.mjs', 'mcp/tests/duct-terminal-adapter-plan.test.mjs', 'mcp/tests/coordination-v039.test.mjs',
+ ...['AutonomousFamilyPreference','BatchRollbackRules','ConnectDuctTerminalBranchService','CoordinationDevicePlacementService','MepCoordinationExecutionGuard','MepCoordinationExecutionRules','MepCoordinationPriorityRules','ModelingModePreference','QaCoordinationRules','QaCoordinationService','SplitAndOffsetMepRunService','SplitAndReduceDuctRunService'].map(n=>'v27/'+n+'.cs'),
+ ...['BatchRollbackRules','MepCoordinationPriorityRules','QaCoordinationRules'].map(n=>'tests/CoreTests/'+n+'Tests.cs')
 ];
 
-test('public agent-source preparation includes every v0.3.6 source and validates file integrity',async t=>{
+test('public agent-source preparation includes v0.3.6 and v0.3.9 sources and validates file integrity',async t=>{
  let out=checkout;
  try{
    await fs.access(path.join(checkout,'tools','prepare-agent-source.mjs'));

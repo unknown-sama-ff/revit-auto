@@ -17,6 +17,13 @@ flowchart LR
   E --> F["回读、审计、视图与工程量"]
 ```
 
+## v0.3.9：机电深化协调与批次管控
+
+- **独立偏好与三标签暗黑面板**：概览、设置、批次。「深化协调」与「允许自创缺失族」可独立开关；批次账本支持定位受影响构件，并提供受控的精准撤回入口。
+- **原生深化执行器**：`split_and_reduce_duct_run` 在大型地下车库机电综合测试模型完成局部底平偏心变扁过梁，过梁处净高无损失，8 处已登记穿墙套管全部落位并经复核。`split_and_offset_mep_run`（局部翻弯绕行）与 `connect_duct_terminal_branch`（风口支管与变径）通过离线回归及 Revit 2027/2025 Release 编译，仍需补验更多实景管线工况。
+- **协调族与 QA**：`RA_Gen_` 支持带原生连接件的参数化协调族或纯几何包络族；支持专用 QA 三维视图和独立 RFI SVG，SVG 不写入模型。实景批量落位 74 只车位协调灯具，受检范围内 0 碰撞，灯具未连接电路。协调族不等同于认证产品。
+- **单端微调细分诊断**：`adjust_mep_curve_endpoint` 新增 `element_pinned`、`element_grouped`、`constraint_blocked`、`far_end_drifted`、`target_not_reached`、`far_connections_changed` 六种错误码；失败则回滚整个编辑事务，不自动解 Pin。
+
 ## v0.3.8：族库发现与套管碰撞预检
 
 - 本机族库扫描优先使用 Revit 配置的库路径，并根据安装信息与常见目录布局发现非系统盘的 Autodesk 内容库。扫描只读、有界，并拒绝网络路径及链接路径。
@@ -46,7 +53,7 @@ flowchart LR
 
 在受控 CAD 转机电（MEP）复现测试中，项目为风管、管道与电缆桥架三个专业各重建了一条闭合路由，全部 48 个物理端口均已连通。该测试采用的是导出图纸经复核后的映射关系，并非全楼层的无人值守自动识别。Snowdon 样例同时验证了由对齐楼层输入生成的 L1–L2 跨层闭合管道回路，全部 16 个物理端口连通且未新增 Revit 警告。中文 CAD 预检可将经复核的平面区域与大样图、明细表及图框分离，并报告可能存在的天正等第三方自定义代理实体以供人工复核。国标机电图层与管径尺寸标注目前基于合成数据完成验证，尚未在完整国内机电成套施工图上做全量实测。
 
-仅对经过核验的实体特征报告精确最近点。在已验证的自动避让案例中，系统会在预览审批后沿 Z 轴整体平移宿主侧连通管组，暂不执行拆管翻弯（split-and-reconnect dogleg）路由，也不代表工程规范合规认证。以上矩阵描述的是已测试场景，并不等同于通用模型或全量图纸覆盖。
+仅对经过核验的实体特征报告精确最近点。在已验证的自动避让案例中，系统会在预览审批后沿 Z 轴整体平移宿主侧连通管组，该案例未使用独立的原生局部翻弯执行器，也不代表工程规范合规认证。以上矩阵描述的是已测试场景，并不等同于通用模型或全量图纸覆盖。
 
 ## 实测展示（Showcase）
 
@@ -106,7 +113,7 @@ flowchart LR
 
 ### AI Agent 一键部署（推荐）
 
-直接把下面这句话发给你的 AI 编程助手（Claude Code、Codex、Cursor、Antigravity、Windsurf、Cline 等）：
+直接把下面这句话发给你的 AI 编程助手（Claude Code、Codex、Cursor、Windsurf、Cline 等）：
 
 > 请阅读 `https://github.com/unknown-sama-ff/revit-auto` 的 README，帮我一键部署到本地 Revit 上并配置好 MCP。
 
@@ -148,7 +155,7 @@ flowchart LR
        ```powershell
        codex mcp add revit-custom -- node "<ABSOLUTE_CHECKOUT_DIRECTORY>\mcp\revit-custom.mjs"
        ```
-     - **Claude Desktop / Cursor / Windsurf / Antigravity / 其他 MCP 客户端：** 参考 [scripts/revit2027-mcp.example.json](scripts/revit2027-mcp.example.json)，将 `<ABSOLUTE_CHECKOUT_DIRECTORY>` 替换为实际仓库绝对路径后合并进客户端 MCP 配置文件。
+     - **Claude Desktop / Cursor / Windsurf / 其他 MCP 客户端：** 参考 [scripts/revit2027-mcp.example.json](scripts/revit2027-mcp.example.json)，将 `<ABSOLUTE_CHECKOUT_DIRECTORY>` 替换为实际仓库绝对路径后合并进客户端 MCP 配置文件。
    - *（可选）* 将仓库自带的 [skills/revit-cad-auto-modeling/SKILL.md](skills/revit-cad-auto-modeling/SKILL.md) 安装到你的 Agent 技能目录，以便在 CAD 转 BIM 时自动启用 4 步前置预检闸门。
 5. **联机验证**
    - 提示用户**手动启动 Revit**，在插件加载提示框中选择 **“始终加载（Always Load）”** 或 **“加载一次（Load Once）”**，并打开一份**可丢弃的 `.rvt` 模型副本**。

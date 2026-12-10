@@ -96,3 +96,20 @@ test('rectangular duct separates the planar turn from vertical pitch', () => {
     [[0,0,2500],[1000,0,2500],[1000,300,2500],[1000,400,2600],[1000,1200,2600]]);
   assert.deepEqual(p.operations,[]);
 });
+test('local offsets require pinned full bend envelope and floor, preserve endpoint contracts', async () => {
+  const {certifyMepLocalOffset}=await import('../mep-reroute-planner.mjs');
+  const p=(xMm,yMm,zMm)=>({xMm,yMm,zMm}), pin={documentIdentity:'test',expectedRevision:1};
+  const request={system:'tray',pin,sectionRadiusMm:20,bendEnvelopeRadiusMm:45,minimumStockMm:50,bendTakeoutMm:40,
+    verticesMm:[p(0,0,2500),p(200,0,2500),p(400,200,2500),p(600,200,2500),p(800,0,2500),p(1000,0,2500)],
+    endpoints:[{elementId:1,connectorId:0,pointMm:p(0,0,2500),direction:p(1,0,0),open:true},
+      {elementId:2,connectorId:1,pointMm:p(1000,0,2500),direction:p(-1,0,0),open:true}],
+    evidence:{...pin,nativeBoundsComplete:true,coverageMm:{min:p(-100,-100,2000),max:p(1100,300,3000)},obstacles:[],
+      floorPatches:[{native:true,linkInstanceId:1,elementId:2,category:'OST_StructuralFoundation',
+        min:p(-100,-100,0),max:p(1100,300,0),upperTopMm:0}]}};
+  assert.equal(certifyMepLocalOffset(request).status,'candidate');
+  assert.equal(certifyMepLocalOffset(request).minHeadroomMm,2455);
+  const evidence={...request.evidence,obstacles:[{boundsMm:{min:p(175,-44,2460),max:p(190,-35,2470)}}]};
+  assert.equal(certifyMepLocalOffset({...request,evidence}).errorCode,'obstacle_envelope_overlap');
+  assert.equal(certifyMepLocalOffset({...request,evidence:{...evidence,expectedRevision:2}}).errorCode,'evidence_revision_mismatch');
+  assert.equal(certifyMepLocalOffset({...request,evidence:{...request.evidence,floorPatches:[]}}).errorCode,'floor_coverage_missing');
+});

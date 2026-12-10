@@ -10,7 +10,7 @@ test('native duct-face preview and placement use the same unique bounded face re
   assert.match(model, /DuctFacePlacementService\.Resolve\(Doc, host, symbol, op, Point\(op\)\)/);
   assert.match(model, /faceSeat = DuctFacePlacementService\.Resolve\(Doc, ductHost, symbol, op, point\)/);
   assert.match(model, /DuctFacePlacementService\.Place\(Doc, ductHost, symbol, faceSeat\)/);
-  assert.match(model, /!JsonDefaults\.Has\(op, "hostFace"\) && JsonDefaults\.Double\(op, "rotationDegrees"\)/);
+  assert.match(model, /!JsonDefaults\.Has\(op, "hostFace"\) && !\(JsonDefaults\.Has\(op,"coordinationHost"\) && placement==FamilyPlacementType\.WorkPlaneBased\) && JsonDefaults\.Double\(op, "rotationDegrees"\)/);
   assert.match(service, /ComputeReferences = true/);
   assert.match(service, /FaceNormal\.Normalize\(\)\.DotProduct\(normal\)/);
   assert.match(service, /Face.*?IsInside|face\.IsInside/s);

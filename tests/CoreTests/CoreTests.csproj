@@ -1,4 +1,4 @@
-<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><Compile Include="../../v27/ModelingModePreference.cs" /><Compile Include="../../v27/AutonomousFamilyPreference.cs" /></ItemGroup>
   <ItemGroup><Compile Include="../../v27/BimGovernanceRules.cs" Link="BimGovernanceRules.cs" /><Compile Include="../../v27/BimOperationRules.cs" Link="BimOperationRules.cs" /><Compile Include="../../v27/BimParameterRules.cs" Link="BimParameterRules.cs" /><Compile Include="../../v27/BimVisualRules.cs" Link="BimVisualRules.cs" /><Compile Include="../../v27/BimWorksetsRules.cs" Link="BimWorksetsRules.cs" /></ItemGroup>
   <ItemGroup><Compile Include="..\..\v27\HotReloadPreference.cs" Link="HotReloadPreference.cs" /><Compile Include="..\..\v27\ExecutionAuthorizationPreference.cs" Link="ExecutionAuthorizationPreference.cs" /></ItemGroup>
   <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable></PropertyGroup>
@@ -50,6 +50,9 @@
     <Compile Include="../../v27/MepSlopedPipeRules.cs" Link="MepSlopedPipeRules.cs" />
     <Compile Include="../../v27/MepCurveResizeRules.cs" Link="MepCurveResizeRules.cs" />
     <Compile Include="../../v27/MepRoutingPreferencesRules.cs" Link="MepRoutingPreferencesRules.cs" />
+    <Compile Include="../../v27/MepCoordinationPriorityRules.cs" Link="MepCoordinationPriorityRules.cs" />
+    <Compile Include="../../v27/BatchRollbackRules.cs" Link="BatchRollbackRules.cs" />
     <Compile Include="../../v27/MepPenetrationSleevesRules.cs" Link="MepPenetrationSleevesRules.cs" />
   </ItemGroup>
+  <ItemGroup><Compile Include="../../v27/QaCoordinationRules.cs" Link="QaCoordinationRules.cs" /><Compile Include="../../v27/MepCoordinationExecutionRules.cs" Link="MepCoordinationExecutionRules.cs" /></ItemGroup>
 </Project>

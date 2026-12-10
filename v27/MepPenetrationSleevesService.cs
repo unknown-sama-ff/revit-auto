@@ -140,6 +140,22 @@ internal static class MepPenetrationSleevesService
     }
     private static Envelope Read(FamilyInstance f,Crossing c)=>c.WidthAxis is null?ReadEnvelope(f):RectEnvelope(f,c);
     private static string Mark(string id)=>"Sleeve registration: "+id;
+    internal static FamilySymbol ValidateActivation(Document d,JsonElement op)
+    {
+        if (d.GetElement(new ElementId(op.GetProperty("symbolId").GetInt64())) is not FamilySymbol symbol ||
+            symbol.Category?.Id.Value!=(long)BuiltInCategory.OST_GenericModel ||
+            symbol.Family.FamilyPlacementType is not (FamilyPlacementType.OneLevelBased or FamilyPlacementType.WorkPlaneBased))
+            throw Invalid("Only a previously loaded controlled Generic Model sleeve type can be prepared.");
+        return symbol;
+    }
+    internal static OperationReceipt Activate(Document d,JsonElement op)
+    {
+        var symbol=ValidateActivation(d,op);
+        if(!symbol.IsActive){symbol.Activate();d.Regenerate();}
+        if(!symbol.IsActive)throw Invalid("The reviewed sleeve symbol did not activate.");
+        return new([],[]) { Evidence=new { symbolId=symbol.Id.Value,active=true,modelInstancesCreated=0,projectSaved=false } };
+    }
+
     internal static void Validate(Document d,JsonElement op) {
         var input=MepPenetrationSleevesRules.Parse(op);
         var marks=new FilteredElementCollector(d).OfClass(typeof(FamilyInstance)).OfCategory(BuiltInCategory.OST_GenericModel)
