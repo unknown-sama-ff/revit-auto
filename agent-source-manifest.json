@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "kind": "reusable-agent-source",
-  "generatedAtUtc": "2026-12-13T08:49:36.754Z",
+  "generatedAtUtc": "2026-12-13T08:55:00.200Z",
   "publicationPerformed": false,
   "counts": {
     "files": 669,
@@ -2153,8 +2153,8 @@
     {
       "path": "tests/CoreTests/StatusViewModelTests.cs",
       "source": "tests/CoreTests/StatusViewModelTests.cs",
-      "bytes": 8394,
-      "sha256": "fede1e1ed49cc9442a99b13968998ee65e3ef64090aee14927ce206a787f9f8d"
+      "bytes": 8450,
+      "sha256": "fe1293546d23af8878f8bd209bfe1a884ec47f973c3536a73380c9218cc2c711"
     },
     {
       "path": "tests/CoreTests/StructuralElementRulesTests.cs",

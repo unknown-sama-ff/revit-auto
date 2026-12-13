@@ -133,14 +133,14 @@ static class StatusViewModelTests
             if (found != digest)
                 throw new Exception("Checksum lookup failed");
 
-            var (dll27, trig27) = GitHubUpdateRules.ResolveHotReloadTargets(@"D:\pkg", "2027");
-            if (!dll27.EndsWith(@"hot-dev\RevitAutoV27.dll", StringComparison.OrdinalIgnoreCase) ||
-                !trig27.EndsWith(@"runtime\hot-reload.trigger", StringComparison.OrdinalIgnoreCase))
+            var (dll27, trig27) = GitHubUpdateRules.ResolveHotReloadTargets("pkg", "2027");
+            if (!dll27.EndsWith(Path.Combine("hot-dev", "RevitAutoV27.dll"), StringComparison.OrdinalIgnoreCase) ||
+                !trig27.EndsWith(Path.Combine("runtime", "hot-reload.trigger"), StringComparison.OrdinalIgnoreCase))
                 throw new Exception($"Unexpected 2027 hot-reload targets: {dll27} / {trig27}");
 
-            var (dll25, trig25) = GitHubUpdateRules.ResolveHotReloadTargets(@"D:\pkg", "2025");
-            if (!dll25.EndsWith(@"hot-dev-revit2025\RevitAutoV27.dll", StringComparison.OrdinalIgnoreCase) ||
-                !trig25.EndsWith(@"runtime\hot-reload-2025.trigger", StringComparison.OrdinalIgnoreCase))
+            var (dll25, trig25) = GitHubUpdateRules.ResolveHotReloadTargets("pkg", "2025");
+            if (!dll25.EndsWith(Path.Combine("hot-dev-revit2025", "RevitAutoV27.dll"), StringComparison.OrdinalIgnoreCase) ||
+                !trig25.EndsWith(Path.Combine("runtime", "hot-reload-2025.trigger"), StringComparison.OrdinalIgnoreCase))
                 throw new Exception($"Unexpected 2025 hot-reload targets: {dll25} / {trig25}");
         });
     }
