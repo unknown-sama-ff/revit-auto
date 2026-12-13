@@ -71,7 +71,7 @@ internal static class MepRouteTransactionGate
         double clear=g.GetProperty("minClearanceMm").GetDouble();
         var prefs=ModelingModePreference.Read(RuntimeFiles.DirectoryPath);
         if(!g.GetProperty("sprinklerProbeOnly").GetBoolean() || ops.Count!=13 ||
-           !double.IsFinite(clear)||clear<2200||prefs.Mode!="coordination"||clear<prefs.MinClearanceMm||d.GetWarnings().Count!=0)
+           !CoordinationBatchRules.CleanRoute(prefs.Mode,clear,prefs.MinClearanceMm,d.GetWarnings().Count))
             throw Bad("Expected a rollback-only sprinkler probe, coordination clearance and clean document.");
         if(d.GetElement(new ElementId(source)) is not Pipe pipe || pipe.Pinned || pipe.GroupId!=ElementId.InvalidElementId ||
            pipe.Location is not LocationCurve {Curve:Line axis} || pipe.MEPSystem is not PipingSystem system ||
@@ -443,7 +443,7 @@ internal static class MepRouteTransactionGate
         }
         var clear=g.GetProperty("minClearanceMm").GetDouble();
         var prefs=ModelingModePreference.Read(RuntimeFiles.DirectoryPath);
-        if(!double.IsFinite(clear)||clear<2200||prefs.Mode!="coordination"||clear<prefs.MinClearanceMm||d.GetWarnings().Count!=0)
+        if(!CoordinationBatchRules.CleanRoute(prefs.Mode,clear,prefs.MinClearanceMm,d.GetWarnings().Count))
             throw Bad("Coordination mode, configured headroom, and zero baseline warnings are required.");
         var wall=ReadTrayWall(g,ops);
         var registrations=ReadRegisteredPartitions(g,ops);

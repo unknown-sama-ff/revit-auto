@@ -1,15 +1,15 @@
 {
   "schemaVersion": 1,
   "kind": "reusable-agent-source",
-  "generatedAtUtc": "2026-12-13T08:55:00.200Z",
+  "generatedAtUtc": "2026-12-13T10:35:28.495Z",
   "publicationPerformed": false,
   "counts": {
-    "files": 669,
-    "productionModules": 125,
-    "auxiliaryModules": 5,
-    "includedModules": 223,
-    "nativeSources": 379,
-    "portableTestFiles": 93
+    "files": 675,
+    "productionModules": 126,
+    "auxiliaryModules": 6,
+    "includedModules": 227,
+    "nativeSources": 380,
+    "portableTestFiles": 95
   },
   "externalPackages": [
     "@modelcontextprotocol/sdk",
@@ -28,7 +28,7 @@
       "path": ".github/workflows/validate.yml",
       "source": "public-docs/validate.yml",
       "bytes": 1078,
-      "sha256": "7649d89fbe2eae9d3c61573e2ba03e4bd34a35868ac0337a4dbb5b59825446c0"
+      "sha256": "4e950bffde17e8ed282425c7e78b9e04aeedf1dd45fab2e619408b3c6dad68d7"
     },
     {
       "path": ".gitignore",
@@ -58,8 +58,8 @@
     {
       "path": "docs/agent-modeling-guide.md",
       "source": "public-docs/agent-modeling-guide.md",
-      "bytes": 53805,
-      "sha256": "0cfc00e4127e558392ea7374580357903cb68d1c2d0d16c96665996f0ae4dde8"
+      "bytes": 54038,
+      "sha256": "8b337e7bdd27c663125b9591801e88a8c9275f22947ed5d4f1021c2c508ead50"
     },
     {
       "path": "docs/annotation-creation.md",
@@ -158,6 +158,12 @@
       "sha256": "2f5c2693125fac68b4bf103001f01654df9e014854f63022deab3f925059787b"
     },
     {
+      "path": "docs/release-v0.6.1.md",
+      "source": "public-docs/release-v0.6.1.md",
+      "bytes": 2104,
+      "sha256": "31166d20a0875e83b3aae6298ac29e2c706f2296b68b7a89e1a2236a3667e41e"
+    },
+    {
       "path": "docs/roof-creation.md",
       "source": "public-docs/roof-creation.md",
       "bytes": 1376,
@@ -220,14 +226,14 @@
     {
       "path": "install-codex-revit-custom.ps1",
       "source": "install-codex-revit-custom.ps1",
-      "bytes": 6831,
-      "sha256": "89304b03f9e479e249c31688e7e60220fa83b247d7141407eb15d108ef72e874"
+      "bytes": 7096,
+      "sha256": "af94217c47d7e752305e58e0c71034b0a646076e87bfe960146d0b04e8cd741e"
     },
     {
       "path": "install-v27.ps1",
       "source": "install-v27.ps1",
-      "bytes": 13203,
-      "sha256": "d27c3a0fe5f4cc89ba4d779310e3e89e3c3db3a23d6149d76c8e6f87a551a6d0"
+      "bytes": 13347,
+      "sha256": "c83d9a844d9b8bf7b97b085827e9e7915e8df022e722d587be26e10e66af72aa"
     },
     {
       "path": "LICENSE",
@@ -292,8 +298,8 @@
     {
       "path": "mcp/bridge.mjs",
       "source": "mcp/bridge.mjs",
-      "bytes": 41193,
-      "sha256": "031775814b10a4a42f91b47e191f476bef8841baa1bb1259dd9f9c42918f3737"
+      "bytes": 42575,
+      "sha256": "2d4609f51214170b2d4d5ead858ef30a1ef68777b135834ba0cdaf90e3100da3"
     },
     {
       "path": "mcp/cad-build-cli.mjs",
@@ -358,8 +364,8 @@
     {
       "path": "mcp/cad-gb-mep.mjs",
       "source": "mcp/cad-gb-mep.mjs",
-      "bytes": 8836,
-      "sha256": "d48e8758e285fa4c0db4fd91862d612957b9e8d38d0b6bc1ada09ea1599463d4"
+      "bytes": 11055,
+      "sha256": "8455f9c94e166f9edf7905f6b6ab1bb888305ff915d3b3ead8f4408a16fb780b"
     },
     {
       "path": "mcp/cad-live-catalog.mjs",
@@ -376,8 +382,8 @@
     {
       "path": "mcp/cad-mep-stage.mjs",
       "source": "mcp/cad-mep-stage.mjs",
-      "bytes": 16515,
-      "sha256": "eb40e0d6ec3fdad6df7cc3f856a5100bd68ddda9185f2045fafef6f80865e4b0"
+      "bytes": 18228,
+      "sha256": "2e096d41580902732329ed1729edf27a010ca5778c17e74b65d1166ea3480827"
     },
     {
       "path": "mcp/cad-multistory-orchestrator.mjs",
@@ -480,6 +486,12 @@
       "source": "mcp/continuity-route-ladder.mjs",
       "bytes": 5481,
       "sha256": "e515c9d4aa607d29e39ba9a09fe995f2c6bde1b10b9f341422329bb4b7cfe62a"
+    },
+    {
+      "path": "mcp/coordination-batch.mjs",
+      "source": "mcp/coordination-batch.mjs",
+      "bytes": 4915,
+      "sha256": "d1d3198f364355083ef2062a982ecbededf0a79a9750e969dbba9eedabfcece2"
     },
     {
       "path": "mcp/delivery-export.mjs",
@@ -863,14 +875,14 @@
       "path": "mcp/package-lock.json",
       "source": "mcp/package-lock.json",
       "bytes": 49507,
-      "sha256": "f5c3efb3533ab13466973bf9fab26ac59466cadc30851e6eb46e8e022a56bba4"
+      "sha256": "eb4f7a1d07e736b4b7aeaad703b666d4af5103b456de2fc42027c93cd1c7de77"
     },
     {
       "path": "mcp/package.json",
       "source": "mcp/package.json",
       "transform": "public-portable-test-selection",
       "bytes": 705,
-      "sha256": "63c2bf27ced24058dcc9f0d651386ca9590be078240affa155bb252a9aa81023"
+      "sha256": "62f0d7f5d7c07120f08d4eae3d871601cc5cd8ad2ce71af1bcda1eb7f91d23bb"
     },
     {
       "path": "mcp/parameter-import.mjs",
@@ -905,8 +917,8 @@
     {
       "path": "mcp/README.md",
       "source": "mcp/README.md",
-      "bytes": 24570,
-      "sha256": "647b8025db9baab021141ef02ac96ddff3f3d32b2599e0b4397a9da4b5773306"
+      "bytes": 26221,
+      "sha256": "c1cb6ef43e0ca0609bae447d494e052656b0c71a7342bdcebf189a4e05ed3b40"
     },
     {
       "path": "mcp/rebar-creation.mjs",
@@ -930,7 +942,7 @@
       "path": "mcp/revit-custom.mjs",
       "source": "mcp/revit-custom.mjs",
       "bytes": 123206,
-      "sha256": "7a65a3aa6cbf280ed7bdfa78fde485c2874505ce777294f193e0755b63938a60"
+      "sha256": "4d8ebc9579853bf2f54df30dbe0644fe344a57109c634342abff81f1d287aa97"
     },
     {
       "path": "mcp/roof-creation.mjs",
@@ -1037,8 +1049,8 @@
     {
       "path": "mcp/tests/bridge.test.mjs",
       "source": "mcp/tests/bridge.test.mjs",
-      "bytes": 54029,
-      "sha256": "3570539e963bcdb63ead0616a7519b50b9e9f5b0de81cecece7bed19bce995f7"
+      "bytes": 57601,
+      "sha256": "0bd6b77022fb9e687227ba5624b3d01752043228deae5a22af41e4722eb08125"
     },
     {
       "path": "mcp/tests/cad-build-pipeline.test.mjs",
@@ -1091,8 +1103,8 @@
     {
       "path": "mcp/tests/cad-gb-mep.test.mjs",
       "source": "mcp/tests/cad-gb-mep.test.mjs",
-      "bytes": 3937,
-      "sha256": "225b30c4a80503e05423ad433c06a0a4e8f5b4790d700d6084189cee4e34739e"
+      "bytes": 5918,
+      "sha256": "c26a03c99926541a2ef605bf2c63177dda6498b911dd22bfdf30153a168e37b1"
     },
     {
       "path": "mcp/tests/cad-live-catalog.test.mjs",
@@ -1103,8 +1115,8 @@
     {
       "path": "mcp/tests/cad-mep-stage.test.mjs",
       "source": "mcp/tests/cad-mep-stage.test.mjs",
-      "bytes": 12519,
-      "sha256": "0ecdd2f1ea9f00ae4532021f4115db5098512fe763add30517a29f61db5fbc51"
+      "bytes": 13642,
+      "sha256": "bf4fb4f8f023be8773fea9d3bf739f189d5b0473aa1382091adef0c5ac64b1b6"
     },
     {
       "path": "mcp/tests/cad-opening-types.test.mjs",
@@ -1191,6 +1203,12 @@
       "sha256": "90a3bf9d311c95c8ad6d1bd2888e2f24c1a7d546ecc860002c73c1580fdcad20"
     },
     {
+      "path": "mcp/tests/coordination-batch.test.mjs",
+      "source": "mcp/tests/coordination-batch.test.mjs",
+      "bytes": 3308,
+      "sha256": "4907dc4c9f335f70c3dd8aaf841755b1a9b53e42815e76cbd66e3e45fe2706ae"
+    },
+    {
       "path": "mcp/tests/coordination-v039.test.mjs",
       "source": "mcp/tests/coordination-v039.test.mjs",
       "bytes": 16457,
@@ -1213,6 +1231,12 @@
       "source": "mcp/tests/delivery-preflight.test.mjs",
       "bytes": 4114,
       "sha256": "ebc912acbb66be08586a2dafb2568f651b17619b543eed889773294e87ef7cfd"
+    },
+    {
+      "path": "mcp/tests/deployment-diagnostics.test.mjs",
+      "source": "mcp/tests/deployment-diagnostics.test.mjs",
+      "bytes": 3056,
+      "sha256": "21eda07ff1283e61f760adccab0d56890ac673a41492790fec82f36c2d01a24d"
     },
     {
       "path": "mcp/tests/drawing-040.test.mjs",
@@ -1461,6 +1485,12 @@
       "sha256": "2240a4ed9b4c825ad58f03d2af823ad150758e140f2d5d0b811471a2b28ddd88"
     },
     {
+      "path": "mcp/tests/powershell.mjs",
+      "source": "mcp/tests/powershell.mjs",
+      "bytes": 529,
+      "sha256": "b993b94883997ecbbdd4514e3047028801af2d07bae441d87c2bf93154df1768"
+    },
+    {
       "path": "mcp/tests/protocol.test.mjs",
       "source": "mcp/tests/protocol.test.mjs",
       "bytes": 1696,
@@ -1601,8 +1631,8 @@
     {
       "path": "mcp/workflows.mjs",
       "source": "mcp/workflows.mjs",
-      "bytes": 73456,
-      "sha256": "3c708637cf6d5409ef505126dd7c1d28c0d1d16a107d2b361e61a9fe1212b8a1"
+      "bytes": 73521,
+      "sha256": "04480667a319bd073498e495bca2ff351072e22c7e43f861db1c150bc2017873"
     },
     {
       "path": "mcp/xlsx-writer.mjs",
@@ -1619,14 +1649,14 @@
     {
       "path": "README.md",
       "source": "README.md",
-      "bytes": 25241,
-      "sha256": "08d0cbd1a52fec68ef6380cc8f097b44d60fe0f0aa149ddf7c8fc45af27c864c"
+      "bytes": 26208,
+      "sha256": "d57dbdeea38db2181b4bd4b12d4eef2a52ef132d5aeac9efc2778e690eaedabc"
     },
     {
       "path": "README.zh-CN.md",
       "source": "README.zh-CN.md",
-      "bytes": 23643,
-      "sha256": "80351865c71232338379cdc4c8e1c7ec2d0a51e0cab7c0a39344f5f6474969e1"
+      "bytes": 24432,
+      "sha256": "26c2eb9cb8f2a4cf81f64c23fcc9012b2893cb25e799176804058756814da716"
     },
     {
       "path": "scripts/install-revit2027.ps1",
@@ -1781,8 +1811,8 @@
     {
       "path": "tests/CoreTests/CoreTests.csproj",
       "source": "tests/CoreTests/CoreTests.csproj",
-      "bytes": 14261,
-      "sha256": "7f7b9ba81fcdf39e37aafa7583e7e3ada66e490d8bb73b06c1deeef51187b845"
+      "bytes": 14357,
+      "sha256": "0b84a20ddc90bb4a27a7f3f7e404608398dc4631eab867d120217203c704e092"
     },
     {
       "path": "tests/CoreTests/CreationSourceProtectionTests.cs",
@@ -2225,8 +2255,8 @@
     {
       "path": "tests/CoreTests/Wave2SprinklerRulesTests.cs",
       "source": "tests/CoreTests/Wave2SprinklerRulesTests.cs",
-      "bytes": 2572,
-      "sha256": "b81ae9e4cfbb088796eb48b3d74bb4215cfe1d4eb260ecb8ee690a8425c0850e"
+      "bytes": 3913,
+      "sha256": "7d2a880128e77c92b8f5460908bc703485d8de7b7065d5d8713bc78d999e8f59"
     },
     {
       "path": "tests/prepare-agent-source.test.mjs",
@@ -2298,7 +2328,7 @@
       "path": "v27-hotload/RevitAutoV27.HotHost.csproj",
       "source": "v27-hotload/RevitAutoV27.HotHost.csproj",
       "bytes": 5664,
-      "sha256": "6647115a4c111a88cca005921436c66db38ccb6eef8824159802aa445aebc989"
+      "sha256": "457be13a2ed509e04497c5572a2878bb4d529b97c94ede14b1fe4e83c9c26151"
     },
     {
       "path": "v27/AdaptiveDuctJunctionService.cs",
@@ -2607,6 +2637,12 @@
       "sha256": "340d809a2e3d3ec9abde4c13ff2e7c68e5b49fb9d9ec6c83add4a75faf8d096c"
     },
     {
+      "path": "v27/CoordinationBatchRules.cs",
+      "source": "v27/CoordinationBatchRules.cs",
+      "bytes": 896,
+      "sha256": "35035e9378ee6b01fa18f4cc3f5528ead94997b21695aaeac49a207c874cadaf"
+    },
+    {
       "path": "v27/CoordinationDevicePlacementService.cs",
       "source": "v27/CoordinationDevicePlacementService.cs",
       "bytes": 62922,
@@ -2645,8 +2681,8 @@
     {
       "path": "v27/deployment.ps1",
       "source": "v27/deployment.ps1",
-      "bytes": 7250,
-      "sha256": "7e6c7eb01c63e4cf8ae4d9b9a8ba44abe5a26357935444cd89c5e6070aa94c26"
+      "bytes": 12063,
+      "sha256": "59e020281b726a6bfb69341aa22c592b7bb938adee4bd68c4d69978c0f177e82"
     },
     {
       "path": "v27/DimensionCreationReadbackRules.cs",
@@ -3257,8 +3293,8 @@
     {
       "path": "v27/MepRouteTransactionGate.cs",
       "source": "v27/MepRouteTransactionGate.cs",
-      "bytes": 82723,
-      "sha256": "448be8555ec500a6cfa7ef50b119e5745839d7a7b1b4577d89e39ac4aa35df92"
+      "bytes": 82679,
+      "sha256": "9056620cef9bac9347b62e24e67cf33b3bb82589476e27a2ca4b12aa3a417399"
     },
     {
       "path": "v27/MepRoutingPreferencesRules.cs",
@@ -3335,8 +3371,8 @@
     {
       "path": "v27/MixedTrayTeeRouteService.cs",
       "source": "v27/MixedTrayTeeRouteService.cs",
-      "bytes": 38720,
-      "sha256": "e490487e03d636b464645f7cccf2c2ef16de1fed85de0cc1ea81e2e6964e7fb1"
+      "bytes": 38934,
+      "sha256": "7aa990ff0cb21a43ae6ca90e8915db677089690f0bcce57478a38a12d7e85d8d"
     },
     {
       "path": "v27/ModelExecutor.cs",
@@ -3473,8 +3509,8 @@
     {
       "path": "v27/ParametricFamilyGeneratorRules.cs",
       "source": "v27/ParametricFamilyGeneratorRules.cs",
-      "bytes": 27853,
-      "sha256": "8448609adab5a639351ccf8cc7788f043020261b6d994f5882abe0fa9ff690c2"
+      "bytes": 27831,
+      "sha256": "82b0a4850521d2446c409aff6a99d2a2b610915d9a845310e487ed5bbd4fb551"
     },
     {
       "path": "v27/ParametricFamilyGeneratorService.cs",
@@ -3594,13 +3630,13 @@
       "path": "v27/RevitAutoV27.csproj",
       "source": "v27/RevitAutoV27.csproj",
       "bytes": 5856,
-      "sha256": "de0cd6513ad20e5c4d304c57ee981efcaa5815fd39b7d9d43085acbc36680633"
+      "sha256": "77768972445171c63d3583cb695ab7482e82e068ca2bca18d234ebfdfbd83cd0"
     },
     {
       "path": "v27/RevitCommandRouter.cs",
       "source": "v27/RevitCommandRouter.cs",
-      "bytes": 113001,
-      "sha256": "19a274146b43c0e6b34ee626e2755d905962b8a7cb608fd0fd7e2e74dc278d7d"
+      "bytes": 111954,
+      "sha256": "77f5dc47996436a256b17a164c5ed573ccb90b1cac82cb3adbddea13434b3b49"
     },
     {
       "path": "v27/RevitQueryService.cs",

@@ -3,6 +3,23 @@ internal static class Wave2SprinklerRulesTests
 {
     internal static void Run(Action<string,Action> test)
     {
+        test("coordination wet route rejects warnings, disabled mode and clearance drift",()=>{
+            static bool Check(string mode,double configured,int warnings)=>CoordinationBatchRules.CleanRoute(mode,2200,configured,warnings);
+            if(!Check("coordination",2200,0)||Check("strict",2200,0)||Check("coordination",2201,0)||
+               Check("coordination",double.NaN,0)||Check("coordination",2200,1)) throw new Exception();
+        });
+        test("coordination donor and tee seats reserve minimum straight stock",()=>{
+            if(!CoordinationBatchRules.StraightStock(150)||CoordinationBatchRules.StraightStock(149.999)||
+               CoordinationBatchRules.StraightStock(double.PositiveInfinity)) throw new Exception();
+        });
+        test("coordination seismic frame reserves diagonal envelope",()=>{
+            if(!CoordinationBatchRules.BraceFits(230,30,30)||CoordinationBatchRules.BraceFits(229,30,30)||
+               CoordinationBatchRules.BraceFits(230,30,31)) throw new Exception();
+        });
+        test("coordination mixed tee checks both project and absolute headroom",()=>{
+            if(!CoordinationBatchRules.Clearance(2250,2250)||CoordinationBatchRules.Clearance(2199,2000)||
+               CoordinationBatchRules.Clearance(2200,2300)) throw new Exception();
+        });
         test("sprinkler metadata requires an unchanged native owner relationship",()=>{
             const long system=30, member=70, unrelated=80;
             bool Sealed(long id)=>id==member;

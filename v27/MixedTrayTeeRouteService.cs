@@ -69,8 +69,8 @@ internal static class MixedTrayTeeRouteService
         var axis=held.CoordinateSystem.BasisZ.Normalize();
         if(!Reciprocal(near,held)||Peers(near).Length!=1||terminal.IsConnected||
            (terminal.Origin-held.Origin).Normalize().DotProduct(axis)<.99999999||
-           (terminal.Origin-shiftedSeat).DotProduct(axis)*F<150||
-           (shiftedSeat-l.End).DotProduct(axis)*F<150)throw Bad("Donor must keep open terminal and two minimum straight lengths.");
+           !CoordinationBatchRules.StraightStock((terminal.Origin-shiftedSeat).DotProduct(axis)*F)||
+           !CoordinationBatchRules.StraightStock((shiftedSeat-l.End).DotProduct(axis)*F))throw Bad("Donor must keep open terminal and two minimum straight lengths.");
         ModelExecutor.VerifySupportAnchor(f,link,[deck,deck]);Seating(f,l.Anchor);
         int seg=checked((int)Id(q,"segment"))-1;
         if(seg<1||seg>=l.Waypoints.Length)throw Bad("Support requires internal straight station.");
@@ -112,7 +112,7 @@ internal static class MixedTrayTeeRouteService
         var knot=Point(JsonDefaults.Get(op,"knot"));var legs=JsonDefaults.Get(op,"legs");
         if(legs.ValueKind!=JsonValueKind.Array||legs.GetArrayLength()!=3)throw Bad("Exactly three legs required; opposed, opposed, branch.");
         double minimum=PlanRules.Number(op,"minClearanceMm");
-        if(!double.IsFinite(minimum)||minimum<2200||minimum>10000)throw Bad("Invalid clearance floor.");
+        if(!CoordinationBatchRules.Clearance(minimum,ModelingModePreference.Read(RuntimeFiles.DirectoryPath).MinClearanceMm)||minimum>10000)throw Bad("Invalid clearance floor.");
         var routes=legs.EnumerateArray().Select((a,i)=>{
             var mainEnd=main.HasValue&&i<2;
             Fields(a,"anchorElementId","anchorConnectorId","waypoints");
@@ -140,7 +140,7 @@ internal static class MixedTrayTeeRouteService
                 var far=Ends(t).Single(x=>x.Id!=c.Id);
                 var stockAxis=(c.Origin-far.Origin).Normalize();
                 if(c.CoordinateSystem.BasisZ.Normalize().DotProduct(stockAxis)<.999999||
-                   Math.Abs(stockAxis.Z)>1e-6||line.Length*F+shiftMm-branchRetractionMm<150||Peers(far).Length!=1)
+                   Math.Abs(stockAxis.Z)>1e-6||!CoordinationBatchRules.StraightStock(line.Length*F+shiftMm-branchRetractionMm)||Peers(far).Length!=1)
                     throw Bad("Branch retraction needs horizontal native axial reserve and one reciprocal far peer.");
                 retractFrom=end;end-=stockAxis*(branchRetractionMm/F);
             }
@@ -374,7 +374,7 @@ internal static class MixedTrayTeeRouteService
             if(!Match(port,leg)||port.CoordinateSystem.BasisZ.DotProduct(leg.Out)<.999999||takeout*F<1||takeout*F>1500||residual>.1)
                 throw Bad("First native tee port offsets do not follow the reviewed centerline.");
             var pts=leg.Waypoints.Prepend(port.Origin).Append(leg.End).ToArray();
-            if((pts[1]-pts[0]).DotProduct(leg.Out)*F<150)throw Bad("Actual tee takeout leaves insufficient outward straight length.");
+            if(!CoordinationBatchRules.StraightStock((pts[1]-pts[0]).DotProduct(leg.Out)*F))throw Bad("Actual tee takeout leaves insufficient outward straight length.");
             var chain=new CableTray[pts.Length-1];
             for(int k=0;k<chain.Length;k++){
                 var tray=CableTray.Create(doc,leg.Anchor.GetTypeId(),pts[k],pts[k+1],r.Level.Id);

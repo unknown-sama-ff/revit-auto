@@ -62,3 +62,36 @@ test('preflight accepts explicit review options and discloses missing geometry',
   assert.equal(result.gbMepReview.bindings.length,4);
   assert.equal((await runCadPreflight({preflightData:{insunits:4},gbMepReview})).gbMepReview.bindingStatus,'incomplete-geometry');
 });
+
+for(const [style,layer,block,leader,system] of [
+  ['Chinese','地下二层·消防水·喷淋','直立喷淋头','喷淋 DN65','sprinkler'],
+  ['English','Level 05::PLUMB::DOMESTIC COLD WATER','DCW METER','Domestic cold water DN:65','domestic-cold-water'],
+  ['abbreviated','B2F_P_SPRK','SPKL_HEAD','SPRK\\PDN65','sprinkler'],
+  ['mixed','３Ｆ｜ＭＥＰ／消火栓','FH-箱体','消火栓：ＤＮ＿６５','hydrant']
+]) test('preflight resolves route, block and leader: '+style,async()=>{
+  const entities=[line('1',layer,[10,10],[100,10]),
+    {t:'INSERT',h:'2',l:'0',b:block,p:[10,10]},
+    {t:'MLEADER',h:'3',l:'0',v:leader,p:[20,12]}];
+  const result=await runCadPreflight({preflightData:{entities},gbMepReview:{regions,maxBindingDistance:5}});
+  const r=result.gbMepReview;
+  assert.deepEqual(r.rows.map(x=>x.system),[system,system,system]);
+  assert.equal(r.bindings[0].system,system);
+  assert.equal(r.bindings[0].spec.nominalMm,65);
+});
+test('conflicting disciplines, same-domain service conflicts and damaged names never bind',()=>{
+  assert.equal(classifyGbCadLayer('PIPELINE_SAMPLE_DUCTILE'), 'unknown');
+  assert.equal(classifyGbCadLayer('B1_DCw_DHW'), 'ambiguous');
+  assert.equal(classifyGbCadLayer('B1-ELV-CT-POWER'), 'ambiguous');
+  assert.equal(classifyGbCadLayer('水管\u0000DN20'), 'ambiguous');
+  assert.equal(parseGbCadSpec('DN-65'),null);
+  assert.equal(parseGbCadSpec({text:'DN50'}),null);
+  const entities=[line('1','DCW',[10,10],[100,10]),
+    label('2','0',[20,11],'DHW DN65'), label('3','DCW',[20,12],'SPRK DN50'),
+    {t:'INSERT',h:'4',l:'消火栓',b:'SPKL',p:[20,10]}];
+  const r=reviewGbCadMep({entities,regions,maxBindingDistance:5});
+  assert.equal(r.bindings.length,0);
+  assert.equal(r.rows[3].reviewReason,'conflicting-evidence');
+  entities[0].l='PIPE';
+  entities[2].l='0';
+  assert.equal(reviewGbCadMep({entities,regions,maxBindingDistance:5}).unresolved[0].reason,'conflicting-system-labels');
+});

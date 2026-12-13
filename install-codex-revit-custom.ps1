@@ -3,10 +3,19 @@ param(
   [ValidateSet('CheckOnly','Install','Restore')]
   [string]$Mode = 'CheckOnly',
   [string]$ConfigPath = '',
-  [string]$BackupPath = ''
+  [string]$BackupPath = '',
+  [switch]$DryRun,
+  [ValidateSet('2025','2026','2027')][string]$RevitYear='2027',
+  [string]$RevitInstallDir
 )
 
 $ErrorActionPreference = 'Stop'
+
+if($DryRun){
+  . (Join-Path $PSScriptRoot 'v27\deployment.ps1')
+  Get-V27EnvironmentReport $PSScriptRoot $RevitYear $RevitInstallDir
+  return
+}
 
 function Get-FullPath([string]$Path) {
   return [IO.Path]::GetFullPath($Path)

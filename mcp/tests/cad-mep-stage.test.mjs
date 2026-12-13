@@ -233,3 +233,21 @@ test('adjustMepElevationForBeamClearance lowers colliding runs below beam soffit
   assert.equal(conflict.adjustedElevationMm, 2000);
   assert.equal(conflict.headroomConflict, true);
 });
+
+test('MEP planning refuses conflicting names and mixed services sharing one pipe binding',async()=>{
+  const sources=[{label:'MEP.jsonl',records:['B1_DCw_DHW','B1_DCw','B1_SPRK'].map((layer,i)=>
+    line(layer,[i*1000,0],[(i+1)*1000,0]))}];
+  const result=await buildMepStageOperations({sources,catalogBinding:{boundLevels:[],mep:nativePipe}});
+  assert.deepEqual(result.summary.semanticReviews.map(x=>x.reason),['conflicting-evidence','mixed-or-unassigned-services']);
+  assert.equal(result.batches.length,0);
+  assert.equal(inferMepDomainFromSource({},[line('L1::M::SA',[0,0],[500,0])]),'duct');
+});
+
+test('generic and contradictory source titles do not promote unidentified curves to pipes',async()=>{
+  for(const name of ['MEP','DCW_DHW','HVAC_PIPE']){
+    const sources=[{label:name+'.jsonl',records:[line('0',[0,0],[2000,0])]}];
+    const result=await buildMepStageOperations({sources,catalogBinding:{boundLevels:[{levelId:1,elevationMm:0}],mep:nativePipe}});
+    assert.equal(result.summary.semanticReviews[0].reason,'unresolved-source-domain');
+    assert.equal(result.batches.length,0);
+  }
+});

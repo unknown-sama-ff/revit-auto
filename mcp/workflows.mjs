@@ -883,3 +883,4 @@ export function workflowOperations(name, input = {}) {
   ops.push(...(input.operations || []));
   return validateOperations(ops);
 }
+export {planCoordinationBatch} from './coordination-batch.mjs';

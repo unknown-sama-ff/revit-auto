@@ -1,3 +1,4 @@
+import { resolveCadEvidence } from './cad-gb-mep.mjs';
 import path from 'node:path';
 import { parseFloorTitle, extractFrameGridSystem, splitFloorOperationsIntoBatches } from './cad-multistory-orchestrator.mjs';
 import { alignStructuralFrameToGridTable } from './cad-structural-solver.mjs';
@@ -16,6 +17,12 @@ const excludedLayer = /轴网|轴线|标注|文字|图框|图例|填充|墙体|�
 const normalized = value => String(value ?? '').normalize('NFKC').replaceAll('_', ' ');
 function domainOf(value) {
   const text = normalized(value);
+  const {discipline,system}=resolveCadEvidence(text);
+  if(discipline==='ambiguous') return undefined;
+  if(system?.endsWith('-tray')) return 'cable_tray';
+  if(discipline==='hvac') return 'duct';
+  if(discipline==='plumbing') return 'pipe';
+  if(discipline==='electrical' && /桥架|TRAY/i.test(text)) return 'cable_tray';
   return domainNames.find(domain => domains[domain].keywords.test(text));
 }
 const layerOf = (record) => normalized(record.l || record.layer || '0').trim();
@@ -85,14 +92,26 @@ function sourceFloorKeys(source) {
   return [...new Set(titleFloors.length ? titleFloors : sourceNames(source).flatMap(name => parse(name + ' PLAN')))];
 }
 
-function groupCurveRecords(records, defaultDomain) {
+function groupCurveRecords(source, defaultDomain, reviews) {
+  const { records } = source;
+  // Keep the legacy filename heuristic for summaries only. Unlabelled curves
+  // need affirmative, non-conflicting drawing evidence before creating runs.
+  const hints = [...sourceNames(source), ...records.flatMap(recordTexts).filter(isMepPlanTitle)];
+  const hintedDomains = new Set(hints.map(domainOf).filter(Boolean));
+  const allowDefault = hintedDomains.size === 1 && hintedDomains.has(defaultDomain) &&
+    !hints.some(name => resolveCadEvidence(name).reviewReason);
   const groups = new Map();
   const defaultCurves = [];
   for (const record of records) {
     if (!isCurve(record)) continue;
     const layer = layerOf(record);
     if (excludedLayer.test(layer)) continue;
-    const domain = domainOf(layer) ?? (genericMep.test(layer) ? defaultDomain : null);
+    const evidence=resolveCadEvidence(record.l??record.layer);
+    if(evidence.reviewReason){
+      reviews.push({handle:record.h??record.handle,reason:evidence.reviewReason});
+      continue;
+    }
+    const domain = domainOf(layer) ?? (genericMep.test(layer) && allowDefault ? defaultDomain : null);
     if (domain) {
       if (!groups.has(domain)) groups.set(domain, []);
       groups.get(domain).push(record);
@@ -100,7 +119,19 @@ function groupCurveRecords(records, defaultDomain) {
       defaultCurves.push(record);
     }
   }
-  if (groups.size === 0) groups.set(defaultDomain, defaultCurves);
+  if (groups.size === 0) {
+    if (defaultCurves.length && !allowDefault) {
+      reviews.push({ reason: 'unresolved-source-domain', count: defaultCurves.length });
+    } else groups.set(defaultDomain, defaultCurves);
+  }
+  // A single domain-level catalog binding cannot safely represent mixed services.
+  for (const [domain,curves] of groups) {
+    const services=new Set(curves.map(c=>resolveCadEvidence(layerOf(c)).system));
+    if(services.size>1){
+      reviews.push({domain,reason:'mixed-or-unassigned-services',services:[...services],count:curves.length});
+      groups.delete(domain);
+    }
+  }
   return groups;
 }
 
@@ -139,7 +170,7 @@ export async function buildMepStageOperations({ sources, catalogBinding, globalG
   const catalogGaps = new Map();
   const summary = {
     enabled, sourceCount: sources.length, runsEmitted: 0, fittingsEmitted: 0,
-    beamClearanceAdjustmentCount: 0, beamHeadroomConflictCount: 0, byDomain: {}, sources: []
+    semanticReviews: [], beamClearanceAdjustmentCount: 0, beamHeadroomConflictCount: 0, byDomain: {}, sources: []
   };
   if (!enabled) return { batches, summary, catalogGaps: [] };
 
@@ -150,7 +181,7 @@ export async function buildMepStageOperations({ sources, catalogBinding, globalG
   const maxOps = Math.min(1000, Math.max(1, options.maxOpsPerBatch ?? 900));
 
   for (const source of sources) {
-    const groups = groupCurveRecords(source.records, inferMepDomainFromSource(source, source.records));
+    const groups = groupCurveRecords(source, inferMepDomainFromSource(source, source.records), summary.semanticReviews);
     const floorKeys = sourceFloorKeys(source);
     const level = floorKeys.length === 1 ? boundLevels.find(item => item.floorKey === floorKeys[0])
       : floorKeys.length === 0 && boundLevels.length === 1 ? boundLevels[0] : undefined;

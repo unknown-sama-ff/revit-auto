@@ -120,8 +120,7 @@ internal static class ParametricFamilyGeneratorRules
             ValidateDimension(op, "heightMm", 100, 5000);
             ValidateDimension(op, "frameWidthMm", 8, 80);
             if(op.TryGetProperty("seismicBrace",out _) &&
-               (PlanRules.Number(op,"heightMm")-PlanRules.Number(op,"depthMm")<200 ||
-                PlanRules.Number(op,"frameWidthMm")>PlanRules.Number(op,"depthMm")))
+               !CoordinationBatchRules.BraceFits(PlanRules.Number(op,"heightMm"),PlanRules.Number(op,"depthMm"),PlanRules.Number(op,"frameWidthMm")))
                 throw Invalid("Insufficient seismic coordination envelope.");
             if (PlanRules.Number(op, "heightMm") <= PlanRules.Number(op, "depthMm") ||
                 JsonDefaults.Get(op,"loadIntoProject").ValueKind != JsonValueKind.False ||

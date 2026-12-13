@@ -23,7 +23,13 @@ function Resolve-V27PackagePath([string]$Root,[string]$Path) {
 function Resolve-V27RevitDirectory([string]$Path,[ValidateSet('2025','2026','2027')][string]$RevitYear='2027') {
   $expectedMajor=[int]$RevitYear-2000
   if([string]::IsNullOrWhiteSpace($Path)){$Path=[Environment]::GetEnvironmentVariable("REVIT_${RevitYear}_INSTALL_DIR")}
-  if([string]::IsNullOrWhiteSpace($Path)){$Path=Join-Path $env:ProgramFiles "Autodesk\Revit $RevitYear"}
+  if([string]::IsNullOrWhiteSpace($Path)){
+    foreach($candidate in (Get-V27InstallCandidates $RevitYear | Select-Object -Unique)){
+      if($candidate -notmatch '^[A-Za-z]:[\\/]' -or -not (Test-Path -LiteralPath (Join-Path $candidate 'RevitAPI.dll') -PathType Leaf -ErrorAction SilentlyContinue)){continue}
+      try {return Resolve-V27RevitDirectory $candidate $RevitYear} catch {continue}
+    }
+    throw "No verified Revit $RevitYear API pair. Specify -RevitInstallDir or REVIT_$($RevitYear)_INSTALL_DIR."
+  }
   $directory=[IO.Path]::GetFullPath($Path)
   $pairedFileVersion=$null
   $pairedAssemblyVersion=$null
@@ -123,4 +129,78 @@ function Assert-V27PrivateAccessRule($AccessControl,[string[]]$AllowedSids,[stri
 function Get-V27RegistrationPath([string]$ProfileRoot,[ValidateSet('2025','2026','2027')][string]$RevitYear='2027') {
   if([string]::IsNullOrWhiteSpace($ProfileRoot)){throw 'A Windows per-user profile is required.'}
   return Join-Path $ProfileRoot "Autodesk\Revit\Addins\$RevitYear\RevitAutoV27.addin"
+}
+
+# Only known installation keys and bounded fixed-drive layouts; never search whole disks.
+function Get-V27InstallCandidates([string]$Year) {
+  foreach($key in @("Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Autodesk\Revit\Revit $Year","Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Autodesk\Revit\$Year")){
+    $record=Get-ItemProperty -LiteralPath $key -ErrorAction SilentlyContinue
+    foreach($value in @($record.InstallationLocation,$record.InstallLocation,$record.InstallPath)){
+      if($value){[Environment]::ExpandEnvironmentVariables($value)}
+    }
+  }
+  foreach($base in @($env:ProgramW6432,$env:ProgramFiles)){
+    if($base){Join-Path $base "Autodesk\Revit $Year"}
+  }
+  foreach($disk in [IO.DriveInfo]::GetDrives()){
+    if($disk.DriveType -ne 'Fixed' -or !$disk.IsReady){continue}
+    foreach($layout in @("Autodesk\Revit $Year","Program Files\Autodesk\Revit $Year","Revit $Year","Revit $Year\Autodesk\Revit $Year")){
+      Join-Path $disk.Name $layout
+    }
+  }
+}
+
+function Get-V27EnvironmentReport([string]$Root,[string]$Year,[string]$InstallDir,[bool]$RequireHot=$false,[string]$AssemblyPath=''){
+  $ErrorActionPreference='Stop'
+  $checks=[Collections.Generic.List[object]]::new()
+  function Add-Check([string]$Code,[bool]$Ok,[string]$Fix){
+    $checks.Add([ordered]@{code=$Code;ok=$Ok;remedy=$(if(!$Ok){$Fix}else{''})})
+  }
+  $api=$null
+  try {$api=Resolve-V27RevitDirectory $InstallDir $Year} catch {}
+  Add-Check 'revit.apiPair' ([bool]$api) "Set REVIT_$($Year)_INSTALL_DIR to the matching Revit API directory."
+  $addinOk=$false
+  $hotOk=$false
+  $isHot=$false
+  try {
+    $target=Get-V27RegistrationPath $env:APPDATA $Year
+    $xml=[xml]::new()
+    $xml.XmlResolver=$null
+    $xml.LoadXml([IO.File]::ReadAllText($target))
+    $item=$xml.RevitAddIns.AddIn
+    $suffix=if($Year -eq '2027'){''}else{"-revit$Year"}
+    $hostDll=Join-Path $Root "v27-hotload\bin\Release\host$suffix\RevitAutoV27.dll"
+    $isHot=$item.Assembly -eq $hostDll
+    $expected=if($RequireHot -or $isHot){$hostDll}elseif($AssemblyPath){Resolve-V27PackagePath $Root $AssemblyPath}else{Get-V27DefaultDll $Root $Year}
+    $addinOk=$item.AddInId -eq '6E95F8A9-7A3D-4B4A-9C4F-93F1D92F31C8' -and $item.FullClassName -eq 'RevitAutoV27.App' -and $item.Assembly -eq $expected -and (Assert-V27Dll $Root $expected) -eq $expected
+    if($isHot){$hotOk=[bool](Assert-V27Dll $Root "v27\bin\Release\hot-dev$suffix\RevitAutoV27.dll")}
+  } catch {}
+  Add-Check 'addin.registration' $addinOk "Check the per-user manifest and year-specific DLL; rerun install-v27.ps1 -RevitYear $Year when approved."
+  if($RequireHot -or $isHot){Add-Check 'hotload.core' $hotOk "Check the matching host/core directories; build with dev-hot-reload.ps1 -RevitYear $Year -NoTrigger."}
+  $deps=$false
+  try {
+    $node=Get-V27Node
+    Push-Location (Join-Path $Root 'mcp')
+    try {
+      & $node --input-type=module -e "import {existsSync} from 'node:fs';try{for (const name of ['@modelcontextprotocol/sdk/server/mcp.js','fast-xml-parser','fflate','zod']) if(!existsSync(new URL(import.meta.resolve(name)))) process.exitCode=1}catch{process.exitCode=1}"
+      $deps=$LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath 'revit-custom.mjs' -PathType Leaf)
+    } finally {Pop-Location}
+  } catch {}
+  Add-Check 'mcp.dependencies' $deps 'Check Node.js >=20.11 and run npm ci --ignore-scripts in mcp.'
+  $valid=$false
+  $connected=$false
+  try {
+    $config=Join-Path $Root 'runtime\bridge.json'
+    foreach($part in @((Split-Path $config -Parent),$config)){
+      if((Get-Item -LiteralPath $part -Force).Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Unsafe configuration path'}
+    }
+    $settings=Read-V27BridgeSettings $config
+    $valid=$true
+    $tcp=[Net.Sockets.TcpClient]::new()
+    try {$connected=$tcp.ConnectAsync([Net.IPAddress]::Loopback,[int]$settings.port).Wait(800) -and $tcp.Connected}
+    finally {$tcp.Dispose()}
+  } catch {}
+  Add-Check 'bridge.configuration' $valid 'Check local runtime settings and permissions; do not share the token.'
+  Add-Check 'bridge.loopbackTcp' $connected 'Verify the local listener and configured port. TCP only, not an authenticated handshake.'
+  [ordered]@{schemaVersion=1;dryRun=$true;revitYear=$Year;apiDirectory=$api;hotReload=$isHot;ok=(@($checks | Where-Object {!$_.ok}).Count -eq 0);checks=$checks} | ConvertTo-Json -Depth 5
 }

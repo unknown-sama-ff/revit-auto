@@ -8,7 +8,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { callRevit } from '../bridge.mjs';
 
-async function fixture(handler, {oldVersion=false,confirmationMode='chat',features=[]} = {}) {
+async function fixture(handler, {oldVersion=false,confirmationMode='chat',features=[], handshakeDrops=0} = {}) {
   const folder=await fs.mkdtemp(path.join(os.tmpdir(),'revit-bridge-test-'));
   const token='test-only-token-'.repeat(4);
   const sockets=new Set();
@@ -19,7 +19,7 @@ async function fixture(handler, {oldVersion=false,confirmationMode='chat',featur
       buffer+=chunk.toString('utf8');const i=buffer.indexOf('\n');if(i<0)return;
       const request=JSON.parse(buffer.slice(0,i));buffer='';
       assert.equal(request.token,token);assert.ok(request.deadlineUnixMs>Date.now());
-      if(request.method==='revit.bridge.info') {bridgeInfoCalls++;if(oldVersion)socket.end(JSON.stringify({ok:true,result:{}})+'\n');else send(socket,{protocol:'revit-auto-2027-v2',confirmationMode,features});return;}
+      if(request.method==='revit.bridge.info') {bridgeInfoCalls++;if(bridgeInfoCalls<=handshakeDrops){socket.end();return;}if(oldVersion)socket.end(JSON.stringify({ok:true,result:{}})+'\n');else send(socket,{protocol:'revit-auto-2027-v2',confirmationMode,features});return;}
       handler(request,socket);
     });
   });
@@ -73,7 +73,11 @@ test('bridge preserves a native deadline receipt that arrives during transport g
 });
 
 test('bridge disconnect after sending a plan preserves one original recovery query and unknown outcome without retry or parameter leakage',async t=>{
-  const requests=[];const f=await fixture((request,socket)=>{requests.push(request);socket.end();});t.after(f.close);
+  const requests=[];const f=await fixture((request,socket)=>{
+    requests.push(request);
+    if(request.method==='revit.plan.get') return send(socket,{status:'committed'});
+    socket.end();
+  });t.after(f.close);
   const old=process.env.REVIT_AI_CONFIG;process.env.REVIT_AI_CONFIG=f.config;
   t.after(()=>{if(old===undefined)delete process.env.REVIT_AI_CONFIG;else process.env.REVIT_AI_CONFIG=old;});
   await assert.rejects(callRevit('revit.plan.confirm',{planId:'original-plan',privateValue:'TEST_DO_NOT_ECHO'}),error=>{
@@ -84,9 +88,72 @@ test('bridge disconnect after sending a plan preserves one original recovery que
     assert.equal(error.details.requestId,requests[0].requestId);
     assert.deepEqual(error.details.recovery,{method:'revit.plan.get',params:{planId:'original-plan'}});
     assert.equal(JSON.stringify(error.details).includes('TEST_DO_NOT_ECHO'),false);
+    const verification=error.details.stallReceipt.postTimeoutVerification;
+    assert.equal(verification.committed,true);
+    assert.equal(verification.observedStatus,'committed');
     return true;
   });
-  assert.equal(requests.length,1);
+  assert.deepEqual(requests.map(r=>r.method),['revit.plan.confirm','revit.plan.get']);
+  assert.deepEqual(requests[1].params,{planId:'original-plan'});
+});
+
+async function withBridge(t, handler, options) {
+  const f=await fixture(handler,options);t.after(f.close);
+  const old=process.env.REVIT_AI_CONFIG;process.env.REVIT_AI_CONFIG=f.config;
+  t.after(()=>{if(old===undefined)delete process.env.REVIT_AI_CONFIG;else process.env.REVIT_AI_CONFIG=old;});
+}
+test('allowlisted reads reconnect at most twice; native errors never trigger replay',async t=>{
+  let calls=0, mode='recover';
+  await withBridge(t,(_request,socket)=>{
+    calls++;
+    if(mode==='native') return socket.end(JSON.stringify({protocol:'revit-auto-2027-v2',ok:false,error:{code:'bridge_connection_closed',message:'Native rejection.'}})+'\n');
+    if(mode==='recover'&&calls===3) return send(socket,{ok:true});
+    socket.end();
+  });
+  assert.deepEqual(await callRevit('revit.search',{limit:1}),{ok:true});
+  assert.equal(calls,3);
+  mode='fail';calls=0;
+  await assert.rejects(callRevit('revit.search'),error=>error.details.readOnlyReconnectRetries===2);
+  assert.equal(calls,3);
+  mode='native';calls=0;
+  await assert.rejects(callRevit('revit.search'),/Native rejection/);
+  assert.equal(calls,1);
+});
+
+test('unavailable write plan falls back to native revision evidence, never a write replay',async t=>{
+  const requests=[];
+  await withBridge(t,(request,socket)=>{
+    requests.push(request.method);
+    if(request.method==='revit.context.get') return send(socket,{document:{identity:'fixture',revision:8}});
+    socket.end();
+  });
+  await assert.rejects(callRevit('revit.import.commit',{planId:'import-fixture',documentIdentity:'fixture',expectedRevision:7}),error=>{
+    assert.equal(error.details.executionOutcome,'unknown');
+    assert.deepEqual(error.details.stallReceipt.postTimeoutVerification,{
+      attempted:true, method:'revit.context.get', planId:'import-fixture', verified:false,
+      observedRevision:8, expectedRevision:7, documentMatches:true
+    });
+    return true;
+  });
+  assert.deepEqual(requests,['revit.import.commit','revit.plan.get','revit.context.get']);
+});
+
+test('CAD JSONL export is not replayed even though inline CAD geometry is read-only',async t=>{
+  const requests=[];
+  await withBridge(t,(request,socket)=>{
+    requests.push(request.method);
+    if(request.method==='revit.context.get') return send(socket,{document:{identity:'fixture',revision:7}});
+    socket.end();
+  },{features:['readonly-cad-link-geometry','confined-cad-jsonl-export']});
+  await assert.rejects(callRevit('revit.links.cad_geometry',{outputJsonlPath:'fixture-output.jsonl'}),error=>error.details.automaticRetryAllowed===false);
+  assert.deepEqual(requests,['revit.links.cad_geometry','revit.context.get']);
+});
+
+test('the handshake can reconnect without ever replaying the subsequent write',async t=>{
+  const requests=[];
+  await withBridge(t,(request,socket)=>{requests.push(request.method);send(socket,{status:'committed'});},{handshakeDrops:2});
+  assert.deepEqual(await callRevit('revit.plan.confirm',{planId:'fixture'}),{status:'committed'});
+  assert.deepEqual(requests,['revit.plan.confirm']);
 });
 
 test('bridge cancellation before sending reports not_sent without a handshake or model request',async t=>{

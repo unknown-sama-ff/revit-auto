@@ -9,11 +9,16 @@ param(
   [string]$AssemblyPath,
   [ValidateSet('Ask','ExactPlanChat','AgentReview')][string]$ModelApprovalMode='Ask',
   [string[]]$AuthorizedDocumentPath=@(),
-  [string]$AuthorizationStatement
+  [string]$AuthorizationStatement,
+  [switch]$DryRun
 )
 $ErrorActionPreference='Stop'
 $root=$PSScriptRoot
 . (Join-Path $root 'v27\deployment.ps1')
+if($DryRun){
+  Get-V27EnvironmentReport $root $RevitYear $RevitInstallDir $HotReload.IsPresent $AssemblyPath
+  return
+}
 if($HotReload){
   if($AssemblyPath){throw 'Do not combine -HotReload with -AssemblyPath.'}
   $hostFolder = if($RevitYear -eq '2027'){'host'}else{"host-revit$RevitYear"}

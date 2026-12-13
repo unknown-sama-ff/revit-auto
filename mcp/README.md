@@ -101,3 +101,28 @@ identity-acceptance.mjs / acceptance-helpers.mjs：五次稳定 identity 检查�
 ## 源码许可
 
 本包采用 [Apache License 2.0](LICENSE)，允许按许可条件商用、修改和分发；第三方许可保留。详见 [许可说明](../LICENSING.md)。
+
+### Coordination batch preflight (read-only workflow)
+
+From a module beside `workflows.mjs`, use
+`import { planCoordinationBatch } from './workflows.mjs'` and call
+`planCoordinationBatch({ mode, documentIdentity, expectedRevision, minClearanceMm, rows })`.
+Pass the current coordination preference (`mode: "coordination"`), native revision,
+and 1–100 rows. Each row supplies a unique `key`, `kind`, exact `service`,
+`sources: [{ id, service }]`, measured `clearanceMm`, `clashes`, `warnings`,
+`oneWay` and kind-specific `data`. Use millimetres; 2200 mm is the minimum.
+
+- `wet_drop`: source pipe and reference head with matching systemId, wet classification,
+  wide duct, remote-end proof and optional audit witnesses. IDs only request inspection;
+  they cannot relax native before/after ownership and inert-object checks.
+- `paired_borrow`: anchor/donor stock, measured bend radii and path points,
+  reciprocal unbranched seam, verified linked deck and existing support reseat.
+- `port_tee`: actual fitting and three outward legs as in `reviewPortLedTray`.
+- `seismic_frame`: reviewed `screenSupportStations` record, run ID, brace side and frame
+  envelope. Coordination only, not certified structural design.
+
+See `tests/coordination-batch.test.mjs` for executable fixtures. Each result is a
+`hold` with a reason or an atomic proposal requiring a native rollback probe.
+This API never writes or issues approval. Submit reviewed candidates separately via
+the existing native route/tee/support operations, verify native clearance, collision,
+connectivity and rollback, and refresh the batch after every committed revision.

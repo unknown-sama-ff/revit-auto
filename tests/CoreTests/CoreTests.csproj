@@ -64,6 +64,7 @@
     <Compile Include="../../v27/Wave2HeatmapViewRules.cs" Link="Wave2HeatmapViewRules.cs" />
     <Compile Include="../../v27/Wave2HeatmapRules.cs" Link="Wave2HeatmapRules.cs" />
     <Compile Include="../../v27/Wave2SpaceRules.cs" Link="Wave2SpaceRules.cs" />
+    <Compile Include="../../v27/CoordinationBatchRules.cs" Link="CoordinationBatchRules.cs" />
     <Compile Include="../../v27/Wave2SprinklerRules.cs" Link="Wave2SprinklerRules.cs" />
     <Compile Include="../../v27/Wave2FlowRules.cs" Link="Wave2FlowRules.cs" />
     <Compile Include="../../v27/DomesticColdRouteRules.cs" Link="DomesticColdRouteRules.cs" />

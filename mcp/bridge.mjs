@@ -13,9 +13,15 @@ const runtime = path.resolve(import.meta.dirname,'..','runtime','bridge.json');
 // Adapted from rvt-mcp ToolGateway.TransportGrace (e49c796, Apache-2.0).
 // The native deadline stays authoritative; let its structured receipt arrive before the transport gives up.
 const TRANSPORT_GRACE_MS = 5000;
-const READONLY_RETRY_DELAY_MS = 150;
+const READONLY_RETRY_DELAYS_MS = [150, 450];
+const DISCONNECT_CODES = new Set(['bridge_connection_closed', 'bridge_connection_unavailable']);
+const TRANSPORT_FAILURE = Symbol('bridge transport failure');
+const disconnect = error => error?.[TRANSPORT_FAILURE] === true && DISCONNECT_CODES.has(error.code);
+const requestPlanId = params => typeof params?.planId === 'string' && params.planId.trim() && params.planId.length <= 200 ? params.planId : undefined;
+const hasDocumentPin = params => typeof params.documentIdentity === 'string' && params.documentIdentity.trim() &&
+  Number.isSafeInteger(params.expectedRevision) && params.expectedRevision >= 0;
 const READONLY_NATIVE_METHODS = new Set([
-  'revit.view.selection_filter', 'revit.parameter_table.resolve', 'revit.parameter_table.export',
+  'revit.view.selection_filter', 'revit.parameter_table.resolve',
   'revit.audit.run', 'revit.changes.get', 'revit.collision.check', 'revit.connector.resolve',
   'revit.coordination.continuity_corridor', 'revit.coordination.wave2_audit', 'revit.ai.batch.list', 'revit.context.get', 'revit.electrical.audit', 'revit.element.dependencies', 'revit.element.storage_schemas', 'revit.document.version_diff',
   'revit.family.library.get', 'revit.family.text_notes', 'revit.flow.diagnose', 'revit.inspect', 'revit.room.get', 'revit.material.quantities', 'revit.cad.facade_catalog',
@@ -23,16 +29,21 @@ const READONLY_NATIVE_METHODS = new Set([
   'revit.structural.analytical_audit', 'revit.mep.system_balance', 'revit.cad.trace_index', 'revit.boq.extract',
   'revit.saved.verify', 'revit.search', 'revit.sheet.layout', 'revit.drawing.source', 'revit.stairs.connections', 'revit.type.resolve', 'revit.view.get'
 ]);
-const SAFE_READONLY_RETRY_METHODS = new Set([...READONLY_NATIVE_METHODS, 'revit.plan.get']);
+const SAFE_READONLY_RETRY_METHODS = new Set([...READONLY_NATIVE_METHODS, 'revit.plan.get', 'revit.bridge.info']);
 const WRITE_COMMIT_METHODS = new Set(['revit.plan.confirm', 'revit.import.commit']);
+// Test-copy lifecycle actions have a separate durable receipt and stop contract;
+// the currently active document may be a different copy, or there may be none.
+const usesLifecycleReceipt = method => method.startsWith('revit.lifecycle.');
 let cachedReadOnlyBridgeInfo;
 let cachedReadOnlyBridgeInfoExpiresAt = 0;
 let lastKnownRevitPid = null;
 
-function requireFeatures(info,required){
-  const missing=required.filter(feature=>!Array.isArray(info?.features)||!info.features.includes(feature));
-  if(missing.length){const error=new Error('The loaded plugin lacks required capabilities: '+missing.join(', ')+'. No target query was sent.');
-    error.code='feature_not_loaded';error.details={requiredFeatures:missing,loadedVersion:info.version};throw error;}
+function requireFeatures(info, required, describe = missing =>
+  'The loaded plugin lacks required capabilities: '+missing.join(', ')+'. No target query was sent.') {
+  const missing = [...new Set(required)].filter(feature => !Array.isArray(info?.features) || !info.features.includes(feature));
+  if (missing.length) throw Object.assign(new Error(describe(missing)), {
+    code: 'feature_not_loaded', details: { requiredFeatures: missing, loadedVersion: info?.version }
+  });
 }
 
 // Internal dispatch requirements never become native request parameters.
@@ -51,8 +62,7 @@ export async function callRevit(method,params = {},signal,{requiredFeatures=[],i
     if(params.coordinationFirstArticleProbe===true){
       if(operations.length!==1 || mode==='group_isolated' ||
          !['create_family_instance','connect_mixed_tray_tee_outward'].includes(operations[0]?.operationType) ||
-         typeof params.documentIdentity!=='string'||!params.documentIdentity.trim()||
-         !Number.isSafeInteger(params.expectedRevision)||params.expectedRevision<0)
+         !hasDocumentPin(params))
         invalid('coordination_probe_invalid','Rollback first article requires a pinned standalone supported operation.');
       requiredFeatures=[...requiredFeatures,'coordination-first-article-rollback-v1'];
     }
@@ -72,12 +82,11 @@ export async function callRevit(method,params = {},signal,{requiredFeatures=[],i
       operations.some(op=>['connect_adaptive_duct_junction','split_and_offset_mep_run'].includes(op?.operationType));
     if(params.mepRouteGate||params.rfiChanges)requiredFeatures=[...requiredFeatures,'refined-coordination-rfi-v1'];
     if(operations.some(isCoordinationExecution)&&(mode==='group_isolated'||operations.length!==1&&!guardedAdaptive||
-      typeof params.documentIdentity!=='string'||!params.documentIdentity.trim()||!Number.isSafeInteger(params.expectedRevision)||params.expectedRevision<0))
+      !hasDocumentPin(params)))
       invalid('unsafe_coordination_execution','Coordination execution requires one atomic operation and an exact document pin.');
-    if(operations.some(op=>op?.operationType==='activate_coordination_sleeve_symbol')&&(mode==='group_isolated'||operations.length!==1||typeof params.documentIdentity!=='string'||!params.documentIdentity.trim()||!Number.isSafeInteger(params.expectedRevision)||params.expectedRevision<0))
+    if(operations.some(op=>op?.operationType==='activate_coordination_sleeve_symbol')&&(mode==='group_isolated'||operations.length!==1||!hasDocumentPin(params)))
       invalid('sleeve_activation_requires_pin','Sleeve symbol preparation requires an exact pin and standalone atomic plan.');
-    if(operations.some(isCoordinationDevice)&&(mode!=='group_isolated'||typeof params.documentIdentity!=='string'||!params.documentIdentity.trim()||
-      !Number.isSafeInteger(params.expectedRevision)||params.expectedRevision<0||operations.some((op,i)=>isCoordinationDevice(op)&&
+    if(operations.some(isCoordinationDevice)&&(mode!=='group_isolated'||!hasDocumentPin(params)||operations.some((op,i)=>isCoordinationDevice(op)&&
       op.groupKey!==undefined&&operations.some((peer,j)=>i!==j&&peer?.groupKey===op.groupKey))))
       invalid('device_requires_isolation','Each coordination device requires a singleton isolated group and an exact document pin.');
     if(operations.some(op=>op?.geometryKind==="coordination_lighting_connector_retrofit")) {
@@ -117,7 +126,7 @@ export async function callRevit(method,params = {},signal,{requiredFeatures=[],i
       requiredFeatures=[...new Set([...requiredFeatures,'plan-group-isolated-v1'])];
   }
   if(method==='revit.drawing.source'||(method==='revit.plan.create'&&params.operations?.some(op=>op?.operationType==='create_drawing_projection'))){
-    if(typeof params.documentIdentity!=='string'||!params.documentIdentity.trim()||!Number.isSafeInteger(params.expectedRevision)||params.expectedRevision<0)
+    if(!hasDocumentPin(params))
       throw Object.assign(new Error('Drawing geometry requires an exact document and revision pin.'),{code:'invalid_document_read_pin'});
     if(method==='revit.plan.create')for(const {groupKey,...op} of params.operations.filter(op=>op?.operationType==='create_drawing_projection'))validateDrawingProjection(op);
     requiredFeatures=[...new Set([...requiredFeatures,'drawing-source-geometry-v1'])];
@@ -163,7 +172,7 @@ export async function callRevit(method,params = {},signal,{requiredFeatures=[],i
     requiredFeatures=[...new Set([...requiredFeatures,'readonly-schedule-data'])];
   if(method==='revit.mep.disconnects')
     requiredFeatures=[...new Set([...requiredFeatures,'readonly-mep-disconnects'])];
-  if (method === 'revit.bridge.info') {const info=await exchange(method,params,signal);if(Number.isInteger(info?.pid)&&info.pid>0)lastKnownRevitPid=info.pid;requireFeatures(info,requiredFeatures);return info;}
+  if (method === 'revit.bridge.info') {const info=await exchangeReadOnly(method,params,signal);if(Number.isInteger(info?.pid)&&info.pid>0)lastKnownRevitPid=info.pid;requireFeatures(info,requiredFeatures);return info;}
   // Explicit safety requirements use fresh host evidence, including when a caller enabled the optional cache.
   const cacheMs = READONLY_NATIVE_METHODS.has(method)&&requiredFeatures.length===0
     ? Math.max(0, Math.min(600000, Number(process.env.REVIT_AI_READONLY_BRIDGE_INFO_CACHE_MS) || 0))
@@ -174,7 +183,7 @@ export async function callRevit(method,params = {},signal,{requiredFeatures=[],i
   }
   const info = cacheMs && cachedReadOnlyBridgeInfo && Date.now() < cachedReadOnlyBridgeInfoExpiresAt
     ? cachedReadOnlyBridgeInfo
-    : await exchange('revit.bridge.info',{},signal);
+    : await exchangeReadOnly('revit.bridge.info',{},signal);
   if (Number.isInteger(info?.pid) && info.pid > 0) lastKnownRevitPid = info.pid;
   if (cacheMs && info !== cachedReadOnlyBridgeInfo) {
     cachedReadOnlyBridgeInfo = info;
@@ -183,19 +192,16 @@ export async function callRevit(method,params = {},signal,{requiredFeatures=[],i
   if (info.protocol !== 'revit-auto-2027-v2') throw new Error('An old or incompatible Revit add-in is still running. Save your project and restart Revit. Writes are blocked before sending any model operation.');
   requireFeatures(info,requiredFeatures);
   const requiredFeature = {'revit.coordination.continuity_corridor':'mep-continuity-corridor-preview-v1','revit.coordination.wave2_audit':'coordination-compliance-wave2-v1','revit.links.vertical_probe':'linked-vertical-solid-probe-v1','revit.changes.get':'document-change-history','revit.room.get':'room-boundaries','revit.type.resolve':'native-type-resolver','revit.view.export_image':'view-image-export','revit.view.export_images':'batch-view-image-export','revit.view.get':'view-settings','revit.connector.resolve':'connector-resolution','revit.audit.run':'mechanical-port-audit-tristate','revit.electrical.audit':'electrical-circuit-audit','revit.collision.check':'collision-check','revit.flow.diagnose':'flow-direction-diagnostic','revit.external_asset.metadata':'external-family-metadata-audit','revit.family.library.get':'controlled-family-loading','revit.family.text_notes':'family-text-notes','revit.element.dependencies':'bounded-element-dependencies','revit.stairs.connections':'native-stair-connections','revit.element.storage_schemas':'element-storage-schema-audit','revit.document.version_diff':'document-version-diff','revit.sheet.layout':'sheet-layout-diagnostics',...Object.fromEntries(['prepare','get','verify_scope','save_once','post_exit_once','open_saved_copy_once','stop'].map(action=>['revit.lifecycle.'+action,'local-test-copy-lifecycle']))}[method];
-  if (requiredFeature && !info.features?.includes(requiredFeature)) {
-    const error=new Error(method==='revit.stairs.connections' ? 'The loaded Revit plugin lacks native-stair-connections. Load the separately approved stair-query build before using this read-only tool. No model write was requested.' : 'The running Revit plugin does not yet expose '+method+'. Save your work and restart Revit to load v0.4.0. No model write was requested.');
-    error.code='feature_not_loaded';error.details={requiredFeatures:[requiredFeature],loadedVersion:info.version};throw error;
-  }
+  if (requiredFeature) requireFeatures(info,[requiredFeature],() => method==='revit.stairs.connections'
+    ? 'The loaded Revit plugin lacks native-stair-connections. Load the separately approved stair-query build before using this read-only tool. No model write was requested.'
+    : 'The running Revit plugin does not yet expose '+method+'. Save your work and restart Revit to load v0.4.0. No model write was requested.');
   if(method==='revit.connector.resolve'&&params.domain==='DomainCableTrayConduit')
     requireFeatures(info,['multi-discipline-topology-and-mep-fittings']);
   if(method==='revit.family.text_notes'&&(Object.hasOwn(params,'afterNoteId')||Object.hasOwn(params,'boundsViewId')))
     requireFeatures(info,['family-text-pagination-view-bounds']);
-  if(method==='revit.family.text_notes'&&params.familyName===''&&!info.features?.includes('family-text-known-empty-owner')){
-    const error=new Error('The loaded plugin lacks title-bound known-empty family owner support. Load the separately approved build; no family query was sent.');
-    error.code='feature_not_loaded';error.details={requiredFeatures:['family-text-known-empty-owner'],loadedVersion:info.version};throw error;
-  }
-  if (['revit.plan.confirm','revit.import.commit'].includes(method) && info.confirmationMode !== 'chat') {
+  if(method==='revit.family.text_notes'&&params.familyName==='')
+    requireFeatures(info,['family-text-known-empty-owner'],() => 'The loaded plugin lacks title-bound known-empty family owner support. Load the separately approved build; no family query was sent.');
+  if (WRITE_COMMIT_METHODS.has(method) && info.confirmationMode !== 'chat') {
     const error = new Error('Revit is still running a version that requires a second confirmation dialog. Save your work and restart Revit to load chat-only confirmation. No write was sent.');
     error.code = 'confirmation_mode_mismatch';
     throw error;
@@ -270,8 +276,7 @@ export async function callRevit(method,params = {},signal,{requiredFeatures=[],i
     if(params.operations?.some(op=>op.operationType==='create_tag'))required.push('tag-target-readback');
     if(params.operations?.some(op=>op.operationType==='create_dimension'))required.push('dimension-creation-readback');
     if(params.operations?.some(op=>['create_tag','create_dimension'].includes(op.operationType)))required.push('annotation-input-contracts');
-    const missing=required.filter(feature=>!info.features?.includes(feature));
-    if(missing.length){const error=new Error('The running plugin lacks '+missing.join(', ')+'. Save your work and restart Revit to load the staged plugin. No model plan was created or submitted.');error.code='feature_not_loaded';error.details={requiredFeatures:missing,loadedVersion:info.version};throw error;}
+    requireFeatures(info,required,missing => 'The running plugin lacks '+missing.join(', ')+'. Save your work and restart Revit to load the staged plugin. No model plan was created or submitted.');
   }
   return executeWithStallRecovery(method, params, signal, { observedPid: info?.pid ?? lastKnownRevitPid, inspectHostState, probeTimeoutMs });
 }
@@ -285,31 +290,71 @@ function waitBounded(ms, signal) {
   });
 }
 
-async function executeWithStallRecovery(method, params, signal, { observedPid = null, inspectHostState = inspectRevitHostState, probeTimeoutMs = 2000 } = {}) {
-  const canRetryReadOnly = SAFE_READONLY_RETRY_METHODS.has(method);
-  const planId = typeof params?.planId === 'string' && params.planId.trim() && params.planId.length <= 200 ? params.planId : undefined;
-  let readOnlyRetried = false;
-
-  try {
-    return await exchange(method, params, signal);
-  } catch (firstError) {
-    let error = firstError;
-
-    // Layer 3a: Safe single bounded reconnect retry for transient mid-flight disconnects on read-only methods ONLY.
-    // Never auto-retry write methods, timeouts, cancellations, or native rejections.
-    if (canRetryReadOnly && error?.code === 'bridge_connection_closed' && !signal?.aborted) {
-      readOnlyRetried = true;
-      try {
-        await waitBounded(READONLY_RETRY_DELAY_MS, signal);
-        return await exchange(method, params, signal);
-      } catch (retryError) {
-        error = retryError;
+async function exchangeReadOnly(method, params, signal) {
+  for (let retry = 0; ; retry++) {
+    try {
+      return await exchange(method, params, signal);
+    } catch (error) {
+      if (!disconnect(error) || signal?.aborted || retry === READONLY_RETRY_DELAYS_MS.length) {
+        if (error?.[TRANSPORT_FAILURE] && retry > 0) error.details.readOnlyReconnectRetries = retry;
+        throw error;
       }
+      await waitBounded(READONLY_RETRY_DELAYS_MS[retry], signal);
+    }
+  }
+}
+
+async function verifyLostWrite(method, params, signal, probeTimeoutMs) {
+  const planId = requestPlanId(params);
+  const options = { timeoutOverrideMs: Math.min(2500, probeTimeoutMs), skipGrace: true };
+  if (WRITE_COMMIT_METHODS.has(method) && planId) {
+    try {
+      const plan = await exchange('revit.plan.get', { planId }, signal, options);
+      if (typeof plan?.status === 'string' && plan.status !== 'unknown') {
+        return { attempted: true, method: 'revit.plan.get', planId, verified: true,
+          observedStatus: plan.status, committed: plan.status === 'committed' };
+      }
+    } catch {
+      // A revision is useful evidence, but never proof of an individual commit.
+    }
+  }
+  try {
+    const context = await exchange('revit.context.get', {}, signal, options);
+    const revision = context?.document?.revision;
+    return { attempted: true, method: 'revit.context.get', ...(planId ? { planId } : {}),
+      verified: false, ...(Number.isSafeInteger(revision) ? { observedRevision: revision } : {}),
+      ...(Number.isSafeInteger(params.expectedRevision) ? { expectedRevision: params.expectedRevision } : {}),
+      documentMatches: typeof params.documentIdentity === 'string'
+        ? context?.document?.identity === params.documentIdentity : null };
+  } catch (error) {
+    return { attempted: true, method: 'revit.context.get', ...(planId ? { planId } : {}),
+      verified: false, errorCode: error?.code || 'verification_failed' };
+  }
+}
+
+async function executeWithStallRecovery(method, params, signal, { observedPid = null, inspectHostState = inspectRevitHostState, probeTimeoutMs = 2000 } = {}) {
+  // The CAD JSONL option writes a file, so it is never replayed.
+  const readOnly = SAFE_READONLY_RETRY_METHODS.has(method) &&
+    !(method === 'revit.links.cad_geometry' && params.outputJsonlPath !== undefined);
+  const planId = requestPlanId(params);
+  try {
+    return await (readOnly ? exchangeReadOnly(method, params, signal) : exchange(method, params, signal));
+  } catch (error) {
+    const readOnlyRetried = (error?.details?.readOnlyReconnectRetries ?? 0) > 0;
+    const mayHaveWritten = !readOnly && !usesLifecycleReceipt(method) && error?.[TRANSPORT_FAILURE] === true && error.details.requestMayHaveBeenSent === true;
+    // Never issue an automatic follow-up for the fixed test-copy lifecycle.
+    if (usesLifecycleReceipt(method) && error?.[TRANSPORT_FAILURE]) {
+      if (error.details.requestMayHaveBeenSent && typeof params.operationId === 'string' &&
+          /^[a-f0-9]{64}$/i.test(params.requestSha256 ?? '')) {
+        error.details.recovery = { method: 'revit.lifecycle.get',
+          params: { operationId: params.operationId, requestSha256: params.requestSha256 } };
+      }
+      throw error;
     }
 
     // Layer 3b: On bridge_timeout (actual stall), run fast read-only liveness + host modal dialog probe
     // and, for write commits, read-only revit.plan.get state verification (never re-submitting writes).
-    if (error?.code === 'bridge_timeout' && !signal?.aborted) {
+    if (error?.[TRANSPORT_FAILURE] && error.code === 'bridge_timeout' && !signal?.aborted) {
       const recoveryActions = readOnlyRetried ? ['readonly_bridge_reconnect_retry'] : [];
       let bridgeAlive = false;
       let pid = Number.isInteger(observedPid) && observedPid > 0 ? observedPid : lastKnownRevitPid;
@@ -337,28 +382,9 @@ async function executeWithStallRecovery(method, params, signal, { observedPid = 
       }
 
       let postTimeoutVerification = null;
-      if (WRITE_COMMIT_METHODS.has(method) && planId && bridgeAlive && error?.details?.requestMayHaveBeenSent === true) {
+      if (mayHaveWritten && bridgeAlive) {
         recoveryActions.push('post_timeout_readonly_plan_verification');
-        try {
-          const plan = await exchange('revit.plan.get', { planId }, signal, { timeoutOverrideMs: Math.min(2500, probeTimeoutMs), skipGrace: true });
-          const observedStatus = typeof plan?.status === 'string' ? plan.status : 'unknown';
-          postTimeoutVerification = {
-            attempted: true,
-            method: 'revit.plan.get',
-            planId,
-            verified: true,
-            observedStatus,
-            committed: observedStatus === 'committed'
-          };
-        } catch (verifyErr) {
-          postTimeoutVerification = {
-            attempted: true,
-            method: 'revit.plan.get',
-            planId,
-            verified: false,
-            errorCode: verifyErr?.code || 'verification_failed'
-          };
-        }
+        postTimeoutVerification = await verifyLostWrite(method, params, signal, probeTimeoutMs);
       }
 
       const classified = classifyRevitBridgeStall({ code: error.code, bridgeAlive, hostState, method, planId });
@@ -388,23 +414,28 @@ async function executeWithStallRecovery(method, params, signal, { observedPid = 
       throw error;
     }
 
-    // For non-timeout transport failures (e.g., bridge_connection_closed / unavailable),
-    // attach a synchronous structured stallReceipt without emitting extra TCP calls.
-    if (error?.code && ['bridge_connection_closed', 'bridge_connection_unavailable'].includes(error.code)) {
+    if (disconnect(error) || (mayHaveWritten && !signal?.aborted)) {
       const classified = classifyRevitBridgeStall({ code: error.code, method, planId });
+      const verify = mayHaveWritten && !signal?.aborted
+        ? await verifyLostWrite(method, params, signal, probeTimeoutMs) : null;
       error.details = {
-        ...(error.details || {}),
+        ...error.details,
         stallReceipt: buildStallReceipt({
           stallDetected: true,
           stallReason: classified.stallReason,
-          autoRecoveryAttempted: readOnlyRetried,
-          recoveryActions: readOnlyRetried ? ['readonly_bridge_reconnect_retry'] : [],
-          recoveryOutcome: 'failed',
+          autoRecoveryAttempted: readOnlyRetried || Boolean(verify),
+          recoveryActions: [
+            ...(readOnlyRetried ? ['readonly_bridge_reconnect_retry'] : []),
+            ...(verify ? ['post_disconnect_readonly_write_verification'] : [])
+          ],
+          recoveryOutcome: verify?.verified ? 'verified_state_only' : 'failed',
           automaticRetryAllowed: false,
-          nextSafeAction: classified.nextSafeAction
+          nextSafeAction: classified.nextSafeAction,
+          postTimeoutVerification: verify
         })
       };
     }
+
     throw error;
   }
 }
@@ -423,8 +454,8 @@ async function exchange(method,params = {},signal,{timeoutOverrideMs=null,skipGr
     const requestId = randomUUID();
     let requestMayHaveBeenSent = false;
     const transportError = (code,message) => {
-      const planId = typeof params.planId === 'string' && params.planId.trim() && params.planId.length <= 200 ? params.planId : undefined;
-      return Object.assign(new Error(message),{code,details:{
+      const planId = requestPlanId(params);
+      return Object.assign(new Error(message),{code,[TRANSPORT_FAILURE]:true,details:{
         method,requestId,requestMayHaveBeenSent,
         executionOutcome:requestMayHaveBeenSent?'unknown':'not_sent',
         automaticRetryAllowed:false,
@@ -457,6 +488,10 @@ async function exchange(method,params = {},signal,{timeoutOverrideMs=null,skipGr
       } catch(error) {finish(reject,transportError('invalid_bridge_response','Revit returned an unreadable bridge response. Preserve the original plan and query its status.'));}
     });
     socket.on('error',error => finish(reject,transportError('bridge_connection_unavailable',`Revit connection unavailable (${error.code || error.message}). Check the existing Revit bridge connection and preserve the original plan.`)));
-    socket.on('end',() => {if (!settled) finish(reject,transportError('bridge_connection_closed','Revit closed the connection before returning a result. Query the existing plan status; never duplicate a possibly committed write.'));});
+    const onClosed = () => {
+      if (!settled) finish(reject,transportError('bridge_connection_closed','Revit closed the connection before returning a result. Query the existing plan status; never duplicate a possibly committed write.'));
+    };
+    socket.on('end',onClosed);
+    socket.on('close',onClosed);
   });
 }

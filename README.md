@@ -17,6 +17,12 @@ flowchart LR
   E --> F["Readback, audit, images and quantities"]
 ```
 
+## v0.6.1: CAD semantic generalization, batch coordination preflight, bridge resilience, and dry-run diagnostics
+
+- **CAD semantic generalization:** Unified parsing across Chinese/English abbreviations, floor prefixes, full-width punctuation, and non-standard separators across four naming conventions while keeping ambiguous or malformed items fail-closed.
+- **Unified coordination batch preflight:** Added `planCoordinationBatch` and shared `CoordinationBatchRules` to preflight lower sprinklers, angled tray offsets with co-moving hangers, port-outward mixed-size tray tees, and coordination seismic braces under the existing Detailed Coordination gate.
+- **Bridge resilience & `-DryRun` deployment checks:** Added bounded read-only retry backoff (`150/450 ms`), strict no-replay protection for interrupted writes, non-system-drive Revit 2025–2027 discovery, `-DryRun` read-only diagnostics in both installers, and Node 24-ready GitHub Actions workflows.
+
 ## v0.6.0: MEP coordination delivery, continuity breakthroughs, and one-click hot-reload updates
 
 - **MEP detailing & native continuity:** Added system-colored insulation/fire-wrapping, gravity trapeze hangers, coordination seismic bracing, native 3-phase lighting circuit wiring (fixing voltage double-conversion), port-outward mixed-size cable tray tees, in-place tray branch insertion, domestic cold-water continuity routing, and wide-duct lower sprinkler drops.
