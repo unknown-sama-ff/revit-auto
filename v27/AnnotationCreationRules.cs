@@ -10,7 +10,11 @@ internal sealed record TextNoteInput(
     string Text,
     AnnotationPointMm Point,
     double? WidthMm,
-    double RotationDegrees);
+    double RotationDegrees, double[]? SheetReservationMm = null, LegendSwatchInput? Legend = null, DraftingLegendInput? DraftingLegend = null);
+
+internal sealed record DraftingLegendInput(long SourceViewId,long RegionTypeId,long DraftingTypeId,long ViewportTypeId, (long FilterId,string Label)[] Rows);
+
+internal sealed record LegendSwatchInput(long SourceViewId,long FilterId,long RegionTypeId,double[] BoxMm);
 
 internal sealed record DetailLineInput(
     long ViewId,
@@ -46,7 +50,7 @@ internal static class AnnotationCreationRules
 
     public static TextNoteInput ValidateTextNote(JsonElement op)
     {
-        CheckFields(op, ["operationType", "id", "dependencies", "viewId", "textTypeId", "text", "point", "widthMm", "rotationDegrees"]);
+        CheckFields(op, ["operationType", "id", "dependencies", "viewId", "textTypeId", "text", "point", "widthMm", "rotationDegrees", "sheetReservationMm", "legendSwatch", "draftingLegend"]);
         if (JsonDefaults.String(op, "operationType") != "create_text_note")
             throw Invalid("Expected create_text_note.");
         CheckMetadata(op);
@@ -69,7 +73,46 @@ internal static class AnnotationCreationRules
             if (rotationDegrees < -360 || rotationDegrees > 360)
                 throw Invalid("rotationDegrees must be between -360 and 360.");
         }
-        return new(viewId, textTypeId, text, point, widthMm, rotationDegrees);
+        double[]? reservation=null;
+        if(op.TryGetProperty("sheetReservationMm",out var area)){
+            if(area.ValueKind!=JsonValueKind.Array || area.GetArrayLength()!=4 || widthMm is null)
+                throw Invalid("Reserved sheet text needs four bounds and explicit width.");
+            reservation=area.EnumerateArray().Select(v=>FiniteNumber(v,"sheetReservationMm")).ToArray();
+            if(reservation.Any(x=>Math.Abs(x)>5000) || reservation[0]>=reservation[2] || reservation[1]>=reservation[3] ||
+                point.XMm<reservation[0] || (rotationDegrees==0 && point.XMm+widthMm.Value>reservation[2]) || point.YMm<reservation[1] || point.YMm>reservation[3])
+                throw Invalid("Invalid measured sheet reservation.");
+        }
+        LegendSwatchInput? legend=null;
+        if(op.TryGetProperty("legendSwatch",out var sw)){
+            if(reservation is null || rotationDegrees!=0 || sw.ValueKind!=JsonValueKind.Object)
+                throw Invalid("Legend swatch requires a measured sheet reservation.");
+            CheckFields(sw,["sourceViewId","filterId","regionTypeId","boxMm"]);
+            if(!sw.TryGetProperty("boxMm",out var box)||box.ValueKind!=JsonValueKind.Array||box.GetArrayLength()!=4)
+                throw Invalid("Legend swatch needs four paper bounds.");
+            var r=box.EnumerateArray().Select(v=>FiniteNumber(v,"boxMm")).ToArray();
+            if(r[2]-r[0]<2 || r[3]-r[1]<2 || r[0]<reservation[0] || r[1]<reservation[1] ||
+               r[2]>reservation[2] || r[3]>reservation[3] || r[2]+1>point.XMm)
+                throw Invalid("Legend swatch must fit left of the label inside the measured reservation.");
+            legend=new(PositiveId(sw,"sourceViewId"),PositiveId(sw,"filterId"),PositiveId(sw,"regionTypeId"),r);
+        }
+        DraftingLegendInput? draft=null;
+        if(op.TryGetProperty("draftingLegend",out var dj)){
+            if(reservation is null || legend is not null || rotationDegrees!=0 || dj.ValueKind!=JsonValueKind.Object)
+                throw Invalid("Drafting legend requires its own measured paper reservation.");
+            CheckFields(dj,["sourceViewId","regionTypeId","draftingTypeId","viewportTypeId","rows"]);
+            if(!dj.TryGetProperty("rows",out var items)||items.ValueKind!=JsonValueKind.Array||items.GetArrayLength() is <1 or >8)
+                throw Invalid("Drafting legend requires one to eight verified filters.");
+            var rows=items.EnumerateArray().Select(o=>{
+                CheckFields(o,["filterId","label"]);
+                var label=JsonDefaults.String(o,"label");
+                if(label is null||label.Length is <1 or >10||label.Any(char.IsControl))throw Invalid("Invalid legend row label.");
+                return(FilterId:PositiveId(o,"filterId"),Label:label);
+            }).ToArray();
+            if(rows.Select(r=>r.FilterId).Distinct().Count()!=rows.Length||rows.Select(r=>r.Label).Distinct().Count()!=rows.Length)
+                throw Invalid("Duplicate legend filter or label.");
+            draft=new(PositiveId(dj,"sourceViewId"),PositiveId(dj,"regionTypeId"),PositiveId(dj,"draftingTypeId"),PositiveId(dj,"viewportTypeId"),rows);
+        }
+        return new(viewId, textTypeId, text, point, widthMm, rotationDegrees,reservation,legend,draft);
     }
 
     public static DetailLineInput ValidateDetailLine(JsonElement op)

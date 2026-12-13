@@ -86,3 +86,199 @@ export function sheetNotePlan(sheetId,note){
  return validateAnnotationCreation({operationType:'create_text_note',...note,viewId:sheetId});
 }
 
+
+// Plan one truthful sheet-owned index note from measured paper. No view creation or synthetic references.
+export function reservedSheetIndex({sheetId,textTypeId,reservationMm,usableMm,occupiedMm,entries}){
+ const rect=r=>Array.isArray(r)&&r.length===4&&r.every(Number.isFinite)&&r[0]<r[2]&&r[1]<r[3];
+ const contains=(a,b)=>a[0]<=b[0]&&a[1]<=b[1]&&a[2]>=b[2]&&a[3]>=b[3];
+ const gap=(a,b)=>Math.max(a[0]-b[2],b[0]-a[2],a[1]-b[3],b[1]-a[3]);
+ if(!rect(reservationMm)||!rect(usableMm)||!contains(usableMm,reservationMm)||!Array.isArray(occupiedMm)||
+    !occupiedMm.every(q=>rect(q)&&gap(q,reservationMm)>=15)) throw Error('Unverified paper reservation.');
+ if(!Array.isArray(entries)||!entries.length||entries.length>12||entries.some(e=>!Number.isSafeInteger(e?.viewId)||e.viewId<=0||
+    typeof e.number!=='string'||!e.number.trim()||typeof e.title!=='string'||!e.title.trim()||/[\r\n]/u.test(e.number+e.title)))
+    throw Error('Native index entries required.');
+ const [x,y,right,top]=reservationMm;
+ return sheetNotePlan(sheetId,{textTypeId,text:'图纸索引\n'+entries.map(e=>e.number+'　'+e.title).join('\n'),
+  point:{xMm:x+3,yMm:top-3,zMm:0},widthMm:right-x-6,sheetReservationMm:reservationMm});
+}
+
+const finiteMm=z.number().finite().min(-1e7).max(1e7);
+const p3=z.tuple([finiteMm,finiteMm,finiteMm]);
+const u3=z.tuple([z.number().min(-1).max(1),z.number().min(-1).max(1),z.literal(0)]);
+const span3=z.tuple([pos.max(100000),pos.max(100000),pos.max(100000)]);
+export const corridorSectionFields={documentIdentity:z.string().min(1).max(200),expectedRevision:z.number().int().nonnegative().safe(),
+ sectionTypeId:id,sections:z.array(z.object({name:z.string().trim().min(1).max(70),scale:z.union([z.literal(20),z.literal(30)]),
+  originMm:p3,right:u3,spanMm:span3,witnessIds:z.array(id).min(1).max(25).refine(a=>new Set(a).size===a.length)}).strict()).min(1).max(6)};
+const corridorSchema=z.object(corridorSectionFields).strict();
+export async function planCorridorSections(input,call,signal){
+ const a=corridorSchema.parse(input),p={documentIdentity:a.documentIdentity,expectedRevision:a.expectedRevision};
+ const pin=async()=>{const r=await call('revit.context.get',{},signal);
+  if(r.document?.identity!==p.documentIdentity||r.document?.revision!==p.expectedRevision||
+     r.coordinationMode?.mode!=='coordination'||!(r.coordinationMode.minClearanceMm>=2200))
+   throw Error('Requires stable pinned deep coordination and its 2200 mm gate.');
+ };
+ await pin();
+ const elementIds=[...new Set(a.sections.flatMap(x=>x.witnessIds))];
+ const native=await call('revit.drawing.source',{...p,elementIds},signal);
+ if(!native.readOnly||!native.sectionTypes?.some(t=>t.id===a.sectionTypeId))throw Error('Reviewed native section type missing.');
+ const map=new Map((native.elements??[]).map(e=>[e.id,e]));
+ const vertices=e=>e?.verticesMm?.length>=4?e.verticesMm:e?.cornersMm;
+ if(new Set(a.sections.map(s=>s.name)).size!==a.sections.length||map.size!==elementIds.length||
+   !elementIds.every(i=>Array.isArray(vertices(map.get(i)))&&vertices(map.get(i)).length>=4))
+  throw Error('A named section or required native geometry is missing.');
+ const evidence=[];
+ const operations=a.sections.map((s,i)=>{
+  const t=Math.hypot(...s.right);
+  if(Math.abs(t-1)>1e-7)throw Error('Section right vector must be a horizontal unit direction.');
+  const fit=s.witnessIds.map(id=>{
+   const coords=vertices(map.get(id)).map(v=>v.map((k,j)=>k-s.originMm[j]));
+   if(!coords.every(v=>v.length===3&&v.every(finite)))throw Error('Unverified native section vertices.');
+   const axes=[coords.map(([x,y])=>x*s.right[0]+y*s.right[1]),coords.map(v=>v[2]),
+    coords.map(([x,y])=>x*s.right[1]-y*s.right[0])];
+   const box=axes.map(v=>[Math.min(...v),Math.max(...v)]);
+   return {id,source:map.get(id).verticesMm?.length>=4?'native_solid_vertices':'native_bounds',intersectsEnvelope:box.every(([lo,hi],j)=>lo<=s.spanMm[j]/2&&hi>=-s.spanMm[j]/2)};
+  });
+  if(!fit.some(x=>x.intersectsEnvelope))throw Error('No reviewed witness intersects the requested section envelope.');
+  evidence.push({name:s.name,witnesses:fit,exactSectionCutVerified:false});
+  const {witnessIds,...spec}=s;
+  return validateDrawingProjection({operationType:'create_drawing_projection',id:'coordSection'+(i+1),
+   viewFamilyTypeId:a.sectionTypeId,up:[0,0,1],...spec});
+ });
+ await pin();
+ return {readOnly:true,p,executionMode:'atomic',operations,evidence,
+   nativeGeometryEnvelopeVerified:true,requiresNativeSectionAndAnnotationReadback:true};
+}
+
+const rect4=z.tuple([finiteMm,finiteMm,finiteMm,finiteMm]);
+export const coordinationSheetIndexFields={documentIdentity:z.string().min(1).max(200),expectedRevision:z.number().int().nonnegative().safe(),
+ sheetId:id,textTypeId:id,indexedSheetIds:z.array(id).min(1).max(12).refine(a=>new Set(a).size===a.length),reservationMm:rect4};
+const coordinationSheetIndexSchema=z.object(coordinationSheetIndexFields).strict();
+export async function planCoordinationSheetIndex(input,call,signal){
+ const a=coordinationSheetIndexSchema.parse(input),p={documentIdentity:a.documentIdentity,expectedRevision:a.expectedRevision};
+ const pin=async()=>{const r=await call('revit.context.get',{},signal);if(r.document?.identity!==p.documentIdentity||r.document?.revision!==p.expectedRevision||
+    r.coordinationMode?.mode!=='coordination'||!(r.coordinationMode.minClearanceMm>=2200))throw Error('Requires stable pinned deep coordination and its 2200 mm gate.');};
+ await pin();
+ const {diagnoseSheetLayout}=await import('./sheet-layout.mjs');
+ const layout=await diagnoseSheetLayout({...p,sheetId:a.sheetId},call,signal);
+ const rectOf=g=>{if(g?.status!=='known')throw Error('Unknown sheet occupancy.');return [g.min.xMm,g.min.yMm,g.max.xMm,g.max.yMm];};
+ const b=layout.titleBlockContainment;
+ if(!layout.complete||!b.complete||b.outOfBounds.length||layout.outOfSheet.length||layout.intersectionCandidateCount||
+    !b.boundary||layout.titleBlocks.length!==1)throw Error('Unverified baseline paper frame.');
+ const {min,max}=b.boundary,usableMm=[min.xMm+25,min.yMm+15,max.xMm-15,max.yMm-15];
+ const occupiedMm=[...(layout.viewports??[]).flatMap(v=>[rectOf(v.content),rectOf(v.label)]),
+  ...(layout.schedulePlacements??[]).map(q=>rectOf(q.geometry)),...(layout.annotationPlacements??[]).map(q=>rectOf(q.geometry))];
+ const entries=[];
+ for(const sheetId of a.indexedSheetIds){
+  const r=await call('revit.drawing.source',{...p,sheetId,elementIds:[sheetId]},signal);
+  const s=r.sheet;
+  if(r.readOnly!==true||s?.id!==sheetId||!s.views?.length)throw Error('Reviewed native index sheet or view missing.');
+  entries.push({viewId:s.views[0].id,number:s.number,title:s.name});
+ }
+ await pin();
+ return {readOnly:true,p,sheetId:a.sheetId,operations:[reservedSheetIndex({...a,usableMm,occupiedMm,entries})],entries,
+  nativePrintAndOverlapGateRequired:true,doesNotInferNorthOrGridDatum:true};
+}
+
+// Legend rows stay independent atomic rectangles. Each swatch derives its color from
+// the visible native filter on the placed view at apply and transaction readback.
+export function guardedPaperLegend({sheetId,sourceViewId,textTypeId,regionTypeId,area,entries}){
+ if(!Array.isArray(area)||area.length!==4||!area.every(Number.isFinite)||area[2]-area[0]<103||area[3]-area[1]<108||
+    !Array.isArray(entries)||!entries.length||entries.length>8||new Set(entries.map(e=>e.id)).size!==entries.length||
+    entries.some(e=>!e.visible||!e.enabled||!e.solid||!Array.isArray(e.rgb)||e.rgb.length!==3||
+      e.rgb.some(x=>!Number.isInteger(x)||x<0||x>255)||typeof e.label!=='string'||!/^[^\r\n]{1,10}$/u.test(e.label)))
+  throw Error('Legend requires verified source filters and a measured 103x108 mm pocket.');
+ return entries.map((e,i)=>{
+   const x=area[0]+60*(i%2),top=area[3]-28*Math.floor(i/2);
+   return sheetNotePlan(sheetId,{textTypeId,text:e.label,point:{xMm:x+12,yMm:top-3,zMm:0},widthMm:29,
+     sheetReservationMm:[x,top-12,x+43,top],legendSwatch:{sourceViewId,filterId:e.id,regionTypeId,boxMm:[x+2,top-9,x+9,top-4]}});
+ });
+}
+
+// The input is the active plan's linked-grid collector evidence, not DWG names.
+export function linkedGridDimensionCandidate({viewId,candidates,start,end}){
+ if(!Array.isArray(candidates)||candidates.length<2||candidates.length>20)
+   return {operations:[],hold:'fewer_than_two_visible_parallel_linked_grids'};
+ const point=p=>[p?.xMm,p?.yMm,p?.zMm];
+ const vector=(a,b)=>b.map((x,i)=>x-a[i]),length=v=>Math.hypot(...v);
+ const unit=v=>v.map(x=>x/length(v));
+ const dot=(a,b)=>a.reduce((s,x,i)=>s+x*b[i],0);
+ const axis=vector(point(start),point(end));
+ if(!axis.every(Number.isFinite)||Math.abs(axis[2])>0.01||length(axis)<100)return {operations:[],hold:'missing_measured_dimension_line'};
+ const dir=unit(axis),seen=new Set();
+ const valid=candidates.every(c=>{
+   if(!Array.isArray(c.startMm)||!Array.isArray(c.endMm)||c.startMm.length!==3||c.endMm.length!==3||
+      !c.startMm.every(Number.isFinite)||!c.endMm.every(Number.isFinite)||typeof c.stableReference!=='string'||
+      !c.stableReference.length||seen.has(c.stableReference))return false;
+   seen.add(c.stableReference);
+   const v=vector(c.startMm,c.endMm);
+   return length(v)>100&&Math.abs(dot(dir,unit(v)))<1e-6&&Math.abs(unit(v)[2])<1e-6;
+ });
+ if(!valid)return {operations:[],hold:'linked_references_or_dimension_axis_not_verified'};
+ return {operations:[{operationType:'create_dimension',viewId,start,end,references:[...seen]}],hold:null,dimensionSuitabilityVerified:false};
+}
+
+// Read-only candidate generation. Revit placement and final tag bounds still require native verification.
+export function planLinkedGridAndLeader(view, samples=[]){
+ const ev=view.planEvidence, grids=view.linkedGridEvidence, ann=view.annotations;
+ const result={operations:[],holds:[],visibleGrids:grids?.candidates?.map(g=>g.name)??[]};
+ const v3=p=>Array.isArray(p)&&p.length===3&&p.every(finite);
+ if(!ev||![ev.originMm,ev.right,ev.up].every(v3)||!Array.isArray(ev.bounds)||!rect(ev.bounds)||
+    !finite(view.scale)||view.scale<=0||!Number.isSafeInteger(view.id)||view.id<=0||
+    !Array.isArray(ann)||ann.some(a=>!Array.isArray(a.rect)||!rect(a.rect))){
+    result.holds.push('missing_plan_frame_or_annotation_bounds');return result;
+ }
+ const {originMm:o,right:r,up:u,bounds:b}=ev,s=view.scale,occupied=ann.map(a=>a.rect);
+ const inside=q=>q[0]>=b[0]+1&&q[1]>=b[1]+1&&q[2]<=b[2]-1&&q[3]<=b[3]-1&&!occupied.some(a=>hit(q,a));
+ const world=([x,y])=>point(...o.map((v,i)=>v+s*(r[i]*x+u[i]*y)));
+ const paper=p=>[r,u].map(a=>a.reduce((sum,k,i)=>sum+k*(p[i]-o[i]),0)/s);
+ if(!grids?.candidates||grids.unresolved?.length)result.holds.push('unresolved_linked_grid_evidence');
+ else {
+   const groups=[[],[]];
+   for(const g of grids.candidates){
+     if(!v3(g.startMm)||!v3(g.endMm)){result.holds.push('invalid_grid');continue;}
+     const a=paper(g.startMm),c=paper(g.endMm);
+     const axis=Math.abs(a[0]-c[0])<1e-5?0:Math.abs(a[1]-c[1])<1e-5?1:-1;
+     if(axis<0){result.holds.push('oblique_grid_requires_review');continue;}
+     groups[axis].push({g,pos:a[axis],min:Math.min(a[1-axis],c[1-axis]),max:Math.max(a[1-axis],c[1-axis])});
+   }
+   if(!groups.some(group=>group.length))result.holds.push('no_visible_linked_grids');
+   for(const [i,group] of groups.entries()){
+     if(!group.length)continue;
+     group.sort((a,b)=>a.pos-b.pos);
+     if(group.length<2){result.holds.push('fewer_than_two_visible_parallel_linked_grids');continue;}
+     if(group.some((g,j)=>j>0&&g.pos-group[j-1].pos<8)){result.holds.push('tight_or_duplicate_grid');continue;}
+     const start=group[0].pos,end=group.at(-1).pos;
+     const xy=(a,c)=>i?[c,a]:[a,c];
+     let placed=false;
+     for(const off of [8,16,24,32])for(const line of [b[1-i]+off,b[3-i]-off]){
+       if(placed||group.some(g=>line<g.min||line>g.max))continue;
+       const area=[...xy(start-3,line-4),...xy(end+3,line+4)];
+       if(!inside(area))continue;
+       const plan=linkedGridDimensionCandidate({viewId:view.id,candidates:group.map(t=>t.g),
+         start:world(xy(start-1,line)),end:world(xy(end+1,line))});
+       if(plan.hold)continue;
+       result.operations.push(...plan.operations);occupied.push(area);placed=true;
+     }
+     if(!placed)result.holds.push('no_safe_dimension_lane');
+   }
+ }
+ const sample=samples.find(a=>a.kind==='IndependentTag'&&a.tagEvidence?.supported&&
+   a.tagEvidence.references?.length===1&&Number.isSafeInteger(a.typeId)&&a.typeId>0&&
+   /^\d+x\d+\s+B[+-]\d+\.\d$/.test(a.tagEvidence.text));
+ const used=new Set(ann.flatMap(a=>a.tagEvidence?.references?.map(q=>q.elementId)??[]));
+ if(sample)for(const d of ev.ducts??[]){
+   if(used.has(d.id)||!Number.isSafeInteger(d.id)||d.id<=0||![d.widthMm,d.heightMm,d.bottomMm].every(finite)||
+      d.widthMm<=0||d.heightMm<=0||!v3(d.centerMm))continue;
+   const a=paper(d.centerMm);
+   const lane=tagLane(a,42,6,occupied,b);if(!lane)continue;
+   const box=[Math.min(a[0],lane.r[0]),Math.min(a[1],lane.r[1]),Math.max(a[0],lane.r[2]),Math.max(a[1],lane.r[3])];
+   if(!inside(box))continue;
+   result.operations.push({operationType:'create_tag',viewId:view.id,elementId:d.id,tagTypeId:sample.typeId,
+      ...world([lane.x,lane.y]),leader:true,reviewedMepLeader:{
+        sizeText:Math.round(d.widthMm)+'x'+Math.round(d.heightMm),
+        elevationText:'B'+(d.bottomMm>=0?'+':'')+d.bottomMm.toFixed(1)}});
+   break;
+ }
+ if(!result.operations.some(op=>op.operationType==='create_tag'))result.holds.push(sample?'no_safe_untagged_duct':'missing_native_dual_field_sample');
+ return result;
+}

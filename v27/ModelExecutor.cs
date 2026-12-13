@@ -652,7 +652,8 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
         return Autodesk.Revit.DB.Line.CreateBound(start, end);
     }
     private void ValidateStair(JsonElement op)=>StairGeometryService.Validate(Doc,op);
-    public void Validate(JsonElement op)
+    public void Validate(JsonElement op) => Validate(op,null);
+    internal void Validate(JsonElement op, MepRouteTransactionGate.SprinklerProbe? sprinklerPreview)
     {
         var kind = JsonDefaults.String(op, "operationType")!;
         switch (kind)
@@ -679,6 +680,7 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                 break;
             case "configure_curtain_wall_type": case "configure_railing_type":
                 CurtainAndRailingService.Validate(Doc, op, CheckElementValue); break;
+            case Wave2HeatmapViewRules.Operation: Wave2HeatmapViewService.Validate(Doc,op); break;
             case "create_drawing_projection":
                 Drawing040Projection.Validate(op); Check<ViewFamilyType>(op, "viewFamilyTypeId"); break;
             case "create_drawing_dimension": Drawing040Rules.ValidateDimension(op); Check<View>(op,"viewId");Check<DimensionType>(op,"dimensionTypeId",false);break;
@@ -692,7 +694,8 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                 GeometryCutAndJoinService.Validate(Doc, op, CheckElementValue); break;
             case "create_toposolid_subdivision": case "set_toposolid_stability": case "bind_shared_parameter": case "write_element_storage_metadata":
                 SiteAndMetadataUpgradeService.Validate(Doc, op, CheckElementValue); break;
-            case "break_mep_curve": case "insert_inline_accessory": case "add_mep_insulation": case "create_flex_mep":
+            case ColdWaterRiserTerminalRules.Operation: ColdWaterRiserTerminalRules.ValidateOperation(op); Check<Pipe>(op,"sourceElementId"); break;
+            case "place_duct_end_cap": case "break_mep_curve": case "insert_inline_accessory": case "duplicate_mep_insulation_type": case "add_mep_insulation": case "create_flex_mep":
                 MepAdvancedRoutingService.Validate(Doc, op, CheckElementValue); break;
             case "create_extrusion_roof": case "create_roof_edge_element": case "create_shaft_opening": case "create_ramp":
                 RoofShaftRampService.Validate(Doc, op, CheckElementValue); break;
@@ -710,6 +713,7 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                 var systemConfigSource = CheckDuplicatedTypeAlias(JsonDefaults.Get(op, "systemTypeId")) ?? throw Invalid("A native system type is required.");
                 MepSystemTypeConfigService.Validate(Doc, op, systemConfigSource.Id); break;
             case "reshape_tray_route_stock": MepTrayReshapeService.Validate(Doc,op); break;
+            case MixedTrayTeeRouteService.Operation: MixedTrayTeeRouteService.Validate(Doc,op); _=MixedTrayTeeRouteService.CaptureAuxWitness(Doc,op); break;
             case RefinedCoordinationRfi.AdaptiveJunction: AdaptiveDuctJunctionService.Validate(Doc,op); break;
             case MepCoordinationExecutionRules.HydrantBranch: ConnectWallHydrantBranchService.Validate(Doc, op); break;
             case MepCoordinationExecutionRules.Bridge: MepGapBridgeService.Validate(Doc, op); break;
@@ -749,7 +753,15 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                 var symbol = Symbol(op);
                 if (!JsonDefaults.Has(op, "hostFace") || JsonDefaults.Has(op, "levelId") || JsonDefaults.Has(op, "level")) Level(op);
                 var host = Check<Element>(op, "hostElementId", false);
-                if (symbol is not null) ValidateFamilyTypeReference(op, symbol);
+                if (symbol is not null) { ValidateFamilyTypeReference(op, symbol); RequireSeismicPlacement(op,symbol); }
+                if (JsonDefaults.Has(op, "supportAnchor"))
+                {
+                    if (symbol is null || host is not null || JsonDefaults.Has(op,"hostFace") ||
+                        JsonDefaults.Has(op,"coordinationHost") || JsonDefaults.Has(op,"linkedFloorUnderside"))
+                        throw Invalid("Support frames require an independent family without a cutting or hosting relationship.");
+                    _ = ReadSupportAnchor(op, symbol);
+                }
+
                 if (MepCoordinationExecutionRules.Device(op))
                 {
                     if (symbol is null) throw Invalid("Coordination device requires a loaded symbol.");
@@ -913,7 +925,9 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                 }
                 else
                 {
-                    var classes=connectionSides.Select(side=>ValidateConnectorSelection(op,side)).Where(item=>item is not null).ToArray();
+                    var classes=connectionSides.Select(side=>sprinklerPreview?.Deferred(op,side)==true
+                        ? new PipingClassEvidence(-1,-1,null,sprinklerPreview.System.TypeId,MEPSystemClassification.FireProtectWet.ToString())
+                        : ValidateConnectorSelection(op,side)).Where(item=>item is not null).ToArray();
                     for(var index=1;index<classes.Length;index++)PipingCompatibilityRules.RequireCompatible(classes[0]!,classes[index]!);
                 }
                 if (kind == "create_fitting")
@@ -970,7 +984,7 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                 "create_filled_region" => typeof(FilledRegion),
                 "create_view_3d" => typeof(View3D), "create_drawing_projection" or "create_view_section" or "create_elevation_views" or "create_callout_view" => typeof(ViewSection),
                 "create_opening" => typeof(Opening), "create_room" => typeof(Autodesk.Revit.DB.Architecture.Room), "create_circuit" => typeof(ElectricalSystem), "create_wire" => typeof(Wire),
-                "create_view_plan" => typeof(ViewPlan), "create_sheet" => typeof(ViewSheet), "create_schedule" => typeof(ViewSchedule), "create_panel_schedule" => typeof(PanelScheduleView),
+                Wave2HeatmapViewRules.Operation => typeof(ViewDrafting), "create_view_plan" => typeof(ViewPlan), "create_sheet" => typeof(ViewSheet), "create_schedule" => typeof(ViewSchedule), "create_panel_schedule" => typeof(PanelScheduleView),
                 "place_viewport" => typeof(Element), "create_pipe" => typeof(Pipe), "create_duct" => typeof(Duct), _ => typeof(Element)
             };
             predicted[key] = resultType;
@@ -1085,6 +1099,7 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
         MultiportFittingCreationBinding? multiportFittingExpected = null;
         object? ductHostEvidence = null;
         long? replacedWallDeviceId = null;
+        var returnElectricalUpgrade = false;
         switch (kind)
         {
             case "move_lighting_fixtures": return lightingMoves.Apply(Doc, op);
@@ -1109,6 +1124,7 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                 return SurfaceAndShapeService.Execute(Doc, op, Id);
             case "configure_curtain_wall_type": case "configure_railing_type":
                 return CurtainAndRailingService.Execute(Doc, op, Id);
+            case Wave2HeatmapViewRules.Operation: return Wave2HeatmapViewService.Execute(Doc,op);
             case "create_drawing_projection": return Drawing040Projection.Execute(Doc, op);
             case "create_view_3d": case "create_view_section": case "set_view_display":
                 return TrackNative036(ViewCreationAndDisplayService.Execute(Doc, op, Id));
@@ -1120,7 +1136,8 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                 return GeometryCutAndJoinService.Execute(Doc, op, Id);
             case "create_toposolid_subdivision": case "set_toposolid_stability": case "bind_shared_parameter": case "write_element_storage_metadata":
                 return SiteAndMetadataUpgradeService.Execute(Doc, op, Id);
-            case "break_mep_curve": case "insert_inline_accessory": case "add_mep_insulation": case "create_flex_mep":
+            case ColdWaterRiserTerminalRules.Operation: return ExecuteColdWaterTerminal(op);
+            case "place_duct_end_cap": case "break_mep_curve": case "insert_inline_accessory": case "duplicate_mep_insulation_type": case "add_mep_insulation": case "create_flex_mep":
                 return MepAdvancedRoutingService.Execute(Doc, op, Id);
             case "create_extrusion_roof": case "create_roof_edge_element": case "create_shaft_opening": case "create_ramp":
                 return RoofShaftRampService.Execute(Doc, op, Id);
@@ -1146,6 +1163,12 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                 native036Verifiers.Add(result.verify);
                 trayTagRestorations.Add(result.restoreTagHeads);
                 return new([], [result.id.Value]) { Evidence=result.evidence };
+            }
+            case MixedTrayTeeRouteService.Operation:
+            {
+                var receipt = MixedTrayTeeRouteService.Apply(Doc, op, out var verify);
+                native036Verifiers.Add(verify);
+                return receipt;
             }
             case RefinedCoordinationRfi.AdaptiveJunction:
             case MepCoordinationExecutionRules.Bridge:
@@ -1183,7 +1206,12 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                 return PhaseAndDesignOptionService.Execute(Doc, op, Id);
             case "create_footprint_roof": return roofCreations.Create(Doc, op);
             case "create_text_note": case "create_detail_line": return annotationCreations.Create(Doc, op);
-            case "create_cable_tray": case "create_conduit": return electricalRuns.Create(Doc, op);
+            case "create_cable_tray": case "create_conduit":
+            {
+                var runReceipt = electricalRuns.Create(Doc, op);
+                foreach (long runId in runReceipt.Created) materializedOperations.Add(runId, op.Clone());
+                return runReceipt;
+            }
             case "join_geometry": return geometryJoins.Apply(Doc, op, Required<Element>(op, "firstElementId"), Required<Element>(op, "secondElementId"));
             case "load_family": return FamilyLibraryService.Load(Doc, op);
             case "change_titleblock_type":
@@ -1195,10 +1223,44 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
             case "create_family_instance":
                 var symbol = Symbol(op)!; var level = (JsonDefaults.Has(op, "hostFace") ? null : Level(op))!; var point = Point(op);
                 ValidateFamilyTypeReference(op, symbol);
+                RequireSeismicPlacement(op,symbol);
                 AllowArchitecturePlacementActivation(op, symbol);
                 if (!symbol.IsActive) { symbol.Activate(); Doc.Regenerate(); }
                 var placement = symbol.Family.FamilyPlacementType;
-                if (JsonDefaults.Has(op, "linkedFloorUnderside"))
+                if (JsonDefaults.Has(op,"replaceElementId") && JsonDefaults.String(op,"coordinationDeviceKind")=="overhead")
+                {
+                    var upgraded=CoordinationDevicePlacementService.UpgradeLighting(Doc,symbol,op,point);
+                    created=upgraded.instance;
+                    deviceHostVerifiers.Add(upgraded.verify);
+                    returnElectricalUpgrade=true;
+                }
+                else if (JsonDefaults.Has(op, "supportAnchor"))
+                {
+                    var anchor = ReadSupportAnchor(op,symbol);
+                    var inst = Doc.Create.NewFamilyInstance(point,symbol,level,StructuralType.NonStructural)
+                        ?? throw Invalid("Could not place independent support frame.");
+                    Doc.Regenerate();
+                    if(inst.Location is not LocationPoint supportDatum || Math.Abs(supportDatum.Point.X-point.X)>Mm(0.1) || Math.Abs(supportDatum.Point.Y-point.Y)>Mm(0.1) || Math.Abs(supportDatum.Point.Z-point.Z)>Mm(10000))
+                        throw Invalid("The new independent support did not reproduce the input analytical placement datum.");
+                    var datumDelta=point.Z-supportDatum.Point.Z;
+                    if(Math.Abs(datumDelta)>Mm(0.01)) ElementTransformUtils.MoveElement(Doc,inst.Id,new XYZ(0,0,datumDelta));
+                    Doc.Regenerate();
+                    if(inst.Location is not LocationPoint resolvedSupportDatum || resolvedSupportDatum.Point.DistanceTo(point)>Mm(0.1))
+                        throw Invalid("Exact support insertion point could not be established.");
+                    if (JsonDefaults.Double(op,"rotationDegrees") is double supportRotation && Math.Abs(supportRotation)>1e-9)
+                        ElementTransformUtils.RotateElement(Doc,inst.Id,Autodesk.Revit.DB.Line.CreateBound(point,point+XYZ.BasisZ),supportRotation*Math.PI/180);
+                    Doc.Regenerate();
+                    VerifySupportAnchor(inst,anchor.link,anchor.targets);
+                    _=MepCoordinationExecutionGuard.Verify(Doc,[inst.Id],2200,deviceRole:"support");
+                    var supportId=inst.Id;
+                    deviceHostVerifiers.Add(() => {
+                        VerifySupportAnchor(Doc.GetElement(supportId) as FamilyInstance ?? throw Invalid("Support frame disappeared."),
+                            anchor.link,anchor.targets);
+                        _=MepCoordinationExecutionGuard.Verify(Doc,[supportId],2200,deviceRole:"support");
+                    });
+                    created = inst;
+                }
+                else if (JsonDefaults.Has(op, "linkedFloorUnderside"))
                 {
                     var seat = ResolveLinkedFloorUnderside(op, symbol, point);
                     var instance = Doc.Create.NewFamilyInstance(seat.HostReference, seat.Point, seat.Direction, symbol)
@@ -1335,7 +1397,7 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                     hostedExpected = new(symbol.Id.Value, Id(op,"hostElementId").Value, level.Id.Value, symbol.Category!.Id.Value,
                         new(JsonDefaults.InternalToMm(point.X), JsonDefaults.InternalToMm(point.Y), JsonDefaults.InternalToMm(point.Z), familyExpectedRotationRadians.Value));
                 }
-                if (!JsonDefaults.Has(op, "fixedStructuralRole") && !JsonDefaults.Has(op, "hostFace") && !(JsonDefaults.Has(op,"coordinationHost") && placement==FamilyPlacementType.WorkPlaneBased) && JsonDefaults.Double(op, "rotationDegrees") is double rotation && rotation != 0)
+                if (!JsonDefaults.Has(op, "supportAnchor") && !JsonDefaults.Has(op, "fixedStructuralRole") && !JsonDefaults.Has(op, "hostFace") && !(JsonDefaults.Has(op,"coordinationHost") && placement==FamilyPlacementType.WorkPlaneBased) && JsonDefaults.Double(op, "rotationDegrees") is double rotation && rotation != 0)
                     ElementTransformUtils.RotateElement(Doc, created.Id, Autodesk.Revit.DB.Line.CreateBound(point, point + XYZ.BasisZ), rotation * Math.PI / 180);
                 break;
             case "duplicate_type": created = Required<ElementType>(op, "sourceTypeId").Duplicate(JsonDefaults.String(op, "name")!); break;
@@ -1465,6 +1527,12 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                 if (controls.Size > 0 && !circuit.AddToCircuit(controls)) throw Invalid("Switch could not be added to circuit.");
                 circuit.SelectPanel(Required<FamilyInstance>(op, "panelId"));
                 if (JsonDefaults.String(op, "name") is { } loadName) SetBuiltIn(circuit, BuiltInParameter.RBS_ELEC_CIRCUIT_NAME, loadName);
+                Doc.Regenerate();
+                var plannedMembers = loads.Select(i => i.Value).Concat(controls.Cast<Element>().Select(e => e.Id.Value)).ToHashSet();
+                if (circuit.BaseEquipment?.Id != Id(op, "panelId") || string.IsNullOrWhiteSpace(circuit.CircuitNumber) ||
+                    !plannedMembers.SetEquals(circuit.Elements.Cast<Element>().Select(e => e.Id.Value)) ||
+                    loads.Any(id => ((FamilyInstance)Doc.GetElement(id)).MEPModel?.GetElectricalSystems()?.Any(s => s.Id == circuit.Id) != true))
+                    throw Invalid("Circuit native panel, number, load membership or reciprocal system readback mismatch.");
                 created = circuit; break;
             case "create_wire":
                 Doc.Regenerate(); var c1 = Electrical(Required<FamilyInstance>(op, "firstElementId"), JsonDefaults.Int64(op, "firstConnectorId"));
@@ -1513,6 +1581,16 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                 else if (JsonDefaults.Has(op, "tagTypeId")) created = IndependentTag.Create(Doc, Id(op, "tagTypeId"), tagView.Id, new Reference(tagElement), JsonDefaults.Bool(op, "leader"), TagOrientation.Horizontal, tagPoint);
                 else created = IndependentTag.Create(Doc, tagView.Id, new Reference(tagElement), JsonDefaults.Bool(op, "leader"), TagMode.TM_ADDBY_CATEGORY, TagOrientation.Horizontal, tagPoint);
                 if (created is null) throw Invalid("Revit did not return a created tag.");
+                // For a leader Revit treats the creation point as its end, not its head.
+                if (op.TryGetProperty("reviewedMepLeader", out _))
+                {
+                    if (created is not IndependentTag reviewedTag || tagElement is not MEPCurve ||
+                        tagView is not ViewPlan || !reviewedTag.HasLeader)
+                        throw Invalid("Reviewed native leader requires a plan and a local MEP curve.");
+                    if (reviewedTag.LeaderEndCondition != LeaderEndCondition.Attached)
+                        reviewedTag.LeaderEndCondition = LeaderEndCondition.Attached;
+                    reviewedTag.TagHeadPosition = tagPoint;
+                }
                 // Capture the request and chosen type before generic parameter writes can change them.
                 tagExpected = new(created.Id.Value, tagElement is Autodesk.Revit.DB.Architecture.Room ? "RoomTag" : "IndependentTag",
                     tagView.Id.Value, JsonDefaults.Has(op, "tagTypeId") ? Id(op, "tagTypeId").Value : created.GetTypeId().Value,
@@ -1602,10 +1680,18 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                         if (receipt.VerifyBimReadback is { } verifier) mixedJunctionVerifiers.Add(verifier);
                         return receipt;
                     }
+                    var electricalOwners=ports.Where(p=>p.Owner is CableTray or Conduit).Select(p=>p.Owner.Id.Value).ToArray();
                     var multiInput=MultiportFittingReadbackService.CaptureInput(Doc,fittingKind,ports);
-                    created=fittingKind=="tee"?Doc.Create.NewTeeFitting(ports[0],ports[1],ports[2]):Doc.Create.NewCrossFitting(ports[0],ports[1],ports[2],ports[3]);
+                    if(JsonDefaults.Int64(op,"reuseTrayTeeSymbolId") is long exactTrayTee)
+                    {
+                        if(ports.Any(p=>!materializedOperations.TryGetValue(p.Owner.Id.Value,out var sourceOp) ||
+                            JsonDefaults.String(sourceOp,"operationType")!="create_cable_tray"))
+                            throw Invalid("Exact tray tee may trim only tails new in this plan.");
+                        created=MepTrayReshapeService.PlaceExactHorizontalTee(Doc,ports,exactTrayTee);
+                    }
+                    else created=fittingKind=="tee"?Doc.Create.NewTeeFitting(ports[0],ports[1],ports[2]):Doc.Create.NewCrossFitting(ports[0],ports[1],ports[2],ports[3]);
                     if(created is not FamilyInstance multiFitting)throw Invalid("Revit did not return the requested native multiport fitting.");
-                    foreach(var port in ports)if(port.Owner is CableTray or Conduit)electricalRuns.MarkConnectedByFitting(port.Owner.Id.Value);
+                    foreach(var ownerId in electricalOwners)electricalRuns.MarkConnectedByFitting(ownerId);
                     multiportFittingExpected=MultiportFittingReadbackService.Bind(Doc,multiFitting,multiInput);
                     break;
                 }
@@ -1651,7 +1737,7 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
         if (MepCoordinationExecutionRules.Device(op))
         {
             var role=JsonDefaults.String(op,"coordinationDeviceKind")!;
-            devicePlacements.Add((created.Id,Id(op,"symbolId"),role,Point(op),JsonDefaults.String(JsonDefaults.Get(op,"parameters"),"BIP:ALL_MODEL_INSTANCE_COMMENTS")!,op.Clone()));
+            devicePlacements.Add((created.Id,Id(op,"symbolId"),role,returnElectricalUpgrade && created.Location is LocationPoint upgradedPoint?upgradedPoint.Point:Point(op),JsonDefaults.String(JsonDefaults.Get(op,"parameters"),"BIP:ALL_MODEL_INSTANCE_COMMENTS")!,op.Clone()));
         }
         if (JsonDefaults.Double(op, "clearanceMm") is double gap && created.Category?.Id.Value == (long)BuiltInCategory.OST_MechanicalEquipment)
         {
@@ -1695,8 +1781,29 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
         }
         if (resolvedPrimary is { } primaryOperation) return primaryReadback.Remember(Doc,created,op,primaryOperation);
         if (hostedExpected is { } hosted) return primaryReadback.Remember(Doc,created,op,op,hosted);
-        if (tagExpected is { } expectedTag)
-            return documentationCreations.RememberTagCreation(Doc, created, expectedTag, op);
+        if (tagExpected is { } expectedTag){
+            var receipt=documentationCreations.RememberTagCreation(Doc, created, expectedTag, op);
+            if(!op.TryGetProperty("reviewedMepLeader",out var request))return receipt;
+            var id=created.Id;var targetId=Id(op,"elementId");var viewId=Id(op,"viewId");
+            var size=request.GetProperty("sizeText").GetString()!;
+            var elevation=request.GetProperty("elevationText").GetString()!;
+            void Verify(){
+                if(Doc.GetElement(id) is not IndependentTag t || Doc.GetElement(targetId) is not MEPCurve ||
+                   Doc.GetElement(viewId) is not ViewPlan v || t.OwnerViewId!=viewId || !t.HasLeader ||
+                   t.TagText is not { } text || !text.Contains(size,StringComparison.Ordinal) || !text.Contains(elevation,StringComparison.Ordinal))
+                    throw Invalid("Native MEP leader did not read back separate reviewed size and elevation text.");
+                var references=t.GetTaggedReferences();
+                if(references.Count!=1||references[0].ElementId!=targetId||t.LeaderEndCondition!=LeaderEndCondition.Attached)
+                    throw Invalid("Native leader is not attached to exactly the reviewed run.");
+                var delta=t.TagHeadPosition-Point(op);
+                if(Math.Abs(delta.DotProduct(v.RightDirection))*304.8>0.1 || Math.Abs(delta.DotProduct(v.UpDirection))*304.8>0.1)
+                    throw Invalid("Native leader head drifted from the reviewed plan position.");
+                AnnotationCreationService.RequireNonOverlappingTagHead(Doc,v,t);
+            }
+            Doc.Regenerate();Verify();
+            var prior=receipt.VerifyBimReadback;
+            return TrackNative036(receipt with {VerifyBimReadback=()=>{prior?.Invoke();Verify();}});
+        }
         if (dimensionExpected is { } expectedDimension)
             return documentationCreations.RememberDimensionCreation(Doc, (Dimension)created, expectedDimension,
                 dimensionReferenceBindings ?? throw Invalid("Dimension reference bindings are missing."));
@@ -1712,10 +1819,12 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
             var port=fixture.MEPModel!.ConnectorManager.Connectors.Cast<Connector>().Single(x=>x.ConnectorType==ConnectorType.End && x.Domain==Domain.DomainPiping);
             var source=b.GetProperty("pipeId").GetInt64();
             if(JsonDefaults.Has(b,"waypoints")){
-                var (routeIds, verifyRoute)=ConnectWallHydrantBranchService.ExecuteReviewedRoute(Doc,fixture,port,b,clearance);
+                var (routeIds, verifyRoute, otherMain)=ConnectWallHydrantBranchService.ExecuteReviewedRoute(Doc,fixture,port,b,clearance);
                 var routeEvidence=verifyRoute();
                 native036Verifiers.Add(()=>{_=verifyRoute();});
-                return new OperationReceipt([created.Id.Value,..routeIds.Select(id=>id.Value).Where(id=>id!=source)],[original,source]) {
+                var retired=JsonDefaults.Int64(b,"replaceUnionId");
+                var touched=new[]{(long?)original,source,otherMain,retired}.OfType<long>().ToList();
+                return new OperationReceipt([created.Id.Value,..routeIds.Select(id=>id.Value).Where(id=>id!=source)],touched) {
                     Evidence=new {placement=ductHostEvidence,branch=routeEvidence,replacedElementId=original,pipeId=source,inletConnected=true}
                 };
             }
@@ -1729,6 +1838,19 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
             return new OperationReceipt([created.Id.Value,..affected.Select(id=>id.Value).Where(id=>id!=source)],[original,source]) {
                 Evidence=new {placement=ductHostEvidence,branch=branchEvidence,replacedElementId=original,pipeId=source,inletConnected=true}
             };
+        }
+        if(returnElectricalUpgrade) return new OperationReceipt([], [created.Id.Value])
+            { Evidence=new {instanceId=created.Id.Value,identityPreserved=true,nativeElectricalConnectorVerified=true} };
+        if (replacedWallDeviceId is long panelPrevious && JsonDefaults.Bool(op,"createCoordinationPanelDistribution") && ductHostEvidence is not null)
+        {
+            var panelEvidence=JsonSerializer.SerializeToElement(ductHostEvidence);
+            var definitions=JsonDefaults.Get(panelEvidence,"createdElectricalDefinitionIds");
+            if(definitions.ValueKind!=JsonValueKind.Array || definitions.GetArrayLength()>3)
+                throw Invalid("Native panel distribution creation must disclose the exact bounded definition IDs.");
+            var added=definitions.EnumerateArray().Select(x=>x.GetInt64()).ToArray();
+            if(added.Any(id=>id<=0 || id==created.Id.Value || Doc.GetElement(new ElementId(id)) is not (Autodesk.Revit.DB.Electrical.VoltageType or Autodesk.Revit.DB.Electrical.DistributionSysType)) || added.Distinct().Count()!=added.Length)
+                throw Invalid("Unexpected electrical definition receipt; the entire panel group must roll back.");
+            return new OperationReceipt([created.Id.Value,..added],[panelPrevious]) { Evidence=ductHostEvidence };
         }
         return replacedWallDeviceId is long replaced ? new OperationReceipt([created.Id.Value],[replaced]) { Evidence=ductHostEvidence }
             : OperationReceipt.New(created.Id.Value) with { Evidence = ductHostEvidence };
@@ -1961,6 +2083,92 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
     }
     private readonly List<Action> deviceHostVerifiers=[];
     private readonly List<(ElementId Id,ElementId Symbol,string Role,XYZ Point,string Label,JsonElement Op)> devicePlacements=[];
+    private static void RequireSeismicPlacement(JsonElement op, FamilySymbol symbol)
+    {
+        if (!RevitCommandRouter.IsSeismicSymbol(symbol)) return;
+        if (ModelingModePreference.Read(RuntimeFiles.DirectoryPath).Mode!="coordination" ||
+            !JsonDefaults.Has(op,"supportAnchor") || !op.TryGetProperty("symbolId",out var id) ||
+            id.ValueKind!=JsonValueKind.Number || !id.TryGetInt64(out long value) || value!=symbol.Id.Value ||
+            symbol.LookupParameter("RA_SeismicCoordination")?.AsString() is not ("45deg:left:review_required" or "45deg:right:review_required"))
+            throw Invalid("Seismic frames require coordination, an explicit verified symbol and structural anchor evidence.");
+    }
+
+    private (RevitLinkInstance link, Element[] targets) ReadSupportAnchor(JsonElement op, FamilySymbol symbol)
+    {
+        var a=JsonDefaults.Get(op,"supportAnchor");
+        if (a.ValueKind != JsonValueKind.Object || a.EnumerateObject().Count()!=3 ||
+            a.EnumerateObject().Any(p=>p.Name is not ("linkInstanceId" or "leftElementId" or "rightElementId")) ||
+            symbol.Family.FamilyPlacementType!=FamilyPlacementType.OneLevelBased ||
+            symbol.Category?.Id.Value!=(long)BuiltInCategory.OST_GenericModel ||
+            !ParametricFamilyGeneratorRules.IsGeneratedName(symbol.FamilyName) ||
+            Doc.GetElement(new ElementId(JsonDefaults.Int64(a,"linkInstanceId")??-1)) is not RevitLinkInstance link ||
+            link.GetLinkDocument() is not Document linked)
+            throw Invalid("Support requires a generated independent frame and an explicit loaded structural link.");
+        var targets=new[]{"leftElementId","rightElementId"}.Select(key=>
+            linked.GetElement(new ElementId(JsonDefaults.Int64(a,key)??-1))).ToArray();
+        if(targets.Any(e=>e?.Category is not Category c || (BuiltInCategory)c.Id.Value is not
+            (BuiltInCategory.OST_Floors or BuiltInCategory.OST_StructuralFraming)))
+            throw Invalid("Both support rods must cite an exact structural deck or beam in the loaded link.");
+        return (link,targets!);
+    }
+
+    internal static void VerifySupportAnchor(FamilyInstance instance, RevitLinkInstance link, Element[] targets)
+    {
+        if(instance.Host is not null) throw Invalid("Support was unexpectedly hosted.");
+        IEnumerable<Solid> Solids(GeometryElement? g)
+        {
+            if(g is null)yield break;
+            foreach(var item in g)
+                if(item is Solid solid && solid.Volume>0)yield return solid;
+                else if(item is GeometryInstance gi)
+                    foreach(var child in Solids(gi.GetInstanceGeometry()))yield return child;
+        }
+        bool Flat(XYZ normal, double sign) => normal.Normalize().DotProduct(XYZ.BasisZ)*sign > 0.9999999;
+        using var options=new Options{DetailLevel=ViewDetailLevel.Fine};
+        var solids=Solids(instance.get_Geometry(options)).ToArray();
+        var brace=instance.Symbol.LookupParameter("RA_SeismicCoordination")?.AsString();
+        var count=brace is null?3:4;
+        if(solids.Length!=count)throw Invalid("Support solid count does not match the selected frame.");
+        if(count==4)
+            targets=brace=="45deg:left:review_required" ? [targets[0],targets[0],targets[1]] : [targets[0],targets[1],targets[1]];
+        var upper=solids.SelectMany(x=>x.Faces.Cast<Face>().OfType<PlanarFace>().Where(f=>Flat(f.FaceNormal,1))).ToArray();
+        if(upper.Length!=count)throw Invalid("Support horizontal top faces cannot be certified.");
+        var highest=upper.Max(f=>f.Origin.Z);
+        var xAxis=instance.GetTransform().BasisX;
+        var tops=upper.Where(f=>Math.Abs(highest-f.Origin.Z)<1e-7).Select(f=>
+            f.GetEdgesAsCurveLoops().SelectMany(loop=>loop.Select(edge=>edge.GetEndPoint(0))).ToArray())
+            .OrderBy(pts=>pts.Average(p=>p.DotProduct(xAxis))).ToArray();
+        if(tops.Length!=targets.Length || tops.Any(pts=>pts.Length!=4))throw Invalid("Support requires two coplanar rectangular rod ends.");
+        var t=link.GetTotalTransform(); var tol=Mm(0.1);
+        for(var i=0;i<targets.Length;i++)
+        {
+            var pts=tops[i]; var center=pts.Aggregate(XYZ.Zero,(a,b)=>a+b)/4;
+            var faces=Solids(targets[i].get_Geometry(options))
+                .SelectMany(x=>x.Faces.Cast<Face>().OfType<PlanarFace>());
+            var matches=0;
+            var closest=double.PositiveInfinity;
+            foreach(var face in faces)
+            {
+                if(!Flat(t.OfVector(face.FaceNormal),-1))continue;
+                if(pts.Append(center).All(p=>
+                {
+                    var local=t.Inverse.OfPoint(p);
+                    var hit=face.Project(local);
+                    if(hit is null) return false;
+                    var gap=t.OfPoint(hit.XYZPoint).DistanceTo(p);
+                    closest=Math.Min(closest,gap);
+                    return gap<=tol;
+                }))
+                    matches++;
+            }
+            if(matches!=1)throw new BridgeException("invalid_operation","A rod tip does not touch one unique, horizontal structural underside.", new { targetId=targets[i].Id.Value, anchorIndex=i,
+                centerMm=new { x=JsonDefaults.InternalToMm(center.X), y=JsonDefaults.InternalToMm(center.Y), z=JsonDefaults.InternalToMm(center.Z) }, matches,
+                closestMm=double.IsFinite(closest)?(double?)JsonDefaults.InternalToMm(closest):null,
+                placementZMm=JsonDefaults.InternalToMm(instance.GetTransform().Origin.Z) });
+            CollisionCheckService.RequireNoLinkedHostPenetration(instance,link,targets[i]);
+        }
+    }
+
     private void ValidateCoordinationDevice(JsonElement op,FamilySymbol positionSymbol,XYZ point)
     {
         var role=JsonDefaults.String(op,"coordinationDeviceKind");
@@ -1976,6 +2184,7 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                 cat is not (BuiltInCategory.OST_ElectricalEquipment or BuiltInCategory.OST_PlumbingFixtures or BuiltInCategory.OST_MechanicalEquipment)))
             throw Invalid("The coordinated placement role is not supported by this symbol or the model is not in coordination mode.");
         if(role=="wall") CoordinationDevicePlacementService.Validate(Doc,positionSymbol,op,point);
+        else if(JsonDefaults.Has(op,"replaceElementId")) _=CoordinationDevicePlacementService.ExactLightingInput(Doc,positionSymbol,op,point);
     }
     public object[] VerifyCoordinationDevices()
     {
@@ -2023,6 +2232,39 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
         return new OperationReceipt(affected.Select(id => id.Value).Distinct().Except(existing).ToList(), existing) { Evidence=adaptiveEvidence };
     }
 
+    private OperationReceipt ExecuteColdWaterTerminal(JsonElement op)
+    {
+        ColdWaterRiserTerminalRules.ValidateOperation(op);
+        var id=JsonDefaults.Int64(op,"sourceElementId")!.Value;
+        var source=Doc.GetElement(new ElementId(id)) as Pipe ??
+            throw new BridgeException("cold_riser_gate","Reviewed source pipe is missing.");
+        var side=(int)JsonDefaults.Int64(op,"sourceEnd")!.Value;
+        var axis=(source.Location as LocationCurve)?.Curve as Line ??
+            throw new BridgeException("cold_riser_gate","Reviewed source pipe is not straight.");
+        var p=axis.GetEndPoint(1-side);
+        static (long,int)[] Reciprocal(Connector c) => c.AllRefs.Cast<Connector>()
+            .Where(q=>q.Owner.Id!=c.Owner.Id&&q.ConnectorType==ConnectorType.End&&c.IsConnectedTo(q)&&q.IsConnectedTo(c))
+            .Select(q=>(q.Owner.Id.Value,q.Id)).Order().ToArray();
+        Connector Far() => source.ConnectorManager.Connectors.Cast<Connector>()
+            .Where(v=>v.ConnectorType==ConnectorType.End&&v.Origin.DistanceTo(p)<=.01/304.8).Single();
+        var port=Far();var peers=Reciprocal(port); var portId=port.Id;
+        var r=ColdWaterRiserTerminalService.Execute(Doc,id,side,PlanRules.Number(op,"xMm"),PlanRules.Number(op,"yMm"),
+            JsonDefaults.Int64(op,"slabLinkId")!.Value,JsonDefaults.Int64(op,"slabId")!.Value,
+            JsonDefaults.String(op,"cadHandle")!,JsonDefaults.String(op,"riserLabel")!);
+        long[] added=new long?[]{r.ExtensionId,r.RiserId,r.ElbowId,r.CapId,r.UnionId}.Where(x=>x.HasValue).Select(x=>x!.Value).ToArray();
+        void Verify(){
+            var f=Far();
+            if(f.Id!=portId||!Reciprocal(f).SequenceEqual(peers)||
+               Doc.GetElement(new ElementId(r.RiserId)) is not Pipe live||
+               live.ConnectorManager.Connectors.Cast<Connector>().Where(x=>x.ConnectorType==ConnectorType.End).Count(x=>Reciprocal(x).Length==1)!=2||
+               !live.ConnectorManager.Connectors.Cast<Connector>().Any(x=>Reciprocal(x).Any(y=>y.Item1==r.CapId)))
+                throw new BridgeException("cold_riser_gate","Far endpoint or capped riser reciprocal proof changed.");
+        }
+        Verify();
+        var affected=added.Append(id).Select(x=>new ElementId(x)).ToArray();
+        coordinationExecution=(affected,Verify,PlanRules.Number(op,"minClearanceMm"),null,null);
+        return new(added.ToList(),[id]) {Evidence=r};
+    }
     public object? VerifyCoordinationExecution()
     {
         if (coordinationExecution is not { } result) return null;

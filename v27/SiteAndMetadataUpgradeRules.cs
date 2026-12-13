@@ -40,7 +40,19 @@ internal static class SiteAndMetadataUpgradeRules
                 break;
 
             case "bind_shared_parameter":
-                ValidateAllowed(op, ["operationType", "id", "dependencies", "parameterName", "groupName", "parameterType", "categories", "bindingType", "parameterGroup"]);
+                ValidateAllowed(op, ["operationType", "id", "dependencies", "parameterName", "groupName", "parameterType", "categories", "bindingType", "parameterGroup", "inventoryDigest", "inventoryCount", "inventoryIncrementIds", "inventoryProtectedDigest"]);
+                if(op.TryGetProperty("inventoryDigest",out var digest) || op.TryGetProperty("inventoryCount",out _))
+                {
+                    if(digest.ValueKind!=JsonValueKind.String || !System.Text.RegularExpressions.Regex.IsMatch(digest.GetString()??"", "^[a-f0-9]{64}$") ||
+                       JsonDefaults.Int64(op,"inventoryCount") is not (>0 and <=15000) || JsonDefaults.String(op,"parameterName")!="RevitAuto_InventoryCode" ||
+                       JsonDefaults.String(op,"parameterType")!="Text" || JsonDefaults.String(op,"bindingType")!="Instance")
+                        throw Invalid("Inventory requires exact digest/count and the reserved instance text parameter.");
+                    _=IfcExportRules.ReadIncrement(op,(int?)JsonDefaults.Int64(op,"inventoryCount"));
+                    break;
+                }
+                if(JsonDefaults.Has(op,"inventoryIncrementIds")||JsonDefaults.Has(op,"inventoryProtectedDigest"))
+                    throw Invalid("The incremental inventory contract requires the reserved inventory operation.");
+                if(JsonDefaults.String(op,"parameterName")=="RevitAuto_InventoryCode") throw Invalid("Reserved inventory parameter requires the scoped contract.");
                 var paramName = JsonDefaults.String(op, "parameterName");
                 if (string.IsNullOrWhiteSpace(paramName) || paramName.Length > 80)
                     throw Invalid("bind_shared_parameter requires parameterName (1..80 chars).");

@@ -315,3 +315,24 @@ export function buildMepR19RoutingOperations({
   }
   return ops;
 }
+
+// Plan only: the outer-layer bounds are conservative. Native solids must still be
+// checked against surrounding services, other layers and linked structure.
+export function planSystemInsulation(rows, policies) {
+  if (!Array.isArray(rows) || !Array.isArray(policies)) throw new TypeError('Expected host rows and system policies');
+  const seen = new Set(), operations = [], holds = [];
+  for (const row of rows) {
+    const id = row.elementId, candidates = policies.filter(p => p.systemTypeId === row.systemTypeId && p.category === row.category);
+    const p = candidates[0];
+    let cause = null;
+    if (!Number.isSafeInteger(id) || id <= 0 || seen.has(id)) throw new Error('Invalid or duplicate insulation host');
+    seen.add(id);
+    if (!['OST_PipeCurves','OST_DuctCurves'].includes(row.category) || !Number.isSafeInteger(row.systemTypeId) || row.systemTypeId <= 0 || candidates.length !== 1) cause = 'system_policy_unresolved';
+    else if (!Number.isSafeInteger(p.insulationTypeId) || p.insulationTypeId <= 0 || !Number.isFinite(p.thicknessMm) || p.thicknessMm <= 0 || p.thicknessMm > 500) cause = 'invalid_layer_specification';
+    else if (row.existingLayerCount !== 0) cause = 'existing_or_unknown_layer';
+    else if (!Number.isFinite(row.measuredBareClearanceMm) || row.measuredBareClearanceMm - p.thicknessMm < 2200) cause = 'insulated_clearance_unproven';
+    if (cause) holds.push({elementId:id,cause});
+    else operations.push({operationType:'add_mep_insulation',elementId:id,insulationTypeId:p.insulationTypeId,thicknessMm:p.thicknessMm,mode:'insulation'});
+  }
+  return {operations,holds,requiresNativeSolidClashAndFloorVerification:true};
+}

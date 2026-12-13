@@ -16,5 +16,11 @@ internal static class MepConnectionInputRulesTests
             Reject(JsonDocument.Parse(Op(",\"allowUnassignedEquipmentPort\":\"true\"").GetRawText().Replace("create_fitting","connect_elements")).RootElement);
             var deferred="{\"operationType\":\"connect_elements\",\"firstElementId\":1,\"firstConnectorId\":11,\"secondElementId\":\"@pipe\",\"secondConnectorId\":22,\"allowUnassignedEquipmentPort\":true}";Reject(JsonDocument.Parse(deferred).RootElement);
         });
+        test("Exact tray tee requires a positive symbol and three new aliases",()=>{
+            const string valid="""{"operationType":"create_fitting","firstElementId":"@w","firstConnectorId":1,"secondElementId":"@e","secondConnectorId":2,"thirdElementId":"@s","thirdConnectorId":3,"fittingType":"tee","reuseTrayTeeSymbolId":123}""";
+            MepConnectionInputRules.Validate(JsonDocument.Parse(valid).RootElement);
+            foreach(var invalid in new[]{valid.Replace("\"@w\"","42"),valid.Replace("123","0"),valid.Replace("\"tee\"","\"cross\""),valid.Replace("123}","123,\"reducerSetbackMm\":450}")})
+                Reject(JsonDocument.Parse(invalid).RootElement);
+        });
     }
 }

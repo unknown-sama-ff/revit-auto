@@ -108,7 +108,7 @@ function validateNative(native, input) {
     reserveNativeId(item.id, 'Viewport');
     if (item.ownerViewId !== input.sheetId) fail('sheet_layout_scope_mismatch', `Viewport ${item.id} is not owned by the requested sheet.`);
     add(entity(item.id, 'viewport-content', item.content, `viewports[${item.id}].content`, item.ownerViewId, item.viewId));
-    add(entity(item.id, 'viewport-label', item.label, `viewports[${item.id}].label`, item.ownerViewId, item.viewId));
+    if(item.labelHidden!==true)add(entity(item.id, 'viewport-label', item.label, `viewports[${item.id}].label`, item.ownerViewId, item.viewId));
   }
   for (const item of native.schedulePlacements) {
     reserveNativeId(item.id, 'Schedule placement');

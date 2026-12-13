@@ -5,7 +5,7 @@ namespace RevitAutoV27;
 internal static class AnnotationInputRules
 {
     private static readonly HashSet<string> TagFields = new(StringComparer.Ordinal)
-    { "operationType", "id", "dependencies", "parameters", "mark", "elementId", "viewId", "tagTypeId", "xMm", "yMm", "zMm", "leader" };
+    { "operationType", "id", "dependencies", "parameters", "mark", "elementId", "viewId", "tagTypeId", "xMm", "yMm", "zMm", "leader", "reviewedMepLeader" };
     private static readonly HashSet<string> DimensionFields = new(StringComparer.Ordinal)
     { "operationType", "id", "dependencies", "parameters", "mark", "viewId", "dimensionTypeId", "start", "end", "references" };
     private static BridgeException Invalid(string message) => new("invalid_annotation_input", message);
@@ -21,6 +21,14 @@ internal static class AnnotationInputRules
             !(type.ValueKind == JsonValueKind.Number && type.TryGetInt64(out var id) && id > 0) &&
             !(type.ValueKind == JsonValueKind.String && type.GetString() is { Length: > 1 } reference && reference[0] == '@'))
             throw Invalid("An optional annotation type must be a positive id or a prior @reference when supplied.");
+        if(kind=="create_tag" && op.TryGetProperty("reviewedMepLeader",out var request)){
+            if(request.ValueKind!=JsonValueKind.Object || request.EnumerateObject().Count()!=2 || !JsonDefaults.Bool(op,"leader") ||
+               !JsonDefaults.Has(op,"tagTypeId") || !request.TryGetProperty("sizeText",out var size) || !request.TryGetProperty("elevationText",out var elev) ||
+               size.ValueKind!=JsonValueKind.String || elev.ValueKind!=JsonValueKind.String || size.GetString() is not {Length:>1 and <=50} s ||
+               elev.GetString() is not {Length:>1 and <=50} z || string.IsNullOrWhiteSpace(s) || string.IsNullOrWhiteSpace(z) ||
+               s.Contains(z,StringComparison.Ordinal) || z.Contains(s,StringComparison.Ordinal) ||
+               s.Any(char.IsControl) || z.Any(char.IsControl))throw Invalid("Native MEP leader requires a reviewed type and two separate size/elevation tokens.");
+        }
         if (kind != "create_dimension") return;
         if (!op.TryGetProperty("references", out var references) || references.ValueKind != JsonValueKind.Array ||
             references.GetArrayLength() < 2 || references.GetArrayLength() > DimensionCreationReadbackRules.MaxReferences)

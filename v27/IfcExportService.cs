@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text;
 using Autodesk.Revit.DB;
 
 namespace RevitAutoV27;
@@ -8,6 +9,119 @@ namespace RevitAutoV27;
 // transaction so the active Revit document remains unmodified and never auto-saves.
 internal static class IfcExportService
 {
+    private const string InventoryName="RevitAuto_InventoryCode";
+    private static readonly Guid InventoryGuid=new("e836f493-7b9c-46f3-b2b8-55d85b597fc8");
+    private static readonly BuiltInCategory[] InventoryCategories=[
+        BuiltInCategory.OST_DuctCurves,BuiltInCategory.OST_DuctFitting,BuiltInCategory.OST_DuctAccessory,BuiltInCategory.OST_DuctTerminal,
+        BuiltInCategory.OST_PipeCurves,BuiltInCategory.OST_PipeFitting,BuiltInCategory.OST_PipeAccessory,BuiltInCategory.OST_Sprinklers,
+        BuiltInCategory.OST_CableTray,BuiltInCategory.OST_CableTrayFitting,BuiltInCategory.OST_ElectricalEquipment,BuiltInCategory.OST_LightingFixtures,
+        BuiltInCategory.OST_MechanicalEquipment,BuiltInCategory.OST_PlumbingFixtures,BuiltInCategory.OST_FireAlarmDevices,
+        BuiltInCategory.OST_DuctInsulations,BuiltInCategory.OST_PipeInsulations,BuiltInCategory.OST_GenericModel];
+    private static string InventoryCode(Element e)=>"RA-"+e.UniqueId.ToUpperInvariant();
+    private static Element[] Inventory(Document doc)
+    {
+        if(doc.IsLinked || doc.IsFamilyDocument || doc.IsReadOnly ||
+           ModelingModePreference.Read(RuntimeFiles.DirectoryPath).Mode!="coordination")
+            throw IfcExportRules.Invalid("Inventory requires an editable host project and deep coordination.");
+        using var collector=new FilteredElementCollector(doc);
+        using var filter=new ElementMulticategoryFilter(InventoryCategories);
+        var rows=collector.WherePasses(filter).WhereElementIsNotElementType().Take(15001).ToArray();
+        if(rows.Length is <1 or >15000)throw IfcExportRules.Invalid("Inventory scope out of bounds.");
+        return rows;
+    }
+    private static string InventoryDigest(Element[] rows)=>Convert.ToHexString(SHA256.HashData(
+        Encoding.UTF8.GetBytes(string.Join("\n", rows.Select(InventoryCode).Order(StringComparer.Ordinal))))).ToLowerInvariant();
+    private static IfcInventoryIncrement? ValidateInventory(Document doc,JsonElement op,Element[] a)
+    {
+        if(JsonDefaults.Int64(op,"inventoryCount")!=a.Length||JsonDefaults.String(op,"inventoryDigest")!=InventoryDigest(a))
+            throw IfcExportRules.Invalid($"Native inventory scope drift; {a.Length} eligible instance(s).");
+        var inc=IfcExportRules.ReadIncrement(op,a.Length);
+        if(inc is not null)
+        {
+            var ids=inc.TargetIds.ToHashSet();
+            if(a.Count(e=>ids.Contains(e.Id.Value))!=ids.Count)
+                throw IfcExportRules.Invalid("Some exact increment IDs are not members of the native physical inventory.");
+            var keep=a.Where(e=>!ids.Contains(e.Id.Value)).ToArray();
+            if(InventoryDigest(keep)!=inc.ProtectedDigest || keep.Any(e=>e.get_Parameter(InventoryGuid)?.AsString()!=InventoryCode(e)))
+                throw IfcExportRules.Invalid("Protected inventory count/digest or existing code values have drifted; write nothing.");
+            var protectedCodes=keep.Select(InventoryCode).ToHashSet(StringComparer.Ordinal);
+            foreach(var e in a.Where(e=>ids.Contains(e.Id.Value)))
+            {
+                var p=e.get_Parameter(InventoryGuid);
+                var prior=p?.AsString();
+                if(p is null||p.IsReadOnly||prior==InventoryCode(e)||!IfcExportRules.CanPopulateIncrement(prior,protectedCodes))
+                    throw IfcExportRules.Invalid("Increment must be writable, uncoded or a duplicate of a verified protected code: "+e.Id.Value);
+            }
+        }
+        return inc;
+    }
+
+    internal static void ValidateInventory(Document doc,JsonElement op)=>_=ValidateInventory(doc,op,Inventory(doc));
+
+    internal static OperationReceipt BindInventory(Document doc,JsonElement op)
+    {
+        var a=Inventory(doc);
+        var increment=ValidateInventory(doc,op,a);
+        var existing=SharedParameterElement.Lookup(doc,InventoryGuid);
+        if(existing is null)
+        {
+            using var collector=new FilteredElementCollector(doc);
+            if(collector.OfClass(typeof(ParameterElement)).Any(x=>x.Name==InventoryName))
+                throw IfcExportRules.Invalid("Reserved inventory name already has another definition.");
+            var app=doc.Application;
+            var previous=app.SharedParametersFilename;
+            var temp=Path.Combine(Path.GetTempPath(),"ra-inventory-"+Guid.NewGuid().ToString("N")+".txt");
+            try
+            {
+                File.WriteAllText(temp,string.Empty);
+                app.SharedParametersFilename=temp;
+                var file=app.OpenSharedParameterFile()??throw IfcExportRules.Invalid("Cannot open isolated shared definition.");
+                var def=file.Groups.Create("RevitAuto").Definitions.Create(new ExternalDefinitionCreationOptions(InventoryName,SpecTypeId.String.Text){GUID=InventoryGuid});
+                var cats=app.Create.NewCategorySet();
+                foreach(var cat in a.Select(e=>e.Category).DistinctBy(c=>c.Id.Value))
+                {
+                    if(!cat.AllowsBoundParameters) throw IfcExportRules.Invalid("Inventory category cannot bind: "+cat.Name);
+                    cats.Insert(cat);
+                }
+                if(!doc.ParameterBindings.Insert(def,app.Create.NewInstanceBinding(cats),GroupTypeId.IdentityData))
+                    throw IfcExportRules.Invalid("Inventory binding rejected.");
+            }
+            finally
+            {
+                try {app.SharedParametersFilename=previous??string.Empty;}
+                finally {File.Delete(temp);}
+            }
+            doc.Regenerate();
+        }
+        else if(existing.Name!=InventoryName||doc.ParameterBindings.get_Item(existing.GetDefinition()) is not InstanceBinding)
+            throw IfcExportRules.Invalid("Existing inventory definition conflicts with instance contract.");
+        var changed=new List<long>();
+        var targets=increment?.TargetIds.ToHashSet();
+        var inherited=new List<object>();
+        var protectedSource=targets is null? null : a.Where(e=>!targets.Contains(e.Id.Value))
+            .ToDictionary(InventoryCode,e=>e.Id.Value,StringComparer.Ordinal);
+        foreach(var e in a)
+        {
+            var p=e.get_Parameter(InventoryGuid)??throw IfcExportRules.Invalid("Missing inventory binding: "+e.Id.Value);
+            var prior=p.AsString();var code=InventoryCode(e);
+            if(prior==code)continue;
+            var sourceId=0L;
+            var inheritedFromProtected=!string.IsNullOrEmpty(prior)&&
+                protectedSource is not null&&protectedSource.TryGetValue(prior,out sourceId);
+            if(targets is not null&&!targets.Contains(e.Id.Value) ||
+               !string.IsNullOrEmpty(prior)&&!inheritedFromProtected || p.IsReadOnly || !p.Set(code))
+                throw IfcExportRules.Invalid("Refusing to overwrite unowned/readonly inventory: "+e.Id.Value);
+            if(inheritedFromProtected)inherited.Add(new {elementId=e.Id.Value,protectedOriginalElementId=sourceId});
+            changed.Add(e.Id.Value);
+        }
+        doc.Regenerate();
+        if(a.Any(e=>e.get_Parameter(InventoryGuid)?.AsString()!=InventoryCode(e)))
+            throw IfcExportRules.Invalid("Inventory native readback mismatch.");
+        return new([],changed){Evidence=new{inventoryCount=a.Length,inventoryDigest=InventoryDigest(a),
+            verified=true,parameter=InventoryName,guid=InventoryGuid,protectedDigest=increment?.ProtectedDigest,
+            protectedCount=protectedSource?.Count,inheritedCopies=inherited.ToArray()}};
+    }
+
     public static object Export(Document doc, JsonElement request, CancellationToken cancellation)
     {
         var input = IfcExportRules.Parse(request);
@@ -48,7 +162,23 @@ internal static class IfcExportService
             options.FilterViewId = new ElementId(filterId);
 
         cancellation.ThrowIfCancellationRequested();
+        if(input.InventoryPset && (input.FilterViewId is null || input.ProbeDigest is null && Inventory(doc).Any(e=>e.get_Parameter(InventoryGuid)?.AsString()!=InventoryCode(e))))
+            throw IfcExportRules.Invalid("Inventory Pset requires a scoped view and complete committed instance codes.");
+        var pset=Path.Combine(directory,"inventory-pset.txt");
+        if(input.InventoryPset)
+        {
+            File.WriteAllText(pset,"PropertySet:\tRevitAuto_Identity\tI\tIfcElement\n\tInventoryCode\tText\tRevitAuto_InventoryCode\n");
+            options.AddOption("ExportUserDefinedPsets","true");
+            options.AddOption("ExportUserDefinedPsetsFileName",pset);
+        }
         var modifiedBefore = doc.IsModified;
+        var probeBefore=!input.InventoryPset ? null : Inventory(doc).ToDictionary(e=>e.Id.Value,e=>e.get_Parameter(InventoryGuid)?.AsString());
+        long[] probeWriteIds=[];
+        object? inventoryProbeEvidence=null;
+        var warnings=doc.GetWarnings().Count;
+#if REVIT2027 || REVIT2026
+        string? mappingName=null;
+#endif
         bool exported;
         using (var tx = new Transaction(doc, "AI Controlled IFC Export (Rollback-Safe)"))
         {
@@ -56,6 +186,53 @@ internal static class IfcExportService
                 throw new BridgeException("ifc_export_failed", "Could not start Revit transaction for IFC export.");
             try
             {
+                if(input.ProbeDigest is not null)
+                {
+                    var fields=new Dictionary<string,object?>{{"inventoryDigest",input.ProbeDigest},{"inventoryCount",input.ProbeCount}};
+                    if(input.Increment is {} inc)
+                    {
+                        fields["inventoryIncrementIds"]=inc.TargetIds;
+                        fields["inventoryProtectedDigest"]=inc.ProtectedDigest;
+                    }
+                    var binding=BindInventory(doc,JsonSerializer.SerializeToElement(fields));
+                    probeWriteIds=binding.Changed.Order().ToArray();
+                    inventoryProbeEvidence=binding.Evidence;
+                }
+#if REVIT2027 || REVIT2026
+                if(input.InventoryPset)
+                {
+                    mappingName="RA-IFC-Mapping-"+Guid.NewGuid().ToString("N");
+                    using var template=IFCParameterTemplate.Create(doc,mappingName);
+                    const string psetName="RevitAuto_Identity";
+#if REVIT2027
+                    if(IFCUserDefinedPropertySet.FindPropertySetByName(doc,psetName) is not null)
+                        throw IfcExportRules.Invalid("Existing model IFC inventory Pset must be reviewed rather than overwritten.");
+#endif
+                    template.ImportPropertySetupFromFile(pset);
+#if REVIT2027
+                    // The 2027 exporter consults native document Pset definitions when PropertyMapping is set.
+                    // Some bundled builds import only template settings; materialize the same fixed mapping explicitly.
+                    var definition=SharedParameterElement.Lookup(doc,InventoryGuid)??throw IfcExportRules.Invalid("Native inventory definition unavailable.");
+                    using var custom=IFCUserDefinedPropertySet.FindPropertySetByName(doc,psetName)??IFCUserDefinedPropertySet.Create(doc,psetName);
+                    custom.SetApplicableEntities(["IfcElement","IfcDuctSegment","IfcDuctFitting","IfcPipeSegment","IfcPipeFitting",
+                        "IfcFireSuppressionTerminal","IfcAlarm","IfcBuildingElementProxy","IfcCableCarrierSegment","IfcCableCarrierFitting",
+                        "IfcValve","IfcAirTerminal","IfcLightFixture","IfcDistributionElement","IfcCovering",
+                        "IfcDamper","IfcFan","IfcElectricDistributionBoard","IfcSanitaryTerminal"]);
+
+                    if(!custom.GetProperties().Any())
+                    {
+                        using var property=new IFCUserDefinedProperty("InventoryCode",definition.Id,InventoryName,"Text",IFCUserDefinedPropertyType.Single,"");
+                        custom.AddProperty(property);
+                    }
+                    if(!template.IsPropertySetAMemberOfTemplate(PropertySetupType.UserDefinedPropertySets,psetName))
+                        template.AddPropertySet(PropertySetupType.UserDefinedPropertySets,true,psetName);
+                    template.SetPropertySetExportingFlag(PropertySetupType.UserDefinedPropertySets,psetName,true);
+#endif
+                    template.ExportUserDefinedPropertySets=true;
+                    doc.Regenerate();
+                    options.AddOption("PropertyMapping",mappingName);
+                }
+#endif
                 exported = doc.Export(directory, input.FileName, options);
             }
             finally
@@ -67,6 +244,19 @@ internal static class IfcExportService
             }
         }
 
+#if REVIT2027 || REVIT2026
+        if(mappingName is not null && (IFCParameterTemplate.FindByName(doc,mappingName) is not null
+#if REVIT2027
+            || IFCUserDefinedPropertySet.FindPropertySetByName(doc,"RevitAuto_Identity") is not null
+#endif
+            ))
+            throw new BridgeException("inventory_template_rollback_mismatch","Temporary IFC template survived rollback.");
+#endif
+        var probeAfter=probeBefore is null ? null : Inventory(doc);
+        if(probeBefore is not null && (doc.GetWarnings().Count!=warnings ||
+            probeAfter!.Length!=probeBefore.Count ||
+            probeAfter.Any(e=>!probeBefore.TryGetValue(e.Id.Value,out var old)||e.get_Parameter(InventoryGuid)?.AsString()!=old)))
+            throw new BridgeException("inventory_probe_rollback_mismatch","Inventory values did not restore after rollback.");
         if (!exported || !File.Exists(fullPath))
             throw new BridgeException("ifc_export_failed", $"Revit IFC export did not produce '{fullPath}'.");
 
@@ -74,7 +264,7 @@ internal static class IfcExportService
         var info = new FileInfo(fullPath);
         if ((info.Attributes & FileAttributes.ReparsePoint) != 0)
             throw IfcExportRules.Invalid("IFC output cannot be a filesystem link.");
-        if (info.Length <= 0 || doc.IsModified != modifiedBefore || RevitCommandRouter.Revision(doc) != input.ExpectedRevision)
+        if (info.Length <= 0 || doc.IsModified != modifiedBefore || !input.InventoryPset && RevitCommandRouter.Revision(doc) != input.ExpectedRevision)
             throw new BridgeException("ifc_export_unverified", "IFC file or unchanged model state could not be verified.");
         string sha256;
         using (var stream = File.OpenRead(fullPath))
@@ -90,6 +280,11 @@ internal static class IfcExportService
             bytes = info.Length,
             sha256,
             ifcVersion = input.IfcVersion,
+            inventoryPsetRequested=input.InventoryPset, inventoryProbeRolledBack=input.ProbeDigest is not null, inventoryModelStateVerified=probeBefore is not null,
+            inventoryRequestedRevision=input.ExpectedRevision,inventoryProbeEvidence,
+            inventoryProbeWriteCount=input.ProbeDigest is null ? (int?)null : probeWriteIds.Length,
+            inventoryProbeWriteIdSha256=input.ProbeDigest is null ? null : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
+                string.Join("\n",probeWriteIds.Select(id=>id.ToString(System.Globalization.CultureInfo.InvariantCulture)))))).ToLowerInvariant(),
             exportBaseQuantities = input.ExportBaseQuantities,
             spaceBoundaryLevel = input.SpaceBoundaryLevel,
             filterViewId = input.FilterViewId,

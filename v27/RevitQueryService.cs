@@ -129,6 +129,7 @@ internal static class RevitQueryService
                 if(doc.GetElement(new ElementId(n)) is not Element e) return (object)new { id=n,exists=false };
                 return new {
                     summary=Summary(e), connectors=Connectors(e).ToList(),
+                    trayRouting=MepTrayReshapeService.ReadTrayDefaults(e), trayProfiles=MepTrayReshapeService.ReadTrayProfiles(e),
                     electricalService=e is CableTray ? (e.get_Parameter(BuiltInParameter.RBS_CTC_SERVICE_TYPE)?.AsString() ?? e.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)?.AsString()) : null,
                     serviceIdentity=new {comments=MepServiceIdentity.Comments(e),trayService=MepServiceIdentity.TrayService(e),systemName=MepServiceIdentity.SystemName(e),systemTypeId=MepServiceIdentity.TypeId(e)?.Value},
                     tagCreation=e is IndependentTag ? DocumentationCreationReadbackService.TagSnapshot(e) : null,

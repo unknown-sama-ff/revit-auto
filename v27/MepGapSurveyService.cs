@@ -6,7 +6,7 @@ using System.Text.Json;
 
 namespace RevitAutoV27;
 
-internal static class MepGapSurveyService
+internal static partial class MepGapSurveyService
 {
     const double Mm=304.8;
     static readonly BuiltInCategory[] Categories=[BuiltInCategory.OST_PipeCurves,BuiltInCategory.OST_DuctCurves,BuiltInCategory.OST_CableTray,BuiltInCategory.OST_Conduit,BuiltInCategory.OST_Sprinklers,BuiltInCategory.OST_DuctFitting,BuiltInCategory.OST_PipeFitting,BuiltInCategory.OST_CableTrayFitting,BuiltInCategory.OST_DuctAccessory,BuiltInCategory.OST_PipeAccessory,BuiltInCategory.OST_DuctTerminal,BuiltInCategory.OST_MechanicalEquipment,BuiltInCategory.OST_ElectricalEquipment,BuiltInCategory.OST_LightingFixtures,BuiltInCategory.OST_Walls,BuiltInCategory.OST_StructuralFraming,BuiltInCategory.OST_Columns,BuiltInCategory.OST_StructuralColumns,BuiltInCategory.OST_Floors,BuiltInCategory.OST_StructuralFoundation,BuiltInCategory.OST_GenericModel,BuiltInCategory.OST_Doors,BuiltInCategory.OST_Windows,BuiltInCategory.OST_Ceilings];
@@ -37,26 +37,28 @@ internal static class MepGapSurveyService
     static XYZ[] Corners(BoundingBoxXYZ b,Transform t)=>(from x in new[]{b.Min.X,b.Max.X} from y in new[]{b.Min.Y,b.Max.Y} from z in new[]{b.Min.Z,b.Max.Z} select t.OfPoint(b.Transform.OfPoint(new XYZ(x,y,z)))).ToArray();
     static Outline Box(XYZ[] pts)=>new(new XYZ(pts.Min(v=>v.X),pts.Min(v=>v.Y),pts.Min(v=>v.Z)),new XYZ(pts.Max(v=>v.X),pts.Max(v=>v.Y),pts.Max(v=>v.Z)));
     static double[] V(XYZ p)=>[p.X*Mm,p.Y*Mm,p.Z*Mm];
-    internal sealed record Blocker(long? LinkInstanceId,long ElementId,string Category,double VolumeMm3,double[] MinMm,double[] MaxMm);
-    internal static (List<Blocker> blockers,List<object> unknown) Corridor(Document d,Connector a,Connector b,XYZ? routeStart=null,XYZ? routeEnd=null,ElementId? otherAnchor=null){
+    internal sealed record Blocker(long? LinkInstanceId,long ElementId,string Category,double VolumeMm3,double[] MinMm,double[] MaxMm,object? WallEvidence=null);
+    internal static (List<Blocker> blockers,List<object> unknown) Corridor(Document d,Connector a,Connector b,XYZ? routeStart=null,XYZ? routeEnd=null,ElementId? otherAnchor=null,bool includeInsulation=false,bool alignProfileToRoute=false){
         var hits=new List<Blocker>();var unknown=new List<object>();
         var p=routeStart??a.Origin;var delta=(routeEnd??b.Origin)-p;var axis=delta.Normalize();var f=a.CoordinateSystem;var projection=f.BasisX-axis*f.BasisX.DotProduct(axis);
         if(projection.GetLength()<1e-8)projection=f.BasisY-axis*f.BasisY.DotProduct(axis);
-        var x=projection.Normalize();var y=axis.CrossProduct(x);
+        var routeWidth=XYZ.BasisZ.CrossProduct(axis);
+        var x=alignProfileToRoute && routeWidth.GetLength()>1e-9 ? routeWidth.Normalize() : projection.Normalize();
+        var y=axis.CrossProduct(x);
         using var loop=new CurveLoop();
         if(a.Shape==ConnectorProfileType.Round){
             double Outer(Connector c)=>c.Owner is Pipe pipe?Math.Max(c.Radius,(pipe.get_Parameter(BuiltInParameter.RBS_PIPE_OUTER_DIAMETER)?.AsDouble()??0)/2):c.Radius; double r=Math.Max(Outer(a),Outer(b));loop.Append(Arc.Create(p,r,0,Math.PI,x,y));loop.Append(Arc.Create(p,r,Math.PI,2*Math.PI,x,y));
         }else{
             var q=b.CoordinateSystem;
-            double ex=Math.Max(a.Width,Math.Abs(q.BasisX.DotProduct(x))*b.Width+Math.Abs(q.BasisY.DotProduct(x))*b.Height)/2;
-            double ey=Math.Max(a.Height,Math.Abs(q.BasisX.DotProduct(y))*b.Width+Math.Abs(q.BasisY.DotProduct(y))*b.Height)/2;
+            double ex=(alignProfileToRoute?a.Width:Math.Max(a.Width,Math.Abs(q.BasisX.DotProduct(x))*b.Width+Math.Abs(q.BasisY.DotProduct(x))*b.Height))/2;
+            double ey=(alignProfileToRoute?a.Height:Math.Max(a.Height,Math.Abs(q.BasisX.DotProduct(y))*b.Width+Math.Abs(q.BasisY.DotProduct(y))*b.Height))/2;
             var pts=new[]{p-x*ex-y*ey,p+x*ex-y*ey,p+x*ex+y*ey,p-x*ex+y*ey};
             for(int i=0;i<4;i++)loop.Append(Line.CreateBound(pts[i],pts[(i+1)%4]));
         }
         using var body=GeometryCreationUtilities.CreateExtrusionGeometry(new[]{loop},axis,delta.GetLength());
         void Scan(Document src,Transform transform,long? link){
             using var local=SolidUtils.CreateTransformed(body,transform.Inverse);using var bounds=Box(Corners(local.GetBoundingBox(),Transform.Identity));
-            using var boxFilter=new BoundingBoxIntersectsFilter(bounds);using var catFilter=new ElementMulticategoryFilter(Categories);
+            using var boxFilter=new BoundingBoxIntersectsFilter(bounds);using var catFilter=new ElementMulticategoryFilter(includeInsulation ? [..Categories,BuiltInCategory.OST_PipeInsulations,BuiltInCategory.OST_DuctInsulations] : Categories);
             using var coll=new FilteredElementCollector(src);using var opts=new Options{DetailLevel=ViewDetailLevel.Fine};
             var candidates=coll.WhereElementIsNotElementType().WherePasses(catFilter).WherePasses(boxFilter).Take(1001).ToArray();
             if(candidates.Length>1000){unknown.Add(new{linkInstanceId=link,reason="native_corridor_budget_exceeded"});return;}
@@ -65,7 +67,7 @@ internal static class MepGapSurveyService
                 try{using var geom=el.get_Geometry(opts);var count=0;double vol=0;
                     if(geom!=null)foreach(var s in Bodies(geom)){count++;using var hit=BooleanOperationsUtils.ExecuteBooleanOperation(local,s,BooleanOperationsType.Intersect);vol+=hit.Volume;}
                     if(count==0)unknown.Add(new{link,elementId=el.Id.Value,reason="no_native_solid"});
-                    if(vol>1e-9){using var ob=Box(Corners(el.get_BoundingBox(null),transform));hits.Add(new(link,el.Id.Value,((BuiltInCategory)el.Category.Id.Value).ToString(),vol*Mm*Mm*Mm,V(ob.MinimumPoint),V(ob.MaximumPoint)));}
+                    if(vol>1e-9){using var ob=Box(Corners(el.get_BoundingBox(null),transform));hits.Add(new(link,el.Id.Value,((BuiltInCategory)el.Category.Id.Value).ToString(),vol*Mm*Mm*Mm,V(ob.MinimumPoint),V(ob.MaximumPoint),el is Wall wall ? TrayRegisteredPartitionService.WallEvidence(wall) : null));}
                 }catch(Exception ex)when(ex is not (OutOfMemoryException or OperationCanceledException)){unknown.Add(new{link,elementId=el.Id.Value,reason=ex.Message});}
             }
         }

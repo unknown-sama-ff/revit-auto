@@ -20,6 +20,12 @@ internal static class MepConnectionInputRules
              JsonDefaults.String(op,"fittingType")!="elbow" ||
              JsonDefaults.Int64(op,"reuseTrayElbowSymbolId") is not (>0 and <=9007199254740991)))
             throw Invalid("Explicit tray elbow reuse needs a positive existing symbol ID on an elbow fitting.");
+        if(JsonDefaults.Has(op,"reuseTrayTeeSymbolId") &&
+            (JsonDefaults.String(op,"operationType")!="create_fitting" || JsonDefaults.String(op,"fittingType")!="tee" ||
+             JsonDefaults.Has(op,"reducerSetbackMm") || JsonDefaults.Has(op,"reuseTrayElbowSymbolId") ||
+             JsonDefaults.Int64(op,"reuseTrayTeeSymbolId") is not (>0 and <=9007199254740991) ||
+             All[..3].Any(side=>JsonDefaults.String(op,side+"ElementId") is not {Length:>1} id||id[0]!='@')))
+            throw Invalid("Exact tee reuse requires a positive symbol ID and three new tray aliases, without mixed junction fields.");
         var active = Prefixes(op);
         foreach (var side in All.Except(active)) foreach (var suffix in new[] { "ElementId", "ConnectorId", "Connector" })
             if (op.TryGetProperty(side + suffix, out _)) throw Invalid("Unused endpoint fields are not part of this connection or fitting.");

@@ -330,6 +330,15 @@ internal static class LinksReadService
                 category = categoryName,
                 family = familyName,
                 type = typeName,
+                wallEvidence = element is Wall wall ? new
+                {
+                    wallTypeId = wall.GetTypeId().Value,
+                    wallKind = wall.WallType.Kind.ToString(),
+                    functionCode = wall.WallType.get_Parameter(BuiltInParameter.FUNCTION_PARAM)?.AsInteger(),
+                    structuralUsage = wall.StructuralUsage.ToString(),
+                    structuralSignificant = wall.get_Parameter(BuiltInParameter.WALL_STRUCTURAL_SIGNIFICANT)?.AsInteger(),
+                    thicknessMm = JsonDefaults.InternalToMm(wall.Width)
+                } : null,
                 hostBoundsMm
             });
         }

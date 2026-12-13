@@ -91,6 +91,7 @@ internal sealed class ModelPlan
     public JsonElement? MepRouteGate { get; init; }
     public JsonElement? RfiChanges { get; init; }
     public bool DiagnosticPreviewOnly { get; init; }
+    public bool CoordinationFirstArticleProbe { get; init; }
     public JsonElement[]? BimOperationPreviews { get; init; }
     public List<string> Warnings { get; } = [];
     public string Status { get; set; } = "pending";
@@ -104,7 +105,7 @@ internal sealed class ModelPlan
         source = Source, summary = Summary, operations = Operations, executionMode = ExecutionMode, mepRouteGate = MepRouteGate, rfiChanges=RfiChanges,
         familyHostGeometryPreflight = FamilyHostGeometryPreflight, elbowPreflight = ElbowPreflight,
         affectedCategories = Operations.Select(o => JsonDefaults.String(o, "category") ?? JsonDefaults.String(o, "operationType")).Distinct(),
-        diagnosticPreviewOnly = DiagnosticPreviewOnly, bimOperationPreviews = BimOperationPreviews, requiresExactBimApproval = BimOperationPreviews is not null,
+        diagnosticPreviewOnly = DiagnosticPreviewOnly, coordinationFirstArticleProbe = CoordinationFirstArticleProbe, bimOperationPreviews = BimOperationPreviews, requiresExactBimApproval = BimOperationPreviews is not null,
         warnings = Warnings, requiresConfirmation = true, confirmation = "User approval in chat",
         confirmationMode = "chat", requiresRevitConfirmation = false,
         status, expiresAtUtc = ExpiresAtUtc, receipt
@@ -188,7 +189,7 @@ internal static class PlanRules
         "move_lighting_fixtures", "adjust_structural_endpoints",
         "create_family_instance", "duplicate_type", "duplicate_architecture_type", "set_parameter", "delete_element", "rollback_ai_batch", "refresh_qa_coordination_view", "place_qa_issue_markers", "clear_qa_issue_markers", "load_family",
         "create_level", "create_grid", "create_structural_column", "create_structural_beam", "create_isolated_foundation", "create_wall_foundation", "create_rebar_set", "create_rebar_stirrup", "create_ceiling", "create_wall", "create_floor", "create_opening", "create_room", "create_stair", "create_railing", "configure_curtain_wall_type", "configure_railing_type", "create_material", "duplicate_material", "create_footprint_roof", "assign_material", "set_compound_layer_material", "set_compound_layer_width", "set_compound_layers", "create_fill_pattern", "set_material_appearance", "paint_face", "create_direct_shape", "edit_slab_shape", "create_toposolid", "create_room_separation", "create_model_line", "create_filled_region", "move_elements", "rotate_elements", "copy_elements", "mirror_elements", "join_geometry",
-        "create_circuit", "create_wire", "create_cable_tray", "create_conduit", "create_view_plan", "create_view_3d", "create_drawing_projection", "create_drawing_dimension", "create_view_section", "set_view_display", "create_elevation_views", "create_callout_view", "apply_view_template", "set_view_filter_override", "edit_curtain_grid", "create_wall_sweep", "switch_join_order", "unjoin_geometry", "cut_geometry_void", "create_toposolid_subdivision", "set_toposolid_stability", "bind_shared_parameter", "write_element_storage_metadata", "break_mep_curve", "insert_inline_accessory", "add_mep_insulation", "create_flex_mep", "create_extrusion_roof", "create_roof_edge_element", "create_shaft_opening", "create_ramp", "create_spot_annotation", "configure_color_fill_scheme", "create_revision_cloud", "configure_schedule_formatting", "configure_project_coordinates", "create_model_group", "place_model_group", "purge_unused_elements", "create_area_reinforcement", "create_path_reinforcement", "create_beam_system", "create_structural_truss", "create_structural_brace", "generate_parametric_family", "configure_pipe_type", "configure_mep_system_type", "adjust_mep_curve_endpoint", "reshape_tray_route_stock", RefinedCoordinationRfi.AdaptiveJunction, MepCoordinationExecutionRules.Bridge, MepCoordinationExecutionRules.Offset, MepCoordinationExecutionRules.Branch, MepCoordinationExecutionRules.Reduce, "configure_duct_type", "configure_cable_tray_type", "resize_mep_run", "place_penetration_sleeves", "activate_coordination_sleeve_symbol", "configure_wall_cross_section", "set_coreless_compound_layers", "create_analytical_member", "create_analytical_panel", "create_mep_space", "create_hvac_zone", "create_mep_system", "set_element_phase", "manage_design_option", "create_sheet", "create_schedule",
+        "create_circuit", "create_wire", "create_cable_tray", "create_conduit", "create_view_plan", "create_view_3d", Wave2HeatmapViewRules.Operation, "create_drawing_projection", "create_drawing_dimension", "create_view_section", "set_view_display", "create_elevation_views", "create_callout_view", "apply_view_template", "set_view_filter_override", "edit_curtain_grid", "create_wall_sweep", "switch_join_order", "unjoin_geometry", "cut_geometry_void", "create_toposolid_subdivision", "set_toposolid_stability", "bind_shared_parameter", "write_element_storage_metadata", "place_duct_end_cap", ColdWaterRiserTerminalRules.Operation, "break_mep_curve", "insert_inline_accessory", "duplicate_mep_insulation_type", "add_mep_insulation", "create_flex_mep", "create_extrusion_roof", "create_roof_edge_element", "create_shaft_opening", "create_ramp", "create_spot_annotation", "configure_color_fill_scheme", "create_revision_cloud", "configure_schedule_formatting", "configure_project_coordinates", "create_model_group", "place_model_group", "purge_unused_elements", "create_area_reinforcement", "create_path_reinforcement", "create_beam_system", "create_structural_truss", "create_structural_brace", "generate_parametric_family", "configure_pipe_type", "configure_mep_system_type", "adjust_mep_curve_endpoint", "reshape_tray_route_stock", "connect_mixed_tray_tee_outward", RefinedCoordinationRfi.AdaptiveJunction, MepCoordinationExecutionRules.Bridge, MepCoordinationExecutionRules.Offset, MepCoordinationExecutionRules.Branch, MepCoordinationExecutionRules.Reduce, "configure_duct_type", "configure_cable_tray_type", "resize_mep_run", "place_penetration_sleeves", "activate_coordination_sleeve_symbol", "configure_wall_cross_section", "set_coreless_compound_layers", "create_analytical_member", "create_analytical_panel", "create_mep_space", "create_hvac_zone", "create_mep_system", "set_element_phase", "manage_design_option", "create_sheet", "create_schedule",
         "create_panel_schedule", "configure_view", "place_viewport", "move_drawing_placement", "move_viewport_label", "change_titleblock_type", "change_hosted_opening_type", "create_pipe", "create_duct", "connect_elements", "create_fitting", "create_tag", "create_dimension", "create_text_note", "create_detail_line"
     };
     public static List<JsonElement> Validate(JsonElement input)
@@ -204,6 +205,8 @@ internal static class PlanRules
         {
             var type = JsonDefaults.String(op, "operationType");
             if (type is null || (!Supported.Contains(type) && !BimOperationRules.IsOperation(type))) throw new BridgeException("unsupported_operation", $"Unsupported operation '{type}'.");
+            if (JsonDefaults.Has(op, "createCoordinationPanelDistribution") && (type != "create_family_instance" || operations.Count != 1))
+                throw new BridgeException("invalid_coordination_panel_distribution", "Creating a coordination panel distribution requires one exact panel replacement.");
             CheckReferences(op, known);
             var key = JsonDefaults.String(op, "id");
             if (op.TryGetProperty("allowUnassignedEquipmentPort", out _) && type != "connect_elements")
@@ -297,6 +300,7 @@ internal static class PlanRules
                 case "configure_curtain_wall_type": case "configure_railing_type": CurtainAndRailingRules.Validate(op); break;
                 case "move_elements": case "rotate_elements": case "copy_elements": case "mirror_elements": ElementTransformRules.Validate(op); break;
                 case "paint_face": case "create_fill_pattern": case "set_material_appearance": case "set_compound_layer_width": case "set_compound_layers": case "create_direct_shape": case "edit_slab_shape": case "create_toposolid": case "create_room_separation": case "create_model_line": case "create_filled_region": SurfaceAndShapeRules.Validate(op); break;
+                case Wave2HeatmapViewRules.Operation: _=Wave2HeatmapViewRules.Parse(op); break;
                 case "create_drawing_projection": Drawing040Rules.Validate(op); break;
                 case "create_drawing_dimension": Drawing040Rules.ValidateDimension(op); break;
                 case "create_view_3d": case "create_view_section": case "set_view_display": ViewCreationAndDisplayRules.Validate(op); break;
@@ -305,7 +309,8 @@ internal static class PlanRules
                 case "create_wall_sweep": WallSweepRules.Validate(op); break;
                 case "switch_join_order": case "unjoin_geometry": case "cut_geometry_void": GeometryCutAndJoinRules.Validate(op); break;
                 case "create_toposolid_subdivision": case "set_toposolid_stability": case "bind_shared_parameter": case "write_element_storage_metadata": SiteAndMetadataUpgradeRules.Validate(op); break;
-                case "break_mep_curve": case "insert_inline_accessory": case "add_mep_insulation": case "create_flex_mep": MepAdvancedRoutingRules.Validate(op); break;
+                case ColdWaterRiserTerminalRules.Operation: ColdWaterRiserTerminalRules.ValidateOperation(op); break;
+                case "place_duct_end_cap": case "break_mep_curve": case "insert_inline_accessory": case "duplicate_mep_insulation_type": case "add_mep_insulation": case "create_flex_mep": MepAdvancedRoutingRules.Validate(op); break;
                 case "create_extrusion_roof": case "create_roof_edge_element": case "create_shaft_opening": case "create_ramp": RoofShaftRampRules.Validate(op); break;
                 case "create_spot_annotation": case "configure_color_fill_scheme": case "create_revision_cloud": case "configure_schedule_formatting": DocumentationAdvancedRules.Validate(op); break;
                 case "configure_project_coordinates": case "create_model_group": case "place_model_group": case "purge_unused_elements": ProjectCoordinationAndPurgeRules.Validate(op); break;

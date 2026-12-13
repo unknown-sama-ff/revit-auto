@@ -222,6 +222,10 @@ Test("native split must yield a distinct persistent segment ID", () =>
 Test("inline fitting accepts only two viable host remnants around the insert", () =>
 {
     MepAdvancedRoutingRules.RequireInlineFit(2000,2000,47.625,47.625,0.8);
+    using var validCap = System.Text.Json.JsonDocument.Parse("""{"operationType":"place_duct_end_cap","elementId":21,"symbolId":22,"portIndex":0,"cadTerminalRef":"AX-8"}""");
+    MepAdvancedRoutingRules.Validate(validCap.RootElement);
+    using var noWitness = System.Text.Json.JsonDocument.Parse("""{"operationType":"place_duct_end_cap","elementId":21,"symbolId":22,"portIndex":0}""");
+    Throws("invalid_operation",()=>MepAdvancedRoutingRules.Validate(noWitness.RootElement));
     Throws("invalid_operation", () => MepAdvancedRoutingRules.RequireInlineFit(48,2000,47.625,47.625,0.8));
     Throws("invalid_operation", () => MepAdvancedRoutingRules.RequireInlineFit(2000,48,47.625,47.625,0.8));
     Throws("invalid_operation", () => MepAdvancedRoutingRules.RequireInlineFit(2000,2000,0,47.625,0.8));
@@ -677,6 +681,22 @@ Test("empty approved catalog is valid but contains no load permission",()=>{if(F
 Test("family catalog snapshot pins exact manifest bytes and rejects changed reviewed hash",()=>{
  var root=Path.Combine(Path.GetTempPath(),"revit-family-core-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(root);var path=Path.Combine(root,"library.json");try{var json=JsonSerializer.Serialize(new{schemaVersion=1,assets=new[]{familyCatalogAsset}},JsonDefaults.Options);File.WriteAllText(path,json);string firstHash;using(var snap=FamilyCatalogSnapshot.Open(path)){firstHash=snap.Sha256;if(snap.Assets.Count!=1||snap.Assets[0].FamilyKey!=familyCatalogAsset.FamilyKey)throw new Exception("Snapshot assets changed");}File.WriteAllText(path,json+"\n");using(var changed=FamilyCatalogSnapshot.Open(path)){if(changed.Sha256==firstHash)throw new Exception("Manifest snapshot hash did not change");}Throws("family_catalog_changed",()=>FamilyLibraryRules.MatchCatalogHash(firstHash,new string('b',64)));}finally{if(!root.StartsWith(Path.Combine(Path.GetTempPath(),"revit-family-core-"),StringComparison.Ordinal))throw new Exception("Unsafe cleanup");Directory.Delete(root,true);}});
 Test("catalog rejects duplicate keys unknown fields and wrong version",()=>{var a=JsonSerializer.Serialize(familyCatalogAsset,JsonDefaults.Options);foreach(var s in new[]{"{\"schemaVersion\":2,\"assets\":[]}","{\"schemaVersion\":1,\"assets\":[],\"code\":\"execute\"}","{\"schemaVersion\":1,\"assets\":["+a+","+a+"]}"})Throws("invalid_family_library",()=>FamilyLibraryRules.Catalog(Json(s)));});
+Test("coordination panel distribution is explicit, singular and constrained to its reviewed wall-panel swap",()=>{
+ const string panel="""{"operationType":"create_family_instance","symbolId":1,"levelId":5,"point":{"xMm":5,"yMm":10,"zMm":20},"coordinationDeviceKind":"wall","coordinationHost":{"linkInstanceId":2,"linkedWallId":3},"parameters":{"BIP:ALL_MODEL_INSTANCE_COMMENTS":"RevitAuto_Coord_QuickDefault: wall_panel"},"replaceElementId":7,"createCoordinationPanelDistribution":true}""";
+ _=PlanRules.Validate(Json("["+panel+"]"));
+ Throws("invalid_coordination_panel_distribution",()=>PlanRules.Validate(Json("["+panel+","+panel+"]")));
+ Throws("invalid_coordination_panel_distribution",()=>PlanRules.Validate(Json("["+panel.Replace("true","false")+"]")));
+ Throws("invalid_coordination_panel_distribution",()=>PlanRules.Validate(Json("["+panel.Replace("wall_panel","wall_hydrant")+"]")));
+});
+
+Test("lighting retrofit allows one existing family ID with matching isolated generated RFA only",()=>{
+ const string op="""{"operationType":"generate_parametric_family","geometryKind":"coordination_lighting_connector_retrofit","familyName":"RA_Gen_Test_Lighting","sourceFamilyId":45,"saveRfaPath":"C:/review/RA_Gen_Test_Lighting.rfa","loadIntoProject":false}""";
+ _=PlanRules.Validate(Json("["+op+"]"));
+ Throws("invalid_operation",()=>PlanRules.Validate(Json("["+op.Replace("false","true")+"]")));
+ Throws("invalid_reference",()=>PlanRules.Validate(Json("["+op.Replace("45","0")+"]")));
+ Throws("invalid_operation",()=>PlanRules.Validate(Json("["+op.Replace("review/RA","review/Another_RA")+"]")));
+});
+
 Test("family load negative category is not an element reference",()=>{var op=FamilyLoadOp();FamilyLibraryRules.Operation(op);PlanRules.Validate(JsonSerializer.SerializeToElement(new[]{op}));});
 Test("family load has explicit safe conflict policies",()=>{foreach(var policy in new[]{"reject","keep_existing","replace"})FamilyLibraryRules.Operation(FamilyLoadOp(policy));FamilyLibraryRules.Operation(FamilyLoadOp("replace",true));});
 Test("family load disallows overwrite outside replace",()=>{foreach(var policy in new[]{"reject","keep_existing"})Throws("invalid_family_library",()=>FamilyLibraryRules.Operation(FamilyLoadOp(policy,true)));});
@@ -1010,6 +1030,14 @@ Test("v0.3.6 advertises nine distinct native features without replacing prior fe
         RevitCapabilities.Native036.Distinct().Count() != RevitCapabilities.Native036.Count)
         throw new Exception("Native feature contract changed.");
 });
+Test("seismic artifacts require a structured detailed-coordination RFI without changing gravity generation", ()=>
+{
+    var gravity=Json("""{"operationType":"generate_parametric_family","geometryKind":"mep_support_frame"}""");
+    var seismic=Json("""{"operationType":"generate_parametric_family","geometryKind":"mep_support_frame","seismicBrace":"left"}""");
+    if(RefinedCoordinationRfi.Required(gravity)||!RefinedCoordinationRfi.Required(seismic))
+        throw new Exception("Seismic coordination scope drifted.");
+    Throws("refined_coordination_rfi_required",()=>RefinedCoordinationRfi.Read(default,true));
+});
 Test("direct native model exports require a pinned revision and confined file naming", () =>
 {
     var dir = JsonSerializer.Serialize(Path.Combine(Path.GetTempPath(), "revit-auto-exports"));
@@ -1017,6 +1045,20 @@ Test("direct native model exports require a pinned revision and confined file na
     var dwg = NativeDeliveryExportRules.ParseDwg(Json($$"""{"documentIdentity":"copy","expectedRevision":0,"outputDirectory":{{dir}},"viewIds":[7],"fileNamePrefix":"model"}"""));
     if (ifc.FilterViewId != 7 || !dwg.ViewIds.SequenceEqual(new long[]{7})) throw new Exception("Export scope drift.");
     Throws("invalid_ifc_export_request", () => IfcExportRules.Parse(Json($$"""{"documentIdentity":"copy","expectedRevision":0,"outputDirectory":{{dir}},"fileName":"../model.ifc"}""")));
+    var probe=IfcExportRules.Parse(Json($$"""{"documentIdentity":"copy","expectedRevision":0,"outputDirectory":{{dir}},"fileName":"model.ifc","filterViewId":7,"inventoryPset":true,"inventoryProbeDigest":"{{new string('a',64)}}","inventoryProbeCount":20}"""));
+    if(!probe.InventoryPset || probe.ProbeCount!=20 || probe.ProbeDigest?.Length!=64) throw new Exception("IFC inventory probe scope drift.");
+    Throws("invalid_ifc_export_request",()=>IfcExportRules.Parse(Json($$"""{"documentIdentity":"copy","expectedRevision":0,"outputDirectory":{{dir}},"fileName":"model.ifc","inventoryProbeCount":20}""")));
+    var protection=new string('b',64);
+    var inc=IfcExportRules.ReadIncrement(Json($$"""{"inventoryIncrementIds":[12,14],"inventoryProtectedDigest":"{{protection}}"}"""),20);
+    if(inc is null||inc.ProtectedDigest!=protection||!inc.TargetIds.SequenceEqual(new long[]{12,14})||
+       !IfcExportRules.CanPopulateIncrement("RA-old",new HashSet<string>{"RA-old"})||
+       !IfcExportRules.CanPopulateIncrement("",new HashSet<string>{"RA-old"})||
+       IfcExportRules.CanPopulateIncrement("foreign",new HashSet<string>{"RA-old"}))
+        throw new Exception("Protected incremental code replacement scope drift.");
+    Throws("invalid_ifc_export_request",()=>IfcExportRules.ReadIncrement(Json($$"""{"inventoryIncrementIds":[12,12],"inventoryProtectedDigest":"{{protection}}"}"""),20));
+    Throws("invalid_ifc_export_request",()=>IfcExportRules.ReadIncrement(Json($$"""{"inventoryIncrementIds":[12,14],"inventoryProtectedDigest":"{{protection}}"}"""),2));
+    Throws("invalid_ifc_export_request",()=>IfcExportRules.ReadIncrement(Json("""{"inventoryIncrementIds":[12]}"""),20));
+
     Throws("invalid_dwg_export_request", () => NativeDeliveryExportRules.ParseDwg(Json($$"""{"documentIdentity":"copy","expectedRevision":0,"outputDirectory":{{dir}},"viewIds":[7],"save":true}""")));
 });
 Test("coordination executors require bounded explicit native input", ()=>{
@@ -1075,7 +1117,26 @@ Test("Duct 22.5-degree offset keeps measured slope stock and a strict angle whit
     MepCoordinationExecutionRules.Validate(op);
     Throws("invalid_coordination_execution",()=>MepCoordinationExecutionRules.Validate(Json(op.GetRawText().Replace("4500","1400"))));
 });
+Test("Shallow lateral tray offset excludes compound shifts, pipe and short stock",()=>{
+    var op=Json("""{"operationType":"split_and_offset_mep_run","elementId":9,"startDistMm":800,"endDistMm":4000,"offsetZMm":0,"offsetLateralMm":-175,"angleDegrees":22.5,"minClearanceMm":2200}""");
+    MepCoordinationExecutionRules.Validate(op);
+    foreach(var bad in new[]{op.GetRawText().Replace("4000","1644"),op.GetRawText().Replace("ZMm\":0","ZMm\":12")})
+        Throws("invalid_coordination_execution",()=>MepCoordinationExecutionRules.Validate(Json(bad)));
+    var protectedOp=op.GetRawText().Insert(1,"\"protectHydrantId\":11,");
+    MepCoordinationExecutionRules.Validate(Json(protectedOp));
+    Throws("invalid_coordination_execution",()=>MepCoordinationExecutionRules.Validate(Json(protectedOp.Replace("22.5","45"))));
+    Throws("invalid_coordination_execution",()=>MepCoordinationExecutionRules.Validate(Json(protectedOp.Replace(":11,",":9,"))));
+    if(!MepCoordinationExecutionRules.PermitsShallowOffset(false,true,0,-175) ||
+        MepCoordinationExecutionRules.PermitsShallowOffset(true,false,0,175) ||
+        MepCoordinationExecutionRules.PermitsShallowOffset(false,false,0,175) ||
+        MepCoordinationExecutionRules.PermitsShallowOffset(false,true,2,175)) throw new Exception("Incorrect shallow offset scope");
+});
 Drawing040RulesTests.Run(Test);
+Wave2HeatmapRulesTests.Run(Test);
+Wave2SpaceRulesTests.Run(Test);
+Wave2SprinklerRulesTests.Run(Test);
+Wave2FlowRulesTests.Run(Test);
+Test("domestic cold route proof rejects foreign or unsafe pressure-zone topology", DomesticColdRouteRulesTests.Run);
 Test("MEP service markers are stable, discipline-bound and reject disagreement", () => {
     if(MepServiceIdentityRules.Resolve("tray","强电桥架")!="powerTray" ||
        MepServiceIdentityRules.Resolve("tray","CABLETRAY_RUODIAN")!="weakTray" ||

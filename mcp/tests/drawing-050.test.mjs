@@ -30,3 +30,46 @@ test('location chains need native axis-aligned witnesses and never invent them',
  assert.equal(tiledPlan(a,src).batches[0].operations.filter(o=>o.operationType==='create_drawing_dimension').length,1);
  src.elements[0].faces=[];assert.equal(tiledPlan(a,src).batches[0].operations.filter(o=>o.operationType==='create_drawing_dimension').length,0);
 });
+test('coordination corridor section requires stable deep mode, native section type and geometric corridor witness',async()=>{
+ const {planCorridorSections}=await import('../drawing-050.mjs');
+ const input={documentIdentity:'section-test',expectedRevision:42,sectionTypeId:3,
+   sections:[{name:'Section 1',scale:30,originMm:[0,0,0],right:[1,0,0],spanMm:[2000,1000,500],witnessIds:[12]}]};
+ const native={readOnly:true,sectionTypes:[{id:3,name:'Section'}],
+  elements:[{id:12,verticesMm:[[0,0,0],[5,0,0],[5,0,5],[0,5,5]]}]};
+ const call=(name)=>name==='revit.context.get'?{document:{identity:'section-test',revision:42},coordinationMode:{mode:'coordination',minClearanceMm:2200}}:native;
+ const plan=await planCorridorSections(input,call);
+ assert.equal(plan.operations[0].operationType,'create_drawing_projection');
+ assert.equal(plan.evidence[0].exactSectionCutVerified,false);
+ await assert.rejects(()=>planCorridorSections({...input,sections:[{...input.sections[0],originMm:[9000,0,0]}]},call),/No reviewed witness/);
+ await assert.rejects(()=>planCorridorSections(input,n=>n==='revit.context.get'?{document:{identity:'section-test',revision:42},coordinationMode:{mode:'strict',minClearanceMm:2200}}:native),/deep coordination/);
+});
+
+test('coordination sheet index rejects strict mode and duplicate destination drawing numbers before native layout',async()=>{
+ const {planCoordinationSheetIndex}=await import('../drawing-050.mjs');
+ const a={documentIdentity:'doc',expectedRevision:7,sheetId:1,textTypeId:2,indexedSheetIds:[1,3],reservationMm:[30,40,120,160]};
+ let reads=0;
+ const c=async(method)=>{reads++;assert.equal(method,'revit.context.get');
+  return {document:{identity:'doc',revision:7},coordinationMode:{mode:'strict',minClearanceMm:2200}};};
+ await assert.rejects(()=>planCoordinationSheetIndex(a,c),/deep coordination/);
+ assert.equal(reads,1);
+ await assert.rejects(()=>planCoordinationSheetIndex({...a,indexedSheetIds:[1,1]},c));
+ assert.equal(reads,1);
+});
+
+test('A1 review selects measured parallel linked grids and checks leader footprint; never fabricates a missing datum',async()=>{
+ const {planLinkedGridAndLeader:plan}=await import('../drawing-050.mjs');
+ const samples=[{kind:'IndependentTag',typeId:12,tagEvidence:{supported:true,text:'800x200 B+2500.0',references:[{elementId:22}]}}];
+ const candidates=[20,80].map((x,i)=>({name:'AB'[i],stableReference:'ref'+i,startMm:[x*100,0,0],endMm:[x*100,10000,0]}));
+ const view={id:11,scale:100,annotations:[],linkedGridEvidence:{candidates,unresolved:[]},planEvidence:{
+   originMm:[0,0,0],right:[1,0,0],up:[0,1,0],bounds:[0,0,100,100],
+   ducts:[{id:20,centerMm:[4000,5000,1000],widthMm:700,heightMm:400,bottomMm:800}]}};
+ const a=plan(view,samples);
+ assert.deepEqual(a.operations.map(o=>o.operationType),['create_dimension','create_tag']);
+ assert.deepEqual(a.operations[1].reviewedMepLeader,{sizeText:'700x400',elevationText:'B+800.0'});
+ assert.equal(a.operations[1].leader,true);
+ assert.equal(plan(view,[]).operations.length,1);
+ candidates.pop();
+ assert.deepEqual(plan(view,samples).holds,['fewer_than_two_visible_parallel_linked_grids']);
+ view.annotations=[{rect:[0,0,100,100]}];assert.equal(plan(view,samples).operations.length,0);
+ view.annotations=[{rect:null}];assert.deepEqual(plan(view,samples).holds,['missing_plan_frame_or_annotation_bounds']);
+});

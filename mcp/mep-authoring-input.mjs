@@ -1,3 +1,25 @@
+export const isLightingRetrofit = op => op?.operationType === "generate_parametric_family" && op.geometryKind === "coordination_lighting_connector_retrofit";
+export function validateLightingRetrofit(op){
+ const f=op.saveRfaPath;
+ const permitted=["operationType","geometryKind","id","dependencies","familyName","sourceFamilyId","saveRfaPath","loadIntoProject"];
+ if(!Number.isSafeInteger(op.sourceFamilyId)||op.sourceFamilyId<=0||op.loadIntoProject!==false||typeof f!=="string"||!/^\w:[\\/]/.test(f)||f.split(/[\\/]/).includes("..")||
+    !/^(?:RA_Gen_[A-Za-z0-9_-]{1,56}|RA_自建_[一-龥A-Za-z0-9_-]{1,56})$/u.test(op.familyName??"")||f.split(/[\\/]/).at(-1)!==op.familyName+".rfa"||Object.keys(op).some(x=>!permitted.includes(x)))throw Error("Invalid isolated lighting retrofit source, name or output path.");
+}
+export const isSupportFrame = op => op?.operationType === 'generate_parametric_family' && op.geometryKind === 'mep_support_frame';
+export function validateSupportFrame(op) {
+  const dims = {widthMm:[200,6000],depthMm:[20,200],heightMm:[100,5000],frameWidthMm:[8,80]};
+  const file = (v,ext) => typeof v === 'string' && /^[A-Za-z]:[\\/]/.test(v) &&
+    !v.split(/[\\/]/).includes('..') && v.toLowerCase().endsWith(ext);
+  const permitted = new Set(['operationType','geometryKind','id','dependencies','familyName','templatePath','saveRfaPath','loadIntoProject','seismicBrace',...Object.keys(dims)]);
+  if (op.loadIntoProject !== false || !file(op.templatePath,'.rft') || !file(op.saveRfaPath,'.rfa') ||
+      ('seismicBrace' in op && (!['left','right'].includes(op.seismicBrace) ||
+         !/^RA_自建_抗震支吊架[一-龥A-Za-z0-9_-]*$/u.test(op.familyName) || op.familyName.length>64 ||
+         op.saveRfaPath.split(/[\\/]/).at(-1)!==op.familyName+'.rfa' ||
+         op.heightMm-op.depthMm<200 || op.frameWidthMm>op.depthMm)) ||
+      op.heightMm <= op.depthMm || Object.keys(op).some(k=>!permitted.has(k)) ||
+      Object.entries(dims).some(([k,[a,b]])=>!Number.isFinite(op[k])||op[k]<a||op[k]>b))
+    throw Error('Invalid isolated support frame geometry or artifact path.');
+}
 import {native036Features} from './native-036-input.mjs';
 export const isInlineAccessoryGeneration = op => op?.operationType === 'generate_parametric_family' &&
   ['mep_inline_pipe_accessory','mep_inline_duct_accessory'].includes(op.geometryKind);
@@ -10,9 +32,17 @@ export function validateAutonomousCoordinationFamily(op) {
   if(Object.hasOwn(op,'inletFace')&&(op.connectorKind!=='wall_hydrant_dn65'||!['bottom','top','left','right'].includes(op.inletFace)))throw new Error('Invalid wall hydrant inlet face.');
  if(Object.hasOwn(op,'inletHeightMm')&&(op.connectorKind!=='wall_hydrant_dn65'||!['left','right'].includes(op.inletFace)||
     !Number.isFinite(op.inletHeightMm)||op.inletHeightMm<35||op.inletHeightMm>op.heightMm-35))throw new Error('Invalid side inlet height.');
- if(['none','wall_hydrant_dn65'].includes(op.connectorKind)){
+ if(['none','wall_hydrant_dn65','lighting_power','panel_power'].includes(op.connectorKind)){
   if(op.connectorKind==='wall_hydrant_dn65'&&(op.mountDatum!=='wall_back_bottom'||op.widthMm<70||op.depthMm<70||(['left','right'].includes(op.inletFace)&&op.heightMm<70)))throw new Error('Wall hydrant requires flush wall datum and sufficient DN65 inlet face.');
     const allowed=['operationType','geometryKind','id','dependencies','familyName','templatePath','saveRfaPath','loadIntoProject','autonomous','connectorKind','widthMm','depthMm','heightMm','mountDatum','inletFace','inletHeightMm'];
+    const electric=['lighting_power','panel_power'].includes(op.connectorKind);
+    if(electric){
+      if(!Number.isFinite(op.voltageV)||op.voltageV<12||op.voltageV>1000||![1,2,3].includes(op.poles)||
+         !Number.isFinite(op.apparentLoadVa)||(op.connectorKind==='panel_power' ? op.apparentLoadVa!==0 : op.apparentLoadVa<=0||op.apparentLoadVa>10000)||
+         (op.connectorKind==='panel_power')!==Object.hasOwn(op,'mountDatum')) throw Error('Invalid explicit electrical coordination specification.');
+      if(Object.hasOwn(op,'powerFactor')&&(op.connectorKind!=='lighting_power'||!Number.isFinite(op.powerFactor)||op.powerFactor<=0||op.powerFactor>1)) throw new Error('Invalid lighting power factor.');
+      allowed.push('voltageV','poles','apparentLoadVa','powerFactor');
+    }
     if((Object.hasOwn(op,'mountDatum') && op.mountDatum!=='wall_back_bottom') || Object.keys(op).some(k=>!allowed.includes(k))||['widthMm','depthMm','heightMm'].some(k=>!Number.isFinite(op[k])||op[k]<20||op[k]>50000))
       throw new Error('Invalid bounded coordination envelope.');
   }else if(['round_pipe','rectangular_duct'].includes(op.connectorKind)) {
@@ -37,7 +67,7 @@ const number = value => Number.isFinite(value) && Math.abs(value) <= 100_000_000
 const some = (op, keys) => keys.some(key => own(op,key));
 export function mepAuthoringFeatures(operations) {
   return [...new Set([...native036Features(operations),...operations.flatMap(op =>
-    isAutonomousCoordinationFamily(op)?['autonomous-coordination-family-v1']:
+    isLightingRetrofit(op)?["coordination-lighting-retrofit-v1"]:isSupportFrame(op)?['mep-support-frame-v1',...(op.seismicBrace?['mep-seismic-brace-v1']:[])]:isAutonomousCoordinationFamily(op)?['autonomous-coordination-family-v1']:
     op?.operationType==='rollback_ai_batch'?['ai-batch-ledger-v1']:
     ['refresh_qa_coordination_view','place_qa_issue_markers','clear_qa_issue_markers'].includes(op?.operationType)?['qa-coordination-view-v1']:
     isSleeveGeneration(op)?['parametric-penetration-sleeve-family-v1']:
@@ -102,7 +132,7 @@ export function coordinationFamilyName(role,specification,explicit){
 }
 export function applyFamilyNameDefault(op){
  if(op?.operationType!=='generate_parametric_family'||op.familyName!==undefined)return op;
- const role=({mep_penetration_sleeve_round:'roundSleeve',mep_penetration_sleeve_rectangular:'rectangularSleeve',mep_inline_pipe_accessory:'pipeAccessory',mep_inline_duct_accessory:'ductAccessory',autonomous_coordination_device:op.connectorKind==='wall_hydrant_dn65'?'hydrant':op.connectorKind==='round_pipe'?'pipeAccessory':op.connectorKind==='rectangular_duct'?'ductAccessory':'device'})[op.geometryKind];
+ const role=({mep_penetration_sleeve_round:'roundSleeve',mep_penetration_sleeve_rectangular:'rectangularSleeve',mep_inline_pipe_accessory:'pipeAccessory',mep_inline_duct_accessory:'ductAccessory',autonomous_coordination_device:op.connectorKind==='wall_hydrant_dn65'?'hydrant':op.connectorKind==='lighting_power'?'parkingLight':op.connectorKind==='panel_power'?'panel':op.connectorKind==='round_pipe'?'pipeAccessory':op.connectorKind==='rectangular_duct'?'ductAccessory':'device'})[op.geometryKind];
  if(!role)return op;
  const dims=role==='hydrant'?['DN65']:role==='roundSleeve'?[op.innerDiameterMm,op.lengthMm]:role==='rectangularSleeve'?[op.innerWidthMm,op.innerHeightMm,op.lengthMm]:role==='pipeAccessory'?[op.diameterMm,op.lengthMm]:role==='ductAccessory'?[op.widthMm,op.heightMm,op.lengthMm]:[op.widthMm,op.depthMm,op.heightMm];
  if(dims.some(v=>v!=='DN65'&&(!Number.isFinite(v)||v<=0)))throw Error('Cannot name a family without verified dimensions.');

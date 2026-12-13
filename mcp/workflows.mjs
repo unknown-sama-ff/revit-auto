@@ -1,7 +1,8 @@
+import {validateWave2HeatmapView} from './wave2-compliance.mjs';
 import {validateDrawingProjection,validateDrawingDimension} from './drawing-040-input.mjs';
-import {isFlushTerminal,isCoordinationExecution,validateNative036Operation} from './native-036-input.mjs';
+import {isFlushTerminal,isMixedTrayTee,isCoordinationExecution,validateNative036Operation} from './native-036-input.mjs';
 import {bimOperationNames,validateBimOperation} from './bim-governance.mjs';
-import {isAutonomousCoordinationFamily,validateAutonomousCoordinationFamily,isSleeveGeneration,validateSleeveGeneration,isInlineAccessoryGeneration,validateInlineAccessoryGeneration,validateDuctFacePlacement,validatePipeTypeConfiguration} from './mep-authoring-input.mjs';
+import {isLightingRetrofit,validateLightingRetrofit,isSupportFrame,validateSupportFrame,isAutonomousCoordinationFamily,validateAutonomousCoordinationFamily,isSleeveGeneration,validateSleeveGeneration,isInlineAccessoryGeneration,validateInlineAccessoryGeneration,validateDuctFacePlacement,validatePipeTypeConfiguration} from './mep-authoring-input.mjs';
 import {validateLightingMove} from './lighting-move.mjs';
 import {validateStair} from './stair-rules.mjs';
 import {validateOpening} from './opening-rules.mjs';
@@ -28,11 +29,11 @@ export const OPERATIONS = new Set([
   ...bimOperationNames,
   'move_lighting_fixtures','adjust_structural_endpoints','create_family_instance','duplicate_type','duplicate_architecture_type','set_parameter','delete_element','rollback_ai_batch','refresh_qa_coordination_view','place_qa_issue_markers','clear_qa_issue_markers','load_family',
   'create_level','create_grid','create_structural_column','create_structural_beam','create_isolated_foundation','create_wall_foundation','create_rebar_set','create_rebar_stirrup','create_ceiling','create_wall','create_floor','create_opening','create_room','create_stair','create_railing','configure_curtain_wall_type','configure_railing_type','create_material','duplicate_material','create_footprint_roof','assign_material','set_compound_layer_material','set_compound_layer_width','set_compound_layers','create_fill_pattern','set_material_appearance','paint_face','create_direct_shape','edit_slab_shape','create_toposolid','create_room_separation','create_model_line','create_filled_region','move_elements','rotate_elements','copy_elements','mirror_elements','join_geometry',
-  'create_circuit','create_wire','reshape_tray_route_stock','connect_wall_hydrant_branch','connect_adaptive_duct_junction','bridge_mep_crossing_gap','split_and_offset_mep_run','split_and_reduce_duct_run','connect_duct_terminal_branch','create_cable_tray','create_conduit','create_view_plan','create_view_3d','create_drawing_projection','create_drawing_dimension','create_view_section','set_view_display',
+  'create_circuit','create_wire','reshape_tray_route_stock','connect_mixed_tray_tee_outward','connect_wall_hydrant_branch','place_cold_water_riser_terminal','connect_adaptive_duct_junction','bridge_mep_crossing_gap','split_and_offset_mep_run','split_and_reduce_duct_run','connect_duct_terminal_branch','create_cable_tray','create_conduit','create_view_plan','create_view_3d','create_coordination_heatmap_view','create_drawing_projection','create_drawing_dimension','create_view_section','set_view_display',
   'create_elevation_views','create_callout_view','apply_view_template','set_view_filter_override',
   'edit_curtain_grid','create_wall_sweep','switch_join_order','unjoin_geometry','cut_geometry_void',
   'create_toposolid_subdivision','set_toposolid_stability','bind_shared_parameter','write_element_storage_metadata',
-  'break_mep_curve','insert_inline_accessory','add_mep_insulation','create_flex_mep',
+  'place_duct_end_cap','break_mep_curve','insert_inline_accessory','duplicate_mep_insulation_type','add_mep_insulation','create_flex_mep',
   'create_extrusion_roof','create_roof_edge_element','create_shaft_opening','create_ramp',
   'create_spot_annotation','configure_color_fill_scheme','create_revision_cloud','configure_schedule_formatting',
   'configure_project_coordinates','create_model_group','place_model_group','purge_unused_elements',
@@ -171,21 +172,51 @@ function stripGroupKey(op) {
   return rest;
 }
 
+export function validateSprinklerDeferral(ops, gate) {
+  if(!gate || !Object.hasOwn(gate,'sprinklerProbeOnly'))return false;
+  const split=ops[0], arm=ops[1], drop=ops[5], head=ops[6], tee=ops[7], join=ops[12];
+  const at=(c,p)=>c?.domain==='DomainPiping' && c.shape==='Round' &&
+    c.toleranceMm>0 && c.toleranceMm<=0.1 && ['xMm','yMm','zMm'].every(k=>Number.isFinite(p?.[k]) && c.point?.[k]===p[k]);
+  if(gate.sprinklerProbeOnly!==true || ops.length!==13 || split?.operationType!=='break_mep_curve' ||
+    !Number.isSafeInteger(gate.sourcePipeId) || gate.sourcePipeId<=0 || split.elementId!==gate.sourcePipeId ||
+    !split.id || !arm?.id || !head?.id || !drop?.id || arm.operationType!=='create_pipe' || drop.operationType!=='create_pipe' ||
+    tee?.operationType!=='create_fitting' || tee.fittingType!=='tee' || tee.firstElementId!==split.elementId ||
+    tee.secondElementId!=='@'+split.id || tee.thirdElementId!=='@'+arm.id ||
+    ![tee.firstConnector,tee.secondConnector,tee.thirdConnector].every(c=>at(c,split.breakPoint)) ||
+    head.operationType!=='create_family_instance' || join?.operationType!=='connect_elements' ||
+    join.firstElementId!=='@'+drop.id || join.secondElementId!=='@'+head.id ||
+    !at(join.firstConnector,drop.end) || !at(join.secondConnector,drop.end))
+    throw new Error('Sprinkler probe requires the exact reviewed split station and drop endpoint.');
+  return true;
+}
+
 export function validateOperations(operations, {mepRouteGate=false}={}) {
   if (!Array.isArray(operations) || operations.length < 1 || operations.length > 1000) throw new Error('A plan needs 1..1000 operations.');
   const normalized = operations.map(stripGroupKey);
+  validateSprinklerDeferral(normalized,mepRouteGate);
+  if(normalized.length!==1&&normalized.some(o=>o&&Object.hasOwn(o,"createCoordinationPanelDistribution")))
+    throw new Error("Coordination panel distribution requires one isolated panel replacement.");
   if(normalized.some(o=>o && Object.hasOwn(o,'reuseTrayElbowSymbolId') &&
       (!mepRouteGate||o.operationType!=='create_fitting'||o.fittingType!=='elbow'||
        !Number.isSafeInteger(o.reuseTrayElbowSymbolId)||o.reuseTrayElbowSymbolId<=0)))
     throw new Error('Explicit tray elbow reuse requires a positive existing type ID and pinned native route gate.');
+  if(normalized.some(o=>o && Object.hasOwn(o,'reuseTrayTeeSymbolId') &&
+      (!mepRouteGate||o.operationType!=='create_fitting'||o.fittingType!=='tee'||
+       Object.hasOwn(o,'reducerSetbackMm')||!Number.isSafeInteger(o.reuseTrayTeeSymbolId)||o.reuseTrayTeeSymbolId<=0||
+       ['first','second','third'].some(side=>typeof o[side+'ElementId']!=='string'||
+          !o[side+'ElementId'].startsWith('@')||
+          !normalized.some(q=>q?.operationType==='create_cable_tray'&&'@'+q.id===o[side+'ElementId'])))))
+    throw new Error('Exact tray tee requires a pinned native route gate, existing symbol ID and three newly created tray end aliases.');
   if(!mepRouteGate&&normalized.some(o=>o?.operationType==="reshape_tray_route_stock"))
     throw new Error("In-place tray stock reshape needs a pinned native route gate.");
   if(normalized.some(isCoordinationExecution)&&normalized.length!==1&&!(mepRouteGate&&normalized.filter(isCoordinationExecution).length===1&&normalized.some(o=>['connect_adaptive_duct_junction','split_and_offset_mep_run'].includes(o.operationType))))
     throw new Error('Native coordination execution requires a standalone atomic plan.');
+  if(normalized.some(op=>op?.operationType==='connect_mixed_tray_tee_outward')&&(normalized.length!==1||mepRouteGate))
+    throw new Error('Port-led tray route must be the sole native operation and owns its bounded quality gate.');
   if(normalized.some(op=>op?.operationType==='move_viewport_label')&&normalized.length!==1)throw new Error('Viewport label changes must be the only operation in a reviewed plan.');
   if(normalized.some(op=>op?.operationType==='move_lighting_fixtures')&&normalized.length!==1)throw new Error('A lighting move must be the only operation in the reviewed plan.');
   if(normalized.some(isFoundationGeneration) && normalized.length!==1) throw new Error("Foundation RFA generation must be the only operation in a reviewed plan.");
-  if (normalized.some(op=>isInlineAccessoryGeneration(op)||isFlushTerminal(op)||isSleeveGeneration(op)||isAutonomousCoordinationFamily(op)) && normalized.length !== 1)
+  if (normalized.some(op=>isSupportFrame(op)||isLightingRetrofit(op)||isInlineAccessoryGeneration(op)||isFlushTerminal(op)||isMixedTrayTee(op)||isSleeveGeneration(op)||isAutonomousCoordinationFamily(op)) && normalized.length !== 1)
     throw new Error('Inline MEP RFA generation must be a standalone atomic plan.');
   const known = new Set(), duplicateTypeAliases = new Set(),movedPlacements=new Set(),gridNames=new Set(),newSheetNumbers=new Set();
   for (const op of normalized) {
@@ -215,9 +246,12 @@ export function validateOperations(operations, {mepRouteGate=false}={}) {
     switch (op.operationType) {
       case 'move_lighting_fixtures': validateLightingMove(op); break;
       case 'generate_parametric_family':
+        if(Object.hasOwn(op,'sourceFamilyId')&&!isLightingRetrofit(op))throw Error('sourceFamilyId belongs only to a lighting retrofit.');
+        if(isLightingRetrofit(op)){validateLightingRetrofit(op);break;}
+        if(isSupportFrame(op)){validateSupportFrame(op);break;}
         if(isAutonomousCoordinationFamily(op)){validateAutonomousCoordinationFamily(op);break;}
         if(isSleeveGeneration(op)){validateSleeveGeneration(op);break;}
-        if (isFlushTerminal(op)) break;
+        if (isFlushTerminal(op)||isMixedTrayTee(op)) break;
         if (isInlineAccessoryGeneration(op)) validateInlineAccessoryGeneration(op);
         else if (isFoundationGeneration(op)) validateFoundationGeneration(op);
         else if (['systemType','pressureClass','lengthMm','diameterMm'].some(key => Object.hasOwn(op,key)))
@@ -237,6 +271,13 @@ export function validateOperations(operations, {mepRouteGate=false}={}) {
         if(op.placementMode!==undefined&&(op.placementMode!=='legacyPoint'||op.hostElementId!==undefined))throw new Error('legacyPoint cannot be combined with a host and is the only supported explicit placementMode.');
         if(op.fixedStructuralRole!==undefined&&(!['column','beam'].includes(op.fixedStructuralRole)||op.placementMode!==undefined||op.hostElementId!==undefined))
           throw new Error('Fixed structural point placement requires an explicit role and no host or alternate placement mode.');
+        if (op.supportAnchor !== undefined) {
+          const a=op.supportAnchor, ids=['linkInstanceId','leftElementId','rightElementId'];
+          if(!a || typeof a !== 'object' || Array.isArray(a) || Object.keys(a).length!==3 ||
+             ids.some(k=>!Number.isSafeInteger(a[k]) || a[k]<=0) ||
+             ['hostElementId','hostFace','coordinationHost','linkedFloorUnderside','replaceElementId','steelSeatNormal','placementMode'].some(k=>Object.hasOwn(op,k)))
+            throw Error('Support anchors require three explicit native IDs and independent placement.');
+        }
         if (op.linkedFloorUnderside !== undefined) {
           const h = op.linkedFloorUnderside;
           const positiveId = id => Number.isSafeInteger(id) && id > 0;
@@ -525,6 +566,7 @@ export function validateOperations(operations, {mepRouteGate=false}={}) {
         requireField(op,'name');
         if (op.perspective !== undefined && typeof op.perspective !== 'boolean') throw new Error('create_view_3d: perspective must be boolean.');
         break;
+      case 'create_coordination_heatmap_view': validateWave2HeatmapView(op); break;
       case 'create_drawing_projection': validateDrawingProjection(op); break;
       case 'create_drawing_dimension': validateDrawingDimension(op); break;
       case 'create_view_section':
@@ -533,6 +575,49 @@ export function validateOperations(operations, {mepRouteGate=false}={}) {
         number(op,'minZMm'); number(op,'maxZMm'); number(op,'depthMm',true);
         if (op.maxZMm - op.minZMm < 10) throw new Error('create_view_section: maxZMm must exceed minZMm by >= 10 mm.');
         break;
+      case 'connect_mixed_tray_tee_outward': {
+        const exact=(v,fields,optional=[])=>v&&typeof v==='object'&&!Array.isArray(v)&&fields.every(k=>Object.hasOwn(v,k))&&
+          Object.keys(v).every(k=>fields.includes(k)||optional.includes(k));
+        const xyz=x=>Array.isArray(x)&&x.length===3&&x.every(Number.isFinite);
+        const id=x=>Number.isSafeInteger(x)&&x>0;
+        const ix=x=>Number.isSafeInteger(x)&&x>=0;
+        if(!exact(op,['operationType','symbolId','knot','legs','minClearanceMm'],['registeredPartition','expectedMetadataIds','connectedMain'])||
+           !id(op.symbolId)||!xyz(op.knot)||!Number.isFinite(op.minClearanceMm)||op.minClearanceMm<2200||
+           !Array.isArray(op.legs)||op.legs.length!==3||
+           (!Object.hasOwn(op,"connectedMain")&&new Set(op.legs.map(l=>l?.anchorElementId)).size!==3)||
+           op.legs.some(l=>!exact(l,['anchorElementId','anchorConnectorId','waypoints'])||!id(l.anchorElementId)||
+             !ix(l.anchorConnectorId)||!Array.isArray(l.waypoints)||l.waypoints.length>12||!l.waypoints.every(xyz)))
+          throw new Error('Port-led tray requires one symbol, exact 3 open anchors and bounded coordinate legs.');
+        if(Object.hasOwn(op,'connectedMain')){
+          const m=op.connectedMain,[a,b,c]=op.legs;
+          if(!exact(m,['retainedPeerId','retainedPeerConnectorId','movedPeerId','movedPeerConnectorId'],['branchRetractionMm','pairedBorrow'])||
+             (Object.hasOwn(m,"branchRetractionMm")&&(!Number.isFinite(m.branchRetractionMm)||m.branchRetractionMm<1||m.branchRetractionMm>(m.pairedBorrow?2000:300)))||
+             (Object.hasOwn(m,'pairedBorrow')&&(()=>{
+               const q=m.pairedBorrow;
+               return !exact(q,['donorId','supportId','linkId','deckId','segment','seamShiftMm'])||
+                 !Object.hasOwn(m,'branchRetractionMm')||![q.donorId,q.supportId,q.linkId,q.deckId,q.segment].every(id)||
+                 q.segment<2||q.segment>c.waypoints.length||!Number.isFinite(q.seamShiftMm)||q.seamShiftMm<1||q.seamShiftMm>1000||
+                 new Set([m.retainedPeerId,m.movedPeerId,a.anchorElementId,c.anchorElementId,q.donorId,q.supportId,q.linkId]).size!==7;
+             })())||
+             !id(m.retainedPeerId)||!id(m.movedPeerId)||!ix(m.retainedPeerConnectorId)||!ix(m.movedPeerConnectorId)||
+             new Set([m.retainedPeerId,m.movedPeerId,a.anchorElementId,c.anchorElementId]).size!==4||
+             a.anchorElementId!==b.anchorElementId||a.anchorConnectorId===b.anchorConnectorId||
+             a.waypoints.length||b.waypoints.length||(op.registeredPartition&&op.registeredPartition.leg<2))
+            throw new Error('Connected tray main requires exact two far peers and a distinct open branch.');
+        }
+        if(Object.hasOwn(op,'expectedMetadataIds')){
+          const q=op.expectedMetadataIds;
+          if(!Array.isArray(q)||q.length<1||q.length>6||!q.every(id)||new Set(q).size!==q.length||
+            q.includes(op.symbolId)||op.legs.some(l=>q.includes(l.anchorElementId)))
+            throw new Error('Port-led tray metadata proof accepts only 1–6 unique, distinct exact IDs.');
+        }
+        const r=op.registeredPartition;
+        if(Object.hasOwn(op,'registeredPartition')&&(!exact(r,['leg','segment','linkInstanceId','linkedHostId','registrationId'])||
+           !ix(r.leg)||r.leg>=3||!ix(r.segment)||r.segment>op.legs[r.leg].waypoints.length||
+           !id(r.linkInstanceId)||!id(r.linkedHostId)||typeof r.registrationId!=='string'||r.registrationId.trim()!==r.registrationId||
+           !r.registrationId||r.registrationId.length>100))throw new Error('Port-led tray wall registration must identify the exact leg and stock segment.');
+        break;
+      }
       case 'set_view_display':
         if(op.hideClutterCategories!==undefined&&(!Array.isArray(op.hideClutterCategories)||op.hideClutterCategories.length<1||
           op.hideClutterCategories.length>2||new Set(op.hideClutterCategories).size!==op.hideClutterCategories.length||
@@ -578,6 +663,7 @@ export function validateOperations(operations, {mepRouteGate=false}={}) {
       case 'create_opening': validateOpening(op); break;
       case 'create_room': validateRoomIdentity(op); point(op); break;
       case 'create_stair': validateStair(op); break;
+      case 'duplicate_mep_insulation_type': requireField(op,'sourceTypeId'); requireField(op,'materialId'); requireField(op,'name'); break;
       case 'duplicate_type': requireField(op,'sourceTypeId'); requireField(op,'name'); break;
       case 'refresh_qa_coordination_view': {
         const groups=['mainElementIds','sleeveElementIds','newElementIds','openElementIds'];
@@ -612,6 +698,12 @@ export function validateOperations(operations, {mepRouteGate=false}={}) {
       case 'create_circuit':
         if (!Array.isArray(op.elementIds) || !op.elementIds.length) throw new Error('A circuit needs elementIds.');
         requireField(op,'panelId'); break;
+      case 'place_duct_end_cap':
+        ['elementId','symbolId','portIndex','cadTerminalRef'].forEach(f=>requireField(op,f));
+        if(!Number.isSafeInteger(op.portIndex)||op.portIndex<0||op.portIndex>2147483647||
+            typeof op.cadTerminalRef!=='string'||!op.cadTerminalRef.trim()||op.cadTerminalRef.length>128||/[\x00-\x1f\x7f]/.test(op.cadTerminalRef))
+          throw new Error('End cap requires an exact native connector and positive CAD terminal reference.');
+        break;
       case 'create_wire': ['firstElementId','secondElementId','viewId','wireTypeId'].forEach(f => requireField(op,f)); break;
       case 'create_view_plan': requireField(op,'viewFamilyTypeId'); break;
       case 'create_sheet':

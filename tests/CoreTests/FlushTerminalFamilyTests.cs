@@ -5,6 +5,18 @@ internal static class FlushTerminalFamilyTests
 {
     internal static void Run(Action<string, Action> test)
     {
+        test("Seismic support requires lateral side, open rise and explicit coordination artifact", () =>
+        {
+            var op=Input("ExhaustAir");op.Remove("systemType");
+            op["familyName"]="RA_自建_抗震支吊架";op["saveRfaPath"]="RA_自建_抗震支吊架.rfa";
+            op["geometryKind"]="mep_support_frame";op["frameWidthMm"]=15;op["depthMm"]=40;
+            foreach (var side in new[]{"left","right"}) {op["seismicBrace"]=side;Check(op);}
+            foreach(var (key,value) in new (string,object)[]{("seismicBrace","up"),("heightMm",239),("frameWidthMm",41),("loadIntoProject",true),("familyName","Other")})
+            {
+                try{Check(new Dictionary<string,object>(op){[key]=value});throw new Exception(key);}
+                catch(BridgeException){}
+            }
+        });
         const string kind = "mep_duct_terminal_flush";
         static Dictionary<string, object> Input(string system) => new()
         {
@@ -15,6 +27,24 @@ internal static class FlushTerminalFamilyTests
         };
         static void Check(Dictionary<string, object> op) =>
             ParametricFamilyGeneratorRules.Validate(JsonSerializer.SerializeToElement(op));
+        test("Mixed tray tee fits three independent rectangular profiles in isolated RFA", () =>
+        {
+            var q=Input("ExhaustAir");
+            foreach(var k in new[]{"systemType","widthMm","heightMm","depthMm"})q.Remove(k);
+            q["geometryKind"]="mep_mixed_tray_tee";
+            q["familyName"]="RA_自建_桥架水平三通";
+            q["westWidthMm"]=400;q["westHeightMm"]=150;
+            q["eastWidthMm"]=600;q["eastHeightMm"]=200;
+            q["branchWidthMm"]=800;q["branchHeightMm"]=200;q["armExtensionMm"]=100;
+            Check(q);
+            if(!ParametricFamilyGeneratorRules.IsIsolatedArtifact("mep_mixed_tray_tee"))throw new Exception("Artifact not isolated.");
+            foreach(var k in new[]{"branchHeightMm","westWidthMm","armExtensionMm","loadIntoProject"}){
+                var bad=new Dictionary<string,object>(q);
+                bad[k]=k=="loadIntoProject"?(object)true:0;
+                try{Check(bad);throw new Exception("Accepted invalid profile property "+k);}
+                catch(BridgeException){}
+            }
+        });
         foreach (var system in new[] { "SupplyAir", "ExhaustAir", "ReturnAir" })
             test($"Flush terminal accepts {system}", () => Check(Input(system)));
         test("Flush terminal readback rejects an inward neck, reversed port and extra connectors", () =>

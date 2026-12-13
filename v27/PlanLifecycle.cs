@@ -28,7 +28,7 @@ internal static class PlanLifecycle
 
 internal sealed record IsolatedOperationGroup(string Key, (JsonElement Operation, int Index)[] Operations);
 internal sealed record IsolatedGroupResult(string GroupKey, string Status, string? FailedOperationType = null,
-    long? FailedElementId = null, string? ErrorCode = null, string? ErrorMessage = null);
+    long? FailedElementId = null, string? ErrorCode = null, string? ErrorMessage = null, object? DiagnosticDetails = null);
 
 internal static class PlanExecutionRules
 {

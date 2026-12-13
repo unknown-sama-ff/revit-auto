@@ -1,8 +1,10 @@
 import {z} from 'zod';
 export const collisionCategories = ['OST_MechanicalEquipment','OST_PipeCurves','OST_PipeFitting','OST_DuctCurves','OST_DuctFitting','OST_Walls','OST_Floors','OST_StructuralColumns','OST_StructuralFraming','OST_StructuralFoundation','OST_Columns','OST_Ceilings','OST_Roofs','OST_GenericModel','OST_StructConnections'];
 export const extendedMepCollisionCategories = ["OST_CableTray","OST_CableTrayFitting","OST_DuctTerminal","OST_Sprinklers","OST_DuctAccessory","OST_PipeAccessory","OST_PlumbingFixtures"];
-collisionCategories.push(...extendedMepCollisionCategories);
+export const insulationCollisionCategories = ["OST_PipeInsulations","OST_DuctInsulations"];
+collisionCategories.push(...extendedMepCollisionCategories,...insulationCollisionCategories);
 export const collisionRequiredFeatures = args => [
+  ...(args.candidateCategories?.some(x=>insulationCollisionCategories.includes(x)) ? ['collision-insulation-host-scope-v1'] : []),
   ...(args.candidateCategories?.some(x=>x==='OST_GenericModel'||x==='OST_StructConnections') ? ['collision-explicit-generic-connections-v1'] : []),
   ...(args.candidateCategories?.some(x=>extendedMepCollisionCategories.includes(x)) ? ['collision-explicit-mep-categories-v1'] : [])
 ];

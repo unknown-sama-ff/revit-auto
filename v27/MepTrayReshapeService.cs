@@ -192,4 +192,139 @@ internal static class MepTrayReshapeService
             throw Bad("Exact fitting identity or reciprocal connection was not retained.");
         return f;
     }
+    internal static object? ReadTrayDefaults(Element e)
+    {
+        if (e is not CableTrayType type) return null;
+        object Slot(BuiltInParameter key)
+        {
+            var id=type.get_Parameter(key)?.AsElementId();
+            var sym=id is { Value: >0 } ? type.Document.GetElement(id) as FamilySymbol : null;
+            return new {symbolId=id?.Value, family=sym?.FamilyName, typeName=sym?.Name,
+                resolved=sym?.Category?.BuiltInCategory==BuiltInCategory.OST_CableTrayFitting};
+        }
+        return new {
+            typeId=type.Id.Value, withFitting=type.IsWithFitting,
+            tee=Slot(BuiltInParameter.RBS_CURVETYPE_DEFAULT_TEE_PARAM),
+            transition=Slot(BuiltInParameter.RBS_CURVETYPE_DEFAULT_TRANSITION_PARAM),
+            horizontalBend=Slot(BuiltInParameter.RBS_CURVETYPE_DEFAULT_HORIZONTAL_BEND_PARAM),
+            up=Slot(BuiltInParameter.RBS_CURVETYPE_DEFAULT_ELBOWUP_PARAM),
+            down=Slot(BuiltInParameter.RBS_CURVETYPE_DEFAULT_ELBOWDOWN_PARAM)
+        };
+    }
+    internal static object? ReadTrayProfiles(Element e)
+    {
+        if(e.Category?.BuiltInCategory is not (BuiltInCategory.OST_CableTray or BuiltInCategory.OST_CableTrayFitting))return null;
+        var manager=e is CableTray t ? t.ConnectorManager : (e as FamilyInstance)?.MEPModel?.ConnectorManager;
+        return manager?.Connectors.Cast<Connector>()
+            .Where(c=>c.ConnectorType==ConnectorType.End && c.Shape==ConnectorProfileType.Rectangular)
+            .Select(c=>new{connectorId=c.Id,widthMm=c.Width*Foot,heightMm=c.Height*Foot}).ToArray();
+    }
+    internal static FamilyInstance PlaceExactHorizontalTee(Document doc, Connector[] a, long symbolId)
+    {
+        var trays=a.Select(c=>c.Owner as CableTray).ToArray();
+        if(a.Length!=3 || trays.Any(t=>t is null) || trays.Select(t=>t!.Id).Distinct().Count()!=3 ||
+            doc.GetElement(trays[0]!.LevelId) is not Level level ||
+            doc.GetElement(new ElementId(symbolId)) is not FamilySymbol s ||
+            s.Category?.BuiltInCategory!=BuiltInCategory.OST_CableTrayFitting ||
+            s.Family.FamilyPlacementType!=FamilyPlacementType.OneLevelBased ||
+            ModelingModePreference.Read(RuntimeFiles.DirectoryPath).Mode!="coordination")
+            throw Bad("An exact configured horizontal tray tee and coordination mode are required.");
+        var explicitMixed = s.FamilyName.StartsWith("RA_自建_桥架水平三通",StringComparison.Ordinal);
+        if(trays.Any(t=>t!.LevelId!=level.Id || doc.GetElement(t.GetTypeId()) is not CableTrayType type ||
+            (!explicitMixed && type.get_Parameter(BuiltInParameter.RBS_CURVETYPE_DEFAULT_TEE_PARAM)?.AsElementId()!=s.Id)))
+            throw Bad("The exact symbol must be the configured horizontal tee on all three tray types.");
+        var knot=a[0].Origin;
+        if(a.Any(c=>c.IsConnected||c.Domain!=Domain.DomainCableTrayConduit||
+            c.Shape!=ConnectorProfileType.Rectangular||c.Origin.DistanceTo(knot)*Foot>.1))
+            throw Bad("Expected three coincident open rectangular tray ends.");
+        var profiles=a.Select(c=>(W:c.Width,H:c.Height)).ToArray();
+        if(profiles.Any(p=>!(p.W>0 && p.H>0)) || (!explicitMixed && (Math.Abs(profiles[0].W-profiles[1].W)*Foot>.1||
+            Math.Abs(profiles[0].H-profiles[1].H)*Foot>.1)))
+            throw Bad("Opposed tray tee ports must share a main profile. Use a separate transition.");
+        var v=a.Select(c=>c.CoordinateSystem.BasisZ.Normalize()).ToArray();
+        if(v.Any(q=>Math.Abs(q.Z)>1e-6)||v[0].DotProduct(v[1])>-.999999||Math.Abs(v[0].DotProduct(v[2]))>1e-6)
+            throw Bad("Expected opposed horizontal main ports and a perpendicular branch.");
+        var ids=a.Select(c=>c.Id).ToArray();
+        var farPorts=trays.Select((t,i)=>Ends(t!).Single(c=>c.Id!=ids[i])).ToArray();
+        var farIds=farPorts.Select(c=>c.Id).ToArray();
+        var farPoints=farPorts.Select(c=>c.Origin).ToArray();
+        static string[] NativePeers(Connector c)=>c.IsConnected
+            ? c.AllRefs.Cast<Connector>().Where(p=>p.ConnectorType==ConnectorType.End&&c.IsConnectedTo(p)&&p.IsConnectedTo(c))
+                .Select(p=>p.Owner.Id.Value+":"+p.Id).OrderBy(x=>x,StringComparer.Ordinal).ToArray()
+            : [];
+        var farPeers=farPorts.Select(NativePeers).ToArray();
+        if(!s.IsActive){s.Activate();doc.Regenerate();}
+        var f=doc.Create.NewFamilyInstance(new XYZ(knot.X,knot.Y,knot.Z-level.ProjectElevation),s,level,Autodesk.Revit.DB.Structure.StructuralType.NonStructural);
+        doc.Regenerate();
+        Connector[] Ports()=>f.MEPModel?.ConnectorManager?.Connectors.Cast<Connector>().Where(c=>c.ConnectorType==ConnectorType.End).ToArray()??[];
+        bool MatchSize(Connector c,int i)=>c.Domain==Domain.DomainCableTrayConduit&&c.Shape==ConnectorProfileType.Rectangular&&
+            Math.Abs(c.Width-profiles[i].W)*Foot<=.1&&Math.Abs(c.Height-profiles[i].H)*Foot<=.1;
+        var q=Ports();
+        if(q.Length!=3||q.Any(c=>c.Shape!=ConnectorProfileType.Rectangular||c.Domain!=Domain.DomainCableTrayConduit))
+            throw Bad($"Configured tray tee {symbolId} must expose three rectangular tray ends, got {q.Length}.");
+        var fits=new List<(double Angle,int[] Ids)>();
+        foreach(var first in q){
+            var dir=first.CoordinateSystem.BasisZ.Normalize();
+            var angle=Math.Atan2(dir.CrossProduct(-v[0]).Z,dir.DotProduct(-v[0]));
+            var rot=Transform.CreateRotation(XYZ.BasisZ,angle);
+            var map=v.Select(u=>q.Where(c=>rot.OfVector(c.CoordinateSystem.BasisZ.Normalize()).DotProduct(u)<-.999999).ToArray()).ToArray();
+            if(map.All(x=>x.Length==1)&&map.Select(x=>x[0].Id).Distinct().Count()==3)fits.Add((angle,map.Select(x=>x[0].Id).ToArray()));
+        }
+        if(fits.Count!=1)throw Bad("Native tee axes do not align uniquely.");
+        var fit=fits[0];
+        if(Math.Abs(fit.Angle)>1e-10)ElementTransformUtils.RotateElement(doc,f.Id,Line.CreateUnbound(knot,XYZ.BasisZ),fit.Angle);
+        doc.Regenerate();
+        Connector[] Mapped()=>fit.Ids.Select(id=>Ports().Single(c=>c.Id==id)).ToArray();
+        // Drive the fresh instance through its axis-matched native connector bindings only.
+        string Diagnostic()=>string.Join("; ",Mapped().Select((c,i)=>
+            $"role={i} port={c.Id} expected={profiles[i].W*Foot:F2}x{profiles[i].H*Foot:F2} actual={c.Width*Foot:F2}x{c.Height*Foot:F2} mm"));
+        if(explicitMixed && !Mapped().Select((c,i)=>MatchSize(c,i)).All(ok=>ok))
+            throw Bad($"Fixed tray tee profile mismatch: {Diagnostic()}");
+        for(int i=0;i<3;i++)
+        {
+            try
+            {
+                var port=Mapped()[i];
+                if(Math.Abs(port.Width-profiles[i].W)*Foot>.1){port.Width=profiles[i].W;doc.Regenerate();}
+                port=Mapped()[i];
+                if(Math.Abs(port.Height-profiles[i].H)*Foot>.1){port.Height=profiles[i].H;doc.Regenerate();}
+            }
+            catch(Exception ex) when(ex is Autodesk.Revit.Exceptions.InvalidOperationException or Autodesk.Revit.Exceptions.ArgumentException)
+            {
+                throw Bad($"Tray tee {symbolId} cannot drive native profile {i}: {ex.Message}. {Diagnostic()}");
+            }
+        }
+        if(!Mapped().Select((c,i)=>MatchSize(c,i)).All(ok=>ok))throw Bad($"Tray tee incompatible size bindings: {Diagnostic()}");
+        q=Mapped();
+        var center=q[0].Origin-v[0]*((q[0].Origin-q[2].Origin).DotProduct(v[0]));
+        ElementTransformUtils.MoveElement(doc,f.Id,knot-center);
+        doc.Regenerate();q=Mapped();
+        for(int i=0;i<3;i++){
+            var lc=(LocationCurve)trays[i]!.Location;
+            if(lc.Curve is not Line l)throw Bad("Only straight new tails may be trimmed.");
+            var isStart=l.GetEndPoint(0).DistanceTo(knot)*Foot<=.1;
+            var far=l.GetEndPoint(isStart?1:0);
+            var trim=(knot-q[i].Origin).DotProduct(v[i])*Foot;
+            var residual=q[i].Origin-knot+v[i]*(trim/Foot);
+            if(residual.GetLength()*Foot>.1||trim<=0||trim>1000||l.Length*Foot-trim<100||
+                (far-knot).Normalize().DotProduct(v[i])>-.999999)throw Bad($"Exact tee tail {i}: unsafe native axial takeout {trim:F3} mm.");
+            lc.Curve=isStart?Line.CreateBound(q[i].Origin,far):Line.CreateBound(far,q[i].Origin);
+        }
+        doc.Regenerate();q=Mapped();
+        for(int i=0;i<3;i++){
+            var end=Ends(trays[i]!).Single(c=>c.Id==ids[i]);
+            if(end.Origin.DistanceTo(q[i].Origin)*Foot>.1||end.IsConnected)throw Bad("Trimmed tee endpoint is no longer exact/open.");
+            end.ConnectTo(q[i]);
+        }
+        doc.Regenerate();q=Mapped();
+        if(f.Symbol.Id!=s.Id || Enumerable.Range(0,3).Any(i=>!MatchSize(q[i],i)||!Ends(trays[i]!).Any(c=>c.Id==ids[i]&&MatchSize(c,i)&&c.Origin.DistanceTo(q[i].Origin)*Foot<=.1&&c.IsConnectedTo(q[i])&&q[i].IsConnectedTo(c))))
+            throw Bad("Failed native exact tee reciprocal readback.");
+        for(int i=0;i<3;i++){
+            var far=Ends(trays[i]!).Single(c=>c.Id==farIds[i]);
+            if(far.Origin.DistanceTo(farPoints[i])*Foot>.01 || !NativePeers(far).SequenceEqual(farPeers[i]))
+                throw Bad("Exact tee changed the location or physical links of a remote tail port.");
+        }
+        return f;
+    }
+
 }

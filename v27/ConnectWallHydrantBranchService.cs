@@ -56,9 +56,31 @@ internal static class ConnectWallHydrantBranchService
             throw Bad("Insufficient forward axial stock for DN65 native elbow.");
         return(f,p,inlet.Id,a,b,k,far,trim>0,sys);
     }
+    sealed record UnionMain(Pipe Other, ElementId Removed, int JoinPort, XYZ Center, int FarPort, XYZ FarOrigin,
+        XYZ FarAxis, HashSet<(string,int)> FarPeers);
+    static UnionMain ReadUnion(Document d, ElementId id, Pipe source, Connector end, ElementId system)
+    {
+        if(d.GetElement(id) is not FamilyInstance u || u.Pinned || u.GroupId!=ElementId.InvalidElementId ||
+           u.MEPModel is not Autodesk.Revit.DB.Mechanical.MechanicalFitting {PartType:PartType.Union} m ||
+           u.Location is not LocationPoint loc || Ports(m.ConnectorManager) is not [var a,var b] ||
+           !Round65(a)||!Round65(b)||!Round65(end)|| Peers(end) is not [var into] || into.Owner.Id!=id ||
+           !Reciprocal(end,into)||Peers(into).Length!=1)
+            throw Bad("Only an exact two-port DN65 pipe union may be replaced by a tee.");
+        var opposite=a.Id==into.Id?b:a;
+        if(Peers(opposite) is not [var outPort]||!Reciprocal(opposite,outPort)||!Wet65(outPort)||
+           outPort.Owner is not Pipe other||other.Id==source.Id||other.Pinned||other.GroupId!=ElementId.InvalidElementId||
+           other.Location is not LocationCurve {Curve:Line} ||
+           other.get_Parameter(BuiltInParameter.RBS_PIPING_SYSTEM_TYPE_PARAM)?.AsElementId()!=system||
+           Ports(other.ConnectorManager) is not [_,_] ||
+           outPort.CoordinateSystem.BasisZ.DotProduct(end.CoordinateSystem.BasisZ)>-.999999||
+           end.Origin.DistanceTo(loc.Point)>200/Mm||outPort.Origin.DistanceTo(loc.Point)>200/Mm)
+            throw Bad("Union spare side does not resolve to a second exact opposed wet DN65 main.");
+        var far=Ports(other.ConnectorManager).Single(c=>c.Id!=outPort.Id);
+        return new(other,id,outPort.Id,loc.Point,far.Id,far.Origin,far.CoordinateSystem.BasisZ,Peers(far).Select(c=>(c.Owner.UniqueId,c.Id)).ToHashSet());
+    }
     // Reviewed waypoints run from source to the cabinet. Each crossing is bound to
     // one fresh leg, with native structure/through-bore verification in this transaction.
-    internal static (IReadOnlyList<ElementId> affected, Func<object> verify) ExecuteReviewedRoute(
+    internal static (IReadOnlyList<ElementId> affected, Func<object> verify, long? otherMainId) ExecuteReviewedRoute(
         Document d, FamilyInstance cabinet, Connector inlet, JsonElement spec, double clearance)
     {
         var sourceId=spec.GetProperty("pipeId").GetInt64();
@@ -70,7 +92,7 @@ internal static class ConnectWallHydrantBranchService
            d.GetElement(system) is not PipingSystemType {SystemClassification:MEPSystemClassification.FireProtectWet}||
            Ports(source.ConnectorManager) is not [_,_]||
            source.ConnectorManager.Lookup(spec.GetProperty("pipeConnectorId").GetInt32()) is not Connector initial||
-           initial.IsConnected||initial.ConnectorType!=ConnectorType.End||initial.Shape!=ConnectorProfileType.Round||
+           initial.ConnectorType!=ConnectorType.End||initial.Shape!=ConnectorProfileType.Round||
            initial.PipeSystemType!=PipeSystemType.FireProtectWet||initial.Radius*2*Mm is <64.9 or >100.1||
            source.Pinned||source.GroupId!=ElementId.InvalidElementId)
             throw Bad("Reviewed route requires an exact unprotected open wet pipe port (DN65–DN100) and one open wet DN65 cabinet inlet.");
@@ -83,11 +105,13 @@ internal static class ConnectWallHydrantBranchService
         if(tap!=null && (line.Distance(tap)>Tol||tap.DistanceTo(initial.Origin)*Mm<400||tap.DistanceTo(farPosition)*Mm<400||
            source.GetDependentElements(null).Any(id=>d.GetElement(id) is InsulationLiningBase or FamilyInstance)))
             throw Bad("Takeoff station needs reviewed straight stock of at least 400 mm on both sides and no hosted branch or insulation.");
+        var union=JsonDefaults.Int64(spec,"replaceUnionId") is long u?ReadUnion(d,new ElementId(u),source,initial,system):null;
+        if(union is null && initial.IsConnected)throw Bad("Expected a free main port unless replacing an exact union.");
         var originalOpen=initial.Origin;
-        XYZ[] nodes=[tap??initial.Origin,..spec.GetProperty("waypoints").EnumerateArray().Select(Pt),inlet.Origin];
+        XYZ[] nodes=[union?.Center??tap??initial.Origin,..spec.GetProperty("waypoints").EnumerateArray().Select(Pt),inlet.Origin];
         var axes=nodes.Zip(nodes.Skip(1),(a,b)=>b-a).ToArray();
         if(axes.Any(v=>v.GetLength()*Mm<80)||axes.Sum(v=>v.GetLength())*Mm>60000||
-           (tap==null?axes[0].Normalize().DotProduct(initial.CoordinateSystem.BasisZ)<.999999:
+           (tap==null&&union is null?axes[0].Normalize().DotProduct(initial.CoordinateSystem.BasisZ)<.999999:
                Math.Abs(axes[0].Normalize().DotProduct(line.Direction))>1e-5)||
            axes[^1].Normalize().DotProduct(inlet.CoordinateSystem.BasisZ)>-.999999||
            axes.Zip(axes.Skip(1),(a,b)=>a.Normalize().DotProduct(b.Normalize())).Any(dot=>Math.Abs(dot)>.002&&Math.Abs(dot-Math.Sqrt(.5))>.002))
@@ -107,7 +131,18 @@ internal static class ConnectWallHydrantBranchService
         }
         var first=At(pipes[0],nodes[0]);
         Pipe? split=null; FamilyInstance? tapFitting=null;
-        if(tap is {} station){
+        if(union is not null){
+            var ownedCenterLines=d.GetElement(union.Removed).GetDependentElements(null)
+                .Where(id=>d.GetElement(id) is { } e && e.GetType()==typeof(Element) &&
+                    e.Category?.BuiltInCategory==BuiltInCategory.OST_PipeFittingCenterLine && e.OwnerViewId==ElementId.InvalidElementId).ToHashSet();
+            var erased=d.Delete(union.Removed);
+            if(!erased.Contains(union.Removed)||erased.Any(id=>id!=union.Removed&&!ownedCenterLines.Contains(id)))
+                throw Bad("Native union replacement would remove an element outside its verified owned centerlines.");
+            d.Regenerate();
+            tapFitting=d.Create.NewTeeFitting(source.ConnectorManager.Lookup(sourcePort),union.Other.ConnectorManager.Lookup(union.JoinPort),
+                At(pipes[0],nodes[0]))??throw Bad("Native tee failed at reviewed union.");
+            fittings.Add(tapFitting);
+        }else if(tap is {} station){
             split=d.GetElement(PlumbingUtils.BreakCurve(d,source.Id,station)) as Pipe??throw Bad("Native wet main split failed.");
             d.Regenerate();
             tapFitting=d.Create.NewTeeFitting(At(source,station),At(split,station),At(pipes[0],station))
@@ -117,6 +152,22 @@ internal static class ConnectWallHydrantBranchService
         else fittings.Add(d.Create.NewTransitionFitting(source.ConnectorManager.Lookup(sourcePort),first)??throw Bad("Native DN100 to DN65 transition failed."));
         At(pipes[^1],nodes[^1]).ConnectTo(cabinet.MEPModel!.ConnectorManager.Lookup(cabinetPort));
         d.Regenerate();
+        FamilyInstance? valve=null;
+        XYZ valveAt=XYZ.Zero;
+        double valveFace=0;
+        if(spec.TryGetProperty("serviceValve",out var v)){
+            var valveSymbol=new ElementId(v.GetProperty("symbolId").GetInt64());
+            if(d.GetElement(valveSymbol) is not FamilySymbol symbol || symbol.Category?.Id.Value!=(long)BuiltInCategory.OST_PipeAccessory ||
+               !symbol.FamilyName.Contains("PN16",StringComparison.OrdinalIgnoreCase))throw Bad("Select a project PN16 pipe accessory type.");
+            var leg=pipes[v.GetProperty("legIndex").GetInt32()];valveAt=Pt(v.GetProperty("center"));valveFace=v.GetProperty("faceToFaceMm").GetDouble();
+            var receipt=MepAdvancedRoutingService.Execute(d,JsonSerializer.SerializeToElement(new{operationType="insert_inline_accessory",mepCurveId=leg.Id.Value,
+                symbolId=valveSymbol.Value,position=v.GetProperty("center"),connectEnds=true}),arg=>new ElementId(arg.GetInt64()));
+            if(receipt.Created.Count!=2||d.GetElement(new ElementId(receipt.Created[0])) is not Pipe half||
+               d.GetElement(new ElementId(receipt.Created[1])) is not FamilyInstance accessory)throw Bad("Native isolation valve did not produce two declared elements.");
+            valve=accessory;fittings.Add(accessory);pipes.Add(half);
+            var comments=accessory.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS);
+            if(comments is null||comments.IsReadOnly||!comments.Set("LOD350: PN16 coordination; approved product required before construction"))throw Bad("Valve coordination marker not writable.");
+        }
         var acks=new List<OperationReceipt>();
         var walls=new List<MepPenetrationSleevesRules.VerifiedTrayWallPair>();
         if(spec.TryGetProperty("wallSleeves",out var crossings)){
@@ -168,11 +219,25 @@ internal static class ConnectWallHydrantBranchService
                     throw Bad("Native tee failed to retain both outer main ends.");
                 ends.AddRange(paired.Where(q=>Peers(q).Any(peer=>route.Contains(peer.Owner.Id))));
             }
+            if(union is not null){
+                if(d.GetElement(union.Removed) is not null)throw Bad("Reviewed union still exists.");
+                var otherFar=union.Other.ConnectorManager.Lookup(union.FarPort);
+                if(otherFar.Origin.DistanceTo(union.FarOrigin)>.01/Mm||otherFar.CoordinateSystem.BasisZ.DotProduct(union.FarAxis)<.999999||
+                   !Peers(otherFar).Select(x=>(x.Owner.UniqueId,x.Id)).ToHashSet().SetEquals(union.FarPeers)||Peers(otherFar).Any(x=>!Reciprocal(otherFar,x)))
+                    throw Bad("Second main far end changed.");
+                ends.Add(union.Other.ConnectorManager.Lookup(union.JoinPort));
+            }
+            if(valve is not null){
+                if(Ports(valve.MEPModel!.ConnectorManager) is not [var a,var b]||!Wet65(a)||!Wet65(b)||
+                   Math.Abs(a.Origin.DistanceTo(b.Origin)*Mm-valveFace)>.1||
+                   ((a.Origin+b.Origin)/2).DistanceTo(valveAt)>Tol)throw Bad("Valve wetted ports, CAD midpoint or face-to-face length mismatches.");
+            }
             if(ends.Any(x=>Peers(x) is not [var next]||!route.Contains(next.Owner.Id)||!Reciprocal(x,next))||
                ends[0].Origin.DistanceTo(nodes[^1])>Tol||ends.Skip(1).Any(x=>x.Origin.DistanceTo(nodes[0])*Mm>300))
                 throw Bad("Both reviewed route ends must join reciprocally within the approved station.");
             var network=route.Append(source.Id).Append(cabinet.Id).ToHashSet();
             if(split is not null)network.Add(split.Id);
+            if(union is not null)network.Add(union.Other.Id);
             foreach(var id in route){
                 var p=d.GetElement(id);
                 var m=p is Pipe pp?pp.ConnectorManager:(p as FamilyInstance)?.MEPModel?.ConnectorManager;
@@ -183,11 +248,13 @@ internal static class ConnectWallHydrantBranchService
                 }
             }
             foreach(var a in acks)a.VerifyBimReadback?.Invoke();
-            var geometry=MepCoordinationExecutionGuard.Verify(d,affected,clearance,verifiedPipeWalls:walls);
+            var geometry=MepCoordinationExecutionGuard.Verify(d,union is null?affected:affected.Append(union.Other.Id),clearance,verifiedPipeWalls:walls);
             return new {geometry,sourceNominalMm=nominal,fixtureInletDiameterMm=65,sleeves=acks.Select(a=>a.Evidence).ToArray(),
+                retiredUnionId=union?.Removed.Value,modifiedOtherMainId=union?.Other.Id.Value,serviceValveId=valve?.Id.Value,
+                valveFaceToFaceMm=valve is null?(double?)null:valveFace,
                 holeCut=false,linkedModelModified=false};
         }
-        return (affected,Verify);
+        return (affected,Verify,union?.Other.Id.Value);
     }
     internal static void Validate(Document d,JsonElement op)=>_=Resolve(d,op);
     internal static (IReadOnlyList<ElementId> affected,Action verify) Execute(Document d,JsonElement op)

@@ -14,6 +14,16 @@ internal static class InlineAccessoryFamilyRulesTests
 
     internal static void Run(Action<string, Action> test)
     {
+        test("electrical setting voltage uses directly stored volts, not connector internal units", () =>
+        {
+            if (!ParametricFamilyGeneratorRules.MatchesElectricalSettingVoltage(380,380) ||
+                !ParametricFamilyGeneratorRules.MatchesElectricalSettingVoltage(219.99999999999997,220) ||
+                ParametricFamilyGeneratorRules.MatchesElectricalSettingVoltage(35.3031552,380) ||
+                ParametricFamilyGeneratorRules.MatchesElectricalSettingVoltage(4090.285958,380) ||
+                ParametricFamilyGeneratorRules.MatchesElectricalSettingVoltage(double.NaN,220) ||
+                ParametricFamilyGeneratorRules.MatchesElectricalSettingVoltage(null,220))
+                throw new Exception("VoltageType matching altered the units or accepted an invalid value.");
+        });
         test("autonomous device requires explicit opt-in, semantic connector kind, and namespaced matching artifact", () =>
         {
             const string box = """{"operationType":"generate_parametric_family","familyName":"RA_Gen_Envelope","geometryKind":"autonomous_coordination_device","connectorKind":"none","autonomous":true,"widthMm":300,"depthMm":200,"heightMm":100,"saveRfaPath":"RA_Gen_Envelope.rfa","loadIntoProject":false}""";
@@ -46,6 +56,18 @@ internal static class InlineAccessoryFamilyRulesTests
             {
                 try { Validate(malformed); } catch (BridgeException e) when(e.Code=="invalid_operation") { continue; }
                 throw new Exception("Unexpected wall hydrant acceptance.");
+            }
+        });
+        test("electrical coordination requires valid explicit load and panel datum", () =>
+        {
+            const string fixture = """{"operationType":"generate_parametric_family","familyName":"RA_Gen_Light","geometryKind":"autonomous_coordination_device","connectorKind":"lighting_power","autonomous":true,"widthMm":300,"depthMm":200,"heightMm":100,"voltageV":220,"poles":1,"apparentLoadVa":28,"saveRfaPath":"RA_Gen_Light.rfa","loadIntoProject":false}""";
+            var panel = fixture.Replace("lighting_power","panel_power").Replace("\"heightMm\"","\"mountDatum\":\"wall_back_bottom\",\"heightMm\"").Replace("\"apparentLoadVa\":28","\"apparentLoadVa\":0");
+            Validate(fixture);
+            Validate(panel);
+            foreach(var invalid in new[]{fixture.Replace("220","0"),fixture.Replace("\"poles\":1","\"poles\":1.5"),panel.Replace("wall_back_bottom","center"),panel.Replace("\"apparentLoadVa\":0","\"apparentLoadVa\":28")})
+            {
+                try { Validate(invalid); } catch(BridgeException) { continue; }
+                throw new Exception("Unexpected electrical connector acceptance.");
             }
         });
         test("low wall devices use only three exact floor-relative mounting datums", () =>

@@ -39,6 +39,20 @@ internal static class MepAdvancedRoutingRules
         var type = JsonDefaults.String(op, "operationType");
         switch (type)
         {
+            case "place_duct_end_cap":
+                ValidateAllowed(op, ["operationType", "id", "dependencies", "elementId", "portIndex", "symbolId", "cadTerminalRef", "reviewedService", "expectedSystemTypeId", "sourceTerminalId"]);
+                RequireIdOrRef(op, "elementId");
+                RequireIdOrRef(op, "symbolId");
+                if (JsonDefaults.Int64(op, "portIndex") is not long capPort || capPort < 0 || capPort > int.MaxValue ||
+                    JsonDefaults.String(op, "cadTerminalRef") is not {Length: >0 and <=128} witness ||
+                    string.IsNullOrWhiteSpace(witness) || witness.Any(char.IsControl))
+                    throw Invalid("End cap requires an exact native connector and positive CAD terminal reference.");
+                if(JsonDefaults.Has(op,"reviewedService") || JsonDefaults.Has(op,"expectedSystemTypeId") || JsonDefaults.Has(op,"sourceTerminalId")){
+                    if(JsonDefaults.String(op,"reviewedService") is not ("smoke" or "ventilation")) throw Invalid("Unknown reviewed air service.");
+                    RequireIdOrRef(op,"expectedSystemTypeId"); RequireIdOrRef(op,"sourceTerminalId");
+                }
+                break;
+
             case "break_mep_curve":
                 ValidateAllowed(op, ["operationType", "id", "dependencies", "elementId", "breakPoint", "fraction"]);
                 RequireIdOrRef(op, "elementId");
@@ -57,6 +71,16 @@ internal static class MepAdvancedRoutingRules
                 ValidatePointOrFraction(op, "position", "fraction");
                 if (op.TryGetProperty("connectEnds", out var ce) && ce.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
                     throw Invalid("insert_inline_accessory connectEnds must be a boolean.");
+                break;
+
+            case "duplicate_mep_insulation_type":
+                ValidateAllowed(op, ["operationType", "id", "dependencies", "sourceTypeId", "materialId", "name"]);
+                if (JsonDefaults.Int64(op, "sourceTypeId") is not > 0)
+                    throw Invalid("Insulation duplicate source must be an existing native type.");
+                RequireIdOrRef(op, "materialId");
+                var newName = JsonDefaults.String(op, "name");
+                if (string.IsNullOrWhiteSpace(newName) || newName.Length > 120 || newName.Trim() != newName || newName.Any(char.IsControl))
+                    throw Invalid("Insulation duplicate type requires an explicit valid name.");
                 break;
 
             case "add_mep_insulation":

@@ -123,6 +123,7 @@ internal static class SheetLayoutService
                     ownerViewId = viewport.OwnerViewId.Value,
                     viewId = viewport.ViewId.Value,
                     content = ReadOutline(viewport.GetBoxOutline),
+                    labelHidden = doc.GetElement(viewport.GetTypeId())?.get_Parameter(BuiltInParameter.VIEWPORT_ATTR_SHOW_LABEL)?.AsInteger()==0,
                     label = ReadOutline(viewport.GetLabelOutline)
                 };
             }).Take(1001).ToArray();

@@ -1,10 +1,11 @@
+import {validateWave2HeatmapView, wave2Feature} from './wave2-compliance.mjs';
 import net from 'node:net';
 import {validateDrawingProjection} from './drawing-040-input.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
-import {isFlushTerminal,isCoordinationExecution,isCoordinationDevice,validateNative036Operation} from './native-036-input.mjs';
+import {isFlushTerminal,isMixedTrayTee,isCoordinationExecution,isCoordinationDevice,validateNative036Operation} from './native-036-input.mjs';
 import { bimOperationNames } from './bim-governance.mjs';
 import { isAutonomousCoordinationFamily,validateAutonomousCoordinationFamily,isSleeveGeneration,validateSleeveGeneration,isInlineAccessoryGeneration, mepAuthoringFeatures, validateInlineAccessoryGeneration } from './mep-authoring-input.mjs';
 import { buildStallReceipt, classifyRevitBridgeStall, inspectRevitHostState } from './stall-recovery.mjs';
@@ -16,7 +17,7 @@ const READONLY_RETRY_DELAY_MS = 150;
 const READONLY_NATIVE_METHODS = new Set([
   'revit.view.selection_filter', 'revit.parameter_table.resolve', 'revit.parameter_table.export',
   'revit.audit.run', 'revit.changes.get', 'revit.collision.check', 'revit.connector.resolve',
-  'revit.ai.batch.list', 'revit.context.get', 'revit.electrical.audit', 'revit.element.dependencies', 'revit.element.storage_schemas', 'revit.document.version_diff',
+  'revit.coordination.continuity_corridor', 'revit.coordination.wave2_audit', 'revit.ai.batch.list', 'revit.context.get', 'revit.electrical.audit', 'revit.element.dependencies', 'revit.element.storage_schemas', 'revit.document.version_diff',
   'revit.family.library.get', 'revit.family.text_notes', 'revit.flow.diagnose', 'revit.inspect', 'revit.room.get', 'revit.material.quantities', 'revit.cad.facade_catalog',
   'revit.links.list', 'revit.links.elements', 'revit.links.vertical_probe', 'revit.links.cad_geometry', 'revit.schedule.data', 'revit.mep.disconnects',
   'revit.structural.analytical_audit', 'revit.mep.system_balance', 'revit.cad.trace_index', 'revit.boq.extract',
@@ -38,12 +39,35 @@ function requireFeatures(info,required){
 export async function callRevit(method,params = {},signal,{requiredFeatures=[],inspectHostState=inspectRevitHostState,probeTimeoutMs=2000}={}) {
   if(!Array.isArray(requiredFeatures)||requiredFeatures.length>64||requiredFeatures.some(f=>typeof f!=='string'||!f.trim()||f.length>200))
     throw Object.assign(new Error('Invalid internal requiredFeatures.'),{code:'invalid_required_features'});
+  if(method==='revit.plan.create' && params.mepRouteGate?.domesticColdRoute) requiredFeatures=[...new Set([...requiredFeatures,'mep-domestic-cold-route-v1'])];
   if(method==='revit.plan.create') {
     const invalid=(code,message)=>{throw Object.assign(new Error(message),{code});};
     const mode=params.executionMode;
     if(mode!==undefined && mode!=='atomic' && mode!=='group_isolated')
       invalid('invalid_execution_mode','executionMode must be atomic or group_isolated.');
     const operations=Array.isArray(params.operations)?params.operations:[];
+    if(params.coordinationFirstArticleProbe!==undefined && typeof params.coordinationFirstArticleProbe!=='boolean')
+      invalid('coordination_probe_invalid','coordinationFirstArticleProbe must be a boolean.');
+    if(params.coordinationFirstArticleProbe===true){
+      if(operations.length!==1 || mode==='group_isolated' ||
+         !['create_family_instance','connect_mixed_tray_tee_outward'].includes(operations[0]?.operationType) ||
+         typeof params.documentIdentity!=='string'||!params.documentIdentity.trim()||
+         !Number.isSafeInteger(params.expectedRevision)||params.expectedRevision<0)
+        invalid('coordination_probe_invalid','Rollback first article requires a pinned standalone supported operation.');
+      requiredFeatures=[...requiredFeatures,'coordination-first-article-rollback-v1'];
+    }
+    if(operations.some(op=>op?.geometryKind==='mep_support_frame'&&Object.hasOwn(op,'seismicBrace')))
+      requiredFeatures=[...requiredFeatures,'mep-seismic-brace-v1'];
+    if(operations.some(o=>o?.operationType==='bind_shared_parameter'&&(Object.hasOwn(o,'inventoryIncrementIds')||Object.hasOwn(o,'inventoryProtectedDigest'))))
+      requiredFeatures=[...new Set([...requiredFeatures,'ifc-protected-increment-v1'])];
+    if(operations.some(o=>o?.operationType==='place_cold_water_riser_terminal'))
+      requiredFeatures=[...new Set([...requiredFeatures,'cold-water-verified-terminal-v1'])];
+    if(params.mepRouteGate?.registeredTrayPartitions)
+      requiredFeatures=[...new Set([...requiredFeatures,'tray-registered-partition-v1'])];
+    if(operations.some(op=>op&&Object.hasOwn(op,"createCoordinationPanelDistribution"))){
+      if(operations.length!==1||mode!=="group_isolated")invalid("invalid_coordination_panel_distribution","Coordination panel distribution requires a standalone isolated panel replacement.");
+      requiredFeatures=[...requiredFeatures,"coordination-panel-distribution-v1"];
+    }
     const guardedAdaptive=Boolean(params.mepRouteGate)&&operations.filter(isCoordinationExecution).length===1&&
       operations.some(op=>['connect_adaptive_duct_junction','split_and_offset_mep_run'].includes(op?.operationType));
     if(params.mepRouteGate||params.rfiChanges)requiredFeatures=[...requiredFeatures,'refined-coordination-rfi-v1'];
@@ -56,6 +80,10 @@ export async function callRevit(method,params = {},signal,{requiredFeatures=[],i
       !Number.isSafeInteger(params.expectedRevision)||params.expectedRevision<0||operations.some((op,i)=>isCoordinationDevice(op)&&
       op.groupKey!==undefined&&operations.some((peer,j)=>i!==j&&peer?.groupKey===op.groupKey))))
       invalid('device_requires_isolation','Each coordination device requires a singleton isolated group and an exact document pin.');
+    if(operations.some(op=>op?.geometryKind==="coordination_lighting_connector_retrofit")) {
+      if(operations.length!==1||mode==="group_isolated")invalid("lighting_retrofit_requires_isolation","Lighting artifact retrofit requires an isolated atomic plan.");
+      requiredFeatures=[...requiredFeatures,"coordination-lighting-retrofit-v1"];
+    }
     const inlineAccessory = operations.find(isInlineAccessoryGeneration);
     const autonomous=operations.find(isAutonomousCoordinationFamily);
     if(autonomous){if(mode==='group_isolated'||operations.length!==1)invalid('operation_requires_atomic','Autonomous coordination RFA generation requires a standalone atomic plan.'); const {groupKey,...op}=autonomous;validateAutonomousCoordinationFamily(op);}
@@ -63,7 +91,7 @@ export async function callRevit(method,params = {},signal,{requiredFeatures=[],i
       invalid('operation_requires_atomic','Batch rollback requires a standalone atomic plan.');
     const sleeve=operations.find(isSleeveGeneration);
     if(sleeve){if(mode==='group_isolated'||operations.length!==1)invalid('operation_requires_atomic','Sleeve generation requires standalone atomic.');const {groupKey,...op}=sleeve;validateSleeveGeneration(op);}
-    const flush = operations.find(isFlushTerminal);
+    const flush = operations.find(o=>isFlushTerminal(o)||isMixedTrayTee(o));
     if(flush&&(mode==='group_isolated'||operations.length!==1))invalid('operation_requires_atomic','Flush terminal RFA generation must be a standalone atomic plan.');
     for(const op of operations){if(op&&typeof op==='object'){const {groupKey,...operation}=op;validateNative036Operation(operation);}}
     if (inlineAccessory) {
@@ -80,6 +108,10 @@ export async function callRevit(method,params = {},signal,{requiredFeatures=[],i
         invalid('bim_requires_atomic','BIM governance requires an atomic plan and exact chat approval.');
       if(params.topologicalWallOrder===true || params.topologicalBuildOrder===true)
         invalid('group_order_conflict','group_isolated preserves first-seen group order and cannot use topological reordering.');
+    }
+    if(operations.some(op=>op?.operationType==='create_coordination_heatmap_view')){
+      if(operations.length!==1||mode==='group_isolated'||!params.documentIdentity||!Number.isSafeInteger(params.expectedRevision)||params.expectedRevision<0||operations[0].sourceRevision!==params.expectedRevision) invalid('wave2_report_requires_atomic','Use one reviewed heatmap view operation with exact document pin.');
+      validateWave2HeatmapView(operations[0]); requiredFeatures=[...new Set([...requiredFeatures,wave2Feature])];
     }
     if(mode==='group_isolated' || grouped.length)
       requiredFeatures=[...new Set([...requiredFeatures,'plan-group-isolated-v1'])];
@@ -119,7 +151,8 @@ export async function callRevit(method,params = {},signal,{requiredFeatures=[],i
   if(method==='revit.links.cad_geometry' && params.outputJsonlPath !== undefined)
     requiredFeatures=[...new Set([...requiredFeatures,'confined-cad-jsonl-export'])];
   if(method==='revit.export.ifc')
-    requiredFeatures=[...new Set([...requiredFeatures,'controlled-ifc-export','confined-ifc-export'])];
+    requiredFeatures=[...new Set([...requiredFeatures,'controlled-ifc-export','confined-ifc-export',...(params.inventoryPset===true?['ifc-native-inventory-pset-v1']:[]),
+      ...(params.inventoryIncrementIds!==undefined||params.inventoryProtectedDigest!==undefined?['ifc-protected-increment-v1']:[])])];
   if(method==='revit.export.pdf')
     requiredFeatures=[...new Set([...requiredFeatures,'controlled-pdf-export'])];
   if(method==='revit.export.dwg')
@@ -149,7 +182,7 @@ export async function callRevit(method,params = {},signal,{requiredFeatures=[],i
   }
   if (info.protocol !== 'revit-auto-2027-v2') throw new Error('An old or incompatible Revit add-in is still running. Save your project and restart Revit. Writes are blocked before sending any model operation.');
   requireFeatures(info,requiredFeatures);
-  const requiredFeature = {'revit.links.vertical_probe':'linked-vertical-solid-probe-v1','revit.changes.get':'document-change-history','revit.room.get':'room-boundaries','revit.type.resolve':'native-type-resolver','revit.view.export_image':'view-image-export','revit.view.export_images':'batch-view-image-export','revit.view.get':'view-settings','revit.connector.resolve':'connector-resolution','revit.audit.run':'mechanical-port-audit-tristate','revit.electrical.audit':'electrical-circuit-audit','revit.collision.check':'collision-check','revit.flow.diagnose':'flow-direction-diagnostic','revit.external_asset.metadata':'external-family-metadata-audit','revit.family.library.get':'controlled-family-loading','revit.family.text_notes':'family-text-notes','revit.element.dependencies':'bounded-element-dependencies','revit.stairs.connections':'native-stair-connections','revit.element.storage_schemas':'element-storage-schema-audit','revit.document.version_diff':'document-version-diff','revit.sheet.layout':'sheet-layout-diagnostics',...Object.fromEntries(['prepare','get','verify_scope','save_once','post_exit_once','open_saved_copy_once','stop'].map(action=>['revit.lifecycle.'+action,'local-test-copy-lifecycle']))}[method];
+  const requiredFeature = {'revit.coordination.continuity_corridor':'mep-continuity-corridor-preview-v1','revit.coordination.wave2_audit':'coordination-compliance-wave2-v1','revit.links.vertical_probe':'linked-vertical-solid-probe-v1','revit.changes.get':'document-change-history','revit.room.get':'room-boundaries','revit.type.resolve':'native-type-resolver','revit.view.export_image':'view-image-export','revit.view.export_images':'batch-view-image-export','revit.view.get':'view-settings','revit.connector.resolve':'connector-resolution','revit.audit.run':'mechanical-port-audit-tristate','revit.electrical.audit':'electrical-circuit-audit','revit.collision.check':'collision-check','revit.flow.diagnose':'flow-direction-diagnostic','revit.external_asset.metadata':'external-family-metadata-audit','revit.family.library.get':'controlled-family-loading','revit.family.text_notes':'family-text-notes','revit.element.dependencies':'bounded-element-dependencies','revit.stairs.connections':'native-stair-connections','revit.element.storage_schemas':'element-storage-schema-audit','revit.document.version_diff':'document-version-diff','revit.sheet.layout':'sheet-layout-diagnostics',...Object.fromEntries(['prepare','get','verify_scope','save_once','post_exit_once','open_saved_copy_once','stop'].map(action=>['revit.lifecycle.'+action,'local-test-copy-lifecycle']))}[method];
   if (requiredFeature && !info.features?.includes(requiredFeature)) {
     const error=new Error(method==='revit.stairs.connections' ? 'The loaded Revit plugin lacks native-stair-connections. Load the separately approved stair-query build before using this read-only tool. No model write was requested.' : 'The running Revit plugin does not yet expose '+method+'. Save your work and restart Revit to load v0.4.0. No model write was requested.');
     error.code='feature_not_loaded';error.details={requiredFeatures:[requiredFeature],loadedVersion:info.version};throw error;
@@ -204,6 +237,7 @@ export async function callRevit(method,params = {},signal,{requiredFeatures=[],i
     if(params.operations?.some(op=>op.operationType==='create_model_line'))required.push('controlled-model-lines');
     if(params.operations?.some(op=>['create_view_3d','create_view_section'].includes(op.operationType)))required.push('controlled-view-creation');
     if(params.operations?.some(op=>op.operationType==='set_view_display'))required.push('controlled-view-display');
+    if(params.operations?.some(op=>op.operationType==='connect_mixed_tray_tee_outward'))required.push('mep-port-led-tray-route-v1');
     if(params.operations?.some(op=>op.operationType==='create_filled_region'))required.push('controlled-2d-annotations');
     if(params.operations?.some(op=>op.operationType==='join_geometry'))required.push('controlled-geometry-join');
     if(params.operations?.some(op=>op.operationType==='join_geometry'&&(op.action==='ensure_first_cuts'||Object.hasOwn(op,'ensureFirstCutting'))))required.push('deterministic-join-cut-order');

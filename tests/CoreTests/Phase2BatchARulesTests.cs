@@ -34,6 +34,13 @@ internal static class Phase2BatchARulesTests
             Throws("invalid_operation", () => PlanRules.Validate(Json("""[{"operationType":"create_flex_mep","kind":"pipe","typeId":400,"systemTypeId":401,"levelId":10,"points":[{"xMm":0,"yMm":0}]}]""")));
         });
 
+        test("Native insulation type duplicate rejects hidden edits and invalid sources", () =>
+        {
+            PlanRules.Validate(Json("""[{"operationType":"duplicate_mep_insulation_type","sourceTypeId":20,"materialId":21,"name":"绝热协调"}]"""));
+            Throws("invalid_operation", () => MepAdvancedRoutingRules.Validate(Json("""{"operationType":"duplicate_mep_insulation_type","sourceTypeId":"@prior","materialId":21,"name":"绝热协调"}""")));
+            Throws("invalid_operation", () => PlanRules.Validate(Json("""[{"operationType":"duplicate_mep_insulation_type","sourceTypeId":20,"materialId":21,"name":"绝热协调","modifyOriginal":true}]""")));
+        });
+
         // Slice #37: Extrusion roofs, roof edges, shaft openings, ramps
         test("Slice37 roof/shaft/ramp operations accept valid payloads", () =>
         {

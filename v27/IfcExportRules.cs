@@ -10,7 +10,10 @@ internal sealed record IfcExportInput(
     string IfcVersion,
     bool ExportBaseQuantities,
     int SpaceBoundaryLevel,
-    long? FilterViewId);
+    long? FilterViewId,
+    bool InventoryPset = false, string? ProbeDigest = null, int? ProbeCount = null, IfcInventoryIncrement? Increment = null);
+
+internal sealed record IfcInventoryIncrement(long[] TargetIds,string ProtectedDigest);
 
 // Pure validation rules for controlled non-mutating IFC delivery export.
 internal static class IfcExportRules
@@ -20,7 +23,7 @@ internal static class IfcExportRules
     [
         "documentIdentity", "expectedRevision",
         "outputDirectory", "fileName", "ifcVersion",
-        "exportBaseQuantities", "spaceBoundaryLevel", "filterViewId"
+        "exportBaseQuantities", "spaceBoundaryLevel", "filterViewId", "inventoryPset", "inventoryProbeDigest", "inventoryProbeCount", "inventoryIncrementIds", "inventoryProtectedDigest"
     ];
     private static readonly string[] AllowedVersions = ["IFC2x3CV2", "IFC4", "IFC4RV", "IFC4DTV"];
 
@@ -79,8 +82,38 @@ internal static class IfcExportRules
             filterViewId = vid;
         }
 
-        return new(identity, revision, outputDirectory, fileName, ifcVersion, exportBaseQuantities, spaceBoundaryLevel, filterViewId);
+        string? probeDigest=null;int? probeCount=null;
+        if(request.TryGetProperty("inventoryProbeDigest",out var h) || request.TryGetProperty("inventoryProbeCount",out _))
+        {
+            if(h.ValueKind!=JsonValueKind.String || !System.Text.RegularExpressions.Regex.IsMatch(h.GetString()??"","^[a-f0-9]{64}$") ||
+               !request.TryGetProperty("inventoryProbeCount",out var n) || !n.TryGetInt32(out var count) || count is <1 or >15000 ||
+               !request.TryGetProperty("inventoryPset",out var on) || on.ValueKind!=JsonValueKind.True)
+                throw Invalid("Rollback inventory probe requires exact digest/count and requested Pset.");
+            probeDigest=h.GetString();probeCount=count;
+        }
+        var increment=ReadIncrement(request,probeCount);
+        return new(identity, revision, outputDirectory, fileName, ifcVersion, exportBaseQuantities, spaceBoundaryLevel, filterViewId,
+            request.TryGetProperty("inventoryPset",out var include) ? (include.ValueKind is JsonValueKind.True or JsonValueKind.False ? include.GetBoolean() : throw Invalid("inventoryPset must be boolean.")) : false,probeDigest,probeCount,increment);
     }
+
+    internal static IfcInventoryIncrement? ReadIncrement(JsonElement request,int? total)
+    {
+        var hasIds=request.TryGetProperty("inventoryIncrementIds",out var ids);
+        var hasDigest=request.TryGetProperty("inventoryProtectedDigest",out var digest);
+        if(!hasIds&&!hasDigest)return null;
+        if(!hasIds||!hasDigest||!total.HasValue||ids.ValueKind!=JsonValueKind.Array ||
+            ids.GetArrayLength() is <1 or >2000 || ids.GetArrayLength()>=total.Value ||
+            digest.ValueKind!=JsonValueKind.String ||
+            !System.Text.RegularExpressions.Regex.IsMatch(digest.GetString()??"","^[a-f0-9]{64}$"))
+            throw Invalid("Increment correction requires a bounded exact ID list, protected digest and pinned full inventory count.");
+        var targets=ids.EnumerateArray().Select(x=>x.ValueKind==JsonValueKind.Number&&x.TryGetInt64(out var id)&&id>0&&id<=MaxSafeInteger?id:0).ToArray();
+        if(targets.Contains(0)||targets.Distinct().Count()!=targets.Length)
+            throw Invalid("Increment IDs must be unique positive safe element IDs.");
+        return new(targets,digest.GetString()!);
+    }
+
+    internal static bool CanPopulateIncrement(string? prior,IReadOnlySet<string> verifiedProtectedCodes) =>
+        string.IsNullOrEmpty(prior) || verifiedProtectedCodes.Contains(prior);
 
     private static string RequiredString(JsonElement obj, string field, int maxLen)
     {

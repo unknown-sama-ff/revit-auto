@@ -63,7 +63,7 @@ function checkText(text) {
 export function validateAnnotationCreation(op) {
   if (!isObject(op)) throw fail('2D annotation operation must be an object.');
   if (op.operationType === 'create_text_note') {
-    const allowed = [...metadata, 'viewId', 'textTypeId', 'text', 'point', 'widthMm', 'rotationDegrees'];
+    const allowed = [...metadata, 'viewId', 'textTypeId', 'text', 'point', 'widthMm', 'rotationDegrees', 'sheetReservationMm', 'legendSwatch', 'draftingLegend'];
     if (Object.keys(op).some(k => !allowed.includes(k))) {
       throw fail('Unsupported create_text_note field.');
     }
@@ -80,6 +80,33 @@ export function validateAnnotationCreation(op) {
     if (Object.hasOwn(op, 'rotationDegrees')) {
       if (typeof op.rotationDegrees !== 'number' || !Number.isFinite(op.rotationDegrees) || op.rotationDegrees < -360 || op.rotationDegrees > 360) {
         throw fail('rotationDegrees must be a finite number between -360 and 360.');
+      }
+    }
+    if (Object.hasOwn(op,'sheetReservationMm')){
+      const r=op.sheetReservationMm;
+      if(!Array.isArray(r)||r.length!==4||r.some(x=>typeof x!=='number'||!Number.isFinite(x)||Math.abs(x)>5000)||r[0]>=r[2]||r[1]>=r[3]||
+         op.widthMm===undefined||op.point.xMm<r[0]||((op.rotationDegrees??0)===0&&op.point.xMm+op.widthMm>r[2])||op.point.yMm<r[1]||op.point.yMm>r[3])
+        throw fail('Invalid measured sheet reservation.');
+    }
+    if(Object.hasOwn(op,'legendSwatch')){
+      const sw=op.legendSwatch,r=op.sheetReservationMm,b=sw?.boxMm;
+      if(!isObject(sw)||Object.keys(sw).some(k=>!['sourceViewId','filterId','regionTypeId','boxMm'].includes(k))||
+         !Array.isArray(r)||(op.rotationDegrees??0)!==0||!Array.isArray(b)||b.length!==4||!b.every(Number.isFinite)||
+         b[2]-b[0]<2||b[3]-b[1]<2||b[0]<r[0]||b[1]<r[1]||b[2]>r[2]||b[3]>r[3]||b[2]+1>op.point.xMm)
+        throw fail('Invalid legend swatch reservation.');
+      for(const x of ['sourceViewId','filterId','regionTypeId'])checkId(sw[x],x);
+    }
+    if(Object.hasOwn(op,'draftingLegend')){
+      const d=op.draftingLegend;
+      if(!isObject(d)||Object.keys(d).some(k=>!['sourceViewId','regionTypeId','draftingTypeId','viewportTypeId','rows'].includes(k))||
+         !op.sheetReservationMm||op.legendSwatch||(op.rotationDegrees??0)!==0||!Array.isArray(d.rows)||d.rows.length<1||d.rows.length>8||
+         new Set(d.rows.map(r=>r?.filterId)).size!==d.rows.length||new Set(d.rows.map(r=>r?.label)).size!==d.rows.length)
+        throw fail('Invalid measured drafting legend.');
+      for(const x of ['sourceViewId','regionTypeId','draftingTypeId','viewportTypeId'])checkId(d[x],x);
+      for(const r of d.rows){
+        if(!isObject(r)||Object.keys(r).length!==2||typeof r.label!=='string'||r.label.length<1||r.label.length>10||/[\u0000-\u001f\u007f]/u.test(r.label))
+          throw fail('Invalid drafting legend row.');
+        checkId(r.filterId,'filterId');
       }
     }
     return op;

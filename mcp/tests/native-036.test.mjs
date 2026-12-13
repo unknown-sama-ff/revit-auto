@@ -196,3 +196,39 @@ test('exact existing horizontal tray elbow requires a pinned route gate',()=>{
   for(const invalid of [{...op,fittingType:'transition'},{...op,reuseTrayElbowSymbolId:0}])
     assert.throws(()=>validateOperations([invalid],{mepRouteGate:true}),/pinned native route gate/);
 });
+
+test('native coordination panel distribution creation is explicit, singular and guarded', async()=>{
+ const panel={operationType:'create_family_instance',symbolId:1,levelId:5,point:pt(),coordinationDeviceKind:'wall',coordinationHost:{linkInstanceId:2,linkedWallId:3},parameters:{'BIP:ALL_MODEL_INSTANCE_COMMENTS':'RevitAuto_Coord_QuickDefault: wall_panel'},replaceElementId:7,createCoordinationPanelDistribution:true};
+ assert.doesNotThrow(()=>validateOperations([panel]));
+ rejects({...panel,createCoordinationPanelDistribution:false});
+ rejects({...panel,coordinationDeviceKind:'overhead'});
+ assert.throws(()=>validateOperations([panel,panel]));
+ await assert.rejects(callRevit('revit.plan.create',{operations:[panel],executionMode:'atomic',documentIdentity:'pin',expectedRevision:0}),e=>e.code==='invalid_coordination_panel_distribution');
+});
+
+test('isolated lighting retrofit accepts only an exact existing generated-family source and a new artifact', async()=>{
+ const op={operationType:'generate_parametric_family',geometryKind:'coordination_lighting_connector_retrofit',sourceFamilyId:123,familyName:'RA_Gen_Lighting_New',loadIntoProject:false,saveRfaPath:'C:/review/RA_Gen_Lighting_New.rfa'};
+ check(op,'coordination-lighting-retrofit-v1');
+ rejects({...op,loadIntoProject:true});rejects({...op,sourceFamilyId:'@family'});rejects({...op,saveRfaPath:'C:/review/../RA_Gen_Lighting_New.rfa'});rejects({...op,voltageV:380});
+ assert.throws(()=>validateOperations([op,op]));
+ await assert.rejects(callRevit('revit.plan.create',{operations:[op],executionMode:'group_isolated',documentIdentity:'pin',expectedRevision:0}),e=>e.code==='lighting_retrofit_requires_isolation');
+});
+
+test('mixed tray tee requires all independently sized ports and isolated geometry generation',async()=>{
+ const {validateNative036Operation,native036Features}=await import('../native-036-input.mjs');
+ const tee={operationType:'generate_parametric_family',geometryKind:'mep_mixed_tray_tee',familyName:'RA_自建_桥架水平三通',templatePath:'C:/test/blank.rft',saveRfaPath:'C:/test/new.rfa',loadIntoProject:false,westWidthMm:400,westHeightMm:150,eastWidthMm:600,eastHeightMm:200,branchWidthMm:800,branchHeightMm:200,armExtensionMm:100};
+ assert.doesNotThrow(()=>validateNative036Operation(tee));
+ assert.deepEqual(native036Features([tee]),['mep-mixed-tray-tee-family-v1']);
+ assert.doesNotThrow(()=>validateOperations([tee]));
+ rejects({...tee,loadIntoProject:true});
+ rejects({...tee,branchHeightMm:0});
+ rejects({...tee,widthMm:600});
+ assert.throws(()=>validateOperations([tee,tee]));
+});
+
+test('port-led tray uses a narrow exact metadata allowlist',()=>{
+ const o={operationType:'connect_mixed_tray_tee_outward',symbolId:30,
+   knot:[0,0,0],minClearanceMm:2200,legs:[11,12,13].map(anchorElementId=>({anchorElementId,anchorConnectorId:0,waypoints:[]}))};
+ assert.doesNotThrow(()=>validateOperations([{...o,expectedMetadataIds:[91,92,93]}]));
+ for(const expectedMetadataIds of [[],[91,91],[11],[30],[1,2,3,4,5,6,7],[0],['91'],[91.5]]) rejects({...o,expectedMetadataIds});
+});

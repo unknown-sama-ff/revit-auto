@@ -1,7 +1,51 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
-import {validateOperations} from '../workflows.mjs';
+import {validateOperations,validateSprinklerDeferral} from '../workflows.mjs';
+
+test('sprinkler deferral never applies to default plans, mismatched owners or arbitrary split coordinates',()=>{
+  const cut={xMm:2,yMm:3,zMm:5},end={xMm:5,yMm:9,zMm:1};
+  const c=point=>({domain:'DomainPiping',shape:'Round',toleranceMm:0.1,point:{...point}});
+  const ops=Array.from({length:13},()=>({}));
+  ops[0]={operationType:'break_mep_curve',elementId:12,id:'split',breakPoint:cut};
+  ops[1]={operationType:'create_pipe',id:'arm'};
+  ops[5]={operationType:'create_pipe',id:'drop',end};
+  ops[6]={operationType:'create_family_instance',id:'head'};
+  ops[7]={operationType:'create_fitting',fittingType:'tee',firstElementId:12,secondElementId:'@split',thirdElementId:'@arm',
+    firstConnector:c(cut),secondConnector:c(cut),thirdConnector:c(cut)};
+  ops[12]={operationType:'connect_elements',firstElementId:'@drop',secondElementId:'@head',firstConnector:c(end),secondConnector:c(end)};
+  const gate={sourcePipeId:12,sprinklerProbeOnly:true};
+  for(const other of [undefined,false,true,{anchorElementIds:[12,13]}])assert.equal(validateSprinklerDeferral(ops,other),false);
+  assert.equal(validateSprinklerDeferral(ops,gate),true);
+  assert.throws(()=>validateSprinklerDeferral(ops,{...gate,sprinklerProbeOnly:false}),/exact reviewed/);
+  assert.throws(()=>validateSprinklerDeferral(ops,{...gate,sourcePipeId:13}),/exact reviewed/);
+  for(const [index,side] of [[7,'first'],[7,'second'],[7,'third'],[12,'second']]){
+    const changed=structuredClone(ops);
+    changed[index][side+'Connector'].point.xMm+=0.01;
+    assert.throws(()=>validateSprinklerDeferral(changed,gate),/exact reviewed/);
+  }
+});
+
+test('under-duct sprinkler first article is isolated, scope-pinned and must roll back even after a successful check',async()=>{
+  const read=path=>fs.readFile(new URL(path,import.meta.url),'utf8');
+  const [native,router,schema]=await Promise.all([read('../../v27/MepRouteTransactionGate.cs'),read('../../v27/RevitCommandRouter.cs'),read('../revit-custom.mjs')]);
+  assert.match(schema,/sprinklerProbeOnly:z\.literal\(true\)/);
+  const probe=native.slice(native.indexOf('private static Snapshot ReadSprinklerProbe'),native.indexOf('internal sealed record TrayRegistration'));
+  for(const check of ['ops.Count!=13','MEPSystemClassification.FireProtectWet','OST_Sprinklers','ProbeOuterSeal','Peers(c).SequenceEqual(old.Peers)','MepCoordinationExecutionGuard.Verify','sprinkler_probe_unreviewed_delta','sprinkler_probe_passed_rollback_required'])
+    assert.ok(probe.includes(check),check);
+  assert.doesNotMatch(probe,/\.Assimilate\(|\.Commit\(|\.Save\(|\.Delete\(/);
+  assert.match(native,/if\(s\.Probe is \{\} test\)return VerifySprinklerProbe/);
+  assert.match(probe,/if\(test\.CommitReviewed\)[\s\S]*?modified\.ToHashSet\(\)\.SetEquals\(test\.Audit\.Keys\)/);
+  assert.match(probe,/!Wave2SprinklerRules\.HasReviewedWitnessOwners\(system.Id,owners,currentOwners\[id\]/);
+  assert.match(probe,/NativeOpaqueFingerprint\(candidate\)[\s\S]*?housekeeping\.Add/);
+  assert.match(probe,/if\(!SameWitness\(id\)\)return true;[\s\S]*?StableHousekeeping\(seal,NativeOpaqueFingerprint\(el\)/);
+  assert.match(probe,/internal_categoryless_metadata=test\.Housekeeping/);
+  assert.match(probe,/new ElementIdSetFilter\(nativeWitnessIds\)[\s\S]*?native.UniqueId==system.Identity[\s\S]*?native.GetDependentElements\(exactWitnesses\)[\s\S]*?child!=native.Id/);
+  const rule=await read('../../v27/Wave2SprinklerRules.cs');
+  assert.match(rule,/before.Count > 0 && before.SequenceEqual\(after\)/);
+  assert.match(probe,/throw new BridgeException\("sprinkler_probe_passed_rollback_required"/);
+  assert.match(router,/MepRouteTransactionGate\.Verify\([\s\S]*?group\.Assimilate\(\)[\s\S]*?group\.RollBack\(\)[\s\S]*?rolledBack = group\.GetStatus\(\) == TransactionStatus\.RolledBack/);
+});
 
 const elbow = {fittingId:12,segmentSideConnectorId:0,outsideDirection:{x:1,y:0,z:0}};
 const normal={operationType:'create_pipe',id:'offset',pipeTypeId:11,systemTypeId:15,
@@ -62,4 +106,13 @@ test('native route systems require original typed service and include network, t
   assert.match(native,/runs\.Concat\(system\.Elements[\s\S]+\.Concat\(system\.BaseEquipment/);
   assert.match(native,/members\.All\(x=>scope\.Contains\(x\.Id\.Value\)\)/);
   assert.match(native,/unexpectedDeleted\.Length!=0/);
+});
+
+test('cold-route native fitting insulation stays in collision and clearance scope',async()=>{
+  const read=p=>fs.readFile(new URL(p,import.meta.url),'utf8');
+  const [route,quality]=await Promise.all([read('../../v27/DomesticColdRouteGuard.cs'),read('../../v27/MepCoordinationExecutionGuard.cs')]);
+  assert.match(route,/nativeAdded[\s\S]*?GetInsulationIds\(d,i.HostElementId\)\.Contains\(i.Id\)/);
+  assert.match(route,/Verify\(d, freshRouteIds\.Concat\(ownedWraps\)[\s\S]*?verifiedPipeFittingWrapIds:fittingWraps/);
+  assert.match(quality,/verifiedPipeFittingWrapIds\?\.Contains\(id.Value\)!=true[\s\S]*?!ids.Contains\(insulationHost\)[\s\S]*?OST_PipeFitting[\s\S]*?!InsulationLiningBase.GetInsulationIds\(doc,insulationHost\)\.Contains\(id\)/);
+  assert.match(quality,/other.Id==insulationHost[\s\S]*?hard_collision:[\s\S]*?clearance_below_limit:/);
 });

@@ -12,10 +12,11 @@ const filterRgb=p=>allowed(p,['red','green','blue'])&&Object.keys(p).length===3&
 const opt=(o,k,fn)=>!has(o,k)||fn(o[k]);const base=['operationType','id','dependencies'];
 const fail=id=>{throw new Error('Invalid '+id+' operation fields.');};
 const filterExtended=o=>['rules','logicalOp','projectionLineColor','cutLineColor','removeFromView'].some(k=>has(o,k))||['notEquals','notContains'].includes(o?.rule?.evaluator);
+export const isMixedTrayTee=o=>o?.operationType==="generate_parametric_family"&&o.geometryKind==="mep_mixed_tray_tee";
 export const isFlushTerminal=o=>o?.operationType==='generate_parametric_family'&&o.geometryKind==='mep_duct_terminal_flush';
 export const hasSlopedPipeInput=o=>o?.operationType==='create_pipe'&&['slopePercent','invertElevationMm','verifySlope'].some(k=>has(o,k));
 export const isCoordinationDevice=o=>o?.operationType==='create_family_instance'&&has(o,'coordinationDeviceKind');
-export const isCoordinationExecution=o=>['connect_wall_hydrant_branch','connect_adaptive_duct_junction','bridge_mep_crossing_gap','split_and_offset_mep_run','connect_duct_terminal_branch','split_and_reduce_duct_run'].includes(o?.operationType);
+export const isCoordinationExecution=o=>['connect_wall_hydrant_branch','place_cold_water_riser_terminal','connect_adaptive_duct_junction','bridge_mep_crossing_gap','split_and_offset_mep_run','connect_duct_terminal_branch','split_and_reduce_duct_run'].includes(o?.operationType);
 const bounded=(n,min,max)=>Number.isFinite(n)&&n>=min&&n<=max;
 function validateCrossing(o){
  const common=['operationType','minClearanceMm','firstElementId','firstConnectorId','secondElementId','secondConnectorId','strategy','reviewedRouteRef'];
@@ -36,6 +37,14 @@ function validateCrossing(o){
  }
 }
 function validateCoordinationExecution(o){
+ if(o.operationType==='place_cold_water_riser_terminal'){
+  const fields=['operationType','sourceElementId','sourceEnd','xMm','yMm','slabLinkId','slabId','cadHandle','riserLabel','interfaceEvidence','minClearanceMm'];
+  if(Object.keys(o).length!==fields.length||!allowed(o,fields)||![o.sourceElementId,o.slabLinkId,o.slabId].every(positiveId)||
+    ![0,1].includes(o.sourceEnd)||![o.xMm,o.yMm].every(v=>bounded(v,-1e7,1e7))||
+    !/^[0-9a-f]{1,16}$/i.test(o.cadHandle??'')||!/^(JL|ZL)[-－]?[\p{L}0-9]{1,16}$/iu.test(o.riserLabel??'')||
+    !clean(o.interfaceEvidence,500)||o.interfaceEvidence.length<8||!bounded(o.minClearanceMm,2200,10000))fail(o.operationType);
+  return o;
+ }
  if(o.operationType==='connect_wall_hydrant_branch'){
    if(!allowed(o,['operationType','hydrantId','hydrantConnectorId','pipeId','pipeConnectorId','minClearanceMm','trimMm'])||
       ![o.hydrantId,o.pipeId].every(positiveId)||o.hydrantId===o.pipeId||
@@ -59,15 +68,16 @@ function validateCoordinationExecution(o){
   return;
  }
  const fields=o.operationType==='split_and_offset_mep_run'
-   ? ['elementId','startDistMm','endDistMm','offsetZMm','offsetLateralMm','angleDegrees','wallRegistration','wallLinkId','wallElementId']
+   ? ['elementId','startDistMm','endDistMm','offsetZMm','offsetLateralMm','angleDegrees','protectHydrantId','wallRegistration','wallLinkId','wallElementId']
    : o.operationType==='split_and_reduce_duct_run' ? ['elementId','startDistMm','endDistMm','transitionLengthMm','widthMm','heightMm','wallRegistration','wallLinkId','wallElementId'] : ['hostDuctId','terminalId','terminalConnectorId','branchWidthMm','branchHeightMm','transitionLengthMm'];
  if(!allowed(o,['operationType','minClearanceMm',...fields])||!bounded(o.minClearanceMm,2200,10000))fail(o.operationType);
  if(o.operationType==='split_and_offset_mep_run'){
    const z=has(o,'offsetZMm')?o.offsetZMm:0, y=has(o,'offsetLateralMm')?o.offsetLateralMm:0, angle=has(o,'angleDegrees')?o.angleDegrees:45, shift=Math.hypot(z,y);
    const wall=['wallRegistration','wallLinkId','wallElementId'].some(k=>has(o,k));
+   if(has(o,'protectHydrantId')&&(!positiveId(o.protectHydrantId)||o.protectHydrantId===o.elementId||angle!==22.5||z!==0||y===0))fail(o.operationType);
    if(wall&&(y!==0||typeof o.wallRegistration!=='string'||!/^[A-Za-z0-9_-]{1,80}$/.test(o.wallRegistration)||!positiveId(o.wallLinkId)||!positiveId(o.wallElementId))) fail(o.operationType);
    if(!positiveId(o.elementId)||!bounded(o.startDistMm,.01,1e6)||!bounded(o.endDistMm,.01,1e6)||
-      !bounded(z,-300,300)||!bounded(y,-500,500)||![22.5,45,90].includes(angle)||angle===22.5&&(y!==0||wall)||shift<1||o.endDistMm-o.startDistMm<=(angle===90?0:angle===45?2*shift:2*shift/Math.tan(Math.PI/8)))
+      !bounded(z,-300,300)||!bounded(y,-500,500)||![22.5,45,90].includes(angle)||angle===22.5&&((y!==0&&z!==0)||wall)||shift<1||o.endDistMm-o.startDistMm<=(angle===90?0:angle===45?2*shift:2*shift/Math.tan(Math.PI/8)))
      fail(o.operationType);
  }else if(o.operationType==='split_and_reduce_duct_run'){
    if(!positiveId(o.elementId)||!bounded(o.startDistMm,.01,1e6)||!bounded(o.endDistMm,.01,1e6)||
@@ -94,13 +104,20 @@ export function native036Features(operations){
   return [...new Set(operations.flatMap(o=>features[o?.operationType]?[features[o.operationType]]:
     o?.operationType==='set_view_display'&&has(o,'hideClutterCategories')?['mep-review-clutter-visibility-v1']:
     o?.operationType==='set_view_filter_override'&&filterExtended(o)?['view-parameter-filter-v1']:
-    isCoordinationDevice(o)?['coordination-device-guard-v1',...(has(o,'hydrantBranch')?['wall-hydrant-branch-v1',...(has(o.hydrantBranch,'waypoints')?['reviewed-wall-hydrant-route-v1']:[])]:[])]:isFlushTerminal(o)?['mep-flush-terminal-family-v1']:hasSlopedPipeInput(o)?['mep-sloped-pipe-v1']:[]))];
+    isCoordinationDevice(o)?['coordination-device-guard-v1',...(has(o,'createCoordinationPanelDistribution')?['coordination-panel-distribution-v1']:[]),...(has(o,'hydrantBranch')?['wall-hydrant-branch-v1',...(has(o.hydrantBranch,'waypoints')?['reviewed-wall-hydrant-route-v1']:[])]:[])]:isMixedTrayTee(o)?["mep-mixed-tray-tee-family-v1"]:isFlushTerminal(o)?['mep-flush-terminal-family-v1']:hasSlopedPipeInput(o)?['mep-sloped-pipe-v1']:[]))];
 }
 function validHydrantRoute(b){
-  if(!has(b,'waypoints'))return !has(b,'wallSleeves')&&!has(b,'tapPoint');
+  if(!has(b,'waypoints'))return !['wallSleeves','tapPoint','replaceUnionId','serviceValve'].some(k=>has(b,k));
   const w=b.waypoints, exactPoint=v=>allowed(v,['xMm','yMm','zMm'])&&point(v)&&[v.xMm,v.yMm,v.zMm].every(n=>bounded(n,-1e8,1e8));
   if(has(b,'trimMm')||!Array.isArray(w)||w.length<1||w.length>12||!w.every(exactPoint))return false;
   if(has(b,'tapPoint')&&!exactPoint(b.tapPoint))return false;
+  if(has(b,'replaceUnionId')&&(!positiveId(b.replaceUnionId)||b.replaceUnionId===b.pipeId||has(b,'tapPoint')))return false;
+  if(has(b,'serviceValve')){
+    const v=b.serviceValve;
+    if(!allowed(v,['legIndex','symbolId','center','faceToFaceMm'])||!Number.isInteger(v.legIndex)||!bounded(v.legIndex,0,w.length)||
+      !positiveId(v.symbolId)||!exactPoint(v.center)||!bounded(v.faceToFaceMm,Number.MIN_VALUE,1000)||
+      Array.isArray(b.wallSleeves)&&b.wallSleeves.some(r=>r?.legIndex===v.legIndex))return false;
+  }
   if(!has(b,'wallSleeves'))return true;
   const s=b.wallSleeves;
   return Array.isArray(s)&&s.length>=1&&s.length<=4&&new Set(s.map(v=>v?.registrationId)).size===s.length&&
@@ -119,12 +136,16 @@ export function validateNative036Operation(o){
     return;
   }
   if(o.operationType==='activate_coordination_sleeve_symbol'&&(!allowed(o,['operationType','symbolId'])||!positiveId(o.symbolId)))fail(o.operationType);
+  if(has(o,'createCoordinationPanelDistribution') && (o.createCoordinationPanelDistribution!==true||!isCoordinationDevice(o)||
+      o.coordinationDeviceKind!=='wall'||!positiveId(o.symbolId)||!positiveId(o.replaceElementId)||!o.coordinationHost||
+      o.parameters?.['BIP:ALL_MODEL_INSTANCE_COMMENTS']!=='RevitAuto_Coord_QuickDefault: wall_panel'||
+      ['rotationDegrees','placementMode','supportAnchor','hydrantBranch'].some(k=>has(o,k))))fail('invalid_coordination_panel_distribution');
   if(isCoordinationExecution(o)) return validateCoordinationExecution(o);
   if(o.operationType==='create_family_instance'&&(has(o,'replaceElementId')||has(o,'hydrantBranch'))&&!isCoordinationDevice(o)) fail(o.operationType);
   if(isCoordinationDevice(o)){
     if(has(o,'hydrantBranch')){
       const b=o.hydrantBranch;
-      if(!positiveId(o.replaceElementId)||!allowed(b,['pipeId','pipeConnectorId','minClearanceMm','trimMm','waypoints','wallSleeves','tapPoint'])||
+      if(o.parameters?.['BIP:ALL_MODEL_INSTANCE_COMMENTS']!=='RevitAuto_Coord_QuickDefault: wall_hydrant'||!positiveId(o.replaceElementId)||!allowed(b,['pipeId','pipeConnectorId','minClearanceMm','trimMm','waypoints','wallSleeves','tapPoint','replaceUnionId','serviceValve'])||
          !validHydrantRoute(b)||
          !positiveId(b.pipeId)||!Number.isInteger(b.pipeConnectorId)||!bounded(b.pipeConnectorId,0,2147483647)||
          !bounded(b.minClearanceMm,2200,10000)||!opt(b,'trimMm',n=>bounded(n,0,300)))fail(o.operationType);
@@ -135,12 +156,20 @@ export function validateNative036Operation(o){
        ['hostElementId','linkedFloorUnderside','hostFace','fixedStructuralRole','steelSeatNormal','clearanceMm'].some(k=>has(o,k))||
        (role==='wall'&&(!allowed(h,['linkInstanceId','linkedWallId','searchAlongFace'])||!positiveId(h.linkInstanceId)||!positiveId(h.linkedWallId)||has(h,'searchAlongFace')&&(h.searchAlongFace!==true||!/^RevitAuto_Coord_QuickDefault: wall_(hydrant|panel|evacuation_sign)$/.test(label))))||
        (role==='overhead'&&has(o,'coordinationHost'))||
-       (has(o,'replaceElementId')&&(!positiveId(o.replaceElementId)||role!=='wall'||label!=='RevitAuto_Coord_QuickDefault: wall_hydrant'||has(h,'searchAlongFace'))))fail(o.operationType);
+       (has(o,'replaceElementId')&&(!positiveId(o.replaceElementId)||!(role==='wall'&&['RevitAuto_Coord_QuickDefault: wall_hydrant','RevitAuto_Coord_QuickDefault: wall_panel'].includes(label)||role==='overhead'&&label==='RevitAuto_Coord_QuickDefault: parking_light_power')||(role==='wall'&&has(h,'searchAlongFace')))))fail(o.operationType);
   }
   if(o.operationType==='create_duct'&&['slopePercent','invertElevationMm','verifySlope'].some(k=>has(o,k)))fail(o.operationType);
   let fields;
   switch(o.operationType){
     case 'generate_parametric_family':
+      if (isMixedTrayTee(o)) {
+        const d=['westWidthMm','eastWidthMm','branchWidthMm','westHeightMm','eastHeightMm','branchHeightMm','armExtensionMm'];
+        if(!allowed(o,[...base,'geometryKind','familyName','templatePath','saveRfaPath','loadIntoProject',...d])||
+           o.loadIntoProject!==false||!(/^(RA_自建_|RA_Gen_)[\p{L}\p{N}_-]{1,57}$/u).test(o.familyName??'')||
+           ![['templatePath','.rft'],['saveRfaPath','.rfa']].every(([k,ext])=>typeof o[k]==='string'&&/^[A-Za-z]:[\\/]/.test(o[k])&&!o[k].split(/[\\/]/).some(s=>['.','..'].includes(s))&&o[k].toLowerCase().endsWith(ext))||
+           !d.every(k=>bounded(o[k],30,k==='armExtensionMm'?300:k.includes('Height')?600:2400)))fail(o.operationType);
+        break;
+      }
       if(!isFlushTerminal(o))break;
       fields=['geometryKind','familyName','templatePath','saveRfaPath','loadIntoProject','widthMm','heightMm','depthMm','systemType'];
       if(!allowed(o,[...base,...fields])||!fields.every(k=>has(o,k))||o.loadIntoProject!==false||

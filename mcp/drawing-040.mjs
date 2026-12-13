@@ -96,6 +96,7 @@ export function auditDrawingArea(layout,frame,rightTitleWidthMm=95){
  const add=(id,r)=>{if(!r||!r.every(Number.isFinite)){unknown.push(id);return;}rows.push({id,r});if(!inside(r,usable))overflow.push(id);};
  for(const v of layout.viewports??[]){
   const a=rectOf(v.content),b=rectOf(v.label);
+  if(v.labelHidden===true){add(v.id,a);continue;}
   if(!a||!b){unknown.push(v.id);continue;}
   if(hit(a,b))intersection.push([v.id,v.id]);
   const title=[b[0],a[1]-titleHeight,b[2],a[1]];

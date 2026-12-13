@@ -102,7 +102,7 @@ test('wall hydrant DN65 is a single fixed inlet on a flush envelope',()=>{
 test('hydrant replacement is exact and cannot combine with along-face search',()=>{
  const op={operationType:'create_family_instance',symbolId:9,levelId:1,point:{xMm:0,yMm:0,zMm:500},coordinationDeviceKind:'wall',coordinationHost:{linkInstanceId:2,linkedWallId:3},parameters:{'BIP:ALL_MODEL_INSTANCE_COMMENTS':'RevitAuto_Coord_QuickDefault: wall_hydrant'},replaceElementId:7};
  assert.doesNotThrow(()=>validateOperations([op]));
- for(const invalid of [{replaceElementId:0},{coordinationDeviceKind:undefined},{coordinationHost:{...op.coordinationHost,searchAlongFace:true}},{parameters:{'BIP:ALL_MODEL_INSTANCE_COMMENTS':'RevitAuto_Coord_QuickDefault: wall_panel'}}])
+ for(const invalid of [{replaceElementId:0},{coordinationDeviceKind:undefined},{coordinationHost:{...op.coordinationHost,searchAlongFace:true}},{parameters:{'BIP:ALL_MODEL_INSTANCE_COMMENTS':'RevitAuto_Coord_QuickDefault: wall_evacuation_sign'}}])
    assert.throws(()=>validateOperations([{...op,...invalid}]));
 });
 
@@ -140,9 +140,65 @@ test('A 22.5-degree duct offset may join one guarded atomic tray route without o
  assert.throws(()=>validateOperations([shift,tray]),/standalone atomic/);
  assert.doesNotThrow(()=>validateOperations([shift,tray],{mepRouteGate:true}));
 });
+test('standalone shallow lateral offset requires sufficient stock, no shift in Z and no transfer of registrations',()=>{
+ const o={operationType:'split_and_offset_mep_run',elementId:8,startDistMm:800,endDistMm:4000,offsetZMm:0,offsetLateralMm:-175,angleDegrees:22.5,minClearanceMm:2200};
+ assert.doesNotThrow(()=>validateOperations([o]));
+ assert.doesNotThrow(()=>validateOperations([{...o,protectHydrantId:14}]));
+ for(const change of [{protectHydrantId:0},{protectHydrantId:8},{protectHydrantId:14,angleDegrees:45},{offsetZMm:1},{endDistMm:1644},{wallRegistration:'W',wallLinkId:9,wallElementId:11}])
+  assert.throws(()=>validateOperations([{...o,...change}]));
+});
 test('native flush exhaust seat refuses resizing, same owner and below-gate clearance',async()=>{
  const {validateOperations}=await import('../workflows.mjs');
  const o={operationType:'connect_duct_terminal_branch',hostDuctId:111,terminalId:222,terminalConnectorId:1,connectionMode:'flush_native',minClearanceMm:2200};
  assert.doesNotThrow(()=>validateOperations([o]));
  for(const x of [{terminalId:111},{minClearanceMm:2199},{branchWidthMm:50}])assert.throws(()=>validateOperations([{...o,...x}]));
+});
+
+test('coordination power RFA requires explicit finite electrical data and panel datum',()=>{
+ const fixture={...ra,connectorKind:'lighting_power',voltageV:220,poles:1,apparentLoadVa:30};
+ const panel={...fixture,connectorKind:'panel_power',voltageV:380,poles:3,apparentLoadVa:0,mountDatum:'wall_back_bottom'};
+ assert.doesNotThrow(()=>validateOperations([fixture]));
+ assert.doesNotThrow(()=>validateOperations([panel]));
+ for(const invalid of [{...fixture,voltageV:undefined},{...fixture,poles:1.5},{...fixture,apparentLoadVa:0},{...fixture,mountDatum:'wall_back_bottom'},{...panel,mountDatum:undefined},{...panel,apparentLoadVa:12},{...ra,voltageV:220}])
+  assert.throws(()=>validateOperations([invalid]));
+});
+
+test('electrical replacements accept only exact reviewed roles without changing hydrant branch eligibility',()=>{
+ const wall={operationType:'create_family_instance',symbolId:9,levelId:1,point:{xMm:0,yMm:0,zMm:500},coordinationDeviceKind:'wall',coordinationHost:{linkInstanceId:2,linkedWallId:3},parameters:{'BIP:ALL_MODEL_INSTANCE_COMMENTS':'RevitAuto_Coord_QuickDefault: wall_panel'},replaceElementId:7};
+ const {coordinationHost,...rest}=wall;
+ const lamp={...rest,coordinationDeviceKind:'overhead',parameters:{'BIP:ALL_MODEL_INSTANCE_COMMENTS':'RevitAuto_Coord_QuickDefault: parking_light_power'}};
+ assert.doesNotThrow(()=>validateOperations([wall]));
+ assert.doesNotThrow(()=>validateOperations([lamp]));
+ assert.throws(()=>validateOperations([{...wall,hydrantBranch:{pipeId:12,pipeConnectorId:0,minClearanceMm:2200}}]));
+ assert.throws(()=>validateOperations([{...lamp,coordinationHost}]));
+});
+
+test('exact horizontal tray tee allows only fresh tray ends under the route guard',()=>{
+ const stock=['a','b','c'].map(id=>({operationType:'create_cable_tray',id}));
+ const tee={operationType:'create_fitting',fittingType:'tee',reuseTrayTeeSymbolId:42,firstElementId:'@a',secondElementId:'@b',thirdElementId:'@c'};
+ assert.throws(()=>validateOperations([...stock,tee]),/pinned native route gate/);
+ assert.throws(()=>validateOperations([...stock,{...tee,thirdElementId:42}],{mepRouteGate:true}),/freshly|newly created/);
+ assert.throws(()=>validateOperations([...stock,{...tee,reducerSetbackMm:300}],{mepRouteGate:true}),/newly created/);
+});
+test('configured tray tee preserves the two main ends and resolves the narrower branch by point',()=>{
+ const point={xMm:0,yMm:0,zMm:2400};
+ const stock=['a','b','c'].map((id,i)=>({operationType:'create_cable_tray',id,
+   start:{xMm:i===0?-1000:i===1?1000:0,yMm:i===2?-1000:0,zMm:2400},end:point,
+   widthMm:i===2?600:800,heightMm:200,levelId:1,cableTrayTypeId:2}));
+ const sel={point,toleranceMm:0.3,domain:'DomainCableTrayConduit',shape:'Rectangular'};
+ const tee={operationType:'create_fitting',fittingType:'tee',reuseTrayTeeSymbolId:42,
+   firstElementId:'@a',secondElementId:'@b',thirdElementId:'@c',firstConnector:sel,secondConnector:sel,thirdConnector:sel};
+ assert.doesNotThrow(()=>validateOperations([...stock,tee],{mepRouteGate:true}));
+ assert.throws(()=>validateOperations([...stock,{...tee,reuseTrayTeeSymbolId:0}],{mepRouteGate:true}));
+ assert.throws(()=>validateOperations([...stock,{...tee,thirdConnectorId:1}],{mepRouteGate:true}));
+});
+
+test('rollback first article rejects invalid, unpinned and nonscoped calls without contacting Revit', async ()=>{
+  const good={documentIdentity:'unit-test',expectedRevision:1,operations:[{operationType:'create_family_instance'}]};
+  for(const input of [{...good,coordinationFirstArticleProbe:'true'},
+                      {...good,expectedRevision:undefined,coordinationFirstArticleProbe:true},
+                      {...good,executionMode:'group_isolated',coordinationFirstArticleProbe:true},
+                      {...good,operations:[{operationType:'create_wall'}],coordinationFirstArticleProbe:true}]){
+    await assert.rejects(callRevit('revit.plan.create',input),{code:'coordination_probe_invalid'});
+  }
 });

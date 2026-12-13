@@ -88,6 +88,226 @@ internal static class ExternalFamilyMetadataService
         }
         catch { held.Dispose(); throw; }
     }
+    private static object ReadElectricalConnectors(Document opened, Action check)
+    {
+        using var manager=opened.FamilyManager;
+        var numericTypes=manager.Types.Cast<FamilyType>().Take(129).ToArray();
+        var connectors=new FilteredElementCollector(opened).OfClass(typeof(ConnectorElement)).Cast<ConnectorElement>().Take(17).ToArray();
+        if(numericTypes.Length>128||connectors.Length>16)throw new BridgeException("external_family_electrical_budget","Electrical port audit bounds exceeded.");
+        return connectors.Where(c=>c.Domain==Domain.DomainElectrical).Select(c=>{
+            check();
+            var v=c.get_Parameter(BuiltInParameter.RBS_ELEC_VOLTAGE);
+            var p=c.get_Parameter(BuiltInParameter.RBS_ELEC_NUMBER_OF_POLES);
+            var va=v is null?null:manager.GetAssociatedFamilyParameter(v);
+            var pa=p is null?null:manager.GetAssociatedFamilyParameter(p);
+            double? V(double? value)=>value.HasValue?UnitUtils.ConvertFromInternalUnits(value.Value,UnitTypeId.Volts):null;
+            return new {id=c.Id.Value,c.IsPrimary,
+              systemClassification=c.SystemClassification.ToString(), voltageBinding=va?.Definition.Name,polesBinding=pa?.Definition.Name, ownerPartType=opened.OwnerFamily?.get_Parameter(BuiltInParameter.FAMILY_CONTENT_PART_TYPE)?.AsInteger(), panelConfiguration=opened.OwnerFamily?.get_Parameter(BuiltInParameter.RBS_ELEC_PANEL_CONFIGURATION_PARAM)?.AsValueString(), nativeVoltageV=V(v?.AsDouble()),nativePoles=p?.AsInteger(),
+              types=numericTypes.Select(t=>new {name=t.Name,voltageV=V(va is null?v?.AsDouble():t.AsDouble(va)),poles=pa is null?p?.AsInteger():t.AsInteger(pa)}).ToArray() };
+        }).ToArray();
+    }
+    public static object AuditLoadedPanels(UIApplication app, JsonElement request, CancellationToken cancellation)
+    {
+        const string operation = "loaded_panel_family_audit";
+        if (request.ValueKind != JsonValueKind.Object ||
+            request.EnumerateObject().Any(p => p.Name is not ("documentIdentity" or "expectedRevision" or "familyIds" or "symbolIds" or "censusOnly" or "existingEditorIdentity" or "loadedSymbolId")) ||
+            !request.TryGetProperty("documentIdentity", out _) || !request.TryGetProperty("expectedRevision", out _))
+            throw new BridgeException(operation + "_invalid_input", "Provide both document read pins and a bounded ID list.");
+        var census = request.TryGetProperty("censusOnly", out var c) && c.ValueKind == JsonValueKind.True;
+        if (request.TryGetProperty("censusOnly", out _) && !census)
+            throw new BridgeException(operation + "_invalid_input", "censusOnly must be true when present.");
+        var hasEditorIdentity = request.TryGetProperty("existingEditorIdentity", out var editorIdentity);
+        var hasLoadedSymbol = request.TryGetProperty("loadedSymbolId", out var loadedSymbolId);
+        if (hasEditorIdentity != hasLoadedSymbol || hasEditorIdentity && !census)
+            throw new BridgeException(operation + "_invalid_input", "The paired editor identity and loaded symbol ID are only available in census mode.");
+        var hasFamilies = request.TryGetProperty("familyIds", out var familiesInput);
+        var hasSymbols = request.TryGetProperty("symbolIds", out var symbolsInput);
+        var ids = hasFamilies ? familiesInput : symbolsInput;
+        if (census ? hasFamilies || hasSymbols : hasFamilies == hasSymbols || ids.ValueKind != JsonValueKind.Array || ids.GetArrayLength() is < 1 or > 2)
+            throw new BridgeException(operation + "_invalid_input", "Provide one or two loaded family IDs or type IDs, not both.");
+        var familyIds = new HashSet<long>();
+        if (!census) foreach (var id in ids.EnumerateArray())
+            if (id.ValueKind != JsonValueKind.Number || !id.TryGetInt64(out var value) || value is < 1 or > 9007199254740991 || !familyIds.Add(value))
+                throw new BridgeException(operation + "_invalid_input", "Family IDs must be distinct positive safe integers.");
+
+        var project = app.ActiveUIDocument?.Document ?? throw new BridgeException("no_active_document", "Open the reviewed project first.");
+        if (!project.IsValidObject || project.IsFamilyDocument || project.IsLinked || project.IsModifiable || project.IsReadOnly ||
+            DocumentLifecycleService.LeaseActive || DocumentLifecycleService.ExitPosted || DocumentLifecycleService.ShuttingDown ||
+            RevitCommandRouter.HasPendingPlans())
+            throw new BridgeException(operation + "_document_busy", "Active project is not safe for an isolated family read.");
+        var identity = RevitCommandRouter.Identity(project);
+        var revision = RevitCommandRouter.Revision(project);
+        DocumentReadPinRules.Validate(request, identity, revision);
+        var view = app.ActiveUIDocument!.ActiveView.Id;
+        var selection = Selection(app);
+        var before = OpenDocuments(app).Select(d => new Existing(d, d.PathName, d.IsModified, RevitCommandRouter.Identity(d), RevitCommandRouter.Revision(d))).ToArray();
+        var existingEditors = before.Where(item => item.Document.IsFamilyDocument).ToArray();
+        if (existingEditors.Length > 2)
+            throw new BridgeException(operation + "_editor_budget", "More than two existing family editors; no editor was opened or closed.");
+        if (census)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            var editors = existingEditors.Select(item =>
+            {
+                var d = item.Document;
+                var owner = d.OwnerFamily;
+                var category = owner?.FamilyCategory;
+                return new { sessionIdentity = item.Identity, ownerId = owner?.Id.Value, ownerName = owner?.Name,
+                    ownerClass = owner?.GetType().Name, ownerIsEditable = owner?.IsEditable, categoryId = category?.Id.Value,
+                    categoryName = category?.Name, active = IsActive(app, d), linked = d.IsLinked,
+                    modified = d.IsModified, modifiable = d.IsModifiable };
+            }).ToArray();
+            object? comparison = null;
+            if (hasEditorIdentity)
+            {
+                if (editorIdentity.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(editorIdentity.GetString()) ||
+                    editorIdentity.GetString()!.Length > 200 || loadedSymbolId.ValueKind != JsonValueKind.Number ||
+                    !loadedSymbolId.TryGetInt64(out var symbolId) || symbolId is < 1 or > 9007199254740991)
+                    throw new BridgeException(operation + "_invalid_input", "Supply the exact editor session identity and one loaded electrical symbol ID.");
+                var existing = existingEditors.SingleOrDefault(item => item.Identity == editorIdentity.GetString());
+                var d = existing?.Document;
+                var owner = d?.OwnerFamily;
+                var family = (project.GetElement(new ElementId(symbolId)) as FamilySymbol)?.Family;
+                const long equipment = (long)BuiltInCategory.OST_ElectricalEquipment;
+                bool ownerNameMatch = family is not null && owner is not null &&
+                    string.Equals(family.Name, owner.Name, StringComparison.Ordinal);
+                bool titleMatch = family is not null && d is not null &&
+                    (string.Equals(family.Name, d.Title, StringComparison.Ordinal) ||
+                        string.Equals(family.Name + ".rfa", d.Title, StringComparison.OrdinalIgnoreCase));
+                int loadedTypeCount = 0, editorTypeCount = 0;
+                bool typeFingerprintMatch = false;
+                if (family is not null && owner is not null && d is not null && !IsActive(app, d) &&
+                    !d.IsLinked && !d.IsModifiable && family.FamilyCategory?.Id.Value == equipment &&
+                    owner.FamilyCategory?.Id.Value == equipment && !ownerNameMatch && !titleMatch)
+                {
+                    var loadedNames = family.GetFamilySymbolIds().Take(129).Select(id => (project.GetElement(id) as FamilySymbol)?.Name).ToArray();
+                    using var editorManager = d.FamilyManager;
+                    using var editorTypes = editorManager.Types;
+                    var editorNames = editorTypes.Cast<FamilyType>().Take(129).Select(t => t.Name).ToArray();
+                    loadedTypeCount = loadedNames.Length; editorTypeCount = editorNames.Length;
+                    typeFingerprintMatch = loadedTypeCount is >= 2 and <= 128 && loadedTypeCount == editorTypeCount &&
+                        loadedNames.All(name => !string.IsNullOrWhiteSpace(name)) &&
+                        loadedNames.Order(StringComparer.Ordinal).SequenceEqual(editorNames.Order(StringComparer.Ordinal), StringComparer.Ordinal);
+                }
+                var exactMatch = family is not null && owner is not null && d is not null && !IsActive(app, d) &&
+                    !d.IsLinked && !d.IsModifiable &&
+                    family.FamilyCategory?.Id.Value == equipment && owner.FamilyCategory?.Id.Value == equipment &&
+                    (ownerNameMatch || titleMatch || typeFingerprintMatch);
+                var matchEvidence = new { ownerNameMatch, titleMatch, typeFingerprintMatch, loadedTypeCount, editorTypeCount };
+                if (!exactMatch || d is null || owner is null)
+                    comparison = new { known = false, reason = "editor_control_identity_not_verified", matchEvidence };
+
+                else
+                {
+                    var fields = new[] { BuiltInParameter.FAMILY_CONTENT_PART_TYPE, BuiltInParameter.RBS_ELEC_PANEL_CONFIGURATION_PARAM,
+                        BuiltInParameter.RBS_ELEC_PANEL_NUMWIRES_PARAM, BuiltInParameter.RBS_ELEC_MAX_POLE_BREAKERS }.Select(key =>
+                        {
+                            var parameter = owner.get_Parameter(key);
+                            return new { parameter = key.ToString(), name = parameter?.Definition.Name, value = parameter?.AsValueString(), nativeInteger = parameter?.StorageType == StorageType.Integer ? parameter.AsInteger() : (int?)null };
+                        }).ToArray();
+                    var connectors = ReadElectricalConnectors(d, cancellation.ThrowIfCancellationRequested);
+                    var after = OpenDocuments(app);
+                    if (after.Count != before.Length || !IsActive(app, project) || app.ActiveUIDocument!.ActiveView.Id != view ||
+                        !Selection(app).SequenceEqual(selection) || before.Any(item => !item.Document.IsValidObject ||
+                            !after.Any(doc => Same(doc, item.Document)) || item.Document.PathName != item.Path ||
+                            item.Document.IsModified != item.Modified || RevitCommandRouter.Revision(item.Document) != item.Revision))
+                        throw new BridgeException(operation + "_state_changed", "Existing editor comparison failed the project preservation check.");
+                    comparison = new { known = true, symbolId, matchEvidence, ownerParameters = fields, electricalConnectors = connectors };
+                }
+            }
+            return new { readOnly = true, documentIdentity = identity, documentRevision = revision,
+                count = before.Length, familyEditorCount = editors.Length, editors, comparison };
+        }
+        if (existingEditors.Any(item => item.Document.IsModifiable || IsActive(app, item.Document)))
+            throw new BridgeException(operation + "_existing_editor", "An existing editor is active or has an open edit transaction; no editor was opened or closed.");
+        var families = familyIds.Select(id =>
+        {
+            var element = project.GetElement(new ElementId(id));
+            var family = hasSymbols ? (element as FamilySymbol)?.Family : element as Family;
+            return family is not null && family.IsEditable && !family.IsInPlace &&
+                family.FamilyCategory?.Id.Value == (long)BuiltInCategory.OST_ElectricalEquipment ? family
+                    : throw new BridgeException(operation + "_invalid_family", "Each ID must resolve to an editable loaded electrical-equipment family.", new { requestedId = id });
+        }).ToArray();
+        if (families.Select(f => f.Id.Value).Distinct().Count() != families.Length)
+            throw new BridgeException(operation + "_invalid_family", "The selected IDs resolve to the same family.");
+        foreach (var family in families)
+            if (existingEditors.Any(item => string.Equals(item.Document.OwnerFamily?.Name, family.Name, StringComparison.OrdinalIgnoreCase)))
+                throw new BridgeException(operation + "_possible_existing_match", "A same-named editor is already present; its provenance was not assumed.");
+        var timer = Stopwatch.StartNew();
+        void CheckProject()
+        {
+            if (!IsActive(app, project) || project.IsModifiable || app.ActiveUIDocument!.ActiveView.Id != view ||
+                !Selection(app).SequenceEqual(selection) ||
+                before.Any(item => !item.Document.IsValidObject || item.Document.PathName != item.Path ||
+                    item.Document.IsModified != item.Modified || RevitCommandRouter.Identity(item.Document) != item.Identity ||
+                    RevitCommandRouter.Revision(item.Document) != item.Revision))
+                throw new BridgeException(operation + "_state_changed", "An existing document or active project view/selection changed.");
+        }
+        void Check()
+        {
+            ExternalFamilyMetadataRules.ObserveCompletion(cancellation, timer.Elapsed);
+            CheckProject();
+        }
+        var results = new List<object>();
+        foreach (var family in families)
+        {
+            Check();
+            var id = family.Id.Value;
+            var familyName = family.Name;
+            if (OpenDocuments(app).Count != before.Length)
+                throw new BridgeException(operation + "_document_set_changed", "Document set changed before opening a family.");
+            Document? editor = null;
+            bool owned = false;
+            int openedCount = before.Length;
+            string? failureCode = null;
+            object metadata;
+            try
+            {
+                editor = project.EditFamily(family);
+                var opened = OpenDocuments(app);
+                openedCount = opened.Count;
+                var added = opened.Where(o => before.All(d => !Same(d.Document, o))).ToArray();
+                owned = editor is not null && editor.IsValidObject && editor.IsFamilyDocument && !editor.IsLinked &&
+                    !IsActive(app, editor) && before.All(d => !Same(d.Document, editor)) &&
+                    added.Length == 1 && Same(added[0], editor) && openedCount == before.Length + 1;
+                if (!owned || editor is null)
+                    throw new BridgeException(operation + "_ownership_unknown", "EditFamily did not return the sole new background editor.");
+                if (editor.OwnerFamily?.FamilyCategory?.Id.Value != (long)BuiltInCategory.OST_ElectricalEquipment)
+                    throw new BridgeException(operation + "_unexpected_category", "The owned EditFamily document is not an electrical-equipment family.");
+
+                Check();
+                var owner = editor.OwnerFamily ?? throw new BridgeException(operation + "_missing_owner", "The owned editor has no readable OwnerFamily.");
+                using var manager = editor.FamilyManager;
+                var ownerParameters = new[] { BuiltInParameter.FAMILY_CONTENT_PART_TYPE, BuiltInParameter.RBS_ELEC_PANEL_CONFIGURATION_PARAM,
+                    BuiltInParameter.RBS_ELEC_PANEL_NUMWIRES_PARAM, BuiltInParameter.RBS_ELEC_MAX_POLE_BREAKERS }.Select(key =>
+                {
+                    var parameter = owner.get_Parameter(key);
+                    return new { parameter = key.ToString(), name = parameter?.Definition.Name, value = parameter?.AsValueString(), nativeInteger = parameter?.StorageType == StorageType.Integer ? parameter.AsInteger() : (int?)null };
+                }).ToArray();
+                metadata = new { ownerParameters, electricalConnectors = ReadElectricalConnectors(editor, Check) };
+            }
+            catch (Exception exception)
+            {
+                failureCode = exception is BridgeException b ? b.Code : exception.GetType().Name;
+                throw;
+            }
+            finally
+            {
+                if (owned && editor is not null && (!editor.IsValidObject || IsActive(app, editor) ||
+                    editor.IsLinked || !editor.Close(false) || editor.IsValidObject))
+                    throw new BridgeException(operation + "_close_failed", "The owned family editor could not be proved closed without saving.");
+                var after = OpenDocuments(app);
+                if (after.Count != before.Length || before.Any(d => !after.Any(o => Same(d.Document, o))))
+                    throw new BridgeException(operation + "_document_set_changed", "The initial document set was not restored. No unknown document was closed.",
+                        new { beforeCount = before.Length, openedCount, afterCount = after.Count, backgroundEditorOwned = owned, failureCode });
+                CheckProject();
+            }
+            results.Add(new { familyId = id, familyName, metadata, editorClosedWithoutSaving = true });
+        }
+        Check();
+        return new { readOnly = true, documentIdentity = identity, documentRevision = revision, projectUnchanged = true,
+            externalRfaOpened = false, saved = false, results };
+    }
     public static object Get(UIApplication app, JsonElement request, CancellationToken cancellation, bool allowTypeProbe = false)
     {
         var input = ExternalFamilyMetadataRules.Parse(request);
@@ -549,6 +769,8 @@ internal static class ExternalFamilyMetadataService
                     }
                     return rows;
                 });
+                if(opened.OwnerFamily?.FamilyCategory?.Id.Value is (long)BuiltInCategory.OST_ElectricalEquipment or (long)BuiltInCategory.OST_LightingFixtures)
+                    Read("electricalConnectors", () => ReadElectricalConnectors(opened, check));
                 if (probeTypeCatalog)
                     Read("typeCatalogProbe", () => ProbeTypeCatalog(opened, asset, check));
                 if (includeFamilyGeometry)
@@ -574,7 +796,7 @@ internal static class ExternalFamilyMetadataService
                 finally { totalTypes += names.Count; }
             }
             check();
-            if (meta.Where(f => f.Key != "familyParameters" && f.Key != "typeCatalogProbe" && f.Key != "familyGeometry").Any(f => !Equals(((Dictionary<string, object?>)f.Value!)["known"], true)))
+            if (meta.Where(f => f.Key != "familyParameters" && f.Key != "typeCatalogProbe" && f.Key != "familyGeometry" && f.Key != "electricalConnectors").Any(f => !Equals(((Dictionary<string, object?>)f.Value!)["known"], true)))
                 throw new BridgeException("external_family_metadata_incomplete", "One or more native metadata fields remain unknown.");
             result["status"] = "complete";
         }

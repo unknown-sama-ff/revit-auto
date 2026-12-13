@@ -2,7 +2,7 @@ import {describeArgumentKeys} from './argument-diagnostics.mjs';
 
 const common=['operationType','id','dependencies','parameters','mark'];
 const fields={
- create_tag:[...common,'elementId','viewId','tagTypeId','xMm','yMm','zMm','leader'],
+ create_tag:[...common,'elementId','viewId','tagTypeId','xMm','yMm','zMm','leader','reviewedMepLeader'],
  create_dimension:[...common,'viewId','dimensionTypeId','start','end','references']
 };
 const invalid=message=>Object.assign(new Error(message),{code:'invalid_annotation_input'});
@@ -16,6 +16,12 @@ export function validateAnnotationInput(op){
   const value=op[typeField];
   if(!(Number.isSafeInteger(value)&&value>0)&&!(typeof value==='string'&&value.startsWith('@')&&value.length>1))
    throw invalid(`${op.operationType}: ${typeField} must be a positive id or a prior @reference when supplied.`);
+ }
+ if(op.operationType==='create_tag'&&Object.hasOwn(op,'reviewedMepLeader')){
+   const req=op.reviewedMepLeader, size=req?.sizeText,z=req?.elevationText;
+   if(!req||typeof req!=='object'||Array.isArray(req)||Object.keys(req).length!==2||op.leader!==true||op.tagTypeId==null||
+      [size,z].some(t=>typeof t!=='string'||!t.trim()||t.length<2||t.length>50||/[\u0000-\u001f\u007f]/u.test(t))||
+      size.includes(z)||z.includes(size))throw invalid('Native MEP leader requires separate reviewed size/elevation tokens.');
  }
  if(op.operationType==='create_dimension'){
   const refs=op.references;

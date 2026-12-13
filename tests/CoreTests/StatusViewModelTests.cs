@@ -84,5 +84,64 @@ static class StatusViewModelTests
             if (text.Contains("二次确认") || text.Contains("revit.context.get"))
                 throw new Exception("Legacy verbose wording leaked into summary");
         });
+
+        test("GitHubUpdateRules compares semver, parses release digest/assets, and enforces trusted GitHub hosts", () =>
+        {
+            if (!GitHubUpdateRules.IsNewerVersion("0.5.1", "v0.6.0"))
+                throw new Exception("Expected v0.6.0 > 0.5.1");
+            if (GitHubUpdateRules.IsNewerVersion("0.5.1", "v0.5.1"))
+                throw new Exception("Same version must not report update");
+            if (GitHubUpdateRules.IsNewerVersion("0.6.0", "v0.5.1"))
+                throw new Exception("Older version must not report update");
+
+            if (!GitHubUpdateRules.IsAllowedGitHubUrl("https://objects.githubusercontent.com/revit-auto/RevitAutoV27-2027.dll"))
+                throw new Exception("Trusted GitHub asset host rejected");
+            if (GitHubUpdateRules.IsAllowedGitHubUrl("http://github.com/unknown-sama-ff/revit-auto"))
+                throw new Exception("Non-HTTPS URL must be rejected");
+            if (GitHubUpdateRules.IsAllowedGitHubUrl("https://evil.example.com/RevitAutoV27-2027.dll"))
+                throw new Exception("Untrusted host must be rejected");
+
+            const string digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+            var json = $$"""
+            {
+              "tag_name": "v0.6.0",
+              "name": "RevitAuto v0.6.0",
+              "html_url": "https://github.com/unknown-sama-ff/revit-auto/releases/tag/v0.6.0",
+              "published_at": "2026-12-11T08:00:00Z",
+              "assets": [
+                {
+                  "name": "RevitAutoV27-2027.dll",
+                  "browser_download_url": "https://github.com/unknown-sama-ff/revit-auto/releases/download/v0.6.0/RevitAutoV27-2027.dll",
+                  "size": 312000,
+                  "digest": "sha256:{{digest}}"
+                },
+                {
+                  "name": "checksums.sha256",
+                  "browser_download_url": "https://github.com/unknown-sama-ff/revit-auto/releases/download/v0.6.0/checksums.sha256",
+                  "size": 128
+                }
+              ]
+            }
+            """;
+
+            var parsed = GitHubUpdateRules.ParseLatestReleaseJson(json, "0.5.1", "2027");
+            if (!parsed.UpdateAvailable || parsed.LatestVersion != "0.6.0" || parsed.CoreDllAsset is null ||
+                parsed.CoreDllAsset.DigestSha256 != digest || parsed.ChecksumsAsset is null)
+                throw new Exception("Parsed release result mismatch");
+
+            var found = GitHubUpdateRules.FindSha256InChecksums($"{digest}  RevitAutoV27-2027.dll\n", "RevitAutoV27-2027.dll");
+            if (found != digest)
+                throw new Exception("Checksum lookup failed");
+
+            var (dll27, trig27) = GitHubUpdateRules.ResolveHotReloadTargets(@"D:\pkg", "2027");
+            if (!dll27.EndsWith(@"hot-dev\RevitAutoV27.dll", StringComparison.OrdinalIgnoreCase) ||
+                !trig27.EndsWith(@"runtime\hot-reload.trigger", StringComparison.OrdinalIgnoreCase))
+                throw new Exception($"Unexpected 2027 hot-reload targets: {dll27} / {trig27}");
+
+            var (dll25, trig25) = GitHubUpdateRules.ResolveHotReloadTargets(@"D:\pkg", "2025");
+            if (!dll25.EndsWith(@"hot-dev-revit2025\RevitAutoV27.dll", StringComparison.OrdinalIgnoreCase) ||
+                !trig25.EndsWith(@"runtime\hot-reload-2025.trigger", StringComparison.OrdinalIgnoreCase))
+                throw new Exception($"Unexpected 2025 hot-reload targets: {dll25} / {trig25}");
+        });
     }
 }

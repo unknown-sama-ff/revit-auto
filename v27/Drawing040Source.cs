@@ -6,6 +6,80 @@ namespace RevitAutoV27;
 internal static class Drawing040Source
 {
     private static double[] Vec(XYZ p,double factor=1)=>[p.X*factor,p.Y*factor,p.Z*factor];
+    private static object VisibleLinkedGrids(Document doc,View view)
+    {
+        var candidates=new List<object>();var unresolved=new List<object>();
+        if(view is not ViewPlan)return new { candidates,unresolved };
+        using var instances=new FilteredElementCollector(doc);
+        foreach(var link in instances.OfClass(typeof(RevitLinkInstance)).Cast<RevitLinkInstance>().Take(64)){
+            try {
+                if(link.GetLinkDocument() is not { } linked)continue;
+                using var transform=link.GetTotalTransform();
+                using var visible=new FilteredElementCollector(doc,view.Id,link.Id);
+                var grids=visible.OfClass(typeof(Grid)).Cast<Grid>().Take(201).ToArray();
+                if(grids.Length>200){unresolved.Add(new {linkId=link.Id.Value,reason="linked_grid_count_unverified"});continue;}
+                foreach(var grid in grids){
+                    using var curve=grid.Curve;
+                    if(curve is not Line line || !line.IsBound || !grid.Document.Equals(linked))continue;
+                    using var local=new Reference(grid);
+                    using var host=local.CreateLinkReference(link);
+                    var token=host.ConvertToStableRepresentation(doc);
+                    using var parsed=Reference.ParseFromStableRepresentation(doc,token);
+                    if(parsed.ElementId!=link.Id||parsed.LinkedElementId!=grid.Id||
+                       parsed.ConvertToStableRepresentation(doc)!=token||
+                       parsed.ElementReferenceType!=host.ElementReferenceType)continue;
+                    candidates.Add(new { linkId=link.Id.Value,gridId=grid.Id.Value,grid.Name,stableReference=token,
+                       startMm=Vec(transform.OfPoint(line.GetEndPoint(0)),304.8),endMm=Vec(transform.OfPoint(line.GetEndPoint(1)),304.8),
+                       dimensionSuitabilityVerified=false });
+                }
+            }catch(Exception ex)when(ex is not (OutOfMemoryException or OperationCanceledException)){
+                unresolved.Add(new {linkId=link.Id.Value,reason=ex.GetType().Name});
+            }
+        }
+        return new {candidates,unresolved};
+    }
+    // Coordinates are in the same paper-space basis as annotation rectangles.
+    // Read only fixed built-ins, never enumerate instance parameters.
+    private static object? PlanEvidence(Document doc, View view)
+    {
+        if(view is not ViewPlan || !view.CropBoxActive || view.Scale<=0)return null;
+        using var crop=view.CropBox;
+        if(crop==null)return null;
+        var origin=view.Origin;
+        var right=view.RightDirection;var up=view.UpDirection;
+        double[] Paper(XYZ p)=>[(p-origin).DotProduct(right)*304.8/view.Scale,(p-origin).DotProduct(up)*304.8/view.Scale];
+        using var tr=crop.Transform;
+        if(tr.BasisX.DotProduct(right)<.999999 || tr.BasisY.DotProduct(up)<.999999)return null;
+        var lo=Paper(tr.OfPoint(crop.Min));var hi=Paper(tr.OfPoint(crop.Max));
+        using var manager=view.GetCropRegionShapeManager();
+        if(manager.ShapeSet || manager.NumberOfSplitRegions!=1)return null;
+        var ducts=new List<object>();
+        using var collector=new FilteredElementCollector(doc,view.Id);
+        foreach(var duct in collector.OfClass(typeof(Autodesk.Revit.DB.Mechanical.Duct))
+            .Cast<Autodesk.Revit.DB.Mechanical.Duct>().OrderBy(x=>x.Id.Value).Take(500)){
+            if(duct.Location is not LocationCurve {Curve:Line line} || Math.Abs(line.Direction.Z)>1e-6)continue;
+            var bottom=duct.get_Parameter(BuiltInParameter.RBS_DUCT_BOTTOM_ELEVATION);
+            var width=duct.get_Parameter(BuiltInParameter.RBS_CURVE_WIDTH_PARAM);
+            var height=duct.get_Parameter(BuiltInParameter.RBS_CURVE_HEIGHT_PARAM);
+            if(bottom?.HasValue!=true||width?.HasValue!=true||height?.HasValue!=true)continue;
+            var mid=line.Evaluate(.5,true);var p=Paper(mid);
+            if(p[0]<=lo[0]||p[1]<=lo[1]||p[0]>=hi[0]||p[1]>=hi[1])continue;
+            ducts.Add(new {id=duct.Id.Value,anchor=p,centerMm=Vec(mid,304.8),widthMm=width.AsDouble()*304.8,
+                heightMm=height.AsDouble()*304.8,bottomMm=bottom.AsDouble()*304.8});
+        }
+        return new {originMm=Vec(origin,304.8),right=Vec(right),up=Vec(up),bounds=new[]{lo[0],lo[1],hi[0],hi[1]},ducts};
+    }
+    private static object? ReviewExistingTag(Element e)
+    {
+        if(e is not IndependentTag tag)return null;
+        try {
+            var references=tag.GetTaggedReferences().Take(9).Select(r=>new { elementId=r.ElementId.Value,linkedElementId=r.LinkedElementId.Value }).ToArray();
+            return new {supported=references.Length<=8,tag.HasLeader,text=tag.TagText,references};
+        }catch(Exception ex)when(ex is not (OutOfMemoryException or OperationCanceledException)){
+            return new {supported=false,reason=ex.GetType().Name};
+        }
+    }
+
     // Obtain model-space vertices only for genuine straight-edged solids. Curved and
     // mesh geometry falls back to conservative native boxes; do not invent diameters.
     private static List<double[]>? PolyhedronVertices(GeometryElement? geometry)
@@ -106,17 +180,50 @@ internal static class Drawing040Source
         object? sheet=null;
         if(args.TryGetProperty("sheetId",out var sid)){
             var sh=doc.GetElement(new ElementId(sid.GetInt64())) as ViewSheet??throw new BridgeException("invalid_input","Sheet not found.");
-            var views=sh.GetAllPlacedViews().Select(i=>doc.GetElement(i)).OfType<View>().Select(v=>{
+            var rotations=sh.GetAllViewports().Select(i=>doc.GetElement(i)).OfType<Viewport>().ToDictionary(x=>x.ViewId,x=>x.Rotation.ToString());
+              var views=sh.GetAllPlacedViews().Select(i=>doc.GetElement(i)).OfType<View>().Select(v=>{
                 var collector=new FilteredElementCollector(doc,v.Id).WhereElementIsNotElementType();
                 var annotations=collector.Where(e=>e.OwnerViewId==v.Id && (e is TextNote || e is Dimension || e is IndependentTag)).Take(2001).ToArray();
                 if(annotations.Length>2000)throw new BridgeException("drawing_evidence_limit","More than 2000 visible annotations in a view.");
-                return new{id=v.Id.Value,name=v.Name,scale=v.Scale,templateId=v.ViewTemplateId.Value,annotations=annotations.Select(e=>{using var b=e.get_BoundingBox(v); object? rect=null;
+                object? trueNorth=null;
+                if(v is ViewPlan && doc.ActiveProjectLocation is ProjectLocation loc) {
+                    var origin=loc.GetProjectPosition(XYZ.Zero);
+                    var right=loc.GetProjectPosition(v.RightDirection);
+                    var up=loc.GetProjectPosition(v.UpDirection);
+                    var nr=right.NorthSouth-origin.NorthSouth;var nu=up.NorthSouth-origin.NorthSouth;
+                    var length=Math.Sqrt(nr*nr+nu*nu);
+                    if(double.IsFinite(length)&&Math.Abs(length-1)<.0001)
+                        trueNorth=new {right=nr/length,up=nu/length,basis="active_project_location_northing_gradient_in_view"};
+                }
+                var solidFilterColors=v is ViewPlan?v.GetFilters().Select(id=>{
+                    using var g=v.GetFilterOverrides(id);
+                    var c=g.SurfaceForegroundPatternColor;
+                    var solid=doc.GetElement(g.SurfaceForegroundPatternId) is FillPatternElement fill && fill.GetFillPattern().IsSolidFill;
+                    return new {id=id.Value,name=doc.GetElement(id)?.Name,visible=v.GetFilterVisibility(id),enabled=v.GetIsFilterEnabled(id),
+                       solid=solid&&g.IsSurfaceForegroundPatternVisible, rgb=c.IsValid?new[]{(int)c.Red,(int)c.Green,(int)c.Blue}:null};
+                }).Where(f=>f.enabled&&f.visible&&f.solid&&f.rgb!=null).ToArray():null;
+                return new{id=v.Id.Value,name=v.Name,scale=v.Scale,templateId=v.ViewTemplateId.Value,trueNorth,solidFilterColors,linkedGridEvidence=VisibleLinkedGrids(doc,v),planEvidence=PlanEvidence(doc,v),viewportRotation=rotations.GetValueOrDefault(v.Id),annotations=annotations.Select(e=>{using var b=e.get_BoundingBox(v); object? rect=null;
                     if(b!=null){var pts=from x in new[]{b.Min.X,b.Max.X} from y in new[]{b.Min.Y,b.Max.Y} from z in new[]{b.Min.Z,b.Max.Z} select b.Transform.OfPoint(new XYZ(x,y,z))-v.Origin;
                         var px=pts.Select(p=>p.DotProduct(v.RightDirection)*304.8/v.Scale).ToArray();var py=pts.Select(p=>p.DotProduct(v.UpDirection)*304.8/v.Scale).ToArray();rect=new[]{px.Min(),py.Min(),px.Max(),py.Max()};}
-                    return new{id=e.Id.Value,kind=e.GetType().Name,typeId=e.GetTypeId().Value,text=(e as TextNote)?.Text,referenceCount=(e as Dimension)?.References?.Size,areReferencesAvailable=(e as Dimension)?.AreReferencesAvailable,valueMm=(e as Dimension)?.Value*304.8,textSizeMm=doc.GetElement(e.GetTypeId())?.get_Parameter(BuiltInParameter.TEXT_SIZE)?.AsDouble()*304.8,rect};}).ToArray()};
+                    return new{id=e.Id.Value,kind=e.GetType().Name,typeId=e.GetTypeId().Value,text=(e as TextNote)?.Text,tagEvidence=ReviewExistingTag(e),referenceCount=(e as Dimension)?.References?.Size,areReferencesAvailable=(e as Dimension)?.AreReferencesAvailable,valueMm=(e as Dimension)?.Value*304.8,textSizeMm=doc.GetElement(e.GetTypeId())?.get_Parameter(BuiltInParameter.TEXT_SIZE)?.AsDouble()*304.8,rect};}).ToArray()};
             }).ToArray();
-            sheet=new {id=sh.Id.Value,name=sh.Name,number=sh.SheetNumber,fields=new {drawnBy=sh.get_Parameter(BuiltInParameter.SHEET_DRAWN_BY)?.AsString(),checkedBy=sh.get_Parameter(BuiltInParameter.SHEET_CHECKED_BY)?.AsString(),issueDate=sh.get_Parameter(BuiltInParameter.SHEET_ISSUE_DATE)?.AsString()},views};
+            using var visibleCollector=new FilteredElementCollector(doc,sh.Id);
+            var sheetVisible=visibleCollector.WhereElementIsNotElementType().ToElementIds().ToHashSet();
+            using var ownedCollector=new FilteredElementCollector(doc);
+            var paperMetadata=ownedCollector.OwnedByView(sh.Id).WhereElementIsNotElementType().Where(e=>e.GetType()==typeof(Element)&&e.Category is null)
+                .Take(256).Select(e=>new { id=e.Id.Value, visible=sheetVisible.Contains(e.Id), nativeNonPrintable=AnnotationCreationService.IsEmptySheetMetadata(e,sh,sheetVisible.Contains(e.Id)) }).ToArray();
+            var noTitleViewportTypes=sh.GetAllViewports().Select(doc.GetElement).OfType<Viewport>().Take(20)
+                .SelectMany(v=>v.GetValidTypes()).Distinct().Select(doc.GetElement).OfType<ElementType>()
+                .Where(t=>t.get_Parameter(BuiltInParameter.VIEWPORT_ATTR_SHOW_LABEL)?.AsInteger()==0)
+                .Select(t=> new {id=t.Id.Value,t.Name}).ToArray();
+            sheet=new {id=sh.Id.Value,name=sh.Name,number=sh.SheetNumber,paperMetadata,noTitleViewportTypes,fields=new {drawnBy=sh.get_Parameter(BuiltInParameter.SHEET_DRAWN_BY)?.AsString(),checkedBy=sh.get_Parameter(BuiltInParameter.SHEET_CHECKED_BY)?.AsString(),issueDate=sh.get_Parameter(BuiltInParameter.SHEET_ISSUE_DATE)?.AsString()},views};
         }
-        return new{elements,floorPlanTypes,levels,sectionTypes,titleBlocks,sheet,readOnly=true};
+        using var regionTypes=new FilteredElementCollector(doc);
+        var filledRegionTypes=regionTypes.OfClass(typeof(FilledRegionType)).WhereElementIsElementType().Cast<FilledRegionType>()
+            .Take(256).Select(t=>new {id=t.Id.Value,t.Name}).ToArray();
+        using var draftingCollector=new FilteredElementCollector(doc);
+        var draftingTypes=draftingCollector.OfClass(typeof(ViewFamilyType)).Cast<ViewFamilyType>()
+            .Where(t=>t.ViewFamily==ViewFamily.Drafting).Select(t=>new {id=t.Id.Value,t.Name}).ToArray();
+        return new{elements,floorPlanTypes,levels,sectionTypes,titleBlocks,filledRegionTypes,draftingTypes,sheet,readOnly=true};
     }
 }

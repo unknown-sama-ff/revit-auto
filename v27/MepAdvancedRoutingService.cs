@@ -19,6 +19,16 @@ internal static class MepAdvancedRoutingService
         var kind = JsonDefaults.String(op, "operationType");
         switch (kind)
         {
+            case "place_duct_end_cap":
+            {
+                var host = checkElement(JsonDefaults.Get(op, "elementId"));
+                var symbol = checkElement(JsonDefaults.Get(op, "symbolId"));
+                if (symbol is not null && (symbol is not FamilySymbol f || f.Category?.BuiltInCategory != BuiltInCategory.OST_DuctFitting ||
+                    f.Family.FamilyPlacementType != FamilyPlacementType.OneLevelBased))
+                    throw Invalid("End cap requires a standalone native duct fitting symbol.");
+                if (host is not null) _ = DuctCapEnd(host, op);
+                break;
+            }
             case "break_mep_curve":
             {
                 var el = checkElement(JsonDefaults.Get(op, "elementId"));
@@ -46,14 +56,27 @@ internal static class MepAdvancedRoutingService
                 }
                 break;
             }
+            case "duplicate_mep_insulation_type":
+            {
+                var source = checkElement(JsonDefaults.Get(op, "sourceTypeId"));
+                if (source is not PipeInsulationType and not DuctInsulationType)
+                    throw Invalid("Source must be a native pipe or duct insulation type.");
+                _ = InsulationMaterialParameter((ElementType)source);
+                var material = checkElement(JsonDefaults.Get(op, "materialId"));
+                if (material is not null and not Material)
+                    throw Invalid("materialId must resolve to a native material.");
+                break;
+            }
             case "add_mep_insulation":
             {
                 var el = checkElement(JsonDefaults.Get(op, "elementId"));
-                if (el is not null && el is not MEPCurve)
+                if (el is not null && el is not Pipe and not Duct)
                     throw Invalid("add_mep_insulation elementId must refer to a Pipe or Duct MEPCurve.");
                 var insType = checkElement(JsonDefaults.Get(op, "insulationTypeId"));
-                if (insType is not null && insType is not ElementType)
-                    throw Invalid("add_mep_insulation insulationTypeId must refer to an ElementType.");
+                if (el is MEPCurve host && insType is ElementType layerType)
+                    RequireInsulationType(host, layerType, JsonDefaults.String(op, "mode") ?? "insulation");
+                if (el is MEPCurve existingHost)
+                    RequireNoInsulation(doc, existingHost, JsonDefaults.String(op, "mode") ?? "insulation");
                 break;
             }
             case "create_flex_mep":
@@ -72,12 +95,105 @@ internal static class MepAdvancedRoutingService
         var kind = JsonDefaults.String(op, "operationType");
         return kind switch
         {
+            "place_duct_end_cap" => ExecuteDuctEndCap(doc, op, resolveId),
             "break_mep_curve" => ExecuteBreakCurve(doc, op, resolveId),
             "insert_inline_accessory" => ExecuteInsertInlineAccessory(doc, op, resolveId),
+            "duplicate_mep_insulation_type" => ExecuteDuplicateInsulationType(doc, op, resolveId),
             "add_mep_insulation" => ExecuteAddInsulation(doc, op, resolveId),
             "create_flex_mep" => ExecuteCreateFlexMep(doc, op, resolveId),
             _ => throw Invalid($"Unsupported MEP advanced routing operation '{kind}'.")
         };
+    }
+
+    private static Connector DuctCapEnd(Element host, JsonElement op)
+    {
+        if(host is not Duct duct || duct.Location is not LocationCurve {Curve:Line} ||
+           duct.ConnectorManager.Lookup((int)JsonDefaults.Int64(op,"portIndex")!.Value) is not Connector port ||
+           port.Domain!=Domain.DomainHvac || port.ConnectorType!=ConnectorType.End || port.IsConnected ||
+           port.Shape is not (ConnectorProfileType.Round or ConnectorProfileType.Rectangular) ||
+           duct.Pinned || duct.GroupId!=ElementId.InvalidElementId)
+            throw Invalid("Reviewed cap location must be the selected open physical end of an editable straight duct.");
+        return port;
+    }
+    private static OperationReceipt ExecuteDuctEndCap(Document doc, JsonElement op, Func<JsonElement, ElementId> resolveId)
+    {
+        var duct=doc.GetElement(resolveId(op.GetProperty("elementId"))) as Duct ?? throw Invalid("Duct not found.");
+        var port=DuctCapEnd(duct,op);
+        var symbol=doc.GetElement(resolveId(op.GetProperty("symbolId"))) as FamilySymbol ?? throw Invalid("Cap symbol not found.");
+        if (symbol.Category?.BuiltInCategory!=BuiltInCategory.OST_DuctFitting ||
+            symbol.Family.FamilyPlacementType!=FamilyPlacementType.OneLevelBased ||
+            duct.ReferenceLevel is not Level level)
+            throw Invalid("Expected an unhosted native duct fitting and the duct's actual reference level.");
+        var origin=port.Origin; var axis=port.CoordinateSystem.BasisZ; var widthAxis=port.CoordinateSystem.BasisX;
+        var original=SplitEndPorts(duct,Domain.DomainHvac).ToDictionary(c=>c.Id,c=>(Origin:c.Origin,Peers:PhysicalPeerOwners(c)));
+        var shape=port.Shape;
+        var w=shape==ConnectorProfileType.Round?port.Radius:port.Width;
+        var h=shape==ConnectorProfileType.Round?0:port.Height;
+        var role=MepServiceIdentity.Role(duct);
+        if(JsonDefaults.String(op,"reviewedService") is string reviewed){
+            var typeId=resolveId(op.GetProperty("expectedSystemTypeId"));
+            if(MepServiceIdentity.TypeId(duct)!=typeId || doc.GetElement(typeId) is not MechanicalSystemType ||
+                doc.GetElement(resolveId(op.GetProperty("sourceTerminalId"))) is not FamilyInstance terminal ||
+                terminal.Category?.BuiltInCategory!=BuiltInCategory.OST_DuctTerminal ||
+                terminal.MEPModel?.ConnectorManager is not ConnectorManager manager ||
+                !manager.Connectors.Cast<Connector>().Any(t=>t.Domain==Domain.DomainHvac && t.IsConnected &&
+                    t.AllRefs.Cast<Connector>().Any(q=>q.Owner.Id==duct.Id && q.ConnectorType!=ConnectorType.Logical &&
+                        t.IsConnectedTo(q) && q.IsConnectedTo(t))) ||
+                (role is not null && role!=reviewed))
+                throw Invalid("Reviewed air service requires the exact duct type, a reciprocal existing side terminal, and no conflicting native role.");
+            role=reviewed;
+        }
+        if(role is null)throw Invalid("End cap requires a verified source service.");
+        if(!symbol.IsActive){symbol.Activate();doc.Regenerate();}
+        var fitting=doc.Create.NewFamilyInstance(new XYZ(origin.X,origin.Y,origin.Z-level.ProjectElevation),symbol,level,StructuralType.NonStructural);
+        doc.Regenerate();
+        Connector Seat(){
+            if(fitting.MEPModel is not MechanicalFitting model || model.PartType!=PartType.Cap ||
+               model.ConnectorManager.Connectors.Cast<Connector>().Where(c=>c.Domain==Domain.DomainHvac && c.ConnectorType==ConnectorType.End).ToArray()
+                   is not [var candidate] || candidate.Shape!=shape)
+                throw Invalid("Expected a true native cap with exactly one matching physical HVAC connector.");
+            return candidate;
+        }
+        var cap=Seat();
+        if(shape==ConnectorProfileType.Round){if(Math.Abs(cap.Radius-w)>Mm(.1))cap.Radius=w;}
+        else {if(Math.Abs(cap.Width-w)>Mm(.1))cap.Width=w;if(Math.Abs(cap.Height-h)>Mm(.1))cap.Height=h;}
+        doc.Regenerate();cap=Seat();
+        var facing=cap.CoordinateSystem.BasisZ;
+        var goal=axis.Negate();
+        if(facing.DotProduct(goal)<.9999999){
+            var turn=facing.CrossProduct(goal);
+            if(turn.GetLength()<1e-7)turn=cap.CoordinateSystem.BasisX;
+            using var line=Line.CreateUnbound(cap.Origin,turn.Normalize());
+            ElementTransformUtils.RotateElement(doc,fitting.Id,line,facing.AngleTo(goal));
+            doc.Regenerate();cap=Seat();
+        }
+        if(shape==ConnectorProfileType.Rectangular){
+            var actual=cap.CoordinateSystem.BasisX;
+            var angle=Math.Atan2(goal.DotProduct(actual.CrossProduct(widthAxis)),actual.DotProduct(widthAxis));
+            if(Math.Abs(angle)>1e-7){
+                using var spin=Line.CreateUnbound(cap.Origin,goal);
+                ElementTransformUtils.RotateElement(doc,fitting.Id,spin,angle);
+                doc.Regenerate();cap=Seat();
+            }
+        }
+        var shift=origin-cap.Origin;
+        if(shift.GetLength()>Mm(.001)){ElementTransformUtils.MoveElement(doc,fitting.Id,shift);doc.Regenerate();}
+        cap=Seat();port=DuctCapEnd(duct,op);
+        RequireInlinePair(port,cap);
+        if(shape==ConnectorProfileType.Rectangular && Math.Abs(cap.CoordinateSystem.BasisX.DotProduct(widthAxis))<.999999)
+            throw Invalid("Cap width axis does not follow the source duct.");
+        port.ConnectTo(cap);doc.Regenerate();
+        port=duct.ConnectorManager.Lookup((int)JsonDefaults.Int64(op,"portIndex")!.Value);
+        cap=Seat();
+        if(!port.IsConnectedTo(cap)||!cap.IsConnectedTo(port)||cap.Origin.DistanceTo(origin)>Mm(.1)||
+            SplitEndPorts(duct,Domain.DomainHvac).Any(p=>!original.TryGetValue(p.Id,out var prior) || p.Origin.DistanceTo(prior.Origin)>Mm(.01) ||
+               (p.Id!=port.Id&&!PhysicalPeerOwners(p).SequenceEqual(prior.Peers))))
+            throw Invalid("End cap failed reciprocal or unchanged-source readback.");
+        MepServiceIdentity.WriteString(fitting,BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS,
+            MepServiceIdentityRules.Append(MepServiceIdentity.Comments(fitting),role));
+        var geometry=MepCoordinationExecutionGuard.Verify(doc,[fitting.Id],2200);
+        return new([fitting.Id.Value],[duct.Id.Value]){ Evidence=new {ductId=duct.Id.Value,portIndex=port.Id,
+            capElementId=fitting.Id.Value,cadTerminalRef=JsonDefaults.String(op,"cadTerminalRef"),reciprocal=true,sourceUnchanged=true,geometry}};
     }
 
     private static OperationReceipt ExecuteBreakCurve(Document doc, JsonElement op, Func<JsonElement, ElementId> resolveId)
@@ -285,6 +401,54 @@ internal static class MepAdvancedRoutingService
             throw Invalid("Inline accessory ports do not match the size, position or opposing axes of the host.");
     }
 
+    private static Parameter InsulationMaterialParameter(ElementType type)
+    {
+        var parameter = type.get_Parameter(BuiltInParameter.MATERIAL_ID_PARAM);
+        if (parameter is null || parameter.IsReadOnly || parameter.Definition.GetDataType() != SpecTypeId.Reference.Material)
+            throw Invalid("Native insulation type has no writable, typed Material parameter.");
+        return parameter;
+    }
+
+    private static OperationReceipt ExecuteDuplicateInsulationType(Document doc, JsonElement op, Func<JsonElement, ElementId> resolveId)
+    {
+        var source = doc.GetElement(resolveId(JsonDefaults.Get(op, "sourceTypeId"))) as ElementType;
+        if (source is not PipeInsulationType and not DuctInsulationType)
+            throw Invalid("Source must be a native pipe or duct insulation type.");
+        var sourceValue = InsulationMaterialParameter(source).AsElementId();
+        var materialId = resolveId(JsonDefaults.Get(op, "materialId"));
+        if (doc.GetElement(materialId) is not Material)
+            throw Invalid("materialId must resolve to a native material.");
+        var name = JsonDefaults.String(op, "name")!;
+        var duplicate = source.Duplicate(name);
+        if (duplicate is null || duplicate.Id == source.Id || duplicate.GetType() != source.GetType() ||
+            !InsulationMaterialParameter(duplicate).Set(materialId))
+            throw Invalid("Failed to assign material to a new isolated insulation type.");
+        doc.Regenerate();
+        if (duplicate.Name != name || InsulationMaterialParameter(duplicate).AsElementId() != materialId ||
+            InsulationMaterialParameter(source).AsElementId() != sourceValue)
+            throw Invalid("Insulation type material native readback mismatched.");
+        return new([duplicate.Id.Value], []) { Evidence = new { sourceTypeId = source.Id.Value, insulationTypeId = duplicate.Id.Value, materialId = materialId.Value, nativeReadbackVerified = true } };
+    }
+
+    private static void RequireInsulationType(MEPCurve host, ElementType layerType, string mode)
+    {
+        var valid = (host, layerType, mode) switch
+        {
+            (Pipe, PipeInsulationType, "insulation") => true,
+            (Duct, DuctInsulationType, "insulation") => true,
+            (Duct, DuctLiningType, "lining") => true,
+            _ => false
+        };
+        if (!valid) throw Invalid("Layer type is incompatible with host discipline or layer mode.");
+    }
+
+    private static void RequireNoInsulation(Document doc, MEPCurve host, string mode)
+    {
+        var existing = mode == "lining" ? InsulationLiningBase.GetLiningIds(doc, host.Id)
+            : InsulationLiningBase.GetInsulationIds(doc, host.Id);
+        if (existing.Count != 0) throw Invalid("Host already has a native layer of this mode; duplicate placement refused.");
+    }
+
     private static OperationReceipt ExecuteAddInsulation(Document doc, JsonElement op, Func<JsonElement, ElementId> resolveId)
     {
         var elId = resolveId(JsonDefaults.Get(op, "elementId"));
@@ -293,6 +457,9 @@ internal static class MepAdvancedRoutingService
         var typeId = resolveId(JsonDefaults.Get(op, "insulationTypeId"));
         var thicknessFt = Mm(PlanRules.Number(op, "thicknessMm"));
         var mode = JsonDefaults.String(op, "mode") ?? "insulation";
+
+        RequireInsulationType(curveEl, doc.GetElement(typeId) as ElementType ?? throw Invalid("Layer type missing."), mode);
+        RequireNoInsulation(doc, curveEl, mode);
 
         Element created;
         if (curveEl is Pipe)
@@ -312,9 +479,16 @@ internal static class MepAdvancedRoutingService
             throw Invalid($"add_mep_insulation only supports Pipe or Duct (got {curveEl.GetType().Name}).");
         }
 
+        doc.Regenerate();
+        var layer = doc.GetElement(created.Id) as InsulationLiningBase;
+        if (layer is null || layer.HostElementId != elId || layer.GetTypeId() != typeId ||
+            !double.IsFinite(layer.Thickness) || Math.Abs(layer.Thickness - thicknessFt) > Mm(0.01))
+            throw Invalid("Insulation native host, type or thickness differs from the reviewed operation.");
+        var bounds = layer.get_BoundingBox(null) ?? throw Invalid("Insulation geometry has no native bounds.");
+        var geometry = mode == "insulation" ? MepCoordinationExecutionGuard.Verify(doc, [created.Id], 2200) : null;
         return new([created.Id.Value], [elId.Value])
         {
-            Evidence = new { hostId = elId.Value, insulationId = created.Id.Value, mode, thicknessMm = PlanRules.Number(op, "thicknessMm") }
+            Evidence = new { hostId = layer.HostElementId.Value, insulationId = layer.Id.Value, insulationTypeId = layer.GetTypeId().Value, mode, thicknessMm = JsonDefaults.InternalToMm(layer.Thickness), boundsMinZMm = JsonDefaults.InternalToMm(bounds.Min.Z), boundsMaxZMm = JsonDefaults.InternalToMm(bounds.Max.Z), nativeReadbackVerified = true, geometry }
         };
     }
 

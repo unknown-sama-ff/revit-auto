@@ -1,5 +1,7 @@
 using Autodesk.Revit.DB;
 using Autodesk.Revit.DB.Structure;
+using Autodesk.Revit.DB.Mechanical;
+using Autodesk.Revit.DB.Plumbing;
 using System.Text.Json;
 namespace RevitAutoV27;
 
@@ -13,6 +15,7 @@ internal static class MepCoordinationExecutionGuard
         BuiltInCategory.OST_MechanicalEquipment,BuiltInCategory.OST_PlumbingFixtures,BuiltInCategory.OST_Sprinklers,
         BuiltInCategory.OST_GenericModel,BuiltInCategory.OST_StructuralFraming,BuiltInCategory.OST_StructuralColumns,
         BuiltInCategory.OST_Columns,BuiltInCategory.OST_Walls,BuiltInCategory.OST_Floors,BuiltInCategory.OST_StructuralFoundation,
+        BuiltInCategory.OST_PipeInsulations,BuiltInCategory.OST_DuctInsulations,
         BuiltInCategory.OST_Ceilings,BuiltInCategory.OST_ElectricalEquipment,BuiltInCategory.OST_LightingFixtures,BuiltInCategory.OST_FireAlarmDevices };
     static readonly BuiltInCategory[] WallDeviceChecked = [..Checked, BuiltInCategory.OST_Doors, BuiltInCategory.OST_Windows];
     static IEnumerable<Solid> Solids(GeometryElement geometry){
@@ -63,7 +66,59 @@ internal static class MepCoordinationExecutionGuard
             throw new InvalidOperationException("wall_transfer_requires_full_perpendicular_crossing");
         return(wall,(a+b)/2,a.DistanceTo(b));
     }
-    internal static object Verify(Document doc,IEnumerable<ElementId> affectedIds,double minClearanceMm,WallTransfer? crossing=null,ElementId? middleId=null,string? deviceRole=null,MepPenetrationSleevesRules.VerifiedTrayWallPair? verifiedTrayWall=null,IReadOnlyList<MepPenetrationSleevesRules.VerifiedTrayWallPair>? verifiedPipeWalls=null){
+    static double[] BoxMm(Outline a)=>[a.MinimumPoint.X*Mm,a.MinimumPoint.Y*Mm,a.MinimumPoint.Z*Mm,
+        a.MaximumPoint.X*Mm,a.MaximumPoint.Y*Mm,a.MaximumPoint.Z*Mm];
+    static double[] SprinklerEnvelopeMm(FamilyInstance instance)
+    {
+        var points=new List<XYZ>();bool physical=false;
+        void Visit(GeometryElement geometry){
+            foreach(var o in geometry){
+                if(o is Solid s && s.Faces.Size>0){
+                    using var box=s.GetBoundingBox();
+                    points.AddRange(Corners(box));physical|=s.Volume>1e-10;
+                }else if(o is GeometryInstance gi){
+                    using var nested=gi.GetInstanceGeometry();Visit(nested);
+                }else if(o is Mesh mesh)points.AddRange(mesh.Vertices);
+                else if(o is not (Solid or Curve or PolyLine or Autodesk.Revit.DB.Point))
+                    throw new InvalidOperationException("unverified_sprinkler_geometry");
+            }
+        }
+        using var options=new Options {DetailLevel=ViewDetailLevel.Fine,IncludeNonVisibleObjects=true};
+        using var geo=instance.get_Geometry(options)??throw new InvalidOperationException("missing_sprinkler_geometry");
+        Visit(geo);
+        if(!physical)throw new InvalidOperationException("missing_sprinkler_solid");
+        using var bounds=Bounds(points);return BoxMm(bounds);
+    }
+    internal static void RequireTraySprinklerSpacing(Document doc,IEnumerable<ElementId> ids,double marginMm,List<object>? physicalWitnesses=null)
+    {
+        using var source = new FilteredElementCollector(doc);
+        var stock = source.OfCategory(BuiltInCategory.OST_Sprinklers).WhereElementIsNotElementType().Select(e=>{
+            var bbox=e.get_BoundingBox(null)??throw new BridgeException("tray_sprinkler_clearance_unknown","Sprinkler body has no native extent: "+e.Id.Value);
+            return (e.Id,Bounds(Corners(bbox)));
+        }).ToArray();
+        try {
+            foreach(var id in ids)
+            {
+                var e=doc.GetElement(id);
+                if(e?.Category?.BuiltInCategory is not (BuiltInCategory.OST_CableTray or BuiltInCategory.OST_CableTrayFitting))continue;
+                using var bbox=e.get_BoundingBox(null)??throw new BridgeException("tray_sprinkler_clearance_unknown","Tray body lacks native bounds.");
+                using var a=Bounds(Corners(bbox));
+                foreach(var (head,b) in stock)
+                    if(a.Intersects(b,marginMm/Mm)){
+                        if(physicalWitnesses!=null&&doc.GetElement(head) is FamilyInstance sprinkler&&marginMm>=50){
+                            var body=SprinklerEnvelopeMm(sprinkler);var tray=BoxMm(a);
+                            var gap=MepCoordinationExecutionRules.ConservativeAxisSeparationMm(body,tray);
+                            var proof=new{sprinklerId=head.Value,trayId=id.Value,marginMm,lowerBoundMm=gap,
+                                sprinklerModelBoxMm=BoxMm(b),sprinklerSolidBoxMm=body,trayBoxMm=tray,hydraulicCoverageVerified=false};
+                            if(gap>=marginMm){physicalWitnesses.Add(proof);continue;}
+                            throw new BridgeException("tray_sprinkler_clearance_hold","Solid envelope sprinkler spacing not proven.",proof);
+                        }
+                        throw new BridgeException("tray_sprinkler_clearance_hold",$"Conservative sprinkler coordination space could not be proven: tray {id.Value}, sprinkler {head.Value}, margin {marginMm} mm.");
+                    }
+            }
+        } finally {foreach(var (_,b) in stock)b.Dispose();}
+    }
+    internal static object Verify(Document doc,IEnumerable<ElementId> affectedIds,double minClearanceMm,WallTransfer? crossing=null,ElementId? middleId=null,string? deviceRole=null,MepPenetrationSleevesRules.VerifiedTrayWallPair? verifiedTrayWall=null,IReadOnlyList<MepPenetrationSleevesRules.VerifiedTrayWallPair>? verifiedPipeWalls=null,IReadOnlyList<TrayRegisteredPartitionService.Verified>? registeredPartitions=null,IReadOnlySet<long>? verifiedPipeFittingWrapIds=null){
         if(!double.IsFinite(minClearanceMm)||minClearanceMm<2200||doc.GetWarnings().Count!=0)throw new InvalidOperationException("quality_guard_warning_or_invalid_clearance");
         var ids=affectedIds.Distinct().ToArray();if(ids.Length==0)throw new InvalidOperationException("quality_guard_empty");
         var contexts=new List<(Document d,Transform t,long link)>{(doc,Transform.Identity,0)};
@@ -83,7 +138,17 @@ internal static class MepCoordinationExecutionGuard
         foreach(var id in ids){
             var e=doc.GetElement(id)??throw new InvalidOperationException("affected_element_missing");
             var connectors=e is MEPCurve c?c.ConnectorManager:(e as FamilyInstance)?.MEPModel?.ConnectorManager;
-            if(connectors==null && deviceRole==null && id.Value!=verifiedTrayWall?.SleeveId && verifiedPipeWalls?.Any(pair=>pair.SleeveId==id.Value)!=true)throw new InvalidOperationException("affected_connectors_unknown");
+            ElementId? insulationHost = e is PipeInsulation or DuctInsulation ? ((InsulationLiningBase)e).HostElementId : null;
+            if(insulationHost is not null && doc.GetElement(insulationHost) is not MEPCurve){
+                // Narrow exception for insulation that the route gate proved is attached to a newly created native pipe fitting.
+                // It remains an affected solid, with its own clearance samples and all collisions except its own host.
+                if(e is not PipeInsulation || verifiedPipeFittingWrapIds?.Contains(id.Value)!=true ||
+                    !ids.Contains(insulationHost) || doc.GetElement(insulationHost) is not FamilyInstance fitting ||
+                    fitting.Category?.BuiltInCategory!=BuiltInCategory.OST_PipeFitting ||
+                    !InsulationLiningBase.GetInsulationIds(doc,insulationHost).Contains(id))
+                    throw new InvalidOperationException($"insulation_host_not_verified:{id.Value}:{insulationHost.Value}");
+            }
+            if(connectors==null && insulationHost==null && deviceRole==null && id.Value!=verifiedTrayWall?.SleeveId && verifiedPipeWalls?.Any(pair=>pair.SleeveId==id.Value)!=true)throw new InvalidOperationException("affected_connectors_unknown");
             foreach(Connector port in connectors?.Connectors.Cast<Connector>() ?? Enumerable.Empty<Connector>()){if(port.ConnectorType!=ConnectorType.End && port.ConnectorType!=ConnectorType.Curve)continue;
                 foreach(Connector other in port.AllRefs){if(other.Owner.Id==id||other.ConnectorType==ConnectorType.Logical)continue;
                     if(!port.IsConnectedTo(other)||!other.IsConnectedTo(port))throw new InvalidOperationException("one_way_connector:"+id.Value);}}
@@ -100,7 +165,9 @@ internal static class MepCoordinationExecutionGuard
                 var corners=Corners(bb).ToArray();using var search=Bounds(corners.Concat(corners.Select(p=>p-XYZ.BasisZ*50)).Select(inv.OfPoint));
                 using var near=new BoundingBoxIntersectsFilter(search);using var types=new ElementMulticategoryFilter(deviceRole=="wall"?WallDeviceChecked:Checked);
                 foreach(var other in new FilteredElementCollector(ctx.d).WhereElementIsNotElementType().WherePasses(types).WherePasses(near)){
-                    if(ctx.link==0 && other.Id==id)continue;
+                    // Only the native layer and its own host are an intentional material pair.
+                    if(ctx.link==0 && (other.Id==id || other.Id==insulationHost ||
+                        (other is PipeInsulation or DuctInsulation) && ((InsulationLiningBase)other).HostElementId==id))continue;
                     var cat=(BuiltInCategory)other.Category.Id.Value;
                     bool floor=cat==BuiltInCategory.OST_Floors||cat==BuiltInCategory.OST_StructuralFoundation;
                     var ob=other.get_BoundingBox(null)??throw new InvalidOperationException("candidate_bounds_missing");using var ow=Bounds(Corners(ob).Select(ctx.t.OfPoint));
@@ -109,7 +176,7 @@ internal static class MepCoordinationExecutionGuard
                     foreach(var s in raw){using var ws=SolidUtils.CreateTransformed(s,ctx.t);
                         var approvedExistingWall = crossing is not null && id==middleId && ctx.link==crossing.LinkId.Value &&
                             other.Id==crossing.WallId && cat==BuiltInCategory.OST_Walls;
-                        if(overlaps&&!approvedExistingWall&&!(cat==BuiltInCategory.OST_Walls && (verifiedTrayWall?.Matches(id.Value,ctx.link,other.Id.Value)==true || verifiedPipeWalls?.Any(pair=>pair.Matches(id.Value,ctx.link,other.Id.Value))==true)))foreach(var a in own){using var clash=BooleanOperationsUtils.ExecuteBooleanOperation(a,ws,BooleanOperationsType.Intersect);if(clash.Volume>1e-9)throw new InvalidOperationException($"hard_collision:{id.Value}:{ctx.link}:{other.Id.Value}:{clash.Volume*Mm*Mm*Mm:F3}mm3");}
+                        if(overlaps&&!approvedExistingWall&&!(cat==BuiltInCategory.OST_Walls && (verifiedTrayWall?.Matches(id.Value,ctx.link,other.Id.Value)==true || verifiedPipeWalls?.Any(pair=>pair.Matches(id.Value,ctx.link,other.Id.Value))==true || registeredPartitions?.Any(pair=>pair.Matches(id.Value,ctx.link,other.Id.Value))==true)))foreach(var a in own){using var clash=BooleanOperationsUtils.ExecuteBooleanOperation(a,ws,BooleanOperationsType.Intersect);if(clash.Volume>1e-9)throw new InvalidOperationException($"hard_collision:{id.Value}:{ctx.link}:{other.Id.Value}:{clash.Volume*Mm*Mm*Mm:F3}mm3");}
                         if(!floor)continue;
                         for(int k=0;k<points.Length;k++){var p=points[k]; if(p.X<ow.MinimumPoint.X||p.X>ow.MaximumPoint.X||p.Y<ow.MinimumPoint.Y||p.Y>ow.MaximumPoint.Y)continue;
                             using var line=Line.CreateBound(p-XYZ.BasisZ*50,p);using var opt=new SolidCurveIntersectionOptions();using var inter=ws.IntersectWithCurve(line,opt);

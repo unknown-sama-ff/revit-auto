@@ -25,7 +25,7 @@ internal static class SplitAndOffsetMepRunService
         if(Math.Abs(x.Z)>1e-7) throw Bad("only horizontal source runs supported");
         var start=N("startDistMm")/Mm;var end=N("endDistMm")/Mm;
         var dz=N("offsetZMm");var dy=N("offsetLateralMm");var angle=N("angleDegrees",45);
-        if(Math.Abs(dz)>300 || Math.Abs(dy)>500 || (angle is not (22.5 or 45 or 90) || angle==22.5&&(c is not Duct || dy!=0))) throw Bad("offset/angle outside coordination policy");
+        if(Math.Abs(dz)>300 || Math.Abs(dy)>500 || (angle is not (22.5 or 45 or 90) || angle==22.5&&!MepCoordinationExecutionRules.PermitsShallowOffset(c is Duct,c is CableTray,dz,dy))) throw Bad("offset/angle outside coordination policy");
         var off=(XYZ.BasisZ*dz+XYZ.BasisZ.CrossProduct(x)*dy)/Mm;
         var advance=MepCoordinationExecutionRules.OffsetAdvanceMm(off.GetLength()*Mm,angle)/Mm;
         var p=new[]{a,a+x*start,a+x*(start+advance)+off,a+x*(end-advance)+off,a+x*end,b};
@@ -36,6 +36,10 @@ internal static class SplitAndOffsetMepRunService
     public static (IReadOnlyList<ElementId> affected, Action verify) Execute(Document d,JsonElement op)
     {
         var (src,p)=Layout(d,op);
+        var shallowTray=src is CableTray && JsonDefaults.Double(op,"angleDegrees")==22.5;
+        var bend=shallowTray ? d.GetElement(src.GetTypeId())?.get_Parameter(BuiltInParameter.RBS_CURVETYPE_DEFAULT_HORIZONTAL_BEND_PARAM)?.AsElementId() : null;
+        if(shallowTray && (bend is null || d.GetElement(bend) is not FamilySymbol sym || sym.Category?.BuiltInCategory!=BuiltInCategory.OST_CableTrayFitting))
+            throw Bad("missing configured horizontal tray elbow");
         var first=Peers(End(src,p[0]));var last=Peers(End(src,p[5]));
         var firstKeys=first.Select(q=>(q.Owner.Id.Value,q.Id)).ToArray(); var lastKeys=last.Select(q=>(q.Owner.Id.Value,q.Id)).ToArray(); if(first.Length>1 || last.Length>1) throw Bad("ambiguous anchor");
         var basePort=End(src,p[0]); var shape=basePort.Shape; var wAxis=basePort.CoordinateSystem.BasisX; var hAxis=basePort.CoordinateSystem.BasisY; var width=shape==ConnectorProfileType.Rectangular?basePort.Width:0; var height=shape==ConnectorProfileType.Rectangular?basePort.Height:0; var diameter=shape==ConnectorProfileType.Round?2*basePort.Radius:0; var classification=src is Pipe?basePort.PipeSystemType.ToString():src is Duct?basePort.DuctSystemType.ToString():"tray"; var curves=new MEPCurve[5];curves[0]=src;
@@ -71,6 +75,22 @@ internal static class SplitAndOffsetMepRunService
         }
         void Verify(){
         fittings.VerifyCompleted(d,"after-offset-native-readback");
+        if(shallowTray){
+            if(result.Skip(5).Any(id=>d.GetElement(id)?.GetTypeId()!=bend)) throw Bad("unexpected horizontal elbow type");
+            // Revit may snap to a different permitted angle. Check all five trimmed axes and stock.
+            for(int i=0;i<5;i++){
+                var axis=(p[i+1]-p[i]).Normalize();
+                if(curves[i].Location is not LocationCurve lc || lc.Curve is not Line line ||
+                   line.Direction.DotProduct(axis)<0.99999999 || line.Length<=d.Application.ShortCurveTolerance ||
+                   line.GetEndPoint(0).DistanceTo(p[i])+line.Length+line.GetEndPoint(1).DistanceTo(p[i+1])>p[i].DistanceTo(p[i+1])+.1/Mm ||
+                   line.GetEndPoint(0).Subtract(p[i]).CrossProduct(axis).GetLength()>.1/Mm ||
+                   line.GetEndPoint(1).Subtract(p[i]).CrossProduct(axis).GetLength()>.1/Mm)
+                    throw Bad("native horizontal elbow changed angle or exhausted tray stock");
+            }
+            MepCoordinationExecutionGuard.RequireTraySprinklerSpacing(d,result,50);
+            if(JsonDefaults.Int64(op,"protectHydrantId") is long cabinetId)
+                CollisionCheckService.RequireHydrantTraySweep(d,cabinetId,result);
+        }
         void Anchor(MEPCurve c,XYZ at,(long owner,int port)[] expected){
             var e=End(c,at);var actual=Peers(e);
             if(actual.Length!=expected.Length || expected.Any(o=>!actual.Any(q=>q.Owner.Id.Value==o.owner && q.Id==o.port && q.IsConnectedTo(e)))) throw Bad("outer anchor changed");

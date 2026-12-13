@@ -7,6 +7,33 @@ internal static class AnnotationCreationRulesTests
 
     public static void Run(Action<string, Action> test)
     {
+        test("Solid legend swatch is bound to a placed view filter, a region type, and left-side paper envelope", () =>
+        {
+            var txt="""{"operationType":"create_text_note","viewId":10,"textTypeId":20,"text":"Fire","point":{"xMm":36,"yMm":65,"zMm":0},"widthMm":40,"sheetReservationMm":[20,20,80,70],"legendSwatch":{"sourceViewId":30,"filterId":40,"regionTypeId":50,"boxMm":[22,56,31,62]}}""";
+            var input=AnnotationCreationRules.ValidateTextNote(Parse(txt));
+            if(input.Legend?.FilterId!=40)throw new Exception("Missing source filter.");
+            try { _=AnnotationCreationRules.ValidateTextNote(Parse(txt.Replace("31,62","42,62"))); }
+            catch(BridgeException ex) when(ex.Code=="invalid_2d_annotation"){return;}
+            throw new Exception("Swatch over the label accepted.");
+        });
+
+        test("Drafting legend requires a paper reservation and distinct filter rows", () =>
+        {
+            var txt="""{"operationType":"create_text_note","viewId":10,"textTypeId":20,"text":"Legend","point":{"xMm":40,"yMm":90,"zMm":0},"widthMm":35,"sheetReservationMm":[20,20,130,140],"draftingLegend":{"sourceViewId":30,"regionTypeId":50,"draftingTypeId":60,"viewportTypeId":70,"rows":[{"filterId":40,"label":"A"},{"filterId":41,"label":"B"}]}}""";
+            if(AnnotationCreationRules.ValidateTextNote(Parse(txt)).DraftingLegend?.Rows.Length!=2)throw new Exception("Expected two rows");
+            try { _=AnnotationCreationRules.ValidateTextNote(Parse(txt.Replace("41","40"))); }
+            catch(BridgeException e) when(e.Code=="invalid_2d_annotation"){return;}
+            throw new Exception("Duplicate native filter accepted.");
+        });
+        test("Reserved sheet note requires measured paper bounds and a contained anchor", () =>
+        {
+            var good = """{"operationType":"create_text_note","viewId":10,"textTypeId":20,"text":"Index","point":{"xMm":25,"yMm":65,"zMm":0},"widthMm":40,"sheetReservationMm":[20,20,80,70]}""";
+            var actual=AnnotationCreationRules.ValidateTextNote(Parse(good));
+            if(actual.SheetReservationMm?.Length!=4)throw new Exception("Reservation missing");
+            try { _=AnnotationCreationRules.ValidateTextNote(Parse(good.Replace("65","75"))); }
+            catch(BridgeException ex) when(ex.Code=="invalid_2d_annotation"){return;}
+            throw new Exception("Overflow accepted.");
+        });
         test("2d annotations validate text note and detail line contracts", () =>
         {
             var tn = AnnotationCreationRules.ValidateTextNote(Parse("""

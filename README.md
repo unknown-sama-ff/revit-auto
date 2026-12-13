@@ -17,7 +17,13 @@ flowchart LR
   E --> F["Readback, audit, images and quantities"]
 ```
 
-## v0.5.1 candidate: continuous elevation review and Chinese defaults
+## v0.6.0: MEP coordination delivery, continuity breakthroughs, and one-click hot-reload updates
+
+- **MEP detailing & native continuity:** Added system-colored insulation/fire-wrapping, gravity trapeze hangers, coordination seismic bracing, native 3-phase lighting circuit wiring (fixing voltage double-conversion), port-outward mixed-size cable tray tees, in-place tray branch insertion, domestic cold-water continuity routing, and wide-duct lower sprinkler drops.
+- **Compliance & native deliverables:** Added 1m × 1m native headroom heatmap views, maintenance clearance checks, native exhaust airflow rollback trials, full A1 sheet upgrades (index, true-north, 8-color legend viewport, size + bottom-elevation leader tags), civil penetration schedules, and 100% `RevitAuto_InventoryCode` IFC4 property-set mapping with split-pipe deduplication.
+- **Panel UI & GitHub hot-reload update:** Added a minimal dark capsule scrollbar and a one-click GitHub "Check for Updates / Hot-Reload Update" flow secured by trusted HTTPS host allowlisting, per-hop redirect validation, PE header checks, and mandatory in-memory SHA-256 verification.
+
+## v0.5.1: continuous elevation review and Chinese defaults
 
 - Screen a continuous MEP route against verified slab, overhead, obstacle and anchor-stock evidence before native execution.
 - New coordination names default to Simplified Chinese while retaining explicit names and legacy references. See the candidate release notes for limits.

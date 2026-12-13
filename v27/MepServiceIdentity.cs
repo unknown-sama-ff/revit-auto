@@ -73,7 +73,22 @@ internal static class MepServiceIdentity
                     Write(target,p,inheritedTray);
                     service=inheritedTray;
                 }
-                result.Add(new(target.Id.Value,comments,service,TypeId(target)?.Value));
+                var currentType=TypeId(target);
+                // A newly split pipe may return InvalidElementId until Revit commits its system recomputation.
+                // Accept only the unique exact type already witnessed on the connected source network.
+                if(currentType==ElementId.InvalidElementId && target is Pipe && discipline=="pipe" && sources.Count>0){
+                    var expectedTypes=sources.Values.Concat(group).Select(TypeId)
+                        .Where(id=>id is not null && id!=ElementId.InvalidElementId).Distinct().Take(2).ToArray();
+                    var cm=((Pipe)target).ConnectorManager;
+                    bool exactWet=cm.Connectors.Cast<Connector>().Where(c=>c.ConnectorType==ConnectorType.End).Count(c=>
+                        c.IsConnected && c.Domain==Domain.DomainPiping &&
+                        c.PipeSystemType is PipeSystemType.FireProtectWet or PipeSystemType.UndefinedSystemType &&
+                        c.AllRefs.Cast<Connector>().Any(p=>p.Owner.Id!=target.Id && p.ConnectorType==ConnectorType.End &&
+                            p.Domain==Domain.DomainPiping && p.IsConnectedTo(c) && c.IsConnectedTo(p)))==2;
+                    if(exactWet&&role=="hydrant"&&expectedTypes is [var expected]&&d.GetElement(expected) is PipingSystemType {SystemClassification:MEPSystemClassification.FireProtectWet})
+                        currentType=expected;
+                }
+                result.Add(new(target.Id.Value,comments,service,currentType?.Value));
             }
         }
         return result.ToArray();
@@ -97,20 +112,26 @@ internal static class MepServiceIdentity
                 using var f=x.filter!.GetElementFilter();
                 var color=g.SurfaceForegroundPatternColor;
                 var line=g.ProjectionLineColor;
-                return new {id=x.fid.Value,name=x.filter.Name,categories=x.filter.GetCategories().Select(c=>c.Value).ToArray(),
+                var cats=x.filter.GetCategories().Select(c=>c.Value).ToHashSet();
+                return new {id=x.fid.Value,name=x.filter.Name,categories=cats.OrderBy(c=>c).ToArray(),
                     active=v.GetIsFilterEnabled(x.fid),visible=v.GetFilterVisibility(x.fid),
                     fillPatternId=g.SurfaceForegroundPatternId.Value,
                     surfaceColor=color.IsValid?new int[]{color.Red,color.Green,color.Blue}:null,
                     lineColor=line.IsValid?new int[]{line.Red,line.Green,line.Blue}:null,
-                    matched=ids.Where(eid=>f.PassesFilter(d,eid)).Select(eid=>eid.Value).ToArray()};
+                    matched=ids.Where(eid=>d.GetElement(eid)?.Category?.Id.Value is long cat && cats.Contains(cat) && f.PassesFilter(d,eid)).Select(eid=>eid.Value).ToArray()};
             }).ToArray();
-            return new {viewId=id,name=v.Name,viewType=v.ViewType.ToString(),templateId=v.ViewTemplateId.Value,filters};
+            var elementOverrides=ids.Select(eid=>{
+                using var g=v.GetElementOverrides(eid);
+                var color=g.SurfaceForegroundPatternColor;
+                return new {elementId=eid.Value,fillPatternId=g.SurfaceForegroundPatternId.Value,surfaceColor=color.IsValid?new int[]{color.Red,color.Green,color.Blue}:null,surfaceVisible=g.IsSurfaceForegroundPatternVisible};
+            }).ToArray();
+            return new {viewId=id,name=v.Name,viewType=v.ViewType.ToString(),templateId=v.ViewTemplateId.Value,filters,elementOverrides};
         }).ToArray() };
     }
     internal static void Verify(Document d,IEnumerable<Readback> rows) {
         foreach(var row in rows)
             if(d.GetElement(new ElementId(row.Id)) is not {} e||Comments(e)!=row.Comments||
                 TrayService(e)!=row.TrayService||TypeId(e)?.Value!=row.SystemTypeId)
-                throw new BridgeException("mep_service_readback","Native service identity changed at commit: "+row.Id);
+                throw new BridgeException("mep_service_readback","Native service identity changed at commit: "+row.Id+" "+(d.GetElement(new ElementId(row.Id)) is {} actual ? $"class={actual.GetType().Name}; role={Role(actual)}; commentsMatch={Comments(actual)==row.Comments}; serviceMatch={TrayService(actual)==row.TrayService}; type={TypeId(actual)?.Value}; expectedType={row.SystemTypeId}" : "not present"));
     }
 }

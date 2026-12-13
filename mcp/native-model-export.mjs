@@ -3,7 +3,16 @@ import {z} from 'zod';
 const safeId=z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const pin={documentIdentity:z.string().trim().min(1).max(200),expectedRevision:z.number().int().min(0).max(Number.MAX_SAFE_INTEGER)};
 const dir=z.string().min(1).max(1024).refine(p=>/^[a-z]:[\\/]/i.test(p)&&!p.slice(2).includes(':')&&!p.split(/[\\/]/).some(x=>x==='..'||x==='.'||/[\x00-\x1f]/.test(x)),'Use an absolute local path under the configured export directory.');
-export const ifcRequest=z.object({...pin,outputDirectory:dir,fileName:z.string().regex(/^[\p{L}\p{N}_ -]{1,80}\.ifc$/iu),viewId:safeId.optional(),ifcVersion:z.enum(['IFC2x3CV2','IFC4','IFC4RV','IFC4DTV']).optional()}).strict();
+export const ifcRequest=z.object({...pin,outputDirectory:dir,fileName:z.string().regex(/^[\p{L}\p{N}_ -]{1,80}\.ifc$/iu),viewId:safeId.optional(),inventoryPset:z.boolean().optional(),ifcVersion:z.enum(['IFC2x3CV2','IFC4','IFC4RV','IFC4DTV']).optional(),
+ inventoryProbeDigest:z.string().regex(/^[a-f0-9]{64}$/).optional(),inventoryProbeCount:z.number().int().min(1).max(15000).optional(),
+ inventoryIncrementIds:z.array(safeId).min(1).max(2000).refine(ids=>new Set(ids).size===ids.length).optional(),
+ inventoryProtectedDigest:z.string().regex(/^[a-f0-9]{64}$/).optional()}).strict().superRefine((r,ctx)=>{
+ const probe=r.inventoryProbeDigest!==undefined||r.inventoryProbeCount!==undefined;
+ const inc=r.inventoryIncrementIds!==undefined||r.inventoryProtectedDigest!==undefined;
+ if(probe&&(!r.inventoryProbeDigest||!r.inventoryProbeCount||r.inventoryPset!==true||r.viewId===undefined)||
+    inc&&(!probe||!r.inventoryIncrementIds||!r.inventoryProtectedDigest||r.inventoryIncrementIds.length>=r.inventoryProbeCount))
+  ctx.addIssue({code:'custom',message:'Require a scoped rollback probe and exact protected incremental inventory.'});
+});
 export const dwgRequest=z.object({...pin,outputDirectory:dir,viewId:safeId.optional(),fileNamePrefix:z.string().regex(/^[\p{L}\p{N}_ -]{1,80}$/u).optional(),acadVersion:z.enum(['Default','R2013','R2018']).optional()}).strict();
 
 const failure=(code,message)=>Object.assign(new Error(message),{code});
@@ -24,7 +33,7 @@ export async function exportNativeModel(format,args,call,signal){
   }
   const native=await call('revit.export.'+format,{...request,...(ifc?(selected===undefined?{}:{filterViewId:selected}):{viewIds:[selected]})},signal,feature);
   const files=ifc?[native]:native?.files;
-  if(native?.documentIdentity!==request.documentIdentity||native.documentRevision!==request.expectedRevision||
+  if(native?.documentIdentity!==request.documentIdentity||(native.documentRevision!==request.expectedRevision && !(ifc&&request.inventoryPset===true&&native.inventoryModelStateVerified===true&&native.inventoryRequestedRevision===request.expectedRevision))||
     native.exported!==true||native.saved!==false||typeof native.documentModifiedBefore!=='boolean'||native.documentModifiedBefore!==native.documentModifiedAfter||
     !Array.isArray(files)||!files.length||files.some(f=>!f||typeof f.outputPath!=='string'||!f.outputPath.toLowerCase().endsWith('.'+format)||
       !Number.isSafeInteger(f.bytes)||f.bytes<=0||!(/^[a-f0-9]{64}$/i).test(f.sha256)))

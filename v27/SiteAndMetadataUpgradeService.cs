@@ -43,7 +43,8 @@ internal static class SiteAndMetadataUpgradeService
                 break;
             }
             case "bind_shared_parameter":
-                ResolveCategories(doc, op);
+                if(op.TryGetProperty("inventoryDigest",out _)) IfcExportService.ValidateInventory(doc,op);
+                else ResolveCategories(doc, op);
                 break;
 
             case "write_element_storage_metadata":
@@ -60,7 +61,7 @@ internal static class SiteAndMetadataUpgradeService
         {
             "create_toposolid_subdivision" => ExecuteCreateSubdivision(doc, op, resolveId),
             "set_toposolid_stability" => ExecuteSetStability(doc, op, resolveId),
-            "bind_shared_parameter" => ExecuteBindSharedParameter(doc, op),
+            "bind_shared_parameter" => op.TryGetProperty("inventoryDigest",out _) ? IfcExportService.BindInventory(doc,op) : ExecuteBindSharedParameter(doc, op),
             "write_element_storage_metadata" => ExecuteWriteStorageMetadata(doc, op, resolveId),
             _ => throw Invalid($"Unsupported site/metadata operation '{kind}'.")
         };

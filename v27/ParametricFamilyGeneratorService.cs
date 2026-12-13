@@ -12,10 +12,96 @@ internal static class ParametricFamilyGeneratorService
     private static BridgeException Invalid(string message) => new("invalid_operation", message);
     private static double Mm(double value) => UnitUtils.ConvertToInternalUnits(value, UnitTypeId.Millimeters);
 
+    private static string RetrofitPath(JsonElement op)
+    {
+        var path=JsonDefaults.String(op,"saveRfaPath") ?? "";
+        if(!Path.IsPathFullyQualified(path) || path.StartsWith(@"\\") ||
+           !StringComparer.OrdinalIgnoreCase.Equals(Path.GetExtension(path),".rfa") ||
+           !StringComparer.Ordinal.Equals(Path.GetFileNameWithoutExtension(path),JsonDefaults.String(op,"familyName")) ||
+           path.Split('\\','/').Any(x=>x is "." or "..") || File.Exists(path) || Directory.Exists(path))
+            throw Invalid("Lighting retrofit requires a new local RFA matching familyName.");
+        for(var dir=new DirectoryInfo(Path.GetDirectoryName(path)!);dir is not null;dir=dir.Parent)
+            if(!dir.Exists || (dir.Attributes & FileAttributes.ReparsePoint)!=0)
+                throw Invalid("Lighting retrofit requires a pre-existing local parent without reparse points.");
+        return path;
+    }
+    private static void BindFixedLighting(Document family,ConnectorElement connector)
+    {
+        BindElectrical(family,connector,BuiltInParameter.RBS_ELEC_VOLTAGE,"CoordinationVoltage",UnitUtils.ConvertToInternalUnits(220,UnitTypeId.Volts));
+        BindElectrical(family,connector,BuiltInParameter.RBS_ELEC_NUMBER_OF_POLES,"CoordinationPoles",1,true);
+        BindElectrical(family,connector,BuiltInParameter.RBS_ELEC_APPARENT_LOAD,"CoordinationApparentLoad",UnitUtils.ConvertToInternalUnits(40,UnitTypeId.VoltAmperes));
+        BindElectrical(family,connector,BuiltInParameter.RBS_ELEC_POWER_FACTOR,"CoordinationPowerFactor",.9);
+    }
+    private static void BindElectrical(Document family,ConnectorElement inlet,BuiltInParameter bip,string field,double value,bool integer=false,bool panelType=false)
+    {
+        var fm=family.FamilyManager; var native=inlet.get_Parameter(bip);
+        BridgeException Error(string cause) => new("electrical_connector_parameter", $"Native electrical connector rejected {field} ({bip}): {cause}.",
+            new { field, builtInParameter=bip.ToString(), cause, familyCategory=family.OwnerFamily!.FamilyCategory?.Id.Value, connectorDomain=inlet.Domain.ToString(), electricalSystemType="PowerCircuit", expected=value });
+        if(native is null) throw Error("missing_builtin_parameter");
+        if(native.StorageType!=(integer?StorageType.Integer:StorageType.Double)) throw Error("wrong_storage_type");
+        double Read()=>integer?native.AsInteger():native.AsDouble();
+        if(fm.CanElementParameterBeAssociated(native))
+        {
+            var fp=panelType ? fm.GetParameters().SingleOrDefault(p => p.Definition.Name == field) : null;
+            fp ??= fm.AddParameter(field,panelType ? GroupTypeId.Electrical : GroupTypeId.IdentityData,native.Definition.GetDataType(),false);
+            if (fp.IsInstance || fp.Definition.GetDataType() != native.Definition.GetDataType()) throw Error("wrong_family_parameter_type");
+            fm.AssociateElementParameterToFamilyParameter(native,fp);
+            if(integer)fm.Set(fp,(int)value); else fm.Set(fp,value);
+        }
+        else if(Math.Abs(Read()-value)>1e-6)
+        {
+            // Some built-in Revit electrical connector settings are native writable
+            // but are not associable with a type family parameter.
+            if(native.IsReadOnly) throw Error("readonly_unassociated_parameter");
+            if(!(integer?native.Set((int)value):native.Set(value))) throw Error("native_set_rejected");
+        }
+        family.Regenerate();
+        if(Math.Abs(Read()-value)>1e-6)throw Error("readback_mismatch");
+    }
+
+    private const string PanelVoltageBinding = "配电盘电压";
+    private const string PanelPolesBinding = "极数";
+
+    private static int ConfigurePanelColumn(Family owner, bool write)
+    {
+        var parameter = owner.get_Parameter(BuiltInParameter.RBS_ELEC_PANEL_CONFIGURATION_PARAM);
+        var singleColumn = (int)Autodesk.Revit.DB.Electrical.PanelConfiguration.OneColumn;
+        if (parameter is null || parameter.StorageType != StorageType.Integer)
+            throw Invalid("Native electrical panel configuration is missing or is not an integer.");
+        if (write && parameter.AsInteger() != singleColumn && (parameter.IsReadOnly || !parameter.Set(singleColumn)))
+            throw Invalid("Native electrical panel rejected the single-column configuration.");
+        if (parameter.AsInteger() != singleColumn)
+            throw Invalid("Native electrical panel single-column configuration did not read back.");
+        return parameter.AsInteger();
+    }
+
+    private static string VerifyPanelBinding(FamilyManager manager, ConnectorElement connector, BuiltInParameter key,
+        string expectedName, double expectedValue, bool integer)
+    {
+        var native = connector.get_Parameter(key);
+        var binding = native is null ? null : manager.GetAssociatedFamilyParameter(native);
+        var type = manager.CurrentType;
+        if (native is null || binding is null || type is null || binding.IsInstance || binding.Definition.Name != expectedName)
+            throw Invalid("Native panel connector lacks its required type binding: " + expectedName);
+        double? typeValue = integer ? type.AsInteger(binding) : type.AsDouble(binding);
+        double nativeValue = integer ? native.AsInteger() : native.AsDouble();
+        if (!typeValue.HasValue || Math.Abs(typeValue.Value - expectedValue) > 1e-6 || Math.Abs(nativeValue - expectedValue) > 1e-6)
+            throw Invalid("Native panel connector and family type values must match: " + expectedName);
+        return binding.Definition.Name;
+    }
     public static void Validate(Document doc, JsonElement op, Func<JsonElement, Element?> checkElement)
     {
         ParametricFamilyGeneratorRules.Validate(op);
         var geomKind = JsonDefaults.String(op, "geometryKind") ?? "box_extrusion";
+        if (geomKind==MixedTrayTeeFamilyService.Kind) { MixedTrayTeeFamilyService.ValidatePaths(op); return; }
+        if (geomKind==CoordinationLightingFamilyPrototype.Kind)
+        {
+            _=RetrofitPath(op);
+            var source=checkElement(op.GetProperty("sourceFamilyId"));
+            if(source is null)throw Invalid("Lighting retrofit source family was not resolved.");
+            _=CoordinationLightingFamilyPrototype.Source(doc,source.Id);
+            return;
+        }
         if (ParametricFamilyGeneratorRules.IsAutonomousDevice(geomKind)) { _ = ValidateAutonomousDevice(doc, op); return; }
         if (ParametricFamilyGeneratorRules.IsSleeve(geomKind)) { _ = ResolveSleevePaths(doc, op); return; }
         if (ParametricFamilyGeneratorRules.IsIsolatedArtifact(geomKind)) { InlineAccessoryFamilyService.ValidatePaths(op); return; }
@@ -42,8 +128,14 @@ internal static class ParametricFamilyGeneratorService
         ParametricFamilyGeneratorRules.Validate(op);
         var familyName = JsonDefaults.String(op, "familyName")!;
         var geomKind = JsonDefaults.String(op, "geometryKind") ?? "box_extrusion";
+        if (geomKind==CoordinationLightingFamilyPrototype.Kind)
+        {
+            var evidence=CoordinationLightingFamilyPrototype.Execute(doc,resolveId(op.GetProperty("sourceFamilyId")),RetrofitPath(op),BindFixedLighting);
+            return new([],[]){Evidence=evidence};
+        }
         if (ParametricFamilyGeneratorRules.IsAutonomousDevice(geomKind)) return ExecuteAutonomousDevice(doc, op);
         if (ParametricFamilyGeneratorRules.IsSleeve(geomKind)) return ExecuteSleeve(doc, op, geomKind);
+        if (geomKind == MixedTrayTeeFamilyService.Kind) return MixedTrayTeeFamilyService.Execute(doc,op);
         if (geomKind == "mep_duct_terminal_flush") return FlushTerminalFamilyService.Execute(doc, op);
         if (ParametricFamilyGeneratorRules.IsInlineAccessory(geomKind)) return InlineAccessoryFamilyService.Execute(doc, op, geomKind);
         var widthFt = Mm(PlanRules.Number(op, "widthMm"));
@@ -54,6 +146,7 @@ internal static class ParametricFamilyGeneratorService
         var frameWidthFt = op.TryGetProperty("frameWidthMm", out _) ? Mm(PlanRules.Number(op, "frameWidthMm")) : Mm(50.0);
         var leafThicknessFt = op.TryGetProperty("leafThicknessMm", out _) ? Mm(PlanRules.Number(op, "leafThicknessMm")) : Mm(45.0);
         var foundation = ParametricFamilyGeneratorRules.IsFoundation(geomKind);
+        if (geomKind == "mep_support_frame") InlineAccessoryFamilyService.ValidatePaths(op);
         if (foundation) ValidateFoundationPaths(op);
         var loadIntoProject = !op.TryGetProperty("loadIntoProject", out var lip) || lip.GetBoolean();
         var saveRfaPath = JsonDefaults.String(op, "saveRfaPath");
@@ -85,6 +178,57 @@ internal static class ParametricFamilyGeneratorService
                 {
                     alignedConstraintCount = BuildDoubleDoorFamily(famDoc, op, widthFt, depthFt, heightFt, frameWidthFt, leafThicknessFt);
                 }
+                else if (geomKind == "mep_support_frame")
+                {
+                    var family = famDoc.OwnerFamily;
+                    if (family is null || family.FamilyCategory?.Id.Value != (long)BuiltInCategory.OST_GenericModel ||
+                        family.FamilyPlacementType != FamilyPlacementType.OneLevelBased ||
+                        new FilteredElementCollector(famDoc).OfClass(typeof(GenericForm)).Any())
+                        throw Invalid("Use a blank non-hosted Generic Model family template for supports.");
+                    var sp = SketchPlane.Create(famDoc, Plane.CreateByNormalAndOrigin(XYZ.BasisZ, XYZ.Zero));
+                    var dw = frameWidthFt;
+                    var beam = famDoc.FamilyCreate.NewExtrusion(true, BuildRectCurveArrArray(-widthFt/2,widthFt/2,-depthFt/2,depthFt/2),sp,depthFt);
+                    var left = famDoc.FamilyCreate.NewExtrusion(true, BuildRectCurveArrArray(-widthFt/2,-widthFt/2+dw,-dw/2,dw/2),sp,heightFt);
+                    var right = famDoc.FamilyCreate.NewExtrusion(true, BuildRectCurveArrArray(widthFt/2-dw,widthFt/2,-dw/2,dw/2),sp,heightFt);
+                    left.StartOffset = right.StartOffset = depthFt;
+                    if (JsonDefaults.String(op,"seismicBrace") is string side)
+                    {
+                        // Vertical heel on outer rod, horizontal seat on underside.
+                        var sign = side=="right" ? 1.0 : -1.0;
+                        XYZ V(double z,double reach) => new(sign*(widthFt/2+reach),-dw/2,z);
+                        double run=heightFt-depthFt;
+                        XYZ[] profile=[V(depthFt,0),V(heightFt,run),V(heightFt,run-dw),V(depthFt+dw,0)];
+                        var outline=new CurveArray();
+                        for(int j=0;j<4;j++)outline.Append(Line.CreateBound(profile[j],profile[(j+1)%4]));
+                        var curves=new CurveArrArray(); curves.Append(outline);
+                        var vertical=SketchPlane.Create(famDoc,Plane.CreateByNormalAndOrigin(XYZ.BasisY,profile[0]));
+                        var diagonal=famDoc.FamilyCreate.NewExtrusion(true,curves,vertical,dw);
+                        var manager=famDoc.FamilyManager;
+                        if(manager.CurrentType is null)manager.NewType("协调占位");
+                        var tag=manager.AddParameter("RA_SeismicCoordination",GroupTypeId.IdentityData,SpecTypeId.String.Text,false);
+                        manager.SetFormula(tag,$"\"45deg:{side}:review_required\"");
+                        manager.Set(manager.AddParameter("CoordinationPurpose",GroupTypeId.IdentityData,SpecTypeId.String.Text,false),
+                            "协调占位，待厂家深化与锚栓承载复核");
+                        famDoc.Regenerate();
+                        using var braceOptions=new Options{DetailLevel=ViewDetailLevel.Fine};
+                        using var shape=diagonal.get_Geometry(braceOptions);
+                        var body=shape.OfType<Solid>().Single(x=>x.Volume>0);
+                        double volume=dw*dw*(run-dw/2);
+                        if(Math.Abs(body.Volume-volume)>volume*1e-6 ||
+                           !body.Faces.Cast<Face>().OfType<PlanarFace>().Any(f=>f.FaceNormal.Z>.999999 && Math.Abs(f.Origin.Z-heightFt)<Mm(.1)))
+                            throw Invalid("Native diagonal brace volume or top seat mismatch.");
+                    }
+                    famDoc.Regenerate();
+                    using var supportOptions=new Options{DetailLevel=ViewDetailLevel.Fine};
+                    foreach(var (form, bottom, top) in new[] { (beam,0.0,depthFt),(left,depthFt,heightFt),(right,depthFt,heightFt) })
+                    {
+                        using var geometry=form.get_Geometry(supportOptions);
+                        var solid=geometry.OfType<Solid>().Where(y=>y.Volume>0).ToArray();
+                        var z=solid.SelectMany(x=>x.Faces.Cast<Face>().OfType<PlanarFace>()).Where(f=>Math.Abs(f.FaceNormal.Z)>0.99999).Select(f=>f.Origin.Z).ToArray();
+                        if(solid.Length!=1 || z.Length!=2 || Math.Abs(z.Min()-bottom)>.1/304.8 || Math.Abs(z.Max()-top)>.1/304.8)
+                            throw Invalid("Native support frame solid failed exact extrusion start/end readback.");
+                    }
+                }
                 else if (foundation)
                 {
                     BuildStructuralFoundation(famDoc, op, geomKind, widthFt, depthFt, heightFt);
@@ -113,10 +257,16 @@ internal static class ParametricFamilyGeneratorService
                 if (tx.Commit() != TransactionStatus.Committed) throw Invalid("Family geometry transaction did not commit.");
             }
 
-            famDoc.SaveAs(rfaPath, new SaveAsOptions { OverwriteExistingFile = !foundation });
+            famDoc.SaveAs(rfaPath, new SaveAsOptions { OverwriteExistingFile = !foundation && geomKind != "mep_support_frame" });
             famDoc.Close(false);
             famDoc = null;
 
+            string? supportChecksum=null;
+            if(geomKind=="mep_support_frame")
+            {
+                using var supportFile=File.OpenRead(rfaPath);
+                supportChecksum=Convert.ToHexString(SHA256.HashData(supportFile));
+            }
             long? loadedFamilyId = null;
             var loadedTypes = new List<object>();
             if (loadIntoProject)
@@ -144,6 +294,9 @@ internal static class ParametricFamilyGeneratorService
                     templateUsed = Path.GetFileName(templatePath),
                     savedRfaPath = !string.IsNullOrWhiteSpace(saveRfaPath) ? rfaPath : null,
                     alignedConstraintCount,
+                    nativeSupportSolidCount = geomKind == "mep_support_frame" ? (int?)(op.TryGetProperty("seismicBrace",out _) ? 4 : 3) : null,
+                    seismicBrace = JsonDefaults.String(op,"seismicBrace"),
+                    sha256 = supportChecksum,
                     foundationNativeFlexVerified = foundation ? (bool?)true : null,
                     materialParams = geomKind == "double_door" ? new[] { "门框材质", "门扇材质" } : foundation ? new[] { "FoundationConcrete" } : Array.Empty<string>(),
                     loadedIntoProject = loadedFamilyId.HasValue,
@@ -199,7 +352,9 @@ internal static class ParametricFamilyGeneratorService
         var mapped = ValidateAutonomousDevice(doc, op);
         var connectorKind = JsonDefaults.String(op,"connectorKind");
         var hydrant = connectorKind == "wall_hydrant_dn65";
-        if (connectorKind != "none" && !hydrant)
+        var panel = connectorKind == "panel_power";
+        var electrical = panel || connectorKind == "lighting_power";
+        if (connectorKind != "none" && !hydrant && !electrical)
         {
             var native = InlineAccessoryFamilyService.Execute(doc,mapped,JsonDefaults.String(mapped,"geometryKind")!);
             var fields = JsonSerializer.SerializeToElement(native.Evidence).EnumerateObject().ToDictionary(x=>x.Name,x=>x.Value);
@@ -239,10 +394,21 @@ internal static class ParametricFamilyGeneratorService
                 if(hydrant)
                     family.OwnerFamily!.FamilyCategory = Category.GetCategory(family,BuiltInCategory.OST_PlumbingFixtures)
                         ?? throw Invalid("Native plumbing fixture category not found.");
+                if (electrical)
+                {
+                    family.OwnerFamily!.FamilyCategory = Category.GetCategory(family,panel ? BuiltInCategory.OST_ElectricalEquipment : BuiltInCategory.OST_LightingFixtures)
+                        ?? throw Invalid("Native electrical family category not found.");
+                    if (panel)
+                    {
+                        CheckFamilyFlag(family.OwnerFamily!,BuiltInParameter.FAMILY_CONTENT_PART_TYPE,(int)PartType.PanelBoard,true);
+                        family.Regenerate();
+                        ConfigurePanelColumn(family.OwnerFamily!, true);
+                    }
+                }
                 var fm = family.FamilyManager;
                 if (fm.CurrentType is null) fm.NewType("Default");
                 fm.Set(fm.AddParameter("CoordinationPurpose",GroupTypeId.IdentityData,SpecTypeId.String.Text,false),
-                    hydrant ? "Coordination cabinet with DN65 wet-fire inlet; not product certified." : "Coordination envelope only; NO native connectors; not product certified.");
+                    hydrant ? "Coordination cabinet with DN65 wet-fire inlet; not product certified." : electrical ? "Electrical coordination only; not product certified." : "Coordination envelope only; NO native connectors; not product certified.");
                 var plane = SketchPlane.Create(family,Plane.CreateByNormalAndOrigin(XYZ.BasisZ,XYZ.Zero));
                 if (surface)
                 {
@@ -294,12 +460,31 @@ internal static class ParametricFamilyGeneratorService
                     family.Regenerate();
                     if(Math.Abs(size.AsDouble()-value)>Mm(.1))throw Invalid("DN65 connector size did not read back.");
                 }
+                if(electrical)
+                {
+                    family.Regenerate();
+                    using var geometry=body.get_Geometry(new Options{ComputeReferences=true,DetailLevel=ViewDetailLevel.Fine});
+                    var z=surface?0:h/2;
+                    var n=surface?-1:1;
+                    var faces=geometry.OfType<Solid>().SelectMany(x=>x.Faces.Cast<Face>()).OfType<PlanarFace>()
+                        .Where(x=>x.Reference!=null && x.FaceNormal.Z*n>.999999 && Math.Abs(x.Origin.Z-z)<Mm(.1)).ToArray();
+                    if(faces.Length!=1) throw Invalid("Electrical envelope requires one exact connector face.");
+                    // A three-pole distribution panel needs a primary family power connector, not a project PowerCircuit enum.
+                    inlet=ConnectorElement.CreateElectricalConnector(family,panel?Autodesk.Revit.DB.Electrical.ElectricalSystemType.PowerUnBalanced:Autodesk.Revit.DB.Electrical.ElectricalSystemType.PowerCircuit,faces[0].Reference);
+                    if(!inlet.IsPrimary)inlet.AssignAsPrimary();
+                    family.Regenerate();
+                    BindElectrical(family,inlet,BuiltInParameter.RBS_ELEC_VOLTAGE,panel ? PanelVoltageBinding : "CoordinationVoltage",UnitUtils.ConvertToInternalUnits(PlanRules.Number(op,"voltageV"),UnitTypeId.Volts),panelType: panel);
+                    BindElectrical(family,inlet,BuiltInParameter.RBS_ELEC_NUMBER_OF_POLES,panel ? PanelPolesBinding : "CoordinationPoles",PlanRules.Number(op,"poles"),true,panel);
+                    if(!panel)BindElectrical(family,inlet,BuiltInParameter.RBS_ELEC_APPARENT_LOAD,"CoordinationApparentLoad",UnitUtils.ConvertToInternalUnits(PlanRules.Number(op,"apparentLoadVa"),UnitTypeId.VoltAmperes));
+                    if(op.TryGetProperty("powerFactor",out _))BindElectrical(family,inlet,BuiltInParameter.RBS_ELEC_POWER_FACTOR,"CoordinationPowerFactor",PlanRules.Number(op,"powerFactor"));
+                    if(inlet.Domain!=Domain.DomainElectrical)throw Invalid("Native power connector domain mismatch.");
+                }
                 if (tx.Commit() != TransactionStatus.Committed) throw Invalid("Isolated coordination transaction did not commit.");
             }
             var solids = new[]{body}.Concat(auxiliaries).SelectMany(b=>b.get_Geometry(new Options{DetailLevel=ViewDetailLevel.Fine})
                 .OfType<Solid>()).Where(s=>s.Volume>0).ToArray();
             if (solids.Length != 1+auxiliaries.Count || Math.Abs(solids.Sum(x=>x.Volume)-w*d*h)>Math.Max(1e-10,w*d*h*1e-6) ||
-                new FilteredElementCollector(family).OfClass(typeof(ConnectorElement)).GetElementCount()!=(hydrant?1:0))
+                new FilteredElementCollector(family).OfClass(typeof(ConnectorElement)).GetElementCount()!=(hydrant||electrical?1:0))
                 throw Invalid("Coordination envelope native solid or connector count did not verify.");
             if(hydrant && (inlet is null || !inlet.IsPrimary || inlet.Domain!=Domain.DomainPiping ||
                 inlet.Shape!=ConnectorProfileType.Round || inlet.Origin.DistanceTo(inletCenter)>Mm(.1) ||
@@ -307,6 +492,26 @@ internal static class ParametricFamilyGeneratorService
                 family.OwnerFamily!.FamilyCategory?.Id.Value!=(long)BuiltInCategory.OST_PlumbingFixtures ||
                 inlet.get_Parameter(BuiltInParameter.RBS_PIPE_FLOW_DIRECTION_PARAM)?.AsInteger()!=(int)FlowDirectionType.In))
                 throw Invalid("Native hydrant inlet origin, direction, flow or category did not verify.");
+            if(electrical && (inlet is null || !inlet.IsPrimary || inlet.Domain!=Domain.DomainElectrical ||
+                inlet.Origin.DistanceTo(new XYZ(0,surface?h/2:0,surface?0:h/2))>Mm(.1) ||
+                inlet.CoordinateSystem.BasisZ.Z*(surface?-1:1)<.999999 ||
+                family.OwnerFamily!.FamilyCategory?.Id.Value!=(long)(panel?BuiltInCategory.OST_ElectricalEquipment:BuiltInCategory.OST_LightingFixtures)))
+                throw Invalid("Native power connector center, direction or family category did not verify.");
+            object? nativePanel = null;
+            if (panel)
+            {
+                var owner = family.OwnerFamily ?? throw Invalid("Native electrical panel has no OwnerFamily.");
+                var part = owner.get_Parameter(BuiltInParameter.FAMILY_CONTENT_PART_TYPE)?.AsInteger();
+                if (inlet is null || part != (int)PartType.PanelBoard || inlet.SystemClassification.ToString() != "PowerUnBalanced")
+                    throw Invalid("Native panel part type or primary connector classification did not read back.");
+                using var manager = family.FamilyManager;
+                nativePanel = new { ownerPartType = part, panelConfiguration = "OneColumn", nativePanelConfiguration = ConfigurePanelColumn(owner, false),
+                    systemClassification = inlet.SystemClassification.ToString(), primary = inlet.IsPrimary,
+                    voltageBinding = VerifyPanelBinding(manager, inlet, BuiltInParameter.RBS_ELEC_VOLTAGE, PanelVoltageBinding,
+                        UnitUtils.ConvertToInternalUnits(PlanRules.Number(op,"voltageV"),UnitTypeId.Volts), false),
+                    polesBinding = VerifyPanelBinding(manager, inlet, BuiltInParameter.RBS_ELEC_NUMBER_OF_POLES, PanelPolesBinding,
+                        PlanRules.Number(op,"poles"), true), typeBindingsVerified = true };
+            }
             var pts = solids.SelectMany(s=>s.Edges.Cast<Edge>()).SelectMany(e=>e.Tessellate()).ToArray();
             var tol = Mm(.1);
             double Read(double size, Func<XYZ,double> get, bool fromZero=false)
@@ -323,9 +528,9 @@ internal static class ParametricFamilyGeneratorService
             string sha256; using(var data=File.OpenRead(temp)) sha256=Convert.ToHexString(SHA256.HashData(data));
             File.Move(temp,paths.Output,overwrite:false);
             return new([],[]) {Evidence=new { geometryKind="autonomous_coordination_device", familyName=JsonDefaults.String(op,"familyName"),
-                connectorKind, connectorCount=hydrant?1:0, projectConnectionVerified=false, internalLinkVerified=false,
+                connectorKind, connectorCount=hydrant||electrical?1:0, projectConnectionVerified=false, internalLinkVerified=false,
                 inlet=hydrant?new {diameterMm=65,systemType="FireProtectWet",flowDirection="In",face=inletFace,localOriginMm=new {x=inletCenter.X*304.8,y=inletCenter.Y*304.8,z=inletCenter.Z*304.8},outwardAxis=new {x=inletNormal.X,y=inletNormal.Y,z=inletNormal.Z}}:null,
-                nativeConnectorsVerified=hydrant, manufacturerCertified=false, coordinationOnly=true, loadedIntoProject=false,
+                nativeConnectorsVerified=hydrant||electrical, electrical=electrical?new { voltageV=PlanRules.Number(op,"voltageV"),poles=PlanRules.Number(op,"poles"),apparentLoadVa=PlanRules.Number(op,"apparentLoadVa"),powerFactor=JsonDefaults.Double(op,"powerFactor"),distributionSystemVerified=false, nativePanel }:null, manufacturerCertified=false, coordinationOnly=true, loadedIntoProject=false,
                 mountDatum=surface?"wall_back_bottom":"center", savedRfaPath=paths.Output, sha256, widthMm=mw,depthMm=md,heightMm=mh }};
         }
         finally

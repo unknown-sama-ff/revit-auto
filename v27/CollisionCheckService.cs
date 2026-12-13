@@ -6,7 +6,7 @@ using Autodesk.Revit.UI;
 namespace RevitAutoV27;
 
 // In-memory geometry only. The service never opens a transaction, changes the view, or saves.
-internal static class CollisionCheckService
+internal static partial class CollisionCheckService
 {
     private static readonly Dictionary<string, BuiltInCategory> NativeCategories = new(StringComparer.Ordinal)
     {
@@ -22,6 +22,8 @@ internal static class CollisionCheckService
         ["OST_PipeFitting"] = BuiltInCategory.OST_PipeFitting,
         ["OST_DuctCurves"] = BuiltInCategory.OST_DuctCurves,
         ["OST_DuctFitting"] = BuiltInCategory.OST_DuctFitting,
+        ["OST_PipeInsulations"] = BuiltInCategory.OST_PipeInsulations,
+        ["OST_DuctInsulations"] = BuiltInCategory.OST_DuctInsulations,
         ["OST_Walls"] = BuiltInCategory.OST_Walls,
         ["OST_Floors"] = BuiltInCategory.OST_Floors,
         ["OST_StructuralColumns"] = BuiltInCategory.OST_StructuralColumns,
@@ -53,7 +55,7 @@ internal static class CollisionCheckService
         public (long Link, long Element) Key => (LinkInstanceId ?? 0, Candidate.Id.Value);
     }
 
-    internal static void RequireNoLinkedHostPenetration(FamilyInstance instance, RevitLinkInstance link, Floor floor)
+    internal static void RequireNoLinkedHostPenetration(FamilyInstance instance, RevitLinkInstance link, Element floor)
     {
         var clock = Stopwatch.StartNew();
         using var target = ReadGeometry(instance, clock, CancellationToken.None);
@@ -226,6 +228,11 @@ internal static class CollisionCheckService
                         continue;
                     }
                     if (!targetBox.Intersects(candidateBox, expand)) continue;
+                    // Never suppress an insulation collision with neighboring geometry or a linked element.
+                    if ((target is InsulationLiningBase shell &&
+                         (shell is Autodesk.Revit.DB.Plumbing.PipeInsulation or Autodesk.Revit.DB.Mechanical.DuctInsulation) && shell.HostElementId==candidate.Id) ||
+                        (candidate is InsulationLiningBase liner &&
+                         (liner is Autodesk.Revit.DB.Plumbing.PipeInsulation or Autodesk.Revit.DB.Mechanical.DuctInsulation) && liner.HostElementId==target.Id)) continue;
                     pairs.Add(new(target, candidate));
                 }
             }

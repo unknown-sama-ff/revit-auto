@@ -66,9 +66,34 @@ internal sealed class ObsidianPrismStatusWindow : Window
     private static readonly Lazy<ControlTemplate> PrimaryButtonTemplate = new(() => BuildRoundedButtonTemplate(
         FreezeBrush(Color.FromRgb(0x2B, 0x6C, 0xE6)), FreezeBrush(PrismCobalt), FreezeBrush(Color.FromRgb(0x1D, 0x4E, 0xD8)),
         FreezeBrush(Color.FromArgb(0x55, PrismSky.R, PrismSky.G, PrismSky.B)), 10));
+    private static readonly Lazy<ControlTemplate> UpdatePillDefaultTemplate = new(() => BuildRoundedButtonTemplate(
+        SurfacePill, SurfacePillHover, SurfaceCard, BorderCard, 8));
+    private static readonly SolidColorBrush UpdatePillLightText = FreezeBrush(Color.FromRgb(0x1F, 0x29, 0x37));
+    private static readonly Lazy<ControlTemplate> UpdatePillLightTemplate = new(() => BuildRoundedButtonTemplate(
+        FreezeBrush(Color.FromRgb(0xD1, 0xD5, 0xDB)), FreezeBrush(Color.FromRgb(0xE5, 0xE7, 0xEB)),
+        FreezeBrush(Color.FromRgb(0xB8, 0xBE, 0xC7)), FreezeBrush(Color.FromRgb(0xE5, 0xE7, 0xEB)), 8));
+    private static readonly Lazy<ControlTemplate> UpdatePillPrimaryTemplate = new(() => BuildRoundedButtonTemplate(
+        FreezeBrush(Color.FromRgb(0x2B, 0x6C, 0xE6)), FreezeBrush(PrismCobalt), FreezeBrush(Color.FromRgb(0x1D, 0x4E, 0xD8)),
+        FreezeBrush(Color.FromArgb(0x55, PrismSky.R, PrismSky.G, PrismSky.B)), 8));
+    private static readonly Lazy<ControlTemplate> UpdatePillSuccessTemplate = new(() => BuildRoundedButtonTemplate(
+        FreezeBrush(Color.FromArgb(0x22, PrismEmerald.R, PrismEmerald.G, PrismEmerald.B)),
+        FreezeBrush(Color.FromArgb(0x34, PrismEmerald.R, PrismEmerald.G, PrismEmerald.B)),
+        FreezeBrush(Color.FromArgb(0x22, PrismEmerald.R, PrismEmerald.G, PrismEmerald.B)),
+        FreezeBrush(Color.FromArgb(0x55, PrismEmerald.R, PrismEmerald.G, PrismEmerald.B)), 8));
+    private static readonly Lazy<ControlTemplate> UpdatePillWarningTemplate = new(() => BuildRoundedButtonTemplate(
+        FreezeBrush(Color.FromArgb(0x22, PrismAmber.R, PrismAmber.G, PrismAmber.B)),
+        FreezeBrush(Color.FromArgb(0x36, PrismAmber.R, PrismAmber.G, PrismAmber.B)),
+        FreezeBrush(Color.FromArgb(0x22, PrismAmber.R, PrismAmber.G, PrismAmber.B)),
+        FreezeBrush(Color.FromArgb(0x58, PrismAmber.R, PrismAmber.G, PrismAmber.B)), 8));
+    private static readonly Lazy<ControlTemplate> UpdatePillErrorTemplate = new(() => BuildRoundedButtonTemplate(
+        FreezeBrush(Color.FromArgb(0x20, PrismCoral.R, PrismCoral.G, PrismCoral.B)),
+        FreezeBrush(Color.FromArgb(0x34, PrismCoral.R, PrismCoral.G, PrismCoral.B)),
+        FreezeBrush(Color.FromArgb(0x20, PrismCoral.R, PrismCoral.G, PrismCoral.B)),
+        FreezeBrush(Color.FromArgb(0x58, PrismCoral.R, PrismCoral.G, PrismCoral.B)), 8));
     private static readonly Lazy<ControlTemplate> SegmentedRadioTemplate = new(BuildSegmentedRadioTemplate);
     private static readonly Lazy<ControlTemplate> ToggleSwitchTemplate = new(BuildToggleSwitchTemplate);
     private static readonly Lazy<Style> DarkListBoxItemStyle = new(BuildDarkListBoxItemStyle);
+    private static readonly Lazy<Style> MinimalDarkScrollBarStyle = new(BuildMinimalDarkScrollBarStyle);
 
     private readonly PluginStatusSnapshot snapshot;
     private Button? copyButton;
@@ -135,6 +160,23 @@ internal sealed class ObsidianPrismStatusWindow : Window
     private Action<int>? selectTab;
     internal event Action? LocateRequested;
     private DispatcherTimer? copyResetTimer;
+    private DispatcherTimer? updateResetTimer;
+    private CancellationTokenSource? updateCts;
+    private Button? updateButton;
+    private UpdateButtonState updateState = UpdateButtonState.Idle;
+    private ReleaseCheckResult? latestRelease;
+
+    private enum UpdateButtonState
+    {
+        Idle,
+        Checking,
+        UpToDate,
+        HotUpdateReady,
+        ExternalReleaseReady,
+        Updating,
+        Triggered,
+        Error
+    }
 
     public ObsidianPrismStatusWindow(PluginStatusSnapshot snapshot, IntPtr ownerHandle)
     {
@@ -160,6 +202,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
         ShowInTaskbar = false;
         FontFamily = SansFont;
         UseLayoutRounding = true;
+        Resources[typeof(ScrollBar)] = MinimalDarkScrollBarStyle.Value;
         var chrome = new WindowChrome
         {
             CaptionHeight = 0,
@@ -193,7 +236,14 @@ internal sealed class ObsidianPrismStatusWindow : Window
             }
         };
 
-        Closed += (_, _) => copyResetTimer?.Stop();
+        Closed += (_, _) =>
+        {
+            copyResetTimer?.Stop();
+            updateResetTimer?.Stop();
+            try { updateCts?.Cancel(); } catch { }
+            updateCts?.Dispose();
+            updateCts = null;
+        };
     }
 
     private const int DwmWindowCornerPreference = 33;
@@ -1247,6 +1297,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
             VerticalAlignment = VerticalAlignment.Center
         });
         titleRow.Children.Add(CreatePill($"v{snapshot.Version}", SurfacePill, TextMuted, isMono: true, leftMargin: 10));
+        titleRow.Children.Add(CreateUpdateButton());
         titleStack.Children.Add(titleRow);
 
         var statusRow = new StackPanel
@@ -1274,6 +1325,275 @@ internal sealed class ObsidianPrismStatusWindow : Window
         headerGrid.Children.Add(titleStack);
         headerGrid.Children.Add(closeBtn);
         return headerGrid;
+    }
+
+    private Button CreateUpdateButton()
+    {
+        var btn = new Button
+        {
+            Margin = new Thickness(8, 0, 0, 0),
+            Padding = new Thickness(10, 3, 10, 3),
+            FontFamily = SansFont,
+            FontSize = 12.5,
+            VerticalAlignment = VerticalAlignment.Center,
+            Cursor = Cursors.Hand
+        };
+        ToolTipService.SetInitialShowDelay(btn, 0);
+        ToolTipService.SetShowDuration(btn, 25000);
+        btn.Click += OnUpdateButtonClick;
+        updateButton = btn;
+        ApplyUpdateButtonState(UpdateButtonState.Idle);
+        return btn;
+    }
+
+    private void ApplyUpdateButtonState(UpdateButtonState state, string? detail = null)
+    {
+        updateState = state;
+        if (updateButton is null) return;
+
+        updateResetTimer?.Stop();
+
+        switch (state)
+        {
+            case UpdateButtonState.Idle:
+                updateButton.Content = "检查更新";
+                updateButton.Template = UpdatePillLightTemplate.Value;
+                updateButton.Foreground = UpdatePillLightText;
+                updateButton.FontWeight = FontWeights.Medium;
+                updateButton.IsEnabled = true;
+                updateButton.Opacity = 1.0;
+                updateButton.Cursor = Cursors.Hand;
+                updateButton.ToolTip = CreatePrismToolTip(
+                    "检查 GitHub 最新版本",
+                    $"查询 {GitHubUpdateRules.Repository} 最新发布版；如可用支持一键热重载更新。");
+                break;
+
+            case UpdateButtonState.Checking:
+                updateButton.Content = "正在检查…";
+                updateButton.Template = UpdatePillLightTemplate.Value;
+                updateButton.Foreground = UpdatePillLightText;
+                updateButton.FontWeight = FontWeights.Normal;
+                updateButton.IsEnabled = false;
+                updateButton.Opacity = 0.55;
+                updateButton.Cursor = Cursors.Arrow;
+                updateButton.ToolTip = CreatePrismToolTip("正在检查更新", "正在连接 GitHub Releases API…");
+                break;
+
+            case UpdateButtonState.UpToDate:
+                updateButton.Content = "✓ 已是最新版";
+                updateButton.Template = UpdatePillSuccessTemplate.Value;
+                updateButton.Foreground = EmeraldBrush;
+                updateButton.FontWeight = FontWeights.Medium;
+                updateButton.IsEnabled = true;
+                updateButton.Opacity = 1.0;
+                updateButton.Cursor = Cursors.Hand;
+                updateButton.ToolTip = CreatePrismToolTip(
+                    "已是最新版",
+                    $"当前版本 v{snapshot.Version} 已与 GitHub 最新正式版一致（点击可再次检查）。");
+                ScheduleUpdateButtonReset(TimeSpan.FromSeconds(5));
+                break;
+
+            case UpdateButtonState.HotUpdateReady:
+                var ver = latestRelease?.LatestVersion ?? "新版";
+                updateButton.Content = $"热重载更新 v{ver}";
+                updateButton.Template = UpdatePillPrimaryTemplate.Value;
+                updateButton.Foreground = Brushes.White;
+                updateButton.FontWeight = FontWeights.SemiBold;
+                updateButton.IsEnabled = true;
+                updateButton.Opacity = 1.0;
+                updateButton.Cursor = Cursors.Hand;
+                var hotTip = $"检测到新版本 v{ver}（当前 v{snapshot.Version}）。\n" +
+                             "点击后自动从 GitHub 下载对应 Revit 版本的组件、校验 SHA-256 并热重载，无需重启 Revit。\n" +
+                             "注：若新版本含 MCP 工具定义变更，请另行重启 AI 客户端。";
+                if (!string.IsNullOrWhiteSpace(latestRelease?.Summary))
+                    hotTip = $"{latestRelease.Summary}\n{hotTip}";
+                updateButton.ToolTip = CreatePrismToolTip($"发现新版本 v{ver}", hotTip);
+                break;
+
+            case UpdateButtonState.ExternalReleaseReady:
+                var extVer = latestRelease?.LatestVersion ?? "新版";
+                updateButton.Content = $"新版 v{extVer} ↗";
+                updateButton.Template = UpdatePillWarningTemplate.Value;
+                updateButton.Foreground = AmberBrush;
+                updateButton.FontWeight = FontWeights.Medium;
+                updateButton.IsEnabled = true;
+                updateButton.Opacity = 1.0;
+                updateButton.Cursor = Cursors.Hand;
+                var reason = detail ?? "当前环境未启用热重载，或该版本未附带预编译热更包。";
+                updateButton.ToolTip = CreatePrismToolTip(
+                    $"发现新版本 v{extVer}",
+                    $"{reason}\n点击在浏览器中打开 GitHub Release 页面。");
+                break;
+
+            case UpdateButtonState.Updating:
+                updateButton.Content = detail ?? "正在热更…";
+                updateButton.Template = UpdatePillLightTemplate.Value;
+                updateButton.Foreground = UpdatePillLightText;
+                updateButton.FontWeight = FontWeights.Normal;
+                updateButton.IsEnabled = false;
+                updateButton.Opacity = 0.55;
+                updateButton.Cursor = Cursors.Arrow;
+                updateButton.ToolTip = CreatePrismToolTip("正在热重载更新", detail ?? "正在下载并校验更新组件…");
+                break;
+
+            case UpdateButtonState.Triggered:
+                updateButton.Content = "✓ 已触发热更";
+                updateButton.Template = UpdatePillSuccessTemplate.Value;
+                updateButton.Foreground = EmeraldBrush;
+                updateButton.FontWeight = FontWeights.Medium;
+                updateButton.IsEnabled = false;
+                updateButton.Opacity = 0.92;
+                updateButton.Cursor = Cursors.Arrow;
+                updateButton.ToolTip = CreatePrismToolTip(
+                    "热重载已触发",
+                    $"v{latestRelease?.LatestVersion} 已下载校验并写入热更目录，将在下一次 Revit 空闲周期（1~2 秒）自动生效。\n" +
+                    "关闭并重新打开此面板即可看到新版本号；若含 MCP 变更请重启 AI 客户端。");
+                break;
+
+            case UpdateButtonState.Error:
+                updateButton.Content = "检查失败 · 重试";
+                updateButton.Template = UpdatePillErrorTemplate.Value;
+                updateButton.Foreground = CoralBrush;
+                updateButton.FontWeight = FontWeights.Normal;
+                updateButton.IsEnabled = true;
+                updateButton.Opacity = 1.0;
+                updateButton.Cursor = Cursors.Hand;
+                updateButton.ToolTip = CreatePrismToolTip(
+                    "更新操作未完成",
+                    $"{detail ?? "请检查网络连接后重试。"}\n点击重新检查更新。");
+                break;
+        }
+    }
+
+    private void ScheduleUpdateButtonReset(TimeSpan delay)
+    {
+        updateResetTimer ??= new DispatcherTimer();
+        updateResetTimer.Stop();
+        updateResetTimer.Interval = delay;
+        updateResetTimer.Tick -= OnUpdateResetTimerTick;
+        updateResetTimer.Tick += OnUpdateResetTimerTick;
+        updateResetTimer.Start();
+    }
+
+    private void OnUpdateResetTimerTick(object? sender, EventArgs e)
+    {
+        updateResetTimer?.Stop();
+        if (updateState == UpdateButtonState.UpToDate)
+            ApplyUpdateButtonState(UpdateButtonState.Idle);
+    }
+
+    private async void OnUpdateButtonClick(object sender, RoutedEventArgs e)
+    {
+        if (updateState is UpdateButtonState.Checking or UpdateButtonState.Updating or UpdateButtonState.Triggered)
+            return;
+
+        if (updateState == UpdateButtonState.ExternalReleaseReady && latestRelease is not null)
+        {
+            OpenExternalUrl(latestRelease.ReleaseUrl);
+            return;
+        }
+
+        if (updateState == UpdateButtonState.HotUpdateReady && latestRelease is not null)
+        {
+            await RunHotUpdateAsync(latestRelease);
+            return;
+        }
+
+        await RunUpdateCheckAsync();
+    }
+
+    private async Task RunUpdateCheckAsync()
+    {
+        ResetUpdateCts();
+        var ct = updateCts!.Token;
+        ApplyUpdateButtonState(UpdateButtonState.Checking);
+
+        try
+        {
+            var result = await GitHubUpdateService.CheckLatestAsync(snapshot.Version, snapshot.RevitVersion, ct);
+            if (ct.IsCancellationRequested || !IsLoaded) return;
+
+            latestRelease = result;
+            if (!result.UpdateAvailable)
+            {
+                ApplyUpdateButtonState(UpdateButtonState.UpToDate);
+                return;
+            }
+
+            var hostReady = HotReloadPreference.HostAvailable && HotReloadPreference.Read(RuntimeFiles.DirectoryPath);
+            if (hostReady && result.CoreDllAsset is not null)
+            {
+                ApplyUpdateButtonState(UpdateButtonState.HotUpdateReady);
+            }
+            else
+            {
+                var reason = !HotReloadPreference.HostAvailable
+                    ? "当前未通过热重载宿主启动，无法直接热更。"
+                    : !HotReloadPreference.Read(RuntimeFiles.DirectoryPath)
+                        ? "「设置」中的热重载开关已关闭，开启后可一键热更。"
+                        : $"v{result.LatestVersion} 尚未附带 Revit {GitHubUpdateRules.NormalizeRevitYear(snapshot.RevitVersion)} 预编译热更包。";
+                ApplyUpdateButtonState(UpdateButtonState.ExternalReleaseReady, reason);
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            if (!IsLoaded) return;
+            Log.Write($"[HotUpdate] check failed: {ex.Message}");
+            ApplyUpdateButtonState(UpdateButtonState.Error, ex.Message);
+        }
+    }
+
+    private async Task RunHotUpdateAsync(ReleaseCheckResult release)
+    {
+        ResetUpdateCts();
+        var ct = updateCts!.Token;
+        ApplyUpdateButtonState(UpdateButtonState.Updating, "正在热更…");
+
+        try
+        {
+            await GitHubUpdateService.DownloadAndTriggerHotReloadAsync(
+                release,
+                RuntimeFiles.Root,
+                RuntimeFiles.DirectoryPath,
+                snapshot.RevitVersion,
+                stage => Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    if (IsLoaded && updateState == UpdateButtonState.Updating)
+                        ApplyUpdateButtonState(UpdateButtonState.Updating, stage);
+                })),
+                ct);
+
+            if (ct.IsCancellationRequested || !IsLoaded) return;
+            ApplyUpdateButtonState(UpdateButtonState.Triggered);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            if (!IsLoaded) return;
+            Log.Write($"[HotUpdate] apply failed: {ex.Message}");
+            ApplyUpdateButtonState(UpdateButtonState.Error, ex.Message);
+        }
+    }
+
+    private void ResetUpdateCts()
+    {
+        try { updateCts?.Cancel(); } catch { }
+        updateCts?.Dispose();
+        updateCts = new CancellationTokenSource();
+    }
+
+    private static void OpenExternalUrl(string url)
+    {
+        if (!GitHubUpdateRules.IsAllowedGitHubUrl(url)) return;
+        try
+        {
+            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            Log.Write($"[HotUpdate] open url failed: {ex.Message}");
+        }
     }
 
     private UIElement BuildBridgeCard()
@@ -2017,5 +2337,67 @@ internal sealed class ObsidianPrismStatusWindow : Window
         var brush = new SolidColorBrush(color);
         brush.Freeze();
         return brush;
+    }
+
+    private static Style BuildMinimalDarkScrollBarStyle()
+    {
+        const string xaml = """
+            <Style xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                   xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                   TargetType="{x:Type ScrollBar}">
+                <Setter Property="Background" Value="Transparent"/>
+                <Setter Property="BorderThickness" Value="0"/>
+                <Setter Property="Width" Value="8"/>
+                <Setter Property="MinWidth" Value="8"/>
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="{x:Type ScrollBar}">
+                            <Grid Background="Transparent" SnapsToDevicePixels="True">
+                                <Track x:Name="PART_Track" IsDirectionReversed="True" Focusable="False">
+                                    <Track.DecreaseRepeatButton>
+                                        <RepeatButton Command="ScrollBar.PageUpCommand" Focusable="False" IsTabStop="False">
+                                            <RepeatButton.Template>
+                                                <ControlTemplate TargetType="{x:Type RepeatButton}">
+                                                    <Border Background="Transparent"/>
+                                                </ControlTemplate>
+                                            </RepeatButton.Template>
+                                        </RepeatButton>
+                                    </Track.DecreaseRepeatButton>
+                                    <Track.Thumb>
+                                        <Thumb MinHeight="24">
+                                            <Thumb.Template>
+                                                <ControlTemplate TargetType="{x:Type Thumb}">
+                                                    <Border x:Name="pill" CornerRadius="3" Margin="1,2,1,2" Background="#5894A3B8" SnapsToDevicePixels="True"/>
+                                                    <ControlTemplate.Triggers>
+                                                        <Trigger Property="IsMouseOver" Value="True">
+                                                            <Setter TargetName="pill" Property="Background" Value="#8CCBD5E1"/>
+                                                        </Trigger>
+                                                        <Trigger Property="IsDragging" Value="True">
+                                                            <Setter TargetName="pill" Property="Background" Value="#B8E2E8F0"/>
+                                                        </Trigger>
+                                                    </ControlTemplate.Triggers>
+                                                </ControlTemplate>
+                                            </Thumb.Template>
+                                        </Thumb>
+                                    </Track.Thumb>
+                                    <Track.IncreaseRepeatButton>
+                                        <RepeatButton Command="ScrollBar.PageDownCommand" Focusable="False" IsTabStop="False">
+                                            <RepeatButton.Template>
+                                                <ControlTemplate TargetType="{x:Type RepeatButton}">
+                                                    <Border Background="Transparent"/>
+                                                </ControlTemplate>
+                                            </RepeatButton.Template>
+                                        </RepeatButton>
+                                    </Track.IncreaseRepeatButton>
+                                </Track>
+                            </Grid>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+            """;
+        var style = (Style)System.Windows.Markup.XamlReader.Parse(xaml);
+        style.Seal();
+        return style;
     }
 }

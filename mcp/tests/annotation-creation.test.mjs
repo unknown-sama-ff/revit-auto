@@ -130,3 +130,51 @@ test('bridge gates create_text_note and create_detail_line behind controlled-2d-
   }
   assert.deepEqual(requests, ['revit.bridge.info', 'revit.bridge.info']);
 });
+
+test('guarded sheet reservation rejects blocked slots and supports measured rotation',async()=>{
+ const {reservedSheetIndex}=await import('../drawing-050.mjs');
+ const spec={sheetId:101,textTypeId:201,reservationMm:[45,45,145,115],usableMm:[10,10,200,200],occupiedMm:[[160,45,180,85]],entries:[{viewId:401,number:'M-01',title:'机电平面'}]};
+ const op=reservedSheetIndex(spec);
+ assert.equal(op.text,'图纸索引\nM-01　机电平面');
+ assert.doesNotThrow(()=>validateAnnotationCreation(op));
+ assert.doesNotThrow(()=>validateAnnotationCreation({...op,rotationDegrees:31}));
+ assert.throws(()=>reservedSheetIndex({...spec,occupiedMm:[[159,45,180,85]]}),/reservation/);
+});
+
+test('guarded paper legend binds an active solid source filter and a separate native swatch footprint',async()=>{
+ const {guardedPaperLegend}=await import('../drawing-050.mjs');
+ const args={sheetId:101,sourceViewId:102,textTypeId:201,regionTypeId:202,area:[5,5,110,120],
+  entries:[{id:301,visible:true,enabled:true,solid:true,rgb:[120,45,33],label:'消火栓'}]};
+ const [row]=guardedPaperLegend(args);
+ assert.equal(row.legendSwatch.filterId,301);
+ assert.doesNotThrow(()=>validateAnnotationCreation(row));
+ assert.throws(()=>validateAnnotationCreation({...row,legendSwatch:{...row.legendSwatch,boxMm:[9,111,32,116]}}),/legend/u);
+ assert.throws(()=>guardedPaperLegend({...args,entries:[{...args.entries[0],solid:false}]}),/Legend/u);
+});
+
+test('reviewed MEP tag will not accept a free text label or merged size/elevation text',async()=>{
+ const {validateAnnotationInput}=await import('../annotation-input.mjs');
+ const tagged={operationType:'create_tag',elementId:101,viewId:103,tagTypeId:107,xMm:1,yMm:2,zMm:3,leader:true,
+   reviewedMepLeader:{sizeText:'800×200',elevationText:'-2.650'}};
+ assert.doesNotThrow(()=>validateAnnotationInput(tagged));
+ assert.throws(()=>validateAnnotationInput({...tagged,leader:false}),/separate/u);
+ assert.throws(()=>validateAnnotationInput({...tagged,reviewedMepLeader:{sizeText:'800×200 -2.650',elevationText:'-2.650'}}),/separate/u);
+});
+
+test('linked grid chain refuses unverified or one visible datum',async()=>{
+ const {linkedGridDimensionCandidate}=await import('../drawing-050.mjs');
+ const p={viewId:101,start:{xMm:1,yMm:2,zMm:0},end:{xMm:501,yMm:2,zMm:0}};
+ const candidates=[{stableReference:'A',startMm:[1,2,0],endMm:[1,502,0]},{stableReference:'B',startMm:[501,2,0],endMm:[501,502,0]}];
+ assert.equal(linkedGridDimensionCandidate({...p,candidates:candidates.slice(0,1)}).operations.length,0);
+ assert.equal(linkedGridDimensionCandidate({...p,candidates}).operations.length,1);
+ assert.equal(linkedGridDimensionCandidate({...p,candidates:[candidates[0],{...candidates[1],stableReference:'A'}]}).operations.length,0);
+});
+
+test('drafting legend requires a no-title viewport candidate and independently verified filter IDs',()=>{
+ const op={...textNote(),rotationDegrees:0,sheetReservationMm:[990,1900,1170,2020],
+ draftingLegend:{sourceViewId:101,regionTypeId:107,draftingTypeId:108,viewportTypeId:109,
+ rows:[{filterId:110,label:'喷淋'},{filterId:111,label:'消火栓'}]}};
+ assert.doesNotThrow(()=>validateAnnotationCreation(op));
+ assert.throws(()=>validateAnnotationCreation({...op,draftingLegend:{...op.draftingLegend,viewportTypeId:0}}));
+ assert.throws(()=>validateAnnotationCreation({...op,draftingLegend:{...op.draftingLegend,rows:[op.draftingLegend.rows[0],op.draftingLegend.rows[0]]}}));
+});

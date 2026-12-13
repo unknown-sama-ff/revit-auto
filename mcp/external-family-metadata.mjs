@@ -28,6 +28,7 @@ const familyGeometry=z.object({
 const familyMetadata=z.object({documentTitle:field(nativeString),ownerFamilyName:field(nativeString),category:field(category),
  typeNames:field(z.array(nativeString).max(2000)),typeCount:field(safeCount),
  familyGeometry:field(familyGeometry).optional(),
+ electricalConnectors:field(z.array(z.object({id:safeCount,isPrimary:z.boolean(),nativeVoltageV:z.number().finite().nullable().optional(),nativePoles:z.number().int().nullable().optional(),types:z.array(z.object({name:nativeString,voltageV:z.number().finite().nullable().optional(),poles:z.number().int().nullable().optional()}).strict()).max(128)}).strict()).max(16)).optional(),
  familyParameters:field(z.array(z.object({name:nativeString,dataType:nativeString,storageType:z.enum(["None","Integer","Double","String","ElementId"]),isInstance:z.boolean(),isReadOnly:z.boolean(),isReporting:z.boolean(),isFormulaDriven:z.boolean()}).strict()).max(128)).optional()}).strict();
 const templateCategories=['OST_Walls','OST_Windows','OST_LightingFixtures'];
 const legacySymbolCategory=name=>['门','窗','照明','灯具','电气','图框','结构柱'].some(part=>name.includes(part));
@@ -101,7 +102,7 @@ function validate(value,request){
   if(a.kind==='rfa'&&a.status==='complete'&&request.mode==='run'&&
    (a.metadata.familyGeometry!==undefined)!==(request.includeFamilyGeometry===true))
    fail('external_family_response_invalid','Native family geometry does not match the requested scope.');
-  if(a.status==='complete'&&(!a.metadata||!Object.entries(a.metadata).every(([key,v])=>key==="familyParameters"||key==="familyGeometry"||v.known)||!a.sourceSha256||!a.sourceBytes||
+  if(a.status==='complete'&&(!a.metadata||!Object.entries(a.metadata).every(([key,v])=>key==="familyParameters"||key==="familyGeometry"||key==="electricalConnectors"||v.known)||!a.sourceSha256||!a.sourceBytes||
    a.sourceBytes>100*1024*1024||a.sourceBytesUnchanged!==true||!a.openedInBackground||!a.ownershipVerified||
    a.ownedDocumentClosed!==true||a.copyDeleted!==true||a.error!==null||a.cleanupError!==null))
    fail('external_family_response_invalid','Complete asset lacks metadata or safe ownership/cleanup evidence.');

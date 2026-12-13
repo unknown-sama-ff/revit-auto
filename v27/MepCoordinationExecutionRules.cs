@@ -3,6 +3,13 @@ namespace RevitAutoV27;
 
 internal static class MepCoordinationExecutionRules
 {
+    // Lower bound for physical separation, not a spray-pattern or coverage approval.
+    internal static double ConservativeAxisSeparationMm(double[] a,double[] b)
+    {
+        static bool Valid(double[] v)=>v is {Length:6}&&v.All(double.IsFinite)&&Enumerable.Range(0,3).All(i=>v[i+3]>v[i]);
+        if(!Valid(a)||!Valid(b))throw new ArgumentException("Missing or degenerate solid envelope.");
+        return Enumerable.Range(0,3).Max(i=>Math.Max(0,Math.Max(a[i]-b[i+3],b[i]-a[i+3])));
+    }
     public const string Offset = "split_and_offset_mep_run";
     public const string Reduce = "split_and_reduce_duct_run";
     public const string ReduceFeature = "mep-bottom-aligned-duct-reduction-v1";
@@ -14,7 +21,9 @@ internal static class MepCoordinationExecutionRules
     public const string ReviewedHydrantRouteFeature = "reviewed-wall-hydrant-route-v1";
     public const string Branch = "connect_duct_terminal_branch";
     public const string Feature = "mep-coordination-executors-v1";
-    public static bool IsOperation(string? name) => name is Offset or Branch or Reduce or Bridge or HydrantBranch or RefinedCoordinationRfi.AdaptiveJunction;
+    public static bool IsOperation(string? name) => name is Offset or Branch or Reduce or Bridge or HydrantBranch or RefinedCoordinationRfi.AdaptiveJunction or ColdWaterRiserTerminalRules.Operation;
+    internal static bool PermitsShallowOffset(bool duct,bool tray,double verticalMm,double lateralMm) =>
+        duct && !tray && verticalMm!=0 && lateralMm==0 || tray && !duct && verticalMm==0 && lateralMm!=0;
     internal static double OffsetAdvanceMm(double shiftMm,double angleDegrees) => angleDegrees switch {
         90=>0,45=>shiftMm,22.5=>shiftMm/Math.Tan(Math.PI/8),_=>double.PositiveInfinity
     };
@@ -45,9 +54,18 @@ internal static class MepCoordinationExecutionRules
         bool Integral(JsonElement o,string k,long lo,long hi)=>o.TryGetProperty(k,out var v)&&v.ValueKind==JsonValueKind.Number&&v.TryGetInt64(out var n)&&n>=lo&&n<=hi;
         bool Point(JsonElement v)=>v.ValueKind==JsonValueKind.Object&&v.EnumerateObject().Count()==3&&
             new[]{"xMm","yMm","zMm"}.All(k=>v.TryGetProperty(k,out var p)&&p.ValueKind==JsonValueKind.Number&&p.TryGetDouble(out var n)&&double.IsFinite(n)&&Math.Abs(n)<=1e8);
-        if(!branch.TryGetProperty("waypoints",out var points))return !Has(branch,"wallSleeves")&&!Has(branch,"tapPoint");
+        if(!branch.TryGetProperty("waypoints",out var points))return !new[]{"wallSleeves","tapPoint","replaceUnionId","serviceValve"}.Any(k=>Has(branch,k));
         if(Has(branch,"trimMm") || points.ValueKind!=JsonValueKind.Array||points.GetArrayLength() is <1 or >12||points.EnumerateArray().Any(v=>!Point(v)))return false;
         if(branch.TryGetProperty("tapPoint",out var tap)&&!Point(tap))return false;
+        if(Has(branch,"replaceUnionId")&&(!Integral(branch,"replaceUnionId",1,9007199254740991)||Has(branch,"tapPoint")||
+            JsonDefaults.Int64(branch,"replaceUnionId")==JsonDefaults.Int64(branch,"pipeId"))) return false;
+        if(branch.TryGetProperty("serviceValve",out var valve) &&
+            (valve.ValueKind!=JsonValueKind.Object || valve.EnumerateObject().Count()!=4 ||
+             !Integral(valve,"legIndex",0,points.GetArrayLength()) || !Integral(valve,"symbolId",1,9007199254740991) ||
+             !valve.TryGetProperty("center",out var valveCenter) || !Point(valveCenter) ||
+             JsonDefaults.Double(valve,"faceToFaceMm") is not (>0 and <=1000) ||
+             (branch.TryGetProperty("wallSleeves",out var crossingRows)&&crossingRows.ValueKind==JsonValueKind.Array &&
+              crossingRows.EnumerateArray().Any(r=>JsonDefaults.Int64(r,"legIndex")==JsonDefaults.Int64(valve,"legIndex"))))) return false;
         if(!branch.TryGetProperty("wallSleeves",out var sleeves))return true;
         if(sleeves.ValueKind!=JsonValueKind.Array||sleeves.GetArrayLength() is <1 or >4)return false;
         var ids=new HashSet<string>(StringComparer.Ordinal);
@@ -66,14 +84,22 @@ internal static class MepCoordinationExecutionRules
     }
     internal static void ValidateDevice(JsonElement op)
     {
+        if (op.TryGetProperty("createCoordinationPanelDistribution", out var createDistribution) &&
+            (createDistribution.ValueKind != JsonValueKind.True || JsonDefaults.String(op,"coordinationDeviceKind") != "wall" ||
+             JsonDefaults.Int64(op,"replaceElementId") is not >0 || JsonDefaults.Int64(op,"symbolId") is not >0 ||
+             JsonDefaults.Get(op,"coordinationHost").ValueKind != JsonValueKind.Object ||
+             JsonDefaults.String(JsonDefaults.Get(op,"parameters"),"BIP:ALL_MODEL_INSTANCE_COMMENTS") != "RevitAuto_Coord_QuickDefault: wall_panel" ||
+             new[] {"rotationDegrees","placementMode","supportAnchor","hydrantBranch"}.Any(x=>JsonDefaults.Has(op,x))))
+            throw new BridgeException("invalid_coordination_panel_distribution", "Distribution creation requires explicit true and the exact reviewed wall-panel replacement." );
         if (!Device(op)) {
             if(JsonDefaults.Has(op,"replaceElementId")||JsonDefaults.Has(op,"hydrantBranch"))throw new BridgeException("invalid_coordination_device","replaceElementId requires wall hydrant coordination placement.");
             return;
         }
         if(JsonDefaults.Has(op,"hydrantBranch")){
+            if(WallDeviceDatumMm(JsonDefaults.String(JsonDefaults.Get(op,"parameters"),"BIP:ALL_MODEL_INSTANCE_COMMENTS"))!=1100) throw new BridgeException("invalid_wall_hydrant_branch","Hydrant branches require an exact hydrant placement.");
             var branch=JsonDefaults.Get(op,"hydrantBranch");
             if(JsonDefaults.Int64(op,"replaceElementId") is not >0 || branch.ValueKind!=JsonValueKind.Object ||
-               branch.EnumerateObject().Any(x=>x.Name is not ("pipeId" or "pipeConnectorId" or "minClearanceMm" or "trimMm" or "waypoints" or "wallSleeves" or "tapPoint")) || !IsHydrantRouteInputValid(branch) ||
+               branch.EnumerateObject().Any(x=>x.Name is not ("pipeId" or "pipeConnectorId" or "minClearanceMm" or "trimMm" or "waypoints" or "wallSleeves" or "tapPoint" or "replaceUnionId" or "serviceValve")) || !IsHydrantRouteInputValid(branch) ||
                branch.EnumerateObject().GroupBy(x=>x.Name).Any(g=>g.Count()!=1) ||
                JsonDefaults.Int64(branch,"pipeId") is not (>0 and <=9007199254740991) ||
                JsonDefaults.Int64(branch,"pipeConnectorId") is not (>=0 and <=int.MaxValue) ||
@@ -94,7 +120,7 @@ internal static class MepCoordinationExecutionRules
                 JsonDefaults.Int64(host,"linkInstanceId") is not >0 || JsonDefaults.Int64(host,"linkedWallId") is not >0)) ||
             (role=="overhead" && JsonDefaults.Has(op,"coordinationHost")) ||
             (JsonDefaults.Has(op,"replaceElementId") && (JsonDefaults.Int64(op,"replaceElementId") is not >0 ||
-                role!="wall" || WallDeviceDatumMm(marker)!=1100 || JsonDefaults.Has(host,"searchAlongFace"))))
+                !(role=="wall" && WallDeviceDatumMm(marker) is 1100 or 1500 || role=="overhead" && marker=="RevitAuto_Coord_QuickDefault: parking_light_power") || JsonDefaults.Has(host,"searchAlongFace"))))
             throw new BridgeException("invalid_coordination_device","Device placement requires one exact native type, point, level, coordination label and a linked wall for wall-mounted units.");
     }
     internal static double? WallDeviceDatumMm(string? marker) => marker switch
@@ -179,7 +205,7 @@ internal static class MepCoordinationExecutionRules
         }
         var isFlush=kind==Branch && JsonDefaults.String(op,"connectionMode")=="flush_native";
         var allowed = kind == Offset
-            ? new[] { "operationType", "elementId", "startDistMm", "endDistMm", "offsetZMm", "offsetLateralMm", "angleDegrees", "minClearanceMm", "wallRegistration", "wallLinkId", "wallElementId" }
+            ? new[] { "operationType", "elementId", "startDistMm", "endDistMm", "offsetZMm", "offsetLateralMm", "angleDegrees", "minClearanceMm", "protectHydrantId", "wallRegistration", "wallLinkId", "wallElementId" }
             : kind == Reduce ? new[] { "operationType", "elementId", "startDistMm", "endDistMm", "transitionLengthMm", "widthMm", "heightMm", "minClearanceMm", "wallRegistration", "wallLinkId", "wallElementId" }
             : isFlush ? new[]{"operationType","hostDuctId","terminalId","terminalConnectorId","connectionMode","minClearanceMm"}
             : new[] { "operationType", "hostDuctId", "terminalId", "terminalConnectorId", "branchWidthMm", "branchHeightMm", "transitionLengthMm", "minClearanceMm" };
@@ -205,6 +231,9 @@ internal static class MepCoordinationExecutionRules
             var z = Number("offsetZMm", -300, 300, 0);
             var lateral = Number("offsetLateralMm", -500, 500, 0);
             var angle = Number("angleDegrees", 22.5, 90, 45);
+            if(op.TryGetProperty("protectHydrantId",out _) &&
+               (Id("protectHydrantId",1)==Id("elementId",1) || angle!=22.5 || z!=0 || lateral==0))
+                throw Invalid("Hydrant sweep requires a separate cabinet and a shallow horizontal tray offset.");
             if (op.TryGetProperty("wallRegistration", out _) || op.TryGetProperty("wallLinkId", out _) || op.TryGetProperty("wallElementId", out _))
             {
                 _ = Id("wallLinkId", 1);
@@ -215,7 +244,7 @@ internal static class MepCoordinationExecutionRules
                     throw Invalid("An existing wall registration is transferable only for a vertical shift without lateral displacement.");
             }
             var shift = Math.Sqrt(z*z + lateral*lateral);
-            if (shift < 1 || (angle==22.5 && (lateral!=0 || JsonDefaults.Has(op,"wallRegistration"))) || end - start <= 2*OffsetAdvanceMm(shift,angle))
+            if (shift < 1 || (angle==22.5 && ((lateral!=0 && z!=0) || JsonDefaults.Has(op,"wallRegistration"))) || end - start <= 2*OffsetAdvanceMm(shift,angle))
                 throw Invalid("Invalid displacement, angle or transition stock.");
         }
         else if (kind == Reduce)

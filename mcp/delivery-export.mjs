@@ -1,7 +1,10 @@
 import path from 'node:path';
+import fs from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { buildXlsxWorkbookBuffer } from './xlsx-writer.mjs';
 import { z } from 'zod';
 
-import {newDeliveryDirectory, spreadsheetCsvCell, writeNewArtifact} from './local-files.mjs';
+import {newDeliveryDirectory, spreadsheetCsvCell, writeNewArtifact, within} from './local-files.mjs';
 const nonblank = z.string().min(1).max(200).refine(v => v.trim() === v && !/[\u0000-\u001f\u007f-\u009f]/u.test(v));
 const safeId = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 
@@ -10,6 +13,8 @@ export const deliveryExportRequestSchema = {
   expectedRevision: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
   outputDirectory: z.string().trim().min(1).max(1024),
   scheduleIds: z.array(safeId).max(30).optional(),
+  coordinationTakeoff: z.boolean().optional(),
+  inventoryPset:z.boolean().optional(),
   includeAudit: z.boolean().optional(),
   includeMepDisconnects: z.boolean().optional(),
   mepDisconnectDomain: z.enum(['all', 'hvac', 'piping', 'electrical', 'cableTrayConduit']).optional(),
@@ -45,9 +50,107 @@ function sanitizeFileName(name, fallback) {
   return clean ? clean.slice(0, 80) : fallback;
 }
 
+export function coordinationInventoryCode(uniqueId) {
+  if (typeof uniqueId !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}-[0-9a-f]{8}$/i.test(uniqueId))
+    throw new Error('Missing or unsupported native UniqueId.');
+  return `RA-${uniqueId.toUpperCase()}`;
+}
+
+// Count only values belonging to an exported object through a native IFC property-set relation.
+export function auditCoordinationIfc(step, expected) {
+  const entities = new Map();
+  const links = [];
+  const rows = step.matchAll(/\/\*[\s\S]*?\*\/|'(?:''|[^'])*'|#(\d+)\s*=\s*(IFC\w+)\s*\(((?:'(?:''|[^'])*'|[^';])*)\)\s*;/gi);
+  for (const [,id,type,args] of rows) {
+    if (!id || (!/^'(?:[0-3][A-Za-z0-9_$]{21})'/.test(args) && !['IFCPROPERTYSET','IFCRELDEFINESBYPROPERTIES','IFCPROPERTYSINGLEVALUE'].includes(type))) continue;
+    if (entities.has(id)) throw new Error('Duplicate IFC STEP entity.');
+    const values=[]; let last=0; let depth=0;
+    for (const m of args.matchAll(/'(?:''|[^'])*'|[(),]/g)) {
+      if (m[0]==='(') depth++;
+      if (m[0]===')') depth--;
+      if (m[0]===','&&depth===0){values.push(args.slice(last,m.index).trim());last=m.index+1;}
+    }
+    values.push(args.slice(last).trim());
+    entities.set(id,{type,values});
+    if(type==='IFCRELDEFINESBYPROPERTIES') links.push(values);
+  }
+  const pairs = new Map(expected.map(code=>[code,new Set()]));
+  const refs=s=>[...(s??'').matchAll(/#(\d+)/g)].map(x=>x[1]);
+  for(const rel of links) for(const sid of refs(rel[5])){
+    const set=entities.get(sid);
+    if(set?.type!=='IFCPROPERTYSET'||set.values[2]!=="'RevitAuto_Identity'")continue;
+    for(const pid of refs(set.values[4])){
+      const prop=entities.get(pid);
+      if(prop?.type!=='IFCPROPERTYSINGLEVALUE'||prop.values[0]!=="'InventoryCode'")continue;
+      const code=/^IFC(?:LABEL|IDENTIFIER|TEXT)\('(RA-[0-9A-F-]+)'\)$/.exec(prop.values[2])?.[1];
+      if(!pairs.has(code))continue;
+      for(const oid of refs(rel[4])){
+        if(/^'[0-3][A-Za-z0-9_$]{21}'$/.test(entities.get(oid)?.values[0]??''))pairs.get(code).add(oid);
+      }
+    }
+  }
+  const objects=new Map(), guids=new Map();
+  for(const ids of pairs.values()) for(const id of ids) {
+    objects.set(id,(objects.get(id)??0)+1);
+    const guid=entities.get(id).values[0];
+    guids.set(guid,(guids.get(guid)??0)+1);
+  }
+  const missing=[],conflicting=[], matches=[];
+  for(const [code,ids] of pairs) {
+    if(!ids.size) missing.push(code);
+    else {
+      const id=[...ids][0], record=entities.get(id);
+      if(ids.size!==1||objects.get(id)!==1||guids.get(record.values[0])!==1||record.type.endsWith('TYPE')||
+         /^IFC(?:REL|PROPERTY|MATERIAL|PROJECT|SITE|BUILDINGSTOREY)/.test(record.type)) conflicting.push(code);
+      else matches.push({code,globalId:record.values[0].slice(1,-1),entityType:record.type});
+    }
+  }
+  return {status:expected.length&&!missing.length&&!conflicting.length?'verified':'incomplete',
+    requiredPset:'RevitAuto_Identity.InventoryCode',expected:expected.length,
+    matched:expected.length-missing.length-conflicting.length,missing,conflicting,matches};
+}
+
+async function coordinationInventory(pins,callRevit,signal) {
+  const check=async(expected=pins.expectedRevision)=>{
+    const c=await callRevit('revit.context.get',{},signal);
+    if(c.document?.identity!==pins.documentIdentity||c.document?.revision!==expected||
+       c.coordinationMode?.mode!=='coordination')
+      throw new Error('Exact document/revision and deep-coordination mode required.');
+  };
+  await check();
+  const groups=[
+    ['OST_DuctCurves','OST_DuctFitting','OST_DuctAccessory','OST_DuctTerminal','OST_MechanicalEquipment','OST_DuctInsulations'],
+    ['OST_PipeCurves','OST_PipeFitting','OST_PipeAccessory','OST_Sprinklers','OST_PlumbingFixtures','OST_PipeInsulations'],
+    ['OST_CableTray','OST_CableTrayFitting','OST_ElectricalEquipment','OST_LightingFixtures','OST_FireAlarmDevices'],
+    ['OST_GenericModel']
+  ];
+  const rows=[];
+  for(const categories of groups){
+    const native=await callRevit('revit.boq.extract',{...pins,includeDetails:true,maxDetailRows:5000,categories},signal);
+    if(!Array.isArray(native.details)||native.detailsTruncated===true)throw new Error('Takeoff detail inventory truncated.');
+    rows.push(...native.details);
+  }
+  if(!rows.length||rows.length>15000||new Set(rows.map(x=>x.elementId)).size!==rows.length)
+    throw new Error('Takeoff inventory empty or duplicated.');
+  const codes=new Map();
+  for(const category of new Set(rows.map(r=>r.category))){
+    const pending=new Set(rows.filter(r=>r.category===category).map(r=>r.elementId));
+    for(let offset=0;pending.size && offset<15000;offset+=500){
+      const page=await callRevit('revit.search',{...pins,category,types:false,offset,limit:500},signal);
+      for(const row of page.items) if(pending.delete(row.id)) codes.set(row.id,coordinationInventoryCode(row.uniqueId));
+      if(!page.hasMore || page.items.length===0)break;
+    }
+    if(pending.size) throw new Error('Incomplete native identifier inventory.');
+  }
+  if(new Set(codes.values()).size!==rows.length)throw new Error('Duplicate native identifiers.');
+  await check();
+  return {check,rows,codes};
+}
+
 export async function exportDeliveryPackage(args, callRevit, signal) {
-  const outDir = await newDeliveryDirectory(args.outputDirectory);
   const pins = { documentIdentity: args.documentIdentity, expectedRevision: args.expectedRevision };
+  const takeoff = args.coordinationTakeoff ? await coordinationInventory(pins,callRevit,signal) : null;
+  const outDir = await newDeliveryDirectory(args.outputDirectory);
   const includeAudit = args.includeAudit !== false;
   const includeMepDisconnects = args.includeMepDisconnects === true;
   const includeElectricalAudit = args.includeElectricalAudit === true;
@@ -113,6 +216,7 @@ export async function exportDeliveryPackage(args, callRevit, signal) {
       ...pins,
       outputDirectory: outDir,
       fileName,
+      ...(args.inventoryPset===true ? {inventoryPset:true} : {}),
       ...(args.ifcVersion ? { ifcVersion: args.ifcVersion } : {}),
       ...(args.exportBaseQuantities !== undefined ? { exportBaseQuantities: args.exportBaseQuantities } : {}),
       ...(args.spaceBoundaryLevel !== undefined ? { spaceBoundaryLevel: args.spaceBoundaryLevel } : {}),
@@ -248,6 +352,51 @@ export async function exportDeliveryPackage(args, callRevit, signal) {
     mdLines.push('');
   }
 
+  let coordinationTakeoff=null;
+  if(takeoff){
+    const exportedRevision=ifcResult?.inventoryModelStateVerified===true && ifcResult.inventoryRequestedRevision===pins.expectedRevision
+      ? ifcResult.documentRevision : pins.expectedRevision;
+    await takeoff.check(exportedRevision);
+    const header=['构件编码','元素 ID','专业','类别','类型','材料','长度(m)','面积(m²)','体积(m³)'];
+    const sheets=[];
+    const files=[];
+    const group=r=>/^OST_(Duct|MechanicalEquipment)/.test(r.category)?'暖通':/^OST_(CableTray|Electrical|Lighting|FireAlarm)/.test(r.category)?'电气':r.category==='OST_GenericModel'?'协调构件':'给排水与消防';
+    const parts=[...new Set(takeoff.rows.map(group))].sort();
+    for(const [index,discipline] of parts.entries()){
+      const rows=takeoff.rows.filter(r=>group(r)===discipline).map(r=>[takeoff.codes.get(r.elementId),r.elementId,
+        discipline,r.categoryName,r.typeName,r.material,r.lengthM,r.areaM2,r.volumeM3]);
+      sheets.push({name:sanitizeFileName(discipline,'专业').slice(0,26)+'-'+index,rows:[header,...rows]});
+      const file=path.join(outDir,`coordination-quantity-${index+1}.csv`);
+      await writeNewArtifact(file,'\uFEFF'+[header,...rows].map(row=>row.map(spreadsheetCsvCell).join(',')).join('\r\n'),'.csv');
+      files.push(file);
+    }
+    const spreadsheet=path.join(outDir,'coordination-quantity.xlsx');
+    await writeNewArtifact(spreadsheet,buildXlsxWorkbookBuffer(sheets),'.xlsx');
+    let ifcAudit={status:'not_exported'};
+    if(ifcResult?.exported){
+      if (!Number.isSafeInteger(ifcResult.bytes)||ifcResult.bytes<=0||ifcResult.bytes>150_000_000)
+        throw new Error('IFC file outside bounded verification size.');
+      if (typeof ifcResult.outputPath!=='string'||!within(outDir,path.resolve(ifcResult.outputPath)) ||
+          path.extname(ifcResult.outputPath).toLowerCase()!=='.ifc')
+        throw new Error('Native IFC receipt points outside the delivery package.');
+      const st=await fs.lstat(ifcResult.outputPath);
+      if(!st.isFile()||st.isSymbolicLink()||st.size!==ifcResult.bytes)
+        throw new Error('Native IFC is not a regular file of the declared size.');
+      const raw=await fs.readFile(ifcResult.outputPath);
+      if(raw.length!==ifcResult.bytes||createHash('sha256').update(raw).digest('hex')!==ifcResult.sha256)
+        throw new Error('IFC content does not match native export receipt.');
+      ifcAudit=auditCoordinationIfc(raw.toString('utf8'),[...takeoff.codes.values()]);
+    }
+    if(ifcAudit.status!=='verified') warnings.push('coordination_ifc_inventory_pset_not_verified');
+    const checksums=[];
+    for(const artifact of [spreadsheet,...files]){
+      const raw=await fs.readFile(artifact);
+      checksums.push({fileName:path.basename(artifact),bytes:raw.length,
+        sha256:createHash('sha256').update(raw).digest('hex')});
+    }
+    coordinationTakeoff={rowCount:takeoff.rows.length,spreadsheet,files,checksums,ifcAudit};
+    mdLines.push('## 深化协调构件交付','',`- 台账：${coordinationTakeoff.rowCount}；IFC Pset 核对：${ifcAudit.status}。`,'');
+  }
   const reportMarkdownPath = path.join(outDir, 'delivery-report.md');
   const manifestJsonPath = path.join(outDir, 'delivery-manifest.json');
   const manifest = {
@@ -286,6 +435,7 @@ export async function exportDeliveryPackage(args, callRevit, signal) {
         warningCount: electricalAudit.warnings?.length ?? 0
       } : null
     } : null,
+    coordinationTakeoff,
     exportedSchedules,
     ifc: ifcResult,
     pdf: pdfResult,
@@ -299,13 +449,14 @@ export async function exportDeliveryPackage(args, callRevit, signal) {
   await writeNewArtifact(manifestJsonPath, JSON.stringify(manifest, null, 2), '.json');
 
   return {
-    status: 'delivery_package_exported',
+    status: coordinationTakeoff && coordinationTakeoff.ifcAudit.status !== 'verified' ? 'delivery_package_partial' : 'delivery_package_exported',
     readOnly: false,
     modelWritesRequested: 0,
     outputDirectory: outDir,
     saved: false,
     reportMarkdownPath,
     manifestJsonPath,
+    coordinationTakeoff,
     exportedSchedules,
     ifc: ifcResult,
     pdf: pdfResult,

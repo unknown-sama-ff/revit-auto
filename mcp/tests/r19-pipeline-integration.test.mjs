@@ -140,3 +140,28 @@ test('Structural foundation authoring emits only reviewed stand-alone output', (
   assert.throws(()=>validateOperations([{...cap,widthMm:1250}]),/bounds/);
   assert.throws(()=>validateOperations([{...cap,profileMm:[profileMm[0],profileMm[2],profileMm[1],profileMm[4]]}]),/self-intersects/);
 });
+
+test('system insulation planner holds ambiguous systems, existing layers and failed outer clearance', async () => {
+  const {planSystemInsulation} = await import('../cad-mep-stage.mjs');
+  const policy={systemTypeId:12,category:'OST_DuctCurves',insulationTypeId:20,thicknessMm:50};
+  const host={elementId:33,systemTypeId:12,category:'OST_DuctCurves',existingLayerCount:0,measuredBareClearanceMm:2250};
+  const pass=planSystemInsulation([host],[policy]);
+  assert.equal(pass.operations.length,1);
+  assert.equal(pass.requiresNativeSolidClashAndFloorVerification,true);
+  for(const [rows,policies,cause] of [
+    [[host],[policy,policy],'system_policy_unresolved'],
+    [[{...host,existingLayerCount:1}],[policy],'existing_or_unknown_layer'],
+    [[{...host,measuredBareClearanceMm:2249.9}],[policy],'insulated_clearance_unproven']]){
+    const r=planSystemInsulation(rows,policies);
+    assert.equal(r.operations.length,0); assert.equal(r.holds[0].cause,cause);
+  }
+});
+
+test('duplicate native insulation type action requires an explicit source, material and name', () => {
+  const op={operationType:'duplicate_mep_insulation_type',sourceTypeId:20,materialId:21,name:'绝热协调'};
+  assert.doesNotThrow(()=>validateOperations([op]));
+  for (const key of ['sourceTypeId','materialId','name']){
+    const malformed={...op}; delete malformed[key];
+    assert.throws(()=>validateOperations([malformed]));
+  }
+});
