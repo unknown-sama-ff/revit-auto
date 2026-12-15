@@ -1,4 +1,4 @@
-import {tileFields,tiledPlan,fabricationSummary,sheetNotePlan} from './drawing-050.mjs';
+import {planLinkedGridAndLeader,tileFields,tiledPlan,fabricationSummary,sheetNotePlan} from './drawing-050.mjs';
 import {toleranceRule,resolveTolerance} from './drawing-040-policy.mjs';
 import {z} from 'zod';
 import {validateDrawingProjection,validateDrawingDimension} from './drawing-040-input.mjs';
@@ -227,7 +227,33 @@ export function auditDrawing(sheet,layout,policy={}){
 
  }
  // Passing bounded checks certifies only the configured rules, not blanket standards compliance.
- return {scope:'Project-configured checks only; not a blanket standards certification.',sheetId:sheet.id,status:checks.some(c=>c.status==='fail')?'fail':checks.some(c=>c.status==='review')?'review_required':'pass',checks,markdown:checks.map(c=>'- '+c.rule+': '+c.status).join('\n')};
+ const proposals={};
+ if(policy.layoutViewId!==undefined||policy.layoutSampleId!==undefined){
+   const view=sheet.views.find(v=>v.id===policy.layoutViewId);
+   const samples=sheet.views.flatMap(v=>v.annotations).filter(a=>a.id===policy.layoutSampleId&&
+     a.kind==='IndependentTag'&&Array.isArray(a.rect)&&a.rect.length===4&&a.rect.every(Number.isFinite)&&a.rect[0]<a.rect[2]&&a.rect[1]<a.rect[3]);
+   const plates=(layout.viewports??[]).filter(v=>v.viewId===policy.layoutViewId);
+   const baseline=['nativeSheetLayout','printableDrawingArea','titleBlockFrame','annotationBounds:'+policy.layoutViewId]
+     .every(rule=>checks.some(c=>c.rule===rule&&c.status==='pass'));
+   // Crop-local placement is safe only after native sheet-space clearance
+   // against the entire viewport, schedules, title strip and legends passes.
+   const viewport=plates.length===1?rectOf(plates[0].content):null,crop=view?.planEvidence?.bounds;
+   const fits=viewport&&Array.isArray(crop)&&crop.length===4&&crop.every(Number.isFinite)&&
+     crop[2]-crop[0]<=viewport[2]-viewport[0]+0.01&&crop[3]-crop[1]<=viewport[3]-viewport[1]+0.01;
+   const valid=view&&baseline&&fits&&samples.length===1&&view.viewportRotation==='None';
+   const paperAudit=checks.find(c=>c.rule==='printableDrawingArea')?.evidence;
+   const conflicts=checks.filter(c=>c.status!=='pass'&&['nativeSheetLayout','printableDrawingArea',
+     'titleBlockFrame','annotationBounds:'+policy.layoutViewId].includes(c.rule)).map(c=>c.rule);
+   proposals.labelLayout=valid?planLinkedGridAndLeader(view,samples):
+     {operations:[],holds:['unverified_sheet_or_native_sample'],review:(view?.planEvidence?.ducts??[]).map(
+       d=>({id:d.id,anchor:d.anchor,cause:'unverified_sheet_or_native_sample',viewId:policy.layoutViewId}))};
+   proposals.labelLayout.paperEvidence={viewport,usable:paperAudit?.usable,conflicts,
+     blockers:[...(layout.viewports??[]).filter(v=>v.viewId!==policy.layoutViewId).map(v=>({id:v.id,rect:rectOf(v.content)})),
+       ...[...layout.annotationPlacements??[],...layout.schedulePlacements??[]].map(q=>({id:q.id,rect:rectOf(q.geometry)}))]};
+   proposals.labelLayout.readOnly=true;
+   proposals.labelLayout.requiresPlanConfirmation=true;
+ }
+ return {...proposals,scope:'Project-configured checks only; not a blanket standards certification.',sheetId:sheet.id,status:checks.some(c=>c.status==='fail')?'fail':checks.some(c=>c.status==='review')?'review_required':'pass',checks,markdown:checks.map(c=>'- '+c.rule+': '+c.status).join('\n')};
 }
 async function read(args,call,signal){
  const info=await call('revit.bridge.info',{},signal);if(!info?.features?.includes('drawing-source-geometry-v1'))throw Error('drawing-source-geometry-v1 unavailable.');
@@ -248,7 +274,7 @@ export function registerDrawing040Tools(register,call){
  });
  register('revit.drawing.source','Inspect native bounds, axes, profiles, face references and connector evidence without modifying the document.',common,(a,s)=>read(a,call,s));
  register('revit.drawing.plan','Prepare measured construction projections or fabrication three-view drawings; native sheet and dimension operations require separate plan approval.',planFields,async(a,s)=>projectionPlan(a,await read(a,call,s)));
- register('revit.drawing.audit','Read placed sheet, native geometry and annotation bounds; missing standards or dimensions require review.',{...common,sheetId:id,rightTitleWidthMm:z.number().positive().max(1000).optional(),dimensionBindings:z.array(dimensionBinding).max(1000).optional(),technicalNotes:z.array(noteRequirement).max(200).optional(),manufacturingTolerance:z.array(noteRequirement).max(200).optional(),templateIds:z.array(id).max(50).optional(),requiredTitleFields:z.array(z.enum(["drawnBy","checkedBy","issueDate"])).max(3).optional(),textTypeIds:z.array(id).max(50).optional(),scales:z.array(z.number().int().positive()).max(100).optional(),textSizesMm:z.array(z.number().positive()).max(50).optional()},async(a,s)=>{
+ register('revit.drawing.audit','Read placed sheet, native geometry and annotation bounds; missing standards or dimensions require review. Optional layoutViewId + layoutSampleId propose native leaders from a measured same-sheet dual-field tag.',{...common,sheetId:id,layoutViewId:id.optional(),layoutSampleId:id.optional(),rightTitleWidthMm:z.number().positive().max(1000).optional(),dimensionBindings:z.array(dimensionBinding).max(1000).optional(),technicalNotes:z.array(noteRequirement).max(200).optional(),manufacturingTolerance:z.array(noteRequirement).max(200).optional(),templateIds:z.array(id).max(50).optional(),requiredTitleFields:z.array(z.enum(["drawnBy","checkedBy","issueDate"])).max(3).optional(),textTypeIds:z.array(id).max(50).optional(),scales:z.array(z.number().int().positive()).max(100).optional(),textSizesMm:z.array(z.number().positive()).max(50).optional()},async(a,s)=>{
  const source=await read(a,call,s);const layout=await diagnoseSheetLayout({documentIdentity:a.documentIdentity,expectedRevision:a.expectedRevision,sheetId:a.sheetId},call,s);return auditDrawing(source.sheet,layout,a);
  });
 }

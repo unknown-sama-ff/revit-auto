@@ -1590,6 +1590,13 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                     if (reviewedTag.LeaderEndCondition != LeaderEndCondition.Attached)
                         reviewedTag.LeaderEndCondition = LeaderEndCondition.Attached;
                     reviewedTag.TagHeadPosition = tagPoint;
+                    if(op.GetProperty("reviewedMepLeader").TryGetProperty("elbowMm",out var bendPoint))
+                    {
+                        var targets=reviewedTag.GetTaggedReferences();
+                        if(targets.Count!=1 || targets[0].ElementId!=tagElement.Id)
+                            throw Invalid("Leader elbow requires a single reviewed target.");
+                        reviewedTag.SetLeaderElbow(targets[0],Point(bendPoint));
+                    }
                 }
                 // Capture the request and chosen type before generic parameter writes can change them.
                 tagExpected = new(created.Id.Value, tagElement is Autodesk.Revit.DB.Architecture.Room ? "RoomTag" : "IndependentTag",
@@ -1795,6 +1802,12 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                 var references=t.GetTaggedReferences();
                 if(references.Count!=1||references[0].ElementId!=targetId||t.LeaderEndCondition!=LeaderEndCondition.Attached)
                     throw Invalid("Native leader is not attached to exactly the reviewed run.");
+                if(request.TryGetProperty("elbowMm",out var bend))
+                {
+                    var drift=t.GetLeaderElbow(references[0])-Point(bend);
+                    if(Math.Abs(drift.DotProduct(v.RightDirection))*304.8>0.1 || Math.Abs(drift.DotProduct(v.UpDirection))*304.8>0.1)
+                        throw Invalid("Native leader elbow drifted from the reviewed plan position.");
+                }
                 var delta=t.TagHeadPosition-Point(op);
                 if(Math.Abs(delta.DotProduct(v.RightDirection))*304.8>0.1 || Math.Abs(delta.DotProduct(v.UpDirection))*304.8>0.1)
                     throw Invalid("Native leader head drifted from the reviewed plan position.");

@@ -15,6 +15,7 @@ export const deliveryExportRequestSchema = {
   scheduleIds: z.array(safeId).max(30).optional(),
   coordinationTakeoff: z.boolean().optional(),
   inventoryPset:z.boolean().optional(),
+  inventoryScope:z.literal('allDisciplines').optional(),
   includeAudit: z.boolean().optional(),
   includeMepDisconnects: z.boolean().optional(),
   mepDisconnectDomain: z.enum(['all', 'hvac', 'piping', 'electrical', 'cableTrayConduit']).optional(),
@@ -58,6 +59,9 @@ export function coordinationInventoryCode(uniqueId) {
 
 // Count only values belonging to an exported object through a native IFC property-set relation.
 export function auditCoordinationIfc(step, expected) {
+  if (!Array.isArray(expected) || new Set(expected).size !== expected.length ||
+      expected.some(code => typeof code !== 'string' || !code.startsWith('RA-') ||
+        coordinationInventoryCode(code.slice(3)) !== code)) throw new Error('Invalid or duplicate inventory ledger code.');
   const entities = new Map();
   const links = [];
   const rows = step.matchAll(/\/\*[\s\S]*?\*\/|'(?:''|[^'])*'|#(\d+)\s*=\s*(IFC\w+)\s*\(((?:'(?:''|[^'])*'|[^';])*)\)\s*;/gi);
@@ -74,16 +78,30 @@ export function auditCoordinationIfc(step, expected) {
     entities.set(id,{type,values});
     if(type==='IFCRELDEFINESBYPROPERTIES') links.push(values);
   }
+  const conflictingObjects = new Set();
+  const inventorySetByObject = new Map();
   const pairs = new Map(expected.map(code=>[code,new Set()]));
   const refs=s=>[...(s??'').matchAll(/#(\d+)/g)].map(x=>x[1]);
   for(const rel of links) for(const sid of refs(rel[5])){
     const set=entities.get(sid);
     if(set?.type!=='IFCPROPERTYSET'||set.values[2]!=="'RevitAuto_Identity'")continue;
+    const objectIds=refs(rel[4]);
+    let codeFieldSeen=false;
     for(const pid of refs(set.values[4])){
       const prop=entities.get(pid);
       if(prop?.type!=='IFCPROPERTYSINGLEVALUE'||prop.values[0]!=="'InventoryCode'")continue;
       const code=/^IFC(?:LABEL|IDENTIFIER|TEXT)\('(RA-[0-9A-F-]+)'\)$/.exec(prop.values[2])?.[1];
-      if(!pairs.has(code))continue;
+      for(const oid of objectIds) {
+        const first=inventorySetByObject.get(oid);
+        if(first!==undefined && first!==sid) conflictingObjects.add(oid);
+        else inventorySetByObject.set(oid,sid);
+      }
+      if(codeFieldSeen) for(const oid of refs(rel[4])) conflictingObjects.add(oid);
+      codeFieldSeen=true;
+      if(!pairs.has(code)){
+        for(const oid of refs(rel[4])) conflictingObjects.add(oid);
+        continue;
+      }
       for(const oid of refs(rel[4])){
         if(/^'[0-3][A-Za-z0-9_$]{21}'$/.test(entities.get(oid)?.values[0]??''))pairs.get(code).add(oid);
       }
@@ -100,7 +118,7 @@ export function auditCoordinationIfc(step, expected) {
     if(!ids.size) missing.push(code);
     else {
       const id=[...ids][0], record=entities.get(id);
-      if(ids.size!==1||objects.get(id)!==1||guids.get(record.values[0])!==1||record.type.endsWith('TYPE')||
+      if(ids.size!==1||conflictingObjects.has(id)||objects.get(id)!==1||guids.get(record.values[0])!==1||record.type.endsWith('TYPE')||
          /^IFC(?:REL|PROPERTY|MATERIAL|PROJECT|SITE|BUILDINGSTOREY)/.test(record.type)) conflicting.push(code);
       else matches.push({code,globalId:record.values[0].slice(1,-1),entityType:record.type});
     }
@@ -110,7 +128,66 @@ export function auditCoordinationIfc(step, expected) {
     matched:expected.length-missing.length-conflicting.length,missing,conflicting,matches};
 }
 
-async function coordinationInventory(pins,callRevit,signal) {
+const architecture = ['OST_Walls','OST_Doors','OST_Windows','OST_Floors','OST_Roofs','OST_Ceilings',
+  'OST_CurtainWallPanels','OST_CurtainWallMullions','OST_Stairs','OST_StairsRailing','OST_Ramps','OST_Columns'];
+const structure = ['OST_StructuralColumns','OST_StructuralFraming','OST_StructuralFoundation','OST_Truss','OST_StructuralTruss','OST_Rebar'];
+const extraMep = ['OST_FlexPipeCurves','OST_FlexDuctCurves','OST_Conduit','OST_ConduitFitting','OST_ElectricalFixtures'];
+const legacyGroups = [
+  ['OST_DuctCurves','OST_DuctFitting','OST_DuctAccessory','OST_DuctTerminal','OST_MechanicalEquipment','OST_DuctInsulations'],
+  ['OST_PipeCurves','OST_PipeFitting','OST_PipeAccessory','OST_Sprinklers','OST_PlumbingFixtures','OST_PipeInsulations'],
+  ['OST_CableTray','OST_CableTrayFitting','OST_ElectricalEquipment','OST_LightingFixtures','OST_FireAlarmDevices'],
+  ['OST_GenericModel']
+];
+const disciplineByCategory = new Map([...legacyGroups.flat(),...extraMep].map(c=>[c,'MEP']));
+for (const c of architecture) disciplineByCategory.set(c,'Architecture');
+for (const c of structure) disciplineByCategory.set(c,'Structure');
+disciplineByCategory.set('OST_GenericModel','Other');
+
+// Propose corrections only when the retained source proves ownership. No model writes here.
+export function planInventoryDelivery(rows) {
+  if (!Array.isArray(rows) || !rows.length || rows.length > 15000) throw new Error('Inventory scope out of bounds.');
+  const owners = new Map(), codes = new Map(), byDiscipline = new Map();
+  const issues = [], inheritedCopies = [], targets = [];
+  for (const row of rows) {
+    const {elementId,category,uniqueId,inventoryValue,hostId} = row;
+    const discipline=disciplineByCategory.get(category);
+    const code=coordinationInventoryCode(uniqueId);
+    if (!discipline || !Number.isSafeInteger(elementId) || elementId<=0 || codes.has(elementId) || owners.has(code))
+      throw new Error('Unknown category, invalid or duplicate native inventory identity.');
+    codes.set(elementId,code);
+    owners.set(code,elementId);
+    if (['OST_Doors','OST_Windows'].includes(category) && !(Number.isSafeInteger(hostId)&&hostId>0))
+      issues.push({elementId,reason:'missing_host'});
+    if (code!==inventoryValue) targets.push(row);
+    const bucket=byDiscipline.get(discipline)??{discipline,count:0,lengthM:0,areaM2:0,volumeM3:0};
+    bucket.count++;
+    for (const key of ['lengthM','areaM2','volumeM3']) {
+      const value=row[key];
+      if (value==null) continue;
+      if (!Number.isFinite(value) || value<0) throw new Error('Invalid native quantity.');
+      bucket[key]+=value;
+    }
+    byDiscipline.set(discipline,bucket);
+  }
+  const targetIds = new Set(targets.map(r=>r.elementId));
+  for (const {elementId,inventoryValue:prior} of targets) {
+    if (prior==null || prior==='') continue;
+    if (!owners.has(prior) || targetIds.has(owners.get(prior)))
+      throw new Error('Refusing to overwrite an unverified inherited inventory value.');
+    inheritedCopies.push({elementId,protectedOriginalElementId:owners.get(prior)});
+  }
+  const digest = values=>createHash('sha256').update(values.sort().join('\n')).digest('hex');
+  const protectedCodes=[...codes].filter(([id])=>!targetIds.has(id)).map(([,code])=>code);
+  const plan={inventoryScope:'allDisciplines', inventoryCount:rows.length,inventoryDigest:digest([...codes.values()])};
+  if (protectedCodes.length && targets.length) {
+    if(targets.length>2000) throw new Error('Exact protected increment exceeds the supported batch size.');
+    plan.inventoryIncrementIds=[...targetIds].sort((a,b)=>a-b);
+    plan.inventoryProtectedDigest=digest(protectedCodes);
+  }
+  return {plan,writeCount:targets.length,inheritedCopies,issues,byDiscipline:[...byDiscipline.values()]};
+}
+
+async function coordinationInventory(pins,callRevit,signal,allDisciplines) {
   const check=async(expected=pins.expectedRevision)=>{
     const c=await callRevit('revit.context.get',{},signal);
     if(c.document?.identity!==pins.documentIdentity||c.document?.revision!==expected||
@@ -118,20 +195,21 @@ async function coordinationInventory(pins,callRevit,signal) {
       throw new Error('Exact document/revision and deep-coordination mode required.');
   };
   await check();
-  const groups=[
-    ['OST_DuctCurves','OST_DuctFitting','OST_DuctAccessory','OST_DuctTerminal','OST_MechanicalEquipment','OST_DuctInsulations'],
-    ['OST_PipeCurves','OST_PipeFitting','OST_PipeAccessory','OST_Sprinklers','OST_PlumbingFixtures','OST_PipeInsulations'],
-    ['OST_CableTray','OST_CableTrayFitting','OST_ElectricalEquipment','OST_LightingFixtures','OST_FireAlarmDevices'],
-    ['OST_GenericModel']
-  ];
+  const groups=allDisciplines?[...legacyGroups,architecture,structure,extraMep]:legacyGroups;
   const rows=[];
   for(const categories of groups){
     const native=await callRevit('revit.boq.extract',{...pins,includeDetails:true,maxDetailRows:5000,categories},signal);
     if(!Array.isArray(native.details)||native.detailsTruncated===true)throw new Error('Takeoff detail inventory truncated.');
+    if(native.details.some(row=>!categories.includes(row.category))) throw new Error('Native takeoff category scope drift.');
     rows.push(...native.details);
   }
   if(!rows.length||rows.length>15000||new Set(rows.map(x=>x.elementId)).size!==rows.length)
     throw new Error('Takeoff inventory empty or duplicated.');
+  if(allDisciplines){
+    const audit=planInventoryDelivery(rows);
+    await check();
+    return {check,rows,codes:new Map(rows.map(r=>[r.elementId,coordinationInventoryCode(r.uniqueId)])),audit};
+  }
   const codes=new Map();
   for(const category of new Set(rows.map(r=>r.category))){
     const pending=new Set(rows.filter(r=>r.category===category).map(r=>r.elementId));
@@ -149,7 +227,11 @@ async function coordinationInventory(pins,callRevit,signal) {
 
 export async function exportDeliveryPackage(args, callRevit, signal) {
   const pins = { documentIdentity: args.documentIdentity, expectedRevision: args.expectedRevision };
-  const takeoff = args.coordinationTakeoff ? await coordinationInventory(pins,callRevit,signal) : null;
+  const allDisciplines=args.inventoryScope==='allDisciplines';
+  if(args.inventoryScope!==undefined && (!allDisciplines || !args.coordinationTakeoff ||
+    (args.includeIfc && (!args.inventoryPset || !args.filterViewId || args.ifcVersion==='IFC2x3CV2'))))
+    throw new Error('All-discipline delivery requires coordinationTakeoff and a scoped IFC4 Pset for IFC export.');
+  const takeoff = args.coordinationTakeoff ? await coordinationInventory(pins,callRevit,signal,allDisciplines) : null;
   const outDir = await newDeliveryDirectory(args.outputDirectory);
   const includeAudit = args.includeAudit !== false;
   const includeMepDisconnects = args.includeMepDisconnects === true;
@@ -216,6 +298,7 @@ export async function exportDeliveryPackage(args, callRevit, signal) {
       ...pins,
       outputDirectory: outDir,
       fileName,
+      ...(allDisciplines ? {inventoryScope:args.inventoryScope} : {}),
       ...(args.inventoryPset===true ? {inventoryPset:true} : {}),
       ...(args.ifcVersion ? { ifcVersion: args.ifcVersion } : {}),
       ...(args.exportBaseQuantities !== undefined ? { exportBaseQuantities: args.exportBaseQuantities } : {}),
@@ -360,7 +443,7 @@ export async function exportDeliveryPackage(args, callRevit, signal) {
     const header=['构件编码','元素 ID','专业','类别','类型','材料','长度(m)','面积(m²)','体积(m³)'];
     const sheets=[];
     const files=[];
-    const group=r=>/^OST_(Duct|MechanicalEquipment)/.test(r.category)?'暖通':/^OST_(CableTray|Electrical|Lighting|FireAlarm)/.test(r.category)?'电气':r.category==='OST_GenericModel'?'协调构件':'给排水与消防';
+    const group=r=>architecture.includes(r.category)?'建筑':structure.includes(r.category)?'结构':/^OST_(Duct|FlexDuct|MechanicalEquipment)/.test(r.category)?'暖通':/^OST_(CableTray|Conduit|Electrical|Lighting|FireAlarm)/.test(r.category)?'电气':r.category==='OST_GenericModel'?'协调构件':'给排水与消防';
     const parts=[...new Set(takeoff.rows.map(group))].sort();
     for(const [index,discipline] of parts.entries()){
       const rows=takeoff.rows.filter(r=>group(r)===discipline).map(r=>[takeoff.codes.get(r.elementId),r.elementId,
@@ -387,6 +470,7 @@ export async function exportDeliveryPackage(args, callRevit, signal) {
         throw new Error('IFC content does not match native export receipt.');
       ifcAudit=auditCoordinationIfc(raw.toString('utf8'),[...takeoff.codes.values()]);
     }
+    if(takeoff.audit?.issues.length) warnings.push('inventory_host_confirmation_required');
     if(ifcAudit.status!=='verified') warnings.push('coordination_ifc_inventory_pset_not_verified');
     const checksums=[];
     for(const artifact of [spreadsheet,...files]){
@@ -394,7 +478,7 @@ export async function exportDeliveryPackage(args, callRevit, signal) {
       checksums.push({fileName:path.basename(artifact),bytes:raw.length,
         sha256:createHash('sha256').update(raw).digest('hex')});
     }
-    coordinationTakeoff={rowCount:takeoff.rows.length,spreadsheet,files,checksums,ifcAudit};
+    coordinationTakeoff={rowCount:takeoff.rows.length,...(takeoff.audit?{inventoryAudit:takeoff.audit}:{}),spreadsheet,files,checksums,ifcAudit};
     mdLines.push('## 深化协调构件交付','',`- 台账：${coordinationTakeoff.rowCount}；IFC Pset 核对：${ifcAudit.status}。`,'');
   }
   const reportMarkdownPath = path.join(outDir, 'delivery-report.md');
@@ -449,7 +533,7 @@ export async function exportDeliveryPackage(args, callRevit, signal) {
   await writeNewArtifact(manifestJsonPath, JSON.stringify(manifest, null, 2), '.json');
 
   return {
-    status: coordinationTakeoff && coordinationTakeoff.ifcAudit.status !== 'verified' ? 'delivery_package_partial' : 'delivery_package_exported',
+    status: coordinationTakeoff && (coordinationTakeoff.ifcAudit.status !== 'verified' || coordinationTakeoff.inventoryAudit?.issues.length) ? 'delivery_package_partial' : 'delivery_package_exported',
     readOnly: false,
     modelWritesRequested: 0,
     outputDirectory: outDir,

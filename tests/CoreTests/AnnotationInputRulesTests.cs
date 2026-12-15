@@ -32,6 +32,13 @@ internal static class AnnotationInputRulesTests
         {
             PlanRules.Validate(Json("[" + tag + ",\"tagTypeId\":3,\"leader\":false,\"mark\":\"T\",\"parameters\":{\"Comments\":\"ok\"}}]"));
         });
+        test("reviewed MEP leader accepts only complete bounded native elbows", () =>
+        {
+            string Op(string bend) => tag + ""","tagTypeId":3,"leader":true,"reviewedMepLeader":{"sizeText":"200x100","elevationText":"B+200.0","elbowMm":""" + bend + "}}";
+            PlanRules.Validate(Json("["+Op("""{"xMm":0,"yMm":5,"zMm":0}""")+"]"));
+            foreach(var bad in new[]{"null","[]","{}", """{"xMm":0,"yMm":1}""", """{"xMm":1e9,"yMm":5,"zMm":0}""", """{"xMm":0,"yMm":5,"zMm":0,"extra":1}"""})
+                Reject(Op(bad));
+        });
         test("dimension rejects missing scalar object and empty references", () =>
         {
             Reject(dimension + "}");

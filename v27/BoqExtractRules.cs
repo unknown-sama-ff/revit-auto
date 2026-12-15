@@ -76,18 +76,23 @@ internal static class BoqExtractRules
 
     public static string ClassifyDiscipline(string builtInCategory) => builtInCategory switch
     {
-        "OST_StructuralColumns" or "OST_StructuralFraming" or "OST_StructuralFoundation" or "OST_Rebar" or "OST_AreaRein" or "OST_PathRein" => "Structure",
+        "OST_Truss" or "OST_StructuralTruss" or "OST_StructuralColumns" or "OST_StructuralFraming" or "OST_StructuralFoundation" or "OST_Rebar" or "OST_AreaRein" or "OST_PathRein" => "Structure",
         "OST_PipeCurves" or "OST_PipeFitting" or "OST_PipeAccessory" or "OST_FlexPipeCurves" or
         "OST_DuctCurves" or "OST_DuctFitting" or "OST_DuctAccessory" or "OST_FlexDuctCurves" or "OST_DuctTerminal" or
         "OST_CableTray" or "OST_CableTrayFitting" or "OST_Conduit" or "OST_ConduitFitting" or
         "OST_MechanicalEquipment" or "OST_ElectricalEquipment" or "OST_ElectricalFixtures" or "OST_LightingFixtures" or
-        "OST_PlumbingFixtures" or "OST_Sprinklers" => "MEP",
+        "OST_PipeInsulations" or "OST_DuctInsulations" or "OST_FireAlarmDevices" or "OST_PlumbingFixtures" or "OST_Sprinklers" => "MEP",
         "OST_Toposolid" or "OST_Topography" or "OST_Site" or "OST_Parking" or "OST_Planting" => "Site",
         "OST_Walls" or "OST_Floors" or "OST_Roofs" or "OST_Ceilings" or "OST_Doors" or "OST_Windows" or
         "OST_Stairs" or "OST_StairsRailing" or "OST_Columns" or "OST_CurtainWallPanels" or "OST_CurtainWallMullions" or
         "OST_Ramps" or "OST_Rooms" => "Architecture",
         _ => "Other"
     };
+
+    // A door or window remains a distinct instance even when its host cannot be verified.
+    // Preserve its quantity but expose the missing evidence instead of inventing a host.
+    public static bool MissingHost(string category, long? hostId) =>
+        category is "OST_Doors" or "OST_Windows" && hostId is not > 0;
 
     // Only IDs of document levels are provided by the native adapter; do not infer by elevation.
     public static (long? LevelId, string Source) ResolveRailingLevel(long? ownLevel, long? hostLevel, IEnumerable<long> associatedStairLevels)

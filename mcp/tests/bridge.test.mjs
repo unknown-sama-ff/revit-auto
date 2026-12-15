@@ -8,7 +8,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { callRevit } from '../bridge.mjs';
 
-async function fixture(handler, {oldVersion=false,confirmationMode='chat',features=[], handshakeDrops=0} = {}) {
+async function fixture(handler, {oldVersion=false,confirmationMode='chat',features=[], runtimeHealth, handshakeDrops=0} = {}) {
   const folder=await fs.mkdtemp(path.join(os.tmpdir(),'revit-bridge-test-'));
   const token='test-only-token-'.repeat(4);
   const sockets=new Set();
@@ -19,7 +19,7 @@ async function fixture(handler, {oldVersion=false,confirmationMode='chat',featur
       buffer+=chunk.toString('utf8');const i=buffer.indexOf('\n');if(i<0)return;
       const request=JSON.parse(buffer.slice(0,i));buffer='';
       assert.equal(request.token,token);assert.ok(request.deadlineUnixMs>Date.now());
-      if(request.method==='revit.bridge.info') {bridgeInfoCalls++;if(bridgeInfoCalls<=handshakeDrops){socket.end();return;}if(oldVersion)socket.end(JSON.stringify({ok:true,result:{}})+'\n');else send(socket,{protocol:'revit-auto-2027-v2',confirmationMode,features});return;}
+      if(request.method==='revit.bridge.info') {bridgeInfoCalls++;if(bridgeInfoCalls<=handshakeDrops){socket.end();return;}if(oldVersion)socket.end(JSON.stringify({ok:true,result:{}})+'\n');else send(socket,{protocol:'revit-auto-2027-v2',confirmationMode,features,runtimeHealth});return;}
       handler(request,socket);
     });
   });
@@ -29,6 +29,23 @@ async function fixture(handler, {oldVersion=false,confirmationMode='chat',featur
   return {config,get bridgeInfoCalls(){return bridgeInfoCalls;},close:async()=>{for(const s of sockets)s.destroy();await new Promise(r=>bridge.close(r));await fs.rm(folder,{recursive:true,force:true});}};
 }
 const send=(socket,result)=>socket.end(JSON.stringify({protocol:'revit-auto-2027-v2',ok:true,result})+'\n');
+
+test('read-only runtime health performs only an authenticated bridge-info query',async t=>{
+  const sample={schemaVersion:1,readOnly:true,scope:'current-core-completed-authenticated-commands',
+    loadedVersion:'0.6.1.0',hotReloadHostAvailable:true,hotReloadReady:false,bridge:{completed:20,failed:1,
+      recentSampleCount:20,recentFailures:1,recentMaxDurationMs:23,lastErrorCategory:'busy'}};
+  const f=await fixture(()=>assert.fail('Health must not call document/API tools.'),{features:['bridge-runtime-health-v1'],runtimeHealth:sample});
+  t.after(f.close);
+  const client=new Client({name:'health-test',version:'1'});
+  t.after(()=>client.close());
+  await client.connect(new StdioClientTransport({command:process.execPath,args:[path.join(import.meta.dirname,'../revit-custom.mjs')],env:{REVIT_AI_CONFIG:f.config}}));
+  const tools=await client.listTools();
+  assert.equal(tools.tools.find(v=>v.name==='revit_bridge_health')?.annotations?.readOnlyHint,true);
+  const outcome=await client.callTool({name:'revit_bridge_health',arguments:{}});
+  assert.notEqual(outcome.isError,true);
+  assert.deepEqual(JSON.parse(outcome.content[0].text),sample);
+  assert.equal(f.bridgeInfoCalls,1);
+});
 
 test('quantity tool requires document pins and distinguishes unavailable quantities from zero',async t=>{
   const requests=[];

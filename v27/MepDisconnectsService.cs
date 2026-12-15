@@ -49,7 +49,8 @@ internal static class MepDisconnectsService
             if (hasMep) candidatesById[fi.Id.Value] = fi;
         }
 
-        var disconnectedItems = new List<object>();
+        var disconnectedItems = new List<object>(input.Limit);
+        var elementsWithOpenConnectors = 0;
         var totalOpenConnectors = 0;
         var unknownConnectorElements = 0;
         var unknownConnectorCount = 0;
@@ -75,6 +76,10 @@ internal static class MepDisconnectsService
                 continue;
 
             totalOpenConnectors += summary.OpenConnectors.Count;
+            var openIndex = elementsWithOpenConnectors++;
+            // Preserve full scan counts and sort order, but read native metadata
+            // and create output DTOs only for the requested page.
+            if (!MepDisconnectsRules.IsPageItem(openIndex, input.Offset, input.Limit)) continue;
 
             string? category = null;
             try { category = element.Category?.Name; } catch { }
@@ -103,7 +108,7 @@ internal static class MepDisconnectsService
             });
         }
 
-        var (paged, hasMore) = LinksReadRules.Paginate(disconnectedItems, input.Offset, input.Limit);
+        var hasMore = MepDisconnectsRules.HasMorePageItems(elementsWithOpenConnectors, input.Offset, disconnectedItems.Count);
 
         return NativeReadSnapshot.Freeze(new
         {
@@ -116,15 +121,15 @@ internal static class MepDisconnectsService
                 : new { kind = "view", viewId = (long?)scopeView.Id.Value, viewName = (string?)scopeView.Name },
             domainFilter = input.Domain,
             scannedElementCount = candidatesById.Count,
-            elementsWithOpenConnectors = disconnectedItems.Count,
+            elementsWithOpenConnectors,
             totalOpenConnectors,
             unknownConnectorElements,
             unknownConnectorCount,
             offset = input.Offset,
             limit = input.Limit,
-            returned = paged.Count,
+            returned = disconnectedItems.Count,
             hasMore,
-            items = paged
+            items = disconnectedItems
         });
     }
 

@@ -11,13 +11,18 @@ public sealed class ConnectionStatus : IExternalCommand
     private static ObsidianPrismStatusWindow? window;
     private static ExternalEvent? locateEvent;
     private static RecentBatch? recent;
-    private static readonly List<RecentBatch> history=new();
+    private static readonly List<RecentBatch> history = new();
     private static RecentBatch? requestedBatch;
-    private static string lastActivity = "尚无执行记录";
+    private static string? lastActivity;
     private static string currentDocumentIdentity = "";
     private static long currentRevision;
     private static Activity? active;
-    private sealed record RecentBatch(string Identity, long Revision, string? UndoLabel, string[] UniqueIds, string ChoiceLabel, Guid Key);
+    private sealed record RecentBatch(
+        string Identity, long Revision, string? UndoLabel, string[] UniqueIds,
+        int ModelCount, int ViewCount, int FilterCount, int OtherCount, Guid Key);
+
+    private static UiLanguage CurrentLanguage => window?.CurrentLanguage ?? UiLanguagePreference.Read(RuntimeFiles.DirectoryPath);
+    private static string L(string zh, string en) => CurrentLanguage == UiLanguage.EnUs ? en : zh;
 
     internal sealed class Activity : IDisposable
     {
@@ -30,26 +35,28 @@ public sealed class ConnectionStatus : IExternalCommand
         {
             if (timer.ElapsedMilliseconds - lastRender < 120) return;
             lastRender = timer.ElapsedMilliseconds;
-            lastActivity = StatusViewModel.FormatActivityProgress(name, current, total, detail, timer.Elapsed);
+            lastActivity = StatusViewModel.FormatActivityProgress(name, current, total, detail, timer.Elapsed, CurrentLanguage);
             Refresh(render: true);
         }
 
         internal void End(string summary)
         {
-            lastActivity = $"{name}：{summary} · {timer.Elapsed.TotalSeconds:F1} 秒";
+            lastActivity = CurrentLanguage == UiLanguage.EnUs
+                ? $"{name}: {summary} · {timer.Elapsed.TotalSeconds:F1} s"
+                : $"{name}：{summary} · {timer.Elapsed.TotalSeconds:F1} 秒";
             if (ReferenceEquals(active, this)) active = null;
             Refresh();
         }
 
         public void Dispose()
         {
-            if (ReferenceEquals(active, this)) End("未完成");
+            if (ReferenceEquals(active, this)) End(L("未完成", "Incomplete"));
         }
     }
 
     internal static Activity BeginActivity(string name) => new(name);
     internal static void ReportCollisionProgress(int current, int total) =>
-        active?.Progress(current, total, "实体对检测");
+        active?.Progress(current, total, L("实体对检测", "Solid pair check"));
 
     internal static void RecordCommitted(Document doc, string? undoLabel, IEnumerable<long> changed)
     {
@@ -74,9 +81,10 @@ public sealed class ConnectionStatus : IExternalCommand
                 else if (e.get_BoundingBox(null) is not null) modelCount++;
                 else otherCount++;
             }
-            var choiceLabel = StatusViewModel.FormatBatchChoiceLabel(revision, undoLabel, modelCount, viewCount, filterCount, otherCount);
-            recent = new RecentBatch(identity, revision, undoLabel, elements.Select(e => e.UniqueId).ToArray(), choiceLabel, Guid.NewGuid());
-            history.Insert(0,recent); if(history.Count>20)history.RemoveAt(history.Count-1);
+            recent = new RecentBatch(identity, revision, undoLabel, elements.Select(e => e.UniqueId).ToArray(),
+                modelCount, viewCount, filterCount, otherCount, Guid.NewGuid());
+            history.Insert(0, recent);
+            if (history.Count > 20) history.RemoveAt(history.Count - 1);
             currentDocumentIdentity = identity;
             currentRevision = revision;
             Refresh();
@@ -104,12 +112,19 @@ public sealed class ConnectionStatus : IExternalCommand
     {
         try
         {
-            var sameDocument = history.Any(x=>x.Identity==currentDocumentIdentity);
-            var undo = recent?.Identity==currentDocumentIdentity && recent is { UndoLabel: not null } batch && batch.Revision == currentRevision
-                ? "最近批量撤销记录：" + batch.UndoLabel
-                : "当前没有可确认的近期批量撤销记录";
-            window?.SetBatchChoices(history.Where(x => x.Identity == currentDocumentIdentity).Select(x => new ObsidianPrismStatusWindow.BatchChoice(x.Key, x.ChoiceLabel)).ToArray());
-            window?.UpdateActivity(lastActivity, undo, active is null, sameDocument, render);
+            var lang = CurrentLanguage;
+            var sameDocument = history.Any(x => x.Identity == currentDocumentIdentity);
+            var undo = recent?.Identity == currentDocumentIdentity && recent is { UndoLabel: not null } batch && batch.Revision == currentRevision
+                ? (lang == UiLanguage.EnUs ? "Latest batch undo: " + batch.UndoLabel : "最近批量撤销记录：" + batch.UndoLabel)
+                : (lang == UiLanguage.EnUs ? "No confirmed recent batch undo record" : "当前没有可确认的近期批量撤销记录");
+            var activityDisplay = lastActivity ?? (lang == UiLanguage.EnUs ? "No execution records yet" : "尚无执行记录");
+            window?.SetBatchChoices(history
+                .Where(x => x.Identity == currentDocumentIdentity)
+                .Select(x => new ObsidianPrismStatusWindow.BatchChoice(
+                    x.Key,
+                    StatusViewModel.FormatBatchChoiceLabel(x.Revision, x.UndoLabel, x.ModelCount, x.ViewCount, x.FilterCount, x.OtherCount, lang)))
+                .ToArray());
+            window?.UpdateActivity(activityDisplay, undo, active is null, sameDocument, render);
         }
         catch (Exception ex) { Log.Write("Status panel refresh failed: " + ex.Message); }
     }
@@ -124,7 +139,8 @@ public sealed class ConnectionStatus : IExternalCommand
             try { locateEvent?.Dispose(); }
             catch (Exception ex) { Log.Write("Status panel external event cleanup failed: " + ex.Message); }
             locateEvent = null;
-            recent = null; history.Clear();
+            recent = null;
+            history.Clear();
             requestedBatch = null;
         }
     }
@@ -144,7 +160,7 @@ public sealed class ConnectionStatus : IExternalCommand
                 if (requested is null || !history.Contains(requested)
                     || uiDoc is null || requested.Identity != RevitCommandRouter.Identity(uiDoc.Document))
                 {
-                    window?.ShowLocateMessage("当前文档没有最近构件记录");
+                    window?.ShowLocateMessage(L("当前文档没有最近构件记录", "No recent element records in this document"));
                     return;
                 }
                 var matched = requested.UniqueIds
@@ -154,7 +170,7 @@ public sealed class ConnectionStatus : IExternalCommand
                     .ToList();
                 if (matched.Count == 0)
                 {
-                    window?.ShowLocateMessage("最近构件已不存在，或本次仅修改了类型");
+                    window?.ShowLocateMessage(L("最近构件已不存在，或本次仅修改了类型", "Recent elements no longer exist, or only types were modified"));
                     return;
                 }
 
@@ -166,7 +182,9 @@ public sealed class ConnectionStatus : IExternalCommand
                 {
                     uiDoc.Selection.SetElementIds(modelIds);
                     uiDoc.ShowElements(modelIds);
-                    window?.ShowLocateMessage($"已高亮定位 {modelIds.Count} 个构件");
+                    window?.ShowLocateMessage(CurrentLanguage == UiLanguage.EnUs
+                        ? $"Highlighted {modelIds.Count} {(modelIds.Count == 1 ? "element" : "elements")}"
+                        : $"已高亮定位 {modelIds.Count} 个构件");
                     window?.EnterCompactMode();
                     return;
                 }
@@ -175,17 +193,19 @@ public sealed class ConnectionStatus : IExternalCommand
                 if (targetView is not null)
                 {
                     uiDoc.RequestViewChange(targetView);
-                    window?.ShowLocateMessage($"该批次仅涉及视图，已切换到：{targetView.Name}");
+                    window?.ShowLocateMessage(CurrentLanguage == UiLanguage.EnUs
+                        ? $"View-only batch; switched to: {targetView.Name}"
+                        : $"该批次仅涉及视图，已切换到：{targetView.Name}");
                     window?.EnterCompactMode();
                     return;
                 }
 
-                window?.ShowLocateMessage("该批次仅修改了视图过滤器或属性，无三维构件可高亮");
+                window?.ShowLocateMessage(L("该批次仅修改了视图过滤器或属性，无三维构件可高亮", "This batch only modified view filters or properties; no 3D elements to highlight"));
             }
             catch (Exception ex)
             {
                 Log.Write("Recent element location failed: " + ex.Message);
-                window?.ShowLocateMessage("当前视图无法定位最近构件");
+                window?.ShowLocateMessage(L("当前视图无法定位最近构件", "Unable to locate recent elements in the current view"));
             }
         }
     }
@@ -225,29 +245,30 @@ public sealed class ConnectionStatus : IExternalCommand
             var opened = new ObsidianPrismStatusWindow(snapshot, uiApp.MainWindowHandle);
             window = opened;
             opened.Closed += (_, _) => { if (ReferenceEquals(window, opened)) window = null; };
+            opened.LanguageChanged += () => Refresh();
             opened.LocateRequested += () =>
             {
                 try
                 {
                     if (active is not null || requestedBatch is not null) return;
-                    var chosen=history.FirstOrDefault(x=>x.Key==opened.SelectedBatchKey && x.Identity==currentDocumentIdentity);
+                    var chosen = history.FirstOrDefault(x => x.Key == opened.SelectedBatchKey && x.Identity == currentDocumentIdentity);
                     if (chosen is null)
                     {
-                        opened.ShowLocateMessage("当前文档没有最近构件记录");
+                        opened.ShowLocateMessage(L("当前文档没有最近构件记录", "No recent element records in this document"));
                         return;
                     }
                     requestedBatch = chosen;
                     if (locateEvent?.Raise() != ExternalEventRequest.Accepted)
                     {
                         requestedBatch = null;
-                        opened.ShowLocateMessage("定位请求未受理，请稍后重试");
+                        opened.ShowLocateMessage(L("定位请求未受理，请稍后重试", "Locate request was not accepted; please try again"));
                     }
                 }
                 catch (Exception ex)
                 {
                     requestedBatch = null;
                     Log.Write("Recent element event request failed: " + ex.Message);
-                    opened.ShowLocateMessage("定位请求失败，请稍后重试");
+                    opened.ShowLocateMessage(L("定位请求失败，请稍后重试", "Locate request failed; please try again"));
                 }
             };
             ObserveDocument(uiApp);

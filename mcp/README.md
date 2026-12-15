@@ -126,3 +126,38 @@ See `tests/coordination-batch.test.mjs` for executable fixtures. Each result is 
 This API never writes or issues approval. Submit reviewed candidates separately via
 the existing native route/tee/support operations, verify native clearance, collision,
 connectivity and rollback, and refresh the batch after every committed revision.
+
+### Read-only runtime health
+
+MCP tool `revit_bridge_health` reads `runtimeHealth` from an authenticated `revit.bridge.info` response. It does not inspect a document, alter settings, or trigger a reload. Older cores return `feature_not_loaded`.
+
+The `bridge-runtime-health-v1` object has `schemaVersion`, `readOnly`, `scope`, `loadedVersion`, `hotReloadHostAvailable`, `hotReloadReady`, and `bridge`. Ready means the development host exists and allows reload, not that an update is installed or running.
+
+Counters reset with the loaded core. `completed` and `failed` count authenticated commands whose outcome the server observed (excluding bridge-info probes), and the rolling 64-command sample provides `recentSampleCount`, `recentFailures`, and `recentMaxDurationMs` (queue plus execution). `lastErrorCategory` and `lastErrorUtc` are optional. The summary never exposes raw native error messages, tokens, model paths, or request contents.
+
+### Paper-space layout and all-discipline delivery
+
+`revit_drawing_audit` optionally takes `layoutViewId` and `layoutSampleId`. The sample must be a measured native dual-field tag. Once the title block, printable sheet, viewport and existing placement checks pass, the planner proposes heads and leaders inside the verified crop. A proposal is read-only. Reported review entries identify blocked targets and evidence; a separate approved plan and native annotation readback are required to apply a proposal.
+
+For delivery, opt into `inventoryScope: "allDisciplines"` with `coordinationTakeoff: true`. Omitting scope keeps the legacy coordination inventory. In all-discipline mode, takeoff classifies Architecture / Structure / MEP / Other, and missing native quantities are not estimated. The `RA-` code remains derived from native instance `UniqueId`; a conflicting inherited code is replaceable only when an unchanged original proves ownership. IFC4 uses `RevitAuto_Identity.InventoryCode`, requires explicit Pset export, and is audited against native instance associations and the delivery ledger.
+
+### Stage 3: offline coordination and delivery review
+
+- `revit_coordination_route_preflight`: submit a straight-run snapshot in local chainage/lateral/elevation millimeters. Supply the outer section including insulation, highest finished floor, lowest soffit, lateral corridor limits, conservative obstacle boxes, fitting takeout, measured fitting envelope allowance (`fittingAllowanceMm` beyond the swept insulated run), and affected supports. The core checks the existing **Detailed Coordination** preference without reading the active model. It compares 30°, 45°, and 90° vertical and plan offsets, returns geometry/support proposals or bounded review reasons, and never creates a write plan. Check surveyed transforms, native fittings, physical connections, actual solids and rollback independently before any authorized write. A conservative box can reject a route that native solids would accept.
+- `revit_cad_revision_diff` / `revit_cad_vertical_alignment`: pass semantic snapshots, not drawing paths. Use surveyed common-frame coordinates and stable feature keys, not arbitrary line order or nearest lines. A comparison returns an advisory difference/alignment ledger, never executable Revit operations. Cross-level alignment is not native connectivity. Optional reviewed vertical spans can prove gaps even when XY coincides. Unknown equivalences, duplicate or ambiguous matches, and unsupported continuation evidence must be reviewed rather than reconnected automatically.
+
+#### Read-only delivery readiness
+
+`revit_delivery_readiness` summarizes existing audit receipts. It **does not run audits, contact Revit, read files, export anything, or authenticate the submitted receipts**. Use a common opaque hex `scopeDigest` (32–64 lowercase characters) and exact numeric `revision` across the model-dependent receipts. Each evidence row has the SHA-256 of the original artifact, `complete`, `checked`, and `expected` (planned audit scope, not merely returned results). Store originals separately; do not pass paths or names. The runtime health row uses its own instance/runtime scope, not the model revision.
+
+| Evidence key | Receipt-specific fields to carry from the original audit |
+| --- | --- |
+| `clashes` | `hardClashes` (exclude only explicitly registered penetrations), `warnings` from model audit |
+| `clearance` | `lowestMm` from native headroom audit, across covered floor/support samples |
+| `mep` | `openEnds` (after confirmed legal boundaries), `islands`, `oneWay` from disconnect and connected-component audits |
+| `ifc` | `schema: "IFC4"`, `inventoryScope: "allDisciplines"`, `identityCovered`, `identityConflicts` from IFC4 Pset reconciliation |
+| `boq` | `inventoryScope: "allDisciplines"`, `missing` from the coordination quantity takeoff |
+| `drawing` | `awaitingReview`, `overlaps`, `outOfBounds` from actual sheet evidence and label review |
+| `bridge` | `sha256`, `complete`, and the structured payload from `revit_bridge_health` |
+
+Thresholds affect this **report only**. They never relax a native transaction gate. Minimum headroom cannot be configured below 2,200 mm; hard clashes and one-way connections remain zero-tolerance. A finding that violates a hard limit is a **Blocker** even if the remaining coverage is incomplete; otherwise omitted/partial/stale evidence stays **unknown**, not Pass. Unresolved soft findings are **Warning**. The output returns JSON with individual checks, coverage gaps and original digests, and a Markdown table.

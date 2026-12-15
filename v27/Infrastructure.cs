@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
@@ -144,6 +145,7 @@ internal sealed class TcpCommandServer(RevitCommandHandler handler) : IDisposabl
     private readonly SemaphoreSlim capacity = new(16);
     private readonly BridgeSettings settings = RuntimeFiles.ReadSettings();
     private TcpListener? listener;
+    internal static BridgeHealthCounters Health { get; } = new();
     private int connectionId;
     public int Port => settings.Port;
     public void Start()
@@ -192,32 +194,27 @@ internal sealed class TcpCommandServer(RevitCommandHandler handler) : IDisposabl
             var stream = client.GetStream(); // The client owns it through error reporting and final disposal.
             using var reader = new StreamReader(stream, new UTF8Encoding(false, true), leaveOpen: true);
             using var writer = new StreamWriter(stream, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };
-            var line = new StringBuilder();
-            var character = new char[1];
-            while (true)
-            {
-                var n = await reader.ReadAsync(character.AsMemory(), lifetime.Token);
-                if (n == 0) return;
-                if (character[0] == '\n') break;
-                if (line.Length > 2 * 1024 * 1024) throw new BridgeException("request_too_large", "Bridge requests must be less than 2 MB.");
-                line.Append(character[0]);
-            }
-            using var json = JsonDocument.Parse(line.ToString());
+            var frame = await BridgeFraming.ReadAsync(reader, lifetime.Token);
+            if (frame is not { } message || message.TrailingInput) return;
+            using var json = JsonDocument.Parse(message.Text);
             var root = json.RootElement;
             var token = JsonDefaults.String(root, "token") ?? "";
             if (!CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(token), Encoding.UTF8.GetBytes(settings.Token)))
             { await writer.WriteLineAsync(CommandResult.Failure("unauthorized", "Local bridge authentication failed.").Serialize()); return; }
-            var envelope = JsonSerializer.Deserialize<CommandEnvelope>(root.GetRawText(), JsonDefaults.Options);
+            var envelope = root.Deserialize<CommandEnvelope>(JsonDefaults.Options);
             if (envelope is null || string.IsNullOrWhiteSpace(envelope.RequestId) || string.IsNullOrWhiteSpace(envelope.Method) || envelope.Params.ValueKind != JsonValueKind.Object)
                 throw new BridgeException("invalid_request", "method, requestId, object params, and deadlineUnixMs are required.");
             var remaining = envelope.DeadlineUnixMs - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             if (remaining <= 0) throw new BridgeException("request_expired", "Request deadline has expired.");
             lifetime.CancelAfter(TimeSpan.FromMilliseconds(Math.Min(remaining, 180000)));
+            var started = Stopwatch.GetTimestamp();
             var task = handler.EnqueueAsync(envelope, lifetime.Token);
             // Detect client cancellation/disconnection so queued writes cannot execute later unnoticed.
-            var disconnected = reader.ReadAsync(character.AsMemory(), lifetime.Token).AsTask();
+            var disconnected = reader.ReadAsync(new char[1].AsMemory(), lifetime.Token).AsTask();
             if (await Task.WhenAny(task, disconnected) == disconnected) { lifetime.Cancel(); return; }
             var result = await task;
+            if (!string.Equals(envelope.Method, "revit.bridge.info", StringComparison.Ordinal))
+                Health.Record(result, started);
             await writer.WriteLineAsync(result.Serialize());
         }
         catch (Exception ex)

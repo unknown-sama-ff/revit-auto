@@ -33,6 +33,12 @@ internal sealed record MepElementDisconnectSummary(
 
 internal static class MepDisconnectsRules
 {
+    internal static bool IsPageItem(int index, int offset, int limit) =>
+        index >= offset && index - offset < limit;
+
+    internal static bool HasMorePageItems(int total, int offset, int returned) =>
+        total > offset && total - offset > returned;
+
     public const long MaxSafeInteger = 9007199254740991;
     public const int MaxOffset = 100000;
     public const int MaxLimit = 200;

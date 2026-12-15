@@ -11,7 +11,7 @@ internal sealed record IfcExportInput(
     bool ExportBaseQuantities,
     int SpaceBoundaryLevel,
     long? FilterViewId,
-    bool InventoryPset = false, string? ProbeDigest = null, int? ProbeCount = null, IfcInventoryIncrement? Increment = null);
+    bool InventoryPset = false, string? ProbeDigest = null, int? ProbeCount = null, IfcInventoryIncrement? Increment = null, bool AllDisciplines = false);
 
 internal sealed record IfcInventoryIncrement(long[] TargetIds,string ProtectedDigest);
 
@@ -23,11 +23,37 @@ internal static class IfcExportRules
     [
         "documentIdentity", "expectedRevision",
         "outputDirectory", "fileName", "ifcVersion",
-        "exportBaseQuantities", "spaceBoundaryLevel", "filterViewId", "inventoryPset", "inventoryProbeDigest", "inventoryProbeCount", "inventoryIncrementIds", "inventoryProtectedDigest"
+        "exportBaseQuantities", "spaceBoundaryLevel", "filterViewId", "inventoryPset", "inventoryScope", "inventoryProbeDigest", "inventoryProbeCount", "inventoryIncrementIds", "inventoryProtectedDigest"
     ];
     private static readonly string[] AllowedVersions = ["IFC2x3CV2", "IFC4", "IFC4RV", "IFC4DTV"];
 
     internal static BridgeException Invalid(string message) => new("invalid_ifc_export_request", message);
+
+    internal static bool AllDisciplines(JsonElement op)
+    {
+        if (!op.TryGetProperty("inventoryScope", out var scope)) return false;
+        if (scope.ValueKind != JsonValueKind.String || scope.GetString() != "allDisciplines")
+            throw Invalid("Unsupported inventoryScope; omit for legacy coordination scope.");
+        return true;
+    }
+
+    internal static string InventoryCode(string? uniqueId)
+    {
+        if (uniqueId is null || uniqueId.Length != 45 ||
+            !System.Text.RegularExpressions.Regex.IsMatch(uniqueId, @"\A[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}-[0-9A-Fa-f]{8}\z"))
+            throw Invalid("Missing or unsupported native inventory UniqueId.");
+        return "RA-" + uniqueId.ToUpperInvariant();
+    }
+
+    internal const string InventoryMapping = "PropertySet:\tRevitAuto_Identity\tI\tIfcElement\n\tInventoryCode\tText\tRevitAuto_InventoryCode\n";
+    internal static readonly string[] InventoryEntities = [
+        "IfcElement","IfcDuctSegment","IfcDuctFitting","IfcPipeSegment","IfcPipeFitting",
+        "IfcFireSuppressionTerminal","IfcAlarm","IfcBuildingElementProxy","IfcCableCarrierSegment","IfcCableCarrierFitting",
+        "IfcValve","IfcAirTerminal","IfcLightFixture","IfcDistributionElement","IfcCovering",
+        "IfcDamper","IfcFan","IfcElectricDistributionBoard","IfcSanitaryTerminal",
+        "IfcWall","IfcWallStandardCase","IfcDoor","IfcWindow","IfcSlab","IfcCurtainWall","IfcPlate","IfcMember",
+        "IfcStair","IfcStairFlight","IfcRailing","IfcRamp","IfcRoof","IfcColumn","IfcBeam","IfcFooting",
+        "IfcPile","IfcElementAssembly","IfcReinforcingBar","IfcFlowSegment","IfcFlowFitting"];
 
     public static IfcExportInput Parse(JsonElement request)
     {
@@ -91,9 +117,13 @@ internal static class IfcExportRules
                 throw Invalid("Rollback inventory probe requires exact digest/count and requested Pset.");
             probeDigest=h.GetString();probeCount=count;
         }
+        var allDisciplines = AllDisciplines(request);
+        if (allDisciplines && (ifcVersion == "IFC2x3CV2" || filterViewId is null ||
+            !request.TryGetProperty("inventoryPset", out var pset) || pset.ValueKind != JsonValueKind.True))
+            throw Invalid("All-discipline inventory requires IFC4, filterViewId and inventoryPset.");
         var increment=ReadIncrement(request,probeCount);
         return new(identity, revision, outputDirectory, fileName, ifcVersion, exportBaseQuantities, spaceBoundaryLevel, filterViewId,
-            request.TryGetProperty("inventoryPset",out var include) ? (include.ValueKind is JsonValueKind.True or JsonValueKind.False ? include.GetBoolean() : throw Invalid("inventoryPset must be boolean.")) : false,probeDigest,probeCount,increment);
+            request.TryGetProperty("inventoryPset",out var include) ? (include.ValueKind is JsonValueKind.True or JsonValueKind.False ? include.GetBoolean() : throw Invalid("inventoryPset must be boolean.")) : false,probeDigest,probeCount,increment,allDisciplines);
     }
 
     internal static IfcInventoryIncrement? ReadIncrement(JsonElement request,int? total)

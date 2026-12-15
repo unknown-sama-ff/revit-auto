@@ -1,6 +1,8 @@
 using System.Text.Json;
 using RevitAutoV27;
 
+if (args is ["--bridge-framing-benchmark"]) { BridgeRuntimeHealthTests.Benchmark(); return; }
+
 int tests = 0;
 void Test(string name, Action action) { action(); tests++; Console.WriteLine("PASS " + name); }
 JsonElement Json(string s) => JsonDocument.Parse(s).RootElement.Clone();
@@ -1168,6 +1170,23 @@ Test("flush duct terminal permits only an exact native seat and bounded clearanc
     Throws("invalid_coordination_execution",()=>MepCoordinationExecutionRules.Validate(Json(op.Replace("2200","2199"))));
     Throws("invalid_coordination_execution",()=>MepCoordinationExecutionRules.Validate(Json(op.Replace("2200","2200,\"branchWidthMm\":50"))));
 });
+Test("bridge framing preserves exact Unicode and rejects extra input or overlong frames", BridgeRuntimeHealthTests.Frames);
+Test("bridge framing preserves cancellation", BridgeRuntimeHealthTests.Cancellation);
+Test("cross-discipline route preflight synthetic engineering scenarios", CoordinationRoutingRulesTests.Scenarios);
+Test("streamed MEP pagination equals whole-list pagination for all bounded windows", () =>
+{
+    var all = Enumerable.Range(0,53).ToArray();
+    for(int offset=0;offset<57;offset++)
+    for(int limit=1;limit<25;limit++)
+    {
+        var baseline=LinksReadRules.Paginate(all,offset,limit);
+        var page=all.Where(i=>MepDisconnectsRules.IsPageItem(i,offset,limit)).ToArray();
+        if (!baseline.Items.SequenceEqual(page) ||
+            baseline.HasMore!=MepDisconnectsRules.HasMorePageItems(all.Length,offset,page.Length))
+            throw new Exception("Pagination envelope changed.");
+    }
+});
+Test("bridge health reports bounded redacted authenticated outcomes", BridgeRuntimeHealthTests.Counters);
 Console.WriteLine($"{tests} core validation/lifecycle tests passed.");
 
 sealed class NativeTestDocument { public bool Open { get; set; } = true; }

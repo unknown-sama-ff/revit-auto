@@ -85,6 +85,49 @@ static class StatusViewModelTests
                 throw new Exception("Legacy verbose wording leaked into summary");
         });
 
+        test("StatusViewModel formats read-only bridge health metrics, tooltip, hot-reload readiness, and clipboard line", () =>
+        {
+            var empty = new BridgeHealthSnapshot(0, 0, 0, 0, 0, null, null);
+            if (StatusViewModel.FormatBridgeHealthMetrics(empty) != "暂无请求")
+                throw new Exception("Unexpected empty health label");
+            if (!StatusViewModel.FormatBridgeHealthTooltip(empty).Contains("64 条"))
+                throw new Exception("Unexpected empty health tooltip");
+
+            var clean = new BridgeHealthSnapshot(128, 0, 64, 0, 42, null, null);
+            if (StatusViewModel.FormatBridgeHealthMetrics(clean) != "128 次 · 0 失败 · 峰值 42 ms")
+                throw new Exception("Unexpected clean health label");
+
+            var errored = new BridgeHealthSnapshot(90, 3, 64, 1, 145, "busy", DateTimeOffset.Parse("2026-12-13T10:00:00Z"));
+            var errLabel = StatusViewModel.FormatBridgeHealthMetrics(errored);
+            if (errLabel != "90 次 · 3 失败（近64: 1）· 峰值 145 ms")
+                throw new Exception("Unexpected errored health label: " + errLabel);
+            var errTip = StatusViewModel.FormatBridgeHealthTooltip(errored);
+            if (!errTip.Contains("繁忙排队（busy）"))
+                throw new Exception("Unexpected errored health tooltip: " + errTip);
+
+            if (StatusViewModel.FormatHotReloadReadiness(true, true) != "已就绪" ||
+                StatusViewModel.FormatHotReloadReadiness(true, false) != "已关闭" ||
+                StatusViewModel.FormatHotReloadReadiness(false, true) != "未由热重载宿主启动")
+                throw new Exception("Unexpected hot-reload readiness label");
+
+            var snapshot = new PluginStatusSnapshot(
+                State: EngineState.Running,
+                Version: "0.6.1",
+                ShortBuildHash: "0f73d5b",
+                Protocol: "revit-auto-2027-v2",
+                Port: 51927,
+                ProcessId: 4321,
+                RevitVersion: "2027",
+                DocumentTitle: "项目1",
+                DocumentRevision: 2,
+                DocumentSaved: true,
+                RuntimeDirectory: Path.Combine("runtime", "demo"),
+                ErrorMessage: null);
+            var withHealth = StatusViewModel.FormatClipboardSummary(snapshot, clean, true);
+            if (!withHealth.Contains("Health: 128 次 · 0 失败 · 峰值 42 ms | HotReload: ready"))
+                throw new Exception("Unexpected clipboard health line: " + withHealth);
+        });
+
         test("GitHubUpdateRules compares semver, parses release digest/assets, and enforces trusted GitHub hosts", () =>
         {
             if (!GitHubUpdateRules.IsNewerVersion("0.5.1", "v0.6.0"))
@@ -142,6 +185,77 @@ static class StatusViewModelTests
             if (!dll25.EndsWith(Path.Combine("hot-dev-revit2025", "RevitAutoV27.dll"), StringComparison.OrdinalIgnoreCase) ||
                 !trig25.EndsWith(Path.Combine("runtime", "hot-reload-2025.trigger"), StringComparison.OrdinalIgnoreCase))
                 throw new Exception($"Unexpected 2025 hot-reload targets: {dll25} / {trig25}");
+        });
+
+        test("UiLanguagePreference defaults to Chinese and persists switched language across sessions", () =>
+        {
+            var tempDir = Path.Combine(Path.GetTempPath(), "revit-auto-lang-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                if (UiLanguagePreference.Read(tempDir) != UiLanguage.ZhCn)
+                    throw new Exception("Missing preference must default to Chinese");
+
+                if (!UiLanguagePreference.Write(tempDir, UiLanguage.EnUs))
+                    throw new Exception("Failed to persist English preference");
+                if (UiLanguagePreference.Read(tempDir) != UiLanguage.EnUs)
+                    throw new Exception("Persisted English preference did not round-trip");
+
+                if (!UiLanguagePreference.Write(tempDir, UiLanguage.ZhCn))
+                    throw new Exception("Failed to persist Chinese preference");
+                if (UiLanguagePreference.Read(tempDir) != UiLanguage.ZhCn)
+                    throw new Exception("Persisted Chinese preference did not round-trip");
+
+                if (UiLanguagePreference.Parse("en-US") != UiLanguage.EnUs ||
+                    UiLanguagePreference.Parse("EN") != UiLanguage.EnUs ||
+                    UiLanguagePreference.Parse("invalid") != UiLanguage.ZhCn ||
+                    UiLanguagePreference.Parse(null) != UiLanguage.ZhCn)
+                    throw new Exception("Unexpected language code parsing behavior");
+            }
+            finally
+            {
+                try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch { }
+            }
+        });
+
+        test("StatusViewModel formats English UI labels, metrics, batch labels, and clipboard summary", () =>
+        {
+            var snapshot = new PluginStatusSnapshot(
+                State: EngineState.Running,
+                Version: "0.6.1",
+                ShortBuildHash: "0f73d5b",
+                Protocol: "revit-auto-2027-v2",
+                Port: null,
+                ProcessId: 4321,
+                RevitVersion: "2027",
+                DocumentTitle: null,
+                DocumentRevision: null,
+                DocumentSaved: null,
+                RuntimeDirectory: Path.Combine("runtime", "demo"),
+                ErrorMessage: null);
+
+            if (snapshot.GetStateLabel(UiLanguage.EnUs) != "Connected" ||
+                snapshot.GetEndpointDisplay(UiLanguage.EnUs) != "Not listening" ||
+                snapshot.GetDocumentDisplay(UiLanguage.EnUs) != "No active project")
+                throw new Exception("Unexpected English snapshot displays");
+
+            var batch = StatusViewModel.FormatBatchChoiceLabel(5, null, 0, 2, 1, 0, UiLanguage.EnUs);
+            if (batch != "#5 · AI Batch (views & filters only · 2 views, 1 filter)")
+                throw new Exception("Unexpected English batch label: " + batch);
+
+            var clean = new BridgeHealthSnapshot(12, 0, 12, 0, 18, null, null);
+            if (StatusViewModel.FormatBridgeHealthMetrics(clean, UiLanguage.EnUs) != "12 calls · 0 failed · peak 18 ms" ||
+                StatusViewModel.FormatHotReloadReadiness(true, true, UiLanguage.EnUs) != "Ready" ||
+                StatusViewModel.FormatHotReloadReadiness(false, true, UiLanguage.EnUs) != "Not launched by hot-reload host")
+                throw new Exception("Unexpected English health/hot-reload strings");
+
+            if (StatusViewModel.TranslateUpdateStage("校验 SHA-256…", UiLanguage.EnUs) != "Verifying SHA-256…")
+                throw new Exception("Unexpected English update stage translation");
+
+            var summary = StatusViewModel.FormatClipboardSummary(snapshot, clean, true, UiLanguage.EnUs);
+            if (!summary.Contains("(Connected)") ||
+                !summary.Contains("Document: No active project") ||
+                !summary.Contains("Health: 12 calls · 0 failed · peak 18 ms | HotReload: ready"))
+                throw new Exception("Unexpected English clipboard summary: " + summary);
         });
     }
 }

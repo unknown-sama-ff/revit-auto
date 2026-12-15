@@ -10,23 +10,35 @@ namespace RevitAutoV27;
 internal static class IfcExportService
 {
     private const string InventoryName="RevitAuto_InventoryCode";
-    private static readonly Guid InventoryGuid=new("e836f493-7b9c-46f3-b2b8-55d85b597fc8");
-    private static readonly BuiltInCategory[] InventoryCategories=[
+    internal static readonly Guid InventoryGuid=new("e836f493-7b9c-46f3-b2b8-55d85b597fc8");
+    private static readonly BuiltInCategory[] LegacyCategories=[
         BuiltInCategory.OST_DuctCurves,BuiltInCategory.OST_DuctFitting,BuiltInCategory.OST_DuctAccessory,BuiltInCategory.OST_DuctTerminal,
         BuiltInCategory.OST_PipeCurves,BuiltInCategory.OST_PipeFitting,BuiltInCategory.OST_PipeAccessory,BuiltInCategory.OST_Sprinklers,
         BuiltInCategory.OST_CableTray,BuiltInCategory.OST_CableTrayFitting,BuiltInCategory.OST_ElectricalEquipment,BuiltInCategory.OST_LightingFixtures,
         BuiltInCategory.OST_MechanicalEquipment,BuiltInCategory.OST_PlumbingFixtures,BuiltInCategory.OST_FireAlarmDevices,
         BuiltInCategory.OST_DuctInsulations,BuiltInCategory.OST_PipeInsulations,BuiltInCategory.OST_GenericModel];
-    private static string InventoryCode(Element e)=>"RA-"+e.UniqueId.ToUpperInvariant();
-    private static Element[] Inventory(Document doc)
+    internal static readonly BuiltInCategory[] InventoryCategories=[
+        ..LegacyCategories,
+        BuiltInCategory.OST_Walls, BuiltInCategory.OST_Doors, BuiltInCategory.OST_Windows,
+        BuiltInCategory.OST_Floors, BuiltInCategory.OST_Roofs, BuiltInCategory.OST_Ceilings,
+        BuiltInCategory.OST_CurtainWallPanels, BuiltInCategory.OST_CurtainWallMullions,
+        BuiltInCategory.OST_Stairs, BuiltInCategory.OST_StairsRailing, BuiltInCategory.OST_Ramps,
+        BuiltInCategory.OST_Columns, BuiltInCategory.OST_StructuralColumns, BuiltInCategory.OST_StructuralFraming,
+        BuiltInCategory.OST_StructuralFoundation, BuiltInCategory.OST_Truss, BuiltInCategory.OST_StructuralTruss,
+        BuiltInCategory.OST_Rebar, BuiltInCategory.OST_FlexPipeCurves, BuiltInCategory.OST_FlexDuctCurves,
+        BuiltInCategory.OST_Conduit, BuiltInCategory.OST_ConduitFitting, BuiltInCategory.OST_ElectricalFixtures];
+    private static string InventoryCode(Element e)=>IfcExportRules.InventoryCode(e.UniqueId);
+    private static Element[] Inventory(Document doc,bool allDisciplines)
     {
         if(doc.IsLinked || doc.IsFamilyDocument || doc.IsReadOnly ||
            ModelingModePreference.Read(RuntimeFiles.DirectoryPath).Mode!="coordination")
             throw IfcExportRules.Invalid("Inventory requires an editable host project and deep coordination.");
         using var collector=new FilteredElementCollector(doc);
-        using var filter=new ElementMulticategoryFilter(InventoryCategories);
+        using var filter=new ElementMulticategoryFilter(allDisciplines ? InventoryCategories : LegacyCategories);
         var rows=collector.WherePasses(filter).WhereElementIsNotElementType().Take(15001).ToArray();
         if(rows.Length is <1 or >15000)throw IfcExportRules.Invalid("Inventory scope out of bounds.");
+        if(rows.Select(InventoryCode).Distinct(StringComparer.Ordinal).Count()!=rows.Length)
+            throw IfcExportRules.Invalid("Duplicate native inventory identifiers.");
         return rows;
     }
     private static string InventoryDigest(Element[] rows)=>Convert.ToHexString(SHA256.HashData(
@@ -49,18 +61,22 @@ internal static class IfcExportService
             {
                 var p=e.get_Parameter(InventoryGuid);
                 var prior=p?.AsString();
-                if(p is null||p.IsReadOnly||prior==InventoryCode(e)||!IfcExportRules.CanPopulateIncrement(prior,protectedCodes))
+                var needsNewBinding = p is null && IfcExportRules.AllDisciplines(op) &&
+                    SharedParameterElement.Lookup(doc,InventoryGuid) is { } definition &&
+                    doc.ParameterBindings.get_Item(definition.GetDefinition()) is InstanceBinding binding &&
+                    !binding.Categories.Contains(e.Category) && e.Category.AllowsBoundParameters;
+                if(p is null && !needsNewBinding || p?.IsReadOnly == true || prior==InventoryCode(e)||!IfcExportRules.CanPopulateIncrement(prior,protectedCodes))
                     throw IfcExportRules.Invalid("Increment must be writable, uncoded or a duplicate of a verified protected code: "+e.Id.Value);
             }
         }
         return inc;
     }
 
-    internal static void ValidateInventory(Document doc,JsonElement op)=>_=ValidateInventory(doc,op,Inventory(doc));
+    internal static void ValidateInventory(Document doc,JsonElement op)=>_=ValidateInventory(doc,op,Inventory(doc,IfcExportRules.AllDisciplines(op)));
 
     internal static OperationReceipt BindInventory(Document doc,JsonElement op)
     {
-        var a=Inventory(doc);
+        var a=Inventory(doc,IfcExportRules.AllDisciplines(op));
         var increment=ValidateInventory(doc,op,a);
         var existing=SharedParameterElement.Lookup(doc,InventoryGuid);
         if(existing is null)
@@ -95,6 +111,31 @@ internal static class IfcExportService
         }
         else if(existing.Name!=InventoryName||doc.ParameterBindings.get_Item(existing.GetDefinition()) is not InstanceBinding)
             throw IfcExportRules.Invalid("Existing inventory definition conflicts with instance contract.");
+        else if(IfcExportRules.AllDisciplines(op))
+        {
+            // Extend an existing GUID in place, never replacing the definition or dropping categories.
+            var definition=existing.GetDefinition();
+            var binding=(InstanceBinding)doc.ParameterBindings.get_Item(definition);
+            var categories=doc.Application.Create.NewCategorySet();
+            foreach(Category original in binding.Categories) categories.Insert(original);
+            bool added=false;
+            foreach(var category in a.Select(e=>e.Category).DistinctBy(c=>c.Id.Value))
+            {
+                if(categories.Contains(category)) continue;
+                if(!category.AllowsBoundParameters) throw IfcExportRules.Invalid("Inventory category cannot bind: "+category.Name);
+                categories.Insert(category);
+                added=true;
+            }
+            if(added)
+            {
+                var before=a.ToDictionary(e=>e.Id.Value,e=>e.get_Parameter(InventoryGuid)?.AsString());
+                if(!doc.ParameterBindings.ReInsert(definition,doc.Application.Create.NewInstanceBinding(categories),definition.GetGroupTypeId()))
+                    throw IfcExportRules.Invalid("Inventory category extension rejected.");
+                doc.Regenerate();
+                if(a.Any(e=>!string.IsNullOrEmpty(before[e.Id.Value]) && e.get_Parameter(InventoryGuid)?.AsString()!=before[e.Id.Value]))
+                    throw IfcExportRules.Invalid("Inventory category extension disturbed existing instance codes.");
+            }
+        }
         var changed=new List<long>();
         var targets=increment?.TargetIds.ToHashSet();
         var inherited=new List<object>();
@@ -162,17 +203,17 @@ internal static class IfcExportService
             options.FilterViewId = new ElementId(filterId);
 
         cancellation.ThrowIfCancellationRequested();
-        if(input.InventoryPset && (input.FilterViewId is null || input.ProbeDigest is null && Inventory(doc).Any(e=>e.get_Parameter(InventoryGuid)?.AsString()!=InventoryCode(e))))
+        if(input.InventoryPset && (input.FilterViewId is null || input.ProbeDigest is null && Inventory(doc,input.AllDisciplines).Any(e=>e.get_Parameter(InventoryGuid)?.AsString()!=InventoryCode(e))))
             throw IfcExportRules.Invalid("Inventory Pset requires a scoped view and complete committed instance codes.");
         var pset=Path.Combine(directory,"inventory-pset.txt");
         if(input.InventoryPset)
         {
-            File.WriteAllText(pset,"PropertySet:\tRevitAuto_Identity\tI\tIfcElement\n\tInventoryCode\tText\tRevitAuto_InventoryCode\n");
+            File.WriteAllText(pset,IfcExportRules.InventoryMapping);
             options.AddOption("ExportUserDefinedPsets","true");
             options.AddOption("ExportUserDefinedPsetsFileName",pset);
         }
         var modifiedBefore = doc.IsModified;
-        var probeBefore=!input.InventoryPset ? null : Inventory(doc).ToDictionary(e=>e.Id.Value,e=>e.get_Parameter(InventoryGuid)?.AsString());
+        var probeBefore=!input.InventoryPset ? null : Inventory(doc,input.AllDisciplines).ToDictionary(e=>e.Id.Value,e=>e.get_Parameter(InventoryGuid)?.AsString());
         long[] probeWriteIds=[];
         object? inventoryProbeEvidence=null;
         var warnings=doc.GetWarnings().Count;
@@ -189,6 +230,7 @@ internal static class IfcExportService
                 if(input.ProbeDigest is not null)
                 {
                     var fields=new Dictionary<string,object?>{{"inventoryDigest",input.ProbeDigest},{"inventoryCount",input.ProbeCount}};
+                    if(input.AllDisciplines) fields["inventoryScope"]="allDisciplines";
                     if(input.Increment is {} inc)
                     {
                         fields["inventoryIncrementIds"]=inc.TargetIds;
@@ -214,10 +256,7 @@ internal static class IfcExportService
                     // Some bundled builds import only template settings; materialize the same fixed mapping explicitly.
                     var definition=SharedParameterElement.Lookup(doc,InventoryGuid)??throw IfcExportRules.Invalid("Native inventory definition unavailable.");
                     using var custom=IFCUserDefinedPropertySet.FindPropertySetByName(doc,psetName)??IFCUserDefinedPropertySet.Create(doc,psetName);
-                    custom.SetApplicableEntities(["IfcElement","IfcDuctSegment","IfcDuctFitting","IfcPipeSegment","IfcPipeFitting",
-                        "IfcFireSuppressionTerminal","IfcAlarm","IfcBuildingElementProxy","IfcCableCarrierSegment","IfcCableCarrierFitting",
-                        "IfcValve","IfcAirTerminal","IfcLightFixture","IfcDistributionElement","IfcCovering",
-                        "IfcDamper","IfcFan","IfcElectricDistributionBoard","IfcSanitaryTerminal"]);
+                    custom.SetApplicableEntities(IfcExportRules.InventoryEntities);
 
                     if(!custom.GetProperties().Any())
                     {
@@ -252,7 +291,7 @@ internal static class IfcExportService
             ))
             throw new BridgeException("inventory_template_rollback_mismatch","Temporary IFC template survived rollback.");
 #endif
-        var probeAfter=probeBefore is null ? null : Inventory(doc);
+        var probeAfter=probeBefore is null ? null : Inventory(doc,input.AllDisciplines);
         if(probeBefore is not null && (doc.GetWarnings().Count!=warnings ||
             probeAfter!.Length!=probeBefore.Count ||
             probeAfter.Any(e=>!probeBefore.TryGetValue(e.Id.Value,out var old)||e.get_Parameter(InventoryGuid)?.AsString()!=old)))

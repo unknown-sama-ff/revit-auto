@@ -96,7 +96,15 @@ internal sealed class ObsidianPrismStatusWindow : Window
     private static readonly Lazy<Style> MinimalDarkScrollBarStyle = new(BuildMinimalDarkScrollBarStyle);
 
     private readonly PluginStatusSnapshot snapshot;
+    private UiLanguage currentLanguage;
+    internal UiLanguage CurrentLanguage => currentLanguage;
+    internal event Action? LanguageChanged;
+    private bool IsEn => currentLanguage == UiLanguage.EnUs;
+    private string L(string zh, string en) => IsEn ? en : zh;
+
     private Button? copyButton;
+    private TextBlock? bridgeHealthValueText;
+    private TextBlock? hotReloadReadyValueText;
     private const double FullPanelWidth = 608;
     private const double CompactPanelWidth = 348;
 
@@ -158,12 +166,15 @@ internal sealed class ObsidianPrismStatusWindow : Window
     private double? savedCompactTop;
     private Func<bool>? savePreferences;
     private Action<int>? selectTab;
+    private int activeTabIndex;
+    private DispatcherTimer? modePollTimer;
     internal event Action? LocateRequested;
     private DispatcherTimer? copyResetTimer;
     private DispatcherTimer? updateResetTimer;
     private CancellationTokenSource? updateCts;
     private Button? updateButton;
     private UpdateButtonState updateState = UpdateButtonState.Idle;
+    private string? lastUpdateDetail;
     private ReleaseCheckResult? latestRelease;
 
     private enum UpdateButtonState
@@ -182,6 +193,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
     {
         var openedAt = Stopwatch.GetTimestamp();
         this.snapshot = snapshot;
+        currentLanguage = UiLanguagePreference.Read(snapshot.RuntimeDirectory);
         EventHandler? rendered = null;
         rendered = (_, _) =>
         {
@@ -226,6 +238,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
         }
 
         Content = BuildLayout();
+        Activated += (_, _) => RefreshBridgeHealth();
 
         PreviewKeyDown += (_, e) =>
         {
@@ -238,12 +251,78 @@ internal sealed class ObsidianPrismStatusWindow : Window
 
         Closed += (_, _) =>
         {
+            modePollTimer?.Stop();
             copyResetTimer?.Stop();
             updateResetTimer?.Stop();
             try { updateCts?.Cancel(); } catch { }
             updateCts?.Dispose();
             updateCts = null;
         };
+    }
+
+    private void SwitchLanguage(UiLanguage nextLanguage)
+    {
+        if (nextLanguage == currentLanguage) return;
+        currentLanguage = nextLanguage;
+        UiLanguagePreference.Write(snapshot.RuntimeDirectory, currentLanguage);
+        RebuildLayoutForLanguage();
+        LanguageChanged?.Invoke();
+    }
+
+    private void RebuildLayoutForLanguage()
+    {
+        modePollTimer?.Stop();
+        modePollTimer = null;
+        copyResetTimer?.Stop();
+
+        var savedChoices = currentBatchChoices;
+        var savedSelectedKey = SelectedBatchKey;
+        var savedActivity = activityText?.Text ?? "";
+        var savedUndo = undoText?.Text ?? "";
+        var savedLocate = locateMessage?.Text ?? "";
+        var savedUpdateState = updateState;
+        var savedUpdateDetail = lastUpdateDetail;
+        var wasCompact = isCompactMode;
+
+        currentBatchChoices = [];
+        Content = BuildLayout();
+        selectTab?.Invoke(activeTabIndex);
+
+        if (savedChoices.Length > 0)
+        {
+            SetBatchChoices(savedChoices);
+            if (savedSelectedKey is Guid key)
+            {
+                var matched = savedChoices.FirstOrDefault(c => c.Key == key);
+                if (matched is not null)
+                {
+                    syncingBatchSelection = true;
+                    try
+                    {
+                        if (batchList is not null) batchList.SelectedItem = matched;
+                        if (compactBatchList is not null) compactBatchList.SelectedItem = matched;
+                    }
+                    finally { syncingBatchSelection = false; }
+                }
+            }
+        }
+
+        if (activityText is not null) activityText.Text = savedActivity;
+        if (undoText is not null) undoText.Text = savedUndo;
+        if (locateMessage is not null) locateMessage.Text = savedLocate;
+        if (compactLocateMessage is not null) compactLocateMessage.Text = savedLocate;
+
+        ApplyUpdateButtonState(savedUpdateState, savedUpdateDetail);
+        RefreshBridgeHealth();
+
+        if (wasCompact)
+        {
+            if (fullBodyContainer is not null) fullBodyContainer.Visibility = Visibility.Collapsed;
+            if (ambientAuraElement is not null) ambientAuraElement.Visibility = Visibility.Collapsed;
+            if (compactBodyContainer is not null) compactBodyContainer.Visibility = Visibility.Visible;
+            Width = CompactPanelWidth;
+        }
+        modePollTimer?.Start();
     }
 
     private const int DwmWindowCornerPreference = 33;
@@ -310,11 +389,12 @@ internal sealed class ObsidianPrismStatusWindow : Window
             Margin = new Thickness(0, 0, 0, 14)
         };
         var tabGrid = new Grid();
-        var tabLabels = new[] { "概览", "设置", "批次" };
+        var tabLabels = new[] { L("概览", "Overview"), L("设置", "Settings"), L("批次", "Batches") };
         var tabButtons = new RadioButton[tabLabels.Length];
 
         void SwitchTab(int index)
         {
+            activeTabIndex = index;
             for (var i = 0; i < pages.Length; i++)
             {
                 pages[i].Visibility = i == index ? Visibility.Visible : Visibility.Collapsed;
@@ -350,7 +430,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
         var pageHost = new Grid { MinHeight = 336 };
         foreach (var page in pages)
             pageHost.Children.Add(page);
-        SwitchTab(0);
+        SwitchTab(activeTabIndex);
         bodyStack.Children.Add(pageHost);
 
         bodyStack.Children.Add(BuildFooter());
@@ -404,7 +484,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
         });
         titleRow.Children.Add(new TextBlock
         {
-            Text = "批次定位",
+            Text = L("批次定位", "Batch Locator"),
             Foreground = TextPrimary,
             FontSize = 14,
             FontWeight = FontWeights.SemiBold,
@@ -413,12 +493,12 @@ internal sealed class ObsidianPrismStatusWindow : Window
         Grid.SetColumn(titleRow, 0);
 
         var headerActions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        var expandButton = CreateActionButton("展开面板", primary: false);
+        var expandButton = CreateActionButton(L("展开面板", "Expand"), primary: false);
         expandButton.Height = 28;
         expandButton.FontSize = 12;
         expandButton.Padding = new Thickness(10, 0, 10, 0);
         expandButton.Margin = new Thickness(0, 0, 6, 0);
-        expandButton.ToolTip = CreatePrismToolTip(null, "恢复完整的 Revit-Auto 状态面板");
+        expandButton.ToolTip = CreatePrismToolTip(null, L("恢复完整的 Revit-Auto 状态面板", "Restore full Revit-Auto status panel"));
         expandButton.Click += (_, _) => ExitCompactMode();
         headerActions.Children.Add(expandButton);
 
@@ -431,7 +511,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
             FontSize = 12,
             Cursor = Cursors.Hand,
             Template = CloseButtonTemplate.Value,
-            ToolTip = CreatePrismToolTip(null, "关闭")
+            ToolTip = CreatePrismToolTip(null, L("关闭", "Close"))
         };
         miniClose.Click += (_, _) => Close();
         headerActions.Children.Add(miniClose);
@@ -475,7 +555,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
 
         compactBatchEmptyHint = new TextBlock
         {
-            Text = "当前还没有 AI 执行记录",
+            Text = L("当前还没有 AI 执行记录", "No AI execution records yet"),
             Foreground = TextMuted,
             FontSize = 12.5,
             HorizontalAlignment = HorizontalAlignment.Center,
@@ -492,7 +572,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
         actionRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         actionRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-        compactLocateButton = CreateActionButton("高亮选中", primary: true);
+        compactLocateButton = CreateActionButton(L("高亮选中", "Highlight"), primary: true);
         compactLocateButton.Height = 32;
         compactLocateButton.FontSize = 12.5;
         compactLocateButton.Padding = new Thickness(14, 0, 14, 0);
@@ -578,7 +658,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
 
     private UIElement BuildPreferencesCard()
     {
-        var card = CreateSectionCard("建模与协作设置");
+        var card = CreateSectionCard(L("建模与协作设置", "Modeling & Collaboration"));
         var stack = (StackPanel)card.Child;
 
         // 1. Modeling mode segmented control
@@ -593,22 +673,31 @@ internal sealed class ObsidianPrismStatusWindow : Window
         };
         modeLeft.Children.Add(new TextBlock
         {
-            Text = "建模模式",
+            Text = L("建模模式", "Modeling Mode"),
             Foreground = TextPrimary,
             FontSize = 14,
             FontWeight = FontWeights.Medium,
             VerticalAlignment = VerticalAlignment.Center
         });
         modeLeft.Children.Add(CreateInfoBadge(
-            "建模模式（节奏与拍板权）",
-            "控制 AI 推进节奏与是否交给你逐项拍板：\n" +
-            "· 快速出模：大批量自动推进，最后统一交台账验收。\n" +
-            "· 精细建模：遇冲突/错漏先停下交给你核对拍板再落模。\n\n" +
-            "与「深化协调」的 4 种组合：\n" +
-            "1. 快速出模 + 开启深化协调：全自动商业交付（自主避让/翻弯/套管 + 变更台账）。\n" +
-            "2. 精细建模 + 开启深化协调：AI 算好深化避让方案，逐项等你批准后落模。\n" +
-            "3. 精细建模 + 关闭深化协调：严格按图审错，不改位，逐项登记图纸问题单。\n" +
-            "4. 快速出模 + 关闭深化协调：快速按原图翻模，冲突处留空登记不擅改。"));
+            L("建模模式（节奏与拍板权）", "Modeling Mode (Pace & Sign-off)"),
+            L(
+                "控制 AI 推进节奏与是否交给你逐项拍板：\n" +
+                "· 快速出模：大批量自动推进，最后统一交台账验收。\n" +
+                "· 精细建模：遇冲突/错漏先停下交给你核对拍板再落模。\n\n" +
+                "与「深化协调」的 4 种组合：\n" +
+                "1. 快速出模 + 开启深化协调：全自动商业交付（自主避让/翻弯/套管 + 变更台账）。\n" +
+                "2. 精细建模 + 开启深化协调：AI 算好深化避让方案，逐项等你批准后落模。\n" +
+                "3. 精细建模 + 关闭深化协调：严格按图审错，不改位，逐项登记图纸问题单。\n" +
+                "4. 快速出模 + 关闭深化协调：快速按原图翻模，冲突处留空登记不擅改。",
+                "Controls AI pacing and item-by-item sign-off:\n" +
+                "· Fast: Batch-executes automatically and delivers a consolidated review log.\n" +
+                "· Precision: Pauses on conflicts or gaps for your review before committing.\n\n" +
+                "4 combinations with Coordination:\n" +
+                "1. Fast + Coordination ON: Full autonomous coordination (offsets/sleeves + change log).\n" +
+                "2. Precision + Coordination ON: AI proposes coordination routes and waits for your approval.\n" +
+                "3. Precision + Coordination OFF: Strict drawing audit without rerouting; logs RFIs item by item.\n" +
+                "4. Fast + Coordination OFF: Rapid as-drawn modeling; skips and logs conflicting segments.")));
         Grid.SetColumn(modeLeft, 0);
 
         var segmentTrack = new Border
@@ -625,7 +714,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
 
         var fast = new RadioButton
         {
-            Content = "快速出模",
+            Content = L("快速出模", "Fast"),
             GroupName = "RevitAutoModelingMode",
             Foreground = TextSecondary,
             FontSize = 13.5,
@@ -635,7 +724,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
         };
         var precise = new RadioButton
         {
-            Content = "精细建模",
+            Content = L("精细建模", "Precision"),
             GroupName = "RevitAutoModelingMode",
             Foreground = TextSecondary,
             FontSize = 13.5,
@@ -681,10 +770,15 @@ internal sealed class ObsidianPrismStatusWindow : Window
         {
             fast.IsChecked = selectedMode == "fast";
             precise.IsChecked = selectedMode == "precision";
-            policy.Text = $"当前：{ModelingKickoff.Label(selectedMode)} · {ModelingKickoff.Summary(selectedMode)}";
+            var modeLabel = StatusViewModel.FormatModelingModeLabel(selectedMode, currentLanguage);
+            var modeSummary = StatusViewModel.FormatModelingModeSummary(selectedMode, currentLanguage);
+            policy.Text = IsEn
+                ? $"Current: {modeLabel} · {modeSummary}"
+                : $"当前：{modeLabel} · {modeSummary}";
         }
         fast.Click += (_, _) => { selectedMode = "fast"; modeDirty = true; error.Visibility = Visibility.Collapsed; UpdateDisplay(); };
         precise.Click += (_, _) => { selectedMode = "precision"; modeDirty = true; error.Visibility = Visibility.Collapsed; UpdateDisplay(); };
+        modePollTimer?.Stop();
         var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300) };
         timer.Tick += (_, _) =>
         {
@@ -694,8 +788,8 @@ internal sealed class ObsidianPrismStatusWindow : Window
             selectedMode = latest;
             UpdateDisplay();
         };
-        Loaded += (_, _) => { if (!modeDirty) selectedMode = ModelingModeLocal.Session.Mode; UpdateDisplay(); timer.Start(); };
-        Closed += (_, _) => timer.Stop();
+        modePollTimer = timer;
+        Loaded += (_, _) => { if (ReferenceEquals(modePollTimer, timer)) { if (!modeDirty) selectedMode = ModelingModeLocal.Session.Mode; UpdateDisplay(); timer.Start(); } };
         UpdateDisplay();
 
         // 2. Coordination mode independent toggle row
@@ -740,7 +834,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
             var modeOk = !modeDirty || ModelingModeLocal.Session.Choose(selectedMode);
             if (!modeOk)
             {
-                error.Text = "未能保存本地建模模式。";
+                error.Text = L("未能保存本地建模模式。", "Failed to save local modeling mode.");
                 error.Visibility = Visibility.Visible;
                 selectTab?.Invoke(1);
                 return false;
@@ -760,7 +854,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
         return card;
     }
 
-    private static (UIElement Row, Func<bool> Save) BuildCoordinationRow(TextBlock sharedError)
+    private (UIElement Row, Func<bool> Save) BuildCoordinationRow(TextBlock sharedError)
     {
         var runtime = RuntimeFiles.DirectoryPath;
         var initial = ModelingModePreference.Read(runtime);
@@ -776,22 +870,31 @@ internal sealed class ObsidianPrismStatusWindow : Window
         };
         leftGroup.Children.Add(new TextBlock
         {
-            Text = "深化协调",
+            Text = L("深化协调", "Coordination"),
             Foreground = TextPrimary,
             FontSize = 14,
             FontWeight = FontWeights.Medium,
             VerticalAlignment = VerticalAlignment.Center
         });
         leftGroup.Children.Add(CreateInfoBadge(
-            "深化协调（改图权限边界）",
-            "控制遇撞梁、撞管、断口错位或错漏时，是否允许 AI 修改原图：\n" +
-            "· 关闭（按图建模）：严禁擅自改位/改标高，忠实 CAD 原图，冲突仅登记。\n" +
-            "· 开启（深化协调）：授权按工业标准翻弯避让、变扁过梁、水平绕行、加套管与微调标高（严守 0 碰撞、净高 ≥ 2.20 m、不改链接）。\n\n" +
-            "与「建模模式」的 4 种组合：\n" +
-            "1. 快速出模 + 开启：全自动商业交付并附变更台账。\n" +
-            "2. 精细建模 + 开启：AI 先出深化方案，等你拍板后再落模。\n" +
-            "3. 精细建模 + 关闭：纯审图挑错，逐项出 RFI 问题单。\n" +
-            "4. 快速出模 + 关闭：无争议段快速翻模，冲突段留空登记。"));
+            L("深化协调（改图权限边界）", "Coordination (Rerouting Boundary)"),
+            L(
+                "控制遇撞梁、撞管、断口错位或错漏时，是否允许 AI 修改原图：\n" +
+                "· 关闭（按图建模）：严禁擅自改位/改标高，忠实 CAD 原图，冲突仅登记。\n" +
+                "· 开启（深化协调）：授权按工业标准翻弯避让、变扁过梁、水平绕行、加套管与微调标高（严守 0 碰撞、净高 ≥ 2.20 m、不改链接）。\n\n" +
+                "与「建模模式」的 4 种组合：\n" +
+                "1. 快速出模 + 开启：全自动商业交付并附变更台账。\n" +
+                "2. 精细建模 + 开启：AI 先出深化方案，等你拍板后再落模。\n" +
+                "3. 精细建模 + 关闭：纯审图挑错，逐项出 RFI 问题单。\n" +
+                "4. 快速出模 + 关闭：无争议段快速翻模，冲突段留空登记。",
+                "Controls whether AI may adjust original drawing routes when encountering clashes, offsets, or gaps:\n" +
+                "· OFF (As Drawn): Strictly follows CAD positions/elevations; conflicts are only logged.\n" +
+                "· ON (Coordination): Allows standard vertical offsets, lateral bypasses, sleeves, and elevation tweaks (0 clashes, headroom >= 2.20 m, linked models untouched).\n\n" +
+                "4 combinations with Modeling Mode:\n" +
+                "1. Fast + ON: Full autonomous coordination with change log.\n" +
+                "2. Precision + ON: AI proposes coordination routes for your approval.\n" +
+                "3. Precision + OFF: Pure drawing audit with itemized RFIs.\n" +
+                "4. Fast + OFF: Rapid as-drawn modeling; conflicting segments logged.")));
         Grid.SetColumn(leftGroup, 0);
 
         var rightGroup = new StackPanel
@@ -812,7 +915,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
             Cursor = Cursors.Hand,
             VerticalAlignment = VerticalAlignment.Center,
             Template = ToggleSwitchTemplate.Value,
-            ToolTip = CreatePrismToolTip(null, "开启或关闭全专业深化协调模式")
+            ToolTip = CreatePrismToolTip(null, L("开启或关闭全专业深化协调模式", "Toggle multi-discipline coordination mode"))
         };
         ToolTipService.SetInitialShowDelay(toggle, 0);
         ToolTipService.SetBetweenShowDelay(toggle, 0);
@@ -820,7 +923,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
         void UpdateStateLabel()
         {
             var on = toggle.IsChecked == true;
-            stateText.Text = on ? "已开启" : "按图建模";
+            stateText.Text = on ? L("已开启", "Enabled") : L("按图建模", "As Drawn");
             stateText.Foreground = on ? EmeraldBrush : TextMuted;
         }
         UpdateStateLabel();
@@ -840,7 +943,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
             var next = new CoordinationSettings(mode, initial.MinClearanceMm);
             if (next != initial && !ModelingModePreference.Write(runtime, mode, initial.MinClearanceMm))
             {
-                sharedError.Text = "未能保存深化协调设置。";
+                sharedError.Text = L("未能保存深化协调设置。", "Failed to save coordination settings.");
                 sharedError.Visibility = Visibility.Visible;
                 return false;
             }
@@ -851,7 +954,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
         return (row, SaveCoord);
     }
 
-    private static (UIElement Row, Func<bool> Save) BuildAutonomousFamilyRow(TextBlock sharedError)
+    private (UIElement Row, Func<bool> Save) BuildAutonomousFamilyRow(TextBlock sharedError)
     {
         var runtime = RuntimeFiles.DirectoryPath;
         var initial = AutonomousFamilyPreference.Read(runtime);
@@ -867,15 +970,17 @@ internal sealed class ObsidianPrismStatusWindow : Window
         };
         leftGroup.Children.Add(new TextBlock
         {
-            Text = "允许自创缺失族",
+            Text = L("允许自创缺失族", "Auto-Create Families"),
             Foreground = TextPrimary,
             FontSize = 14,
             FontWeight = FontWeights.Medium,
             VerticalAlignment = VerticalAlignment.Center
         });
         leftGroup.Children.Add(CreateInfoBadge(
-            "允许自创缺失族",
-            "项目和本地族库里找不到某个设备或构件族时怎么办：\n· 关闭（默认）：只用现成族库，缺族就跳过登记。\n· 开启：优先用现成族；实在找不到时，允许 AI 按图纸实测尺寸生成带 RA_Gen_ 标记的替代族，方便后期一键替换。"));
+            L("允许自创缺失族", "Auto-Create Missing Families"),
+            L(
+                "项目和本地族库里找不到某个设备或构件族时怎么办：\n· 关闭（默认）：只用现成族库，缺族就跳过登记。\n· 开启：优先用现成族；实在找不到时，允许 AI 按图纸实测尺寸生成带 RA_Gen_ 标记的替代族，方便后期一键替换。",
+                "Behavior when a required equipment or component family is missing from the project and local library:\n· OFF (default): Use existing families only; skip and log missing ones.\n· ON: Prefer existing families; when unavailable, allow AI to generate parametric RA_Gen_ placeholder families from drawing dimensions for easy replacement later.")));
         Grid.SetColumn(leftGroup, 0);
 
         var rightGroup = new StackPanel
@@ -896,7 +1001,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
             Cursor = Cursors.Hand,
             VerticalAlignment = VerticalAlignment.Center,
             Template = ToggleSwitchTemplate.Value,
-            ToolTip = CreatePrismToolTip(null, "开启或关闭缺失设备与族的自主参数化创建")
+            ToolTip = CreatePrismToolTip(null, L("开启或关闭缺失设备与族的自主参数化创建", "Toggle autonomous parametric family creation for missing families"))
         };
         ToolTipService.SetInitialShowDelay(toggle, 0);
         ToolTipService.SetBetweenShowDelay(toggle, 0);
@@ -904,7 +1009,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
         void UpdateStateLabel()
         {
             var on = toggle.IsChecked == true;
-            stateText.Text = on ? "已开启" : "已关闭";
+            stateText.Text = on ? L("已开启", "Enabled") : L("已关闭", "Disabled");
             stateText.Foreground = on ? EmeraldBrush : TextMuted;
         }
         UpdateStateLabel();
@@ -923,7 +1028,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
             var enable = toggle.IsChecked == true;
             if (enable != initial && !AutonomousFamilyPreference.Write(runtime, enable))
             {
-                sharedError.Text = "未能保存自主造族设置。";
+                sharedError.Text = L("未能保存自主造族设置。", "Failed to save autonomous family setting.");
                 sharedError.Visibility = Visibility.Visible;
                 return false;
             }
@@ -978,7 +1083,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
         return infoBadge;
     }
 
-    private static (UIElement Row, Func<bool> Save) BuildExecutionApprovalRow()
+    private (UIElement Row, Func<bool> Save) BuildExecutionApprovalRow()
     {
         var stack = new StackPanel();
         var row = new Grid();
@@ -994,15 +1099,17 @@ internal sealed class ObsidianPrismStatusWindow : Window
         };
         leftGroup.Children.Add(new TextBlock
         {
-            Text = "免逐次批准",
+            Text = L("免逐次批准", "Auto-Approve Plans"),
             Foreground = TextPrimary,
             FontSize = 14,
             FontWeight = FontWeights.Medium,
             VerticalAlignment = VerticalAlignment.Center
         });
         leftGroup.Children.Add(CreateInfoBadge(
-            "免逐次批准",
-            "AI 准备往模型里写构件时，要不要每一步都等你回复「批准」：\n· 关闭（默认）：每次修改前先发计划，等你确认再执行。\n· 开启：本机项目由 AI 自检通过后直接执行（依然不自动保存或重启 Revit；高危删改仍会询问）。切换后需重启一次 AI 客户端生效。"));
+            L("免逐次批准", "Standing Execution Authorization"),
+            L(
+                "AI 准备往模型里写构件时，要不要每一步都等你回复「批准」：\n· 关闭（默认）：每次修改前先发计划，等你确认再执行。\n· 开启：本机项目由 AI 自检通过后直接执行（依然不自动保存或重启 Revit；高危删改仍会询问）。切换后需重启一次 AI 客户端生效。",
+                "Controls whether AI waits for your manual approval before each model write:\n· OFF (default): Sends a plan first and waits for confirmation before executing.\n· ON: Executes local project plans automatically after self-checks pass (never auto-saves or restarts Revit; high-risk deletions still require confirmation). Reload your AI client MCP to take effect.")));
         Grid.SetColumn(leftGroup, 0);
 
         var rightGroup = new StackPanel
@@ -1025,8 +1132,8 @@ internal sealed class ObsidianPrismStatusWindow : Window
             VerticalAlignment = VerticalAlignment.Center,
             Template = ToggleSwitchTemplate.Value,
             ToolTip = CreatePrismToolTip(null, initial.CanToggle
-                ? "开启或关闭本机 .rvt 长期免逐次批准（切换后需重载 MCP）"
-                : initial.Reason ?? "当前授权配置不可通过面板切换")
+                ? L("开启或关闭本机 .rvt 长期免逐次批准（切换后需重载 MCP）", "Toggle standing local .rvt auto-approval (requires MCP reload)")
+                : initial.Reason ?? L("当前授权配置不可通过面板切换", "Current authorization config cannot be toggled from this panel"))
         };
         ToolTipService.SetInitialShowDelay(toggle, 0);
         ToolTipService.SetBetweenShowDelay(toggle, 0);
@@ -1047,30 +1154,32 @@ internal sealed class ObsidianPrismStatusWindow : Window
         {
             if (initial.Kind == ExecutionAuthorizationStatusKind.Revoked)
             {
-                stateText.Text = "已被撤销";
+                stateText.Text = L("已被撤销", "Revoked");
                 stateText.Foreground = CoralBrush;
                 return;
             }
             if (initial.Kind == ExecutionAuthorizationStatusKind.Invalid)
             {
-                stateText.Text = "配置异常";
+                stateText.Text = L("配置异常", "Invalid Config");
                 stateText.Foreground = CoralBrush;
                 return;
             }
             var on = toggle.IsChecked == true;
             if (!on)
             {
-                stateText.Text = "每次询问";
+                stateText.Text = L("每次询问", "Ask Each Time");
                 stateText.Foreground = TextMuted;
             }
             else if (initial.DocumentScope == "listed-documents" && initial.AllowedDocumentCount > 0)
             {
-                stateText.Text = $"已开启（{initial.AllowedDocumentCount} 个文件）";
+                stateText.Text = IsEn
+                    ? $"Enabled ({initial.AllowedDocumentCount} {(initial.AllowedDocumentCount == 1 ? "file" : "files")})"
+                    : $"已开启（{initial.AllowedDocumentCount} 个文件）";
                 stateText.Foreground = EmeraldBrush;
             }
             else
             {
-                stateText.Text = "已开启";
+                stateText.Text = L("已开启", "Enabled");
                 stateText.Foreground = EmeraldBrush;
             }
         }
@@ -1082,7 +1191,9 @@ internal sealed class ObsidianPrismStatusWindow : Window
             UpdateStateLabel();
             if (approvalDirty)
             {
-                message.Text = "点击「确认」保存后，请重载一次 AI 客户端 MCP 生效（无需重启 Revit）。";
+                message.Text = L(
+                    "点击「确认」保存后，请重载一次 AI 客户端 MCP 生效（无需重启 Revit）。",
+                    "After clicking Confirm to save, reload your AI client MCP to apply (no Revit restart needed).");
                 message.Foreground = AmberBrush;
                 message.Visibility = Visibility.Visible;
             }
@@ -1114,7 +1225,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
                 out var writeError);
             if (!saved)
             {
-                message.Text = writeError ?? "未能保存本地免逐次批准设置。";
+                message.Text = writeError ?? L("未能保存本地免逐次批准设置。", "Failed to save local auto-approval setting.");
                 message.Foreground = CoralBrush;
                 message.Visibility = Visibility.Visible;
                 return false;
@@ -1126,7 +1237,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
         return (stack, SaveApproval);
     }
 
-    private static (UIElement Row, Func<bool> Save) BuildHotReloadRow()
+    private (UIElement Row, Func<bool> Save) BuildHotReloadRow()
     {
         var stack = new StackPanel();
         var row = new Grid();
@@ -1143,7 +1254,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
         };
         leftGroup.Children.Add(new TextBlock
         {
-            Text = "热重载",
+            Text = L("热重载", "Hot Reload"),
             Foreground = TextPrimary,
             FontSize = 14,
             FontWeight = FontWeights.Medium,
@@ -1151,8 +1262,10 @@ internal sealed class ObsidianPrismStatusWindow : Window
         });
 
         leftGroup.Children.Add(CreateInfoBadge(
-            "热重载",
-            "允许 AI 在建模过程中自动修复并刷新插件，无需重启 Revit。如果觉得好用，欢迎去 GitHub 支持或提交改进！"));
+            L("热重载", "Hot Reload"),
+            L(
+                "允许 AI 在建模过程中自动修复并刷新插件，无需重启 Revit。如果觉得好用，欢迎去 GitHub 支持或提交改进！",
+                "Allows AI to patch and refresh the add-in without restarting Revit. If you find it helpful, feel free to star or contribute on GitHub!")));
         Grid.SetColumn(leftGroup, 0);
 
         var rightGroup = new StackPanel
@@ -1174,7 +1287,9 @@ internal sealed class ObsidianPrismStatusWindow : Window
             Cursor = available ? Cursors.Hand : Cursors.Arrow,
             VerticalAlignment = VerticalAlignment.Center,
             Template = ToggleSwitchTemplate.Value,
-            ToolTip = CreatePrismToolTip(null, available ? "开启或关闭 Agent 热重载" : "当前为标准宿主，未启用热重载")
+            ToolTip = CreatePrismToolTip(null, available
+                ? L("开启或关闭 Agent 热重载", "Toggle Agent hot reload")
+                : L("当前为标准宿主，未启用热重载", "Standard host active; hot reload unavailable"))
         };
         ToolTipService.SetInitialShowDelay(toggle, 0);
         ToolTipService.SetBetweenShowDelay(toggle, 0);
@@ -1183,12 +1298,12 @@ internal sealed class ObsidianPrismStatusWindow : Window
         {
             if (!available)
             {
-                stateText.Text = "未启用宿主";
+                stateText.Text = L("未启用宿主", "Host Inactive");
                 stateText.Foreground = TextMuted;
                 return;
             }
             var on = toggle.IsChecked == true;
-            stateText.Text = on ? "已开启" : "已关闭";
+            stateText.Text = on ? L("已开启", "Enabled") : L("已关闭", "Disabled");
             stateText.Foreground = on ? EmeraldBrush : TextMuted;
         }
         UpdateStateLabel();
@@ -1208,7 +1323,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
             TextWrapping = TextWrapping.Wrap,
             Margin = new Thickness(0, 6, 0, 0),
             Visibility = available ? Visibility.Collapsed : Visibility.Visible,
-            Text = available ? "" : "当前使用标准宿主；热重载需要安装热开发宿主。"
+            Text = available ? "" : L("当前使用标准宿主；热重载需要安装热开发宿主。", "Running under the standard host; hot reload requires the hot-dev host.")
         };
         var hotReloadDirty = false;
         toggle.Checked += (_, _) => { hotReloadDirty = true; UpdateStateLabel(); };
@@ -1219,7 +1334,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
         {
             if (!available || !hotReloadDirty) return true;
             var saved = HotReloadPreference.Write(RuntimeFiles.DirectoryPath, toggle.IsChecked == true);
-            message.Text = saved ? "" : "未能保存本地热重载设置。";
+            message.Text = saved ? "" : L("未能保存本地热重载设置。", "Failed to save local hot-reload setting.");
             message.Foreground = saved ? TextMuted : CoralBrush;
             message.Visibility = saved ? Visibility.Collapsed : Visibility.Visible;
             if (saved) hotReloadDirty = false;
@@ -1306,10 +1421,10 @@ internal sealed class ObsidianPrismStatusWindow : Window
             Margin = new Thickness(0, 7, 0, 0),
             VerticalAlignment = VerticalAlignment.Center
         };
-        statusRow.Children.Add(CreateStatusBadge(snapshot.State, snapshot.StateLabel));
+        statusRow.Children.Add(CreateStatusBadge(snapshot.State, snapshot.GetStateLabel(currentLanguage)));
         statusRow.Children.Add(new TextBlock
         {
-            Text = $"Revit {snapshot.RevitVersion} · 本地桥接",
+            Text = $"Revit {snapshot.RevitVersion} · {L("本地桥接", "Local Bridge")}",
             FontSize = 14,
             Foreground = TextMuted,
             Margin = new Thickness(10, 0, 0, 0),
@@ -1318,13 +1433,75 @@ internal sealed class ObsidianPrismStatusWindow : Window
         titleStack.Children.Add(statusRow);
         Grid.SetColumn(titleStack, 1);
 
-        var closeBtn = CreateIconCloseButton();
-        Grid.SetColumn(closeBtn, 2);
+        var rightControls = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Top
+        };
+        rightControls.Children.Add(CreateLanguageToggle());
+        rightControls.Children.Add(CreateIconCloseButton());
+        Grid.SetColumn(rightControls, 2);
 
         headerGrid.Children.Add(avatarFrame);
         headerGrid.Children.Add(titleStack);
-        headerGrid.Children.Add(closeBtn);
+        headerGrid.Children.Add(rightControls);
         return headerGrid;
+    }
+
+    private UIElement CreateLanguageToggle()
+    {
+        var track = new Border
+        {
+            Background = SurfaceDeep,
+            BorderBrush = BorderCard,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(9),
+            Padding = new Thickness(2.5),
+            Margin = new Thickness(0, 3, 8, 0),
+            VerticalAlignment = VerticalAlignment.Top,
+            ToolTip = CreatePrismToolTip(
+                L("界面语言", "Interface Language"),
+                L("切换中英文界面（立即生效并自动记住）", "Switch between Chinese and English (applies immediately and is saved)"))
+        };
+        ToolTipService.SetInitialShowDelay(track, 0);
+
+        var grid = new Grid();
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var zhBtn = new RadioButton
+        {
+            Content = "中",
+            GroupName = "RevitAutoUiLanguage",
+            IsChecked = !IsEn,
+            Foreground = TextSecondary,
+            FontSize = 12,
+            Padding = new Thickness(8, 3, 8, 3),
+            Cursor = Cursors.Hand,
+            Template = SegmentedRadioTemplate.Value
+        };
+        var enBtn = new RadioButton
+        {
+            Content = "EN",
+            GroupName = "RevitAutoUiLanguage",
+            IsChecked = IsEn,
+            Foreground = TextSecondary,
+            FontSize = 12,
+            Padding = new Thickness(8, 3, 8, 3),
+            Margin = new Thickness(2, 0, 0, 0),
+            Cursor = Cursors.Hand,
+            Template = SegmentedRadioTemplate.Value
+        };
+
+        zhBtn.Click += (_, _) => SwitchLanguage(UiLanguage.ZhCn);
+        enBtn.Click += (_, _) => SwitchLanguage(UiLanguage.EnUs);
+
+        Grid.SetColumn(zhBtn, 0);
+        Grid.SetColumn(enBtn, 1);
+        grid.Children.Add(zhBtn);
+        grid.Children.Add(enBtn);
+        track.Child = grid;
+        return track;
     }
 
     private Button CreateUpdateButton()
@@ -1349,6 +1526,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
     private void ApplyUpdateButtonState(UpdateButtonState state, string? detail = null)
     {
         updateState = state;
+        lastUpdateDetail = detail;
         if (updateButton is null) return;
 
         updateResetTimer?.Stop();
@@ -1356,7 +1534,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
         switch (state)
         {
             case UpdateButtonState.Idle:
-                updateButton.Content = "检查更新";
+                updateButton.Content = L("检查更新", "Check Updates");
                 updateButton.Template = UpdatePillLightTemplate.Value;
                 updateButton.Foreground = UpdatePillLightText;
                 updateButton.FontWeight = FontWeights.Medium;
@@ -1364,23 +1542,27 @@ internal sealed class ObsidianPrismStatusWindow : Window
                 updateButton.Opacity = 1.0;
                 updateButton.Cursor = Cursors.Hand;
                 updateButton.ToolTip = CreatePrismToolTip(
-                    "检查 GitHub 最新版本",
-                    $"查询 {GitHubUpdateRules.Repository} 最新发布版；如可用支持一键热重载更新。");
+                    L("检查 GitHub 最新版本", "Check Latest GitHub Release"),
+                    L(
+                        $"查询 {GitHubUpdateRules.Repository} 最新发布版；如可用支持一键热重载更新。",
+                        $"Checks the latest release in {GitHubUpdateRules.Repository}; supports one-click hot reload when available."));
                 break;
 
             case UpdateButtonState.Checking:
-                updateButton.Content = "正在检查…";
+                updateButton.Content = L("正在检查…", "Checking…");
                 updateButton.Template = UpdatePillLightTemplate.Value;
                 updateButton.Foreground = UpdatePillLightText;
                 updateButton.FontWeight = FontWeights.Normal;
                 updateButton.IsEnabled = false;
                 updateButton.Opacity = 0.55;
                 updateButton.Cursor = Cursors.Arrow;
-                updateButton.ToolTip = CreatePrismToolTip("正在检查更新", "正在连接 GitHub Releases API…");
+                updateButton.ToolTip = CreatePrismToolTip(
+                    L("正在检查更新", "Checking for Updates"),
+                    L("正在连接 GitHub Releases API…", "Contacting GitHub Releases API…"));
                 break;
 
             case UpdateButtonState.UpToDate:
-                updateButton.Content = "✓ 已是最新版";
+                updateButton.Content = L("✓ 已是最新版", "✓ Up to date");
                 updateButton.Template = UpdatePillSuccessTemplate.Value;
                 updateButton.Foreground = EmeraldBrush;
                 updateButton.FontWeight = FontWeights.Medium;
@@ -1388,56 +1570,71 @@ internal sealed class ObsidianPrismStatusWindow : Window
                 updateButton.Opacity = 1.0;
                 updateButton.Cursor = Cursors.Hand;
                 updateButton.ToolTip = CreatePrismToolTip(
-                    "已是最新版",
-                    $"当前版本 v{snapshot.Version} 已与 GitHub 最新正式版一致（点击可再次检查）。");
+                    L("已是最新版", "Up to Date"),
+                    L(
+                        $"当前版本 v{snapshot.Version} 已与 GitHub 最新正式版一致（点击可再次检查）。",
+                        $"Current version v{snapshot.Version} matches the latest GitHub release (click to re-check)."));
                 ScheduleUpdateButtonReset(TimeSpan.FromSeconds(5));
                 break;
 
             case UpdateButtonState.HotUpdateReady:
-                var ver = latestRelease?.LatestVersion ?? "新版";
-                updateButton.Content = $"热重载更新 v{ver}";
+                var ver = latestRelease?.LatestVersion ?? L("新版", "new");
+                updateButton.Content = IsEn ? $"Hot Update v{ver}" : $"热重载更新 v{ver}";
                 updateButton.Template = UpdatePillPrimaryTemplate.Value;
                 updateButton.Foreground = Brushes.White;
                 updateButton.FontWeight = FontWeights.SemiBold;
                 updateButton.IsEnabled = true;
                 updateButton.Opacity = 1.0;
                 updateButton.Cursor = Cursors.Hand;
-                var hotTip = $"检测到新版本 v{ver}（当前 v{snapshot.Version}）。\n" +
-                             "点击后自动从 GitHub 下载对应 Revit 版本的组件、校验 SHA-256 并热重载，无需重启 Revit。\n" +
-                             "注：若新版本含 MCP 工具定义变更，请另行重启 AI 客户端。";
+                var hotTip = IsEn
+                    ? $"New release v{ver} detected (current v{snapshot.Version}).\n" +
+                      "Click to download the matching Revit build from GitHub, verify SHA-256, and hot reload without restarting Revit.\n" +
+                      "Note: If MCP tool schemas changed, restart your AI client separately."
+                    : $"检测到新版本 v{ver}（当前 v{snapshot.Version}）。\n" +
+                      "点击后自动从 GitHub 下载对应 Revit 版本的组件、校验 SHA-256 并热重载，无需重启 Revit。\n" +
+                      "注：若新版本含 MCP 工具定义变更，请另行重启 AI 客户端。";
                 if (!string.IsNullOrWhiteSpace(latestRelease?.Summary))
                     hotTip = $"{latestRelease.Summary}\n{hotTip}";
-                updateButton.ToolTip = CreatePrismToolTip($"发现新版本 v{ver}", hotTip);
+                updateButton.ToolTip = CreatePrismToolTip(
+                    IsEn ? $"New Release v{ver}" : $"发现新版本 v{ver}",
+                    hotTip);
                 break;
 
             case UpdateButtonState.ExternalReleaseReady:
-                var extVer = latestRelease?.LatestVersion ?? "新版";
-                updateButton.Content = $"新版 v{extVer} ↗";
+                var extVer = latestRelease?.LatestVersion ?? L("新版", "new");
+                updateButton.Content = IsEn ? $"New v{extVer} ↗" : $"新版 v{extVer} ↗";
                 updateButton.Template = UpdatePillWarningTemplate.Value;
                 updateButton.Foreground = AmberBrush;
                 updateButton.FontWeight = FontWeights.Medium;
                 updateButton.IsEnabled = true;
                 updateButton.Opacity = 1.0;
                 updateButton.Cursor = Cursors.Hand;
-                var reason = detail ?? "当前环境未启用热重载，或该版本未附带预编译热更包。";
+                var reason = detail ?? L(
+                    "当前环境未启用热重载，或该版本未附带预编译热更包。",
+                    "Hot reload is not enabled in this environment, or this release has no prebuilt hot-update package.");
                 updateButton.ToolTip = CreatePrismToolTip(
-                    $"发现新版本 v{extVer}",
-                    $"{reason}\n点击在浏览器中打开 GitHub Release 页面。");
+                    IsEn ? $"New Release v{extVer}" : $"发现新版本 v{extVer}",
+                    $"{reason}\n{L("点击在浏览器中打开 GitHub Release 页面。", "Click to open the GitHub Release page in your browser.")}");
                 break;
 
             case UpdateButtonState.Updating:
-                updateButton.Content = detail ?? "正在热更…";
+                var stageDisplay = detail is null
+                    ? L("正在热更…", "Updating…")
+                    : StatusViewModel.TranslateUpdateStage(detail, currentLanguage);
+                updateButton.Content = stageDisplay;
                 updateButton.Template = UpdatePillLightTemplate.Value;
                 updateButton.Foreground = UpdatePillLightText;
                 updateButton.FontWeight = FontWeights.Normal;
                 updateButton.IsEnabled = false;
                 updateButton.Opacity = 0.55;
                 updateButton.Cursor = Cursors.Arrow;
-                updateButton.ToolTip = CreatePrismToolTip("正在热重载更新", detail ?? "正在下载并校验更新组件…");
+                updateButton.ToolTip = CreatePrismToolTip(
+                    L("正在热重载更新", "Applying Hot Update"),
+                    detail is null ? L("正在下载并校验更新组件…", "Downloading and verifying update package…") : stageDisplay);
                 break;
 
             case UpdateButtonState.Triggered:
-                updateButton.Content = "✓ 已触发热更";
+                updateButton.Content = L("✓ 已触发热更", "✓ Reload Triggered");
                 updateButton.Template = UpdatePillSuccessTemplate.Value;
                 updateButton.Foreground = EmeraldBrush;
                 updateButton.FontWeight = FontWeights.Medium;
@@ -1445,13 +1642,16 @@ internal sealed class ObsidianPrismStatusWindow : Window
                 updateButton.Opacity = 0.92;
                 updateButton.Cursor = Cursors.Arrow;
                 updateButton.ToolTip = CreatePrismToolTip(
-                    "热重载已触发",
-                    $"v{latestRelease?.LatestVersion} 已下载校验并写入热更目录，将在下一次 Revit 空闲周期（1~2 秒）自动生效。\n" +
-                    "关闭并重新打开此面板即可看到新版本号；若含 MCP 变更请重启 AI 客户端。");
+                    L("热重载已触发", "Hot Reload Triggered"),
+                    L(
+                        $"v{latestRelease?.LatestVersion} 已下载校验并写入热更目录，将在下一次 Revit 空闲周期（1~2 秒）自动生效。\n" +
+                        "关闭并重新打开此面板即可看到新版本号；若含 MCP 变更请重启 AI 客户端。",
+                        $"v{latestRelease?.LatestVersion} has been verified and staged. It will load on the next Revit idle cycle (1–2 s).\n" +
+                        "Reopen this panel to see the updated version; restart your AI client if MCP tools changed."));
                 break;
 
             case UpdateButtonState.Error:
-                updateButton.Content = "检查失败 · 重试";
+                updateButton.Content = L("检查失败 · 重试", "Failed · Retry");
                 updateButton.Template = UpdatePillErrorTemplate.Value;
                 updateButton.Foreground = CoralBrush;
                 updateButton.FontWeight = FontWeights.Normal;
@@ -1459,8 +1659,8 @@ internal sealed class ObsidianPrismStatusWindow : Window
                 updateButton.Opacity = 1.0;
                 updateButton.Cursor = Cursors.Hand;
                 updateButton.ToolTip = CreatePrismToolTip(
-                    "更新操作未完成",
-                    $"{detail ?? "请检查网络连接后重试。"}\n点击重新检查更新。");
+                    L("更新操作未完成", "Update Incomplete"),
+                    $"{detail ?? L("请检查网络连接后重试。", "Please check your network connection and retry.")}\n{L("点击重新检查更新。", "Click to check again.")}");
                 break;
         }
     }
@@ -1528,10 +1728,12 @@ internal sealed class ObsidianPrismStatusWindow : Window
             else
             {
                 var reason = !HotReloadPreference.HostAvailable
-                    ? "当前未通过热重载宿主启动，无法直接热更。"
+                    ? L("当前未通过热重载宿主启动，无法直接热更。", "Not launched via the hot-reload host; direct hot update is unavailable.")
                     : !HotReloadPreference.Read(RuntimeFiles.DirectoryPath)
-                        ? "「设置」中的热重载开关已关闭，开启后可一键热更。"
-                        : $"v{result.LatestVersion} 尚未附带 Revit {GitHubUpdateRules.NormalizeRevitYear(snapshot.RevitVersion)} 预编译热更包。";
+                        ? L("「设置」中的热重载开关已关闭，开启后可一键热更。", "Hot Reload is turned off in Settings; enable it for one-click hot updates.")
+                        : L(
+                            $"v{result.LatestVersion} 尚未附带 Revit {GitHubUpdateRules.NormalizeRevitYear(snapshot.RevitVersion)} 预编译热更包。",
+                            $"v{result.LatestVersion} does not include a prebuilt hot-update package for Revit {GitHubUpdateRules.NormalizeRevitYear(snapshot.RevitVersion)}.");
                 ApplyUpdateButtonState(UpdateButtonState.ExternalReleaseReady, reason);
             }
         }
@@ -1548,7 +1750,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
     {
         ResetUpdateCts();
         var ct = updateCts!.Token;
-        ApplyUpdateButtonState(UpdateButtonState.Updating, "正在热更…");
+        ApplyUpdateButtonState(UpdateButtonState.Updating, L("正在热更…", "Updating…"));
 
         try
         {
@@ -1598,46 +1800,75 @@ internal sealed class ObsidianPrismStatusWindow : Window
 
     private UIElement BuildBridgeCard()
     {
-        var card = CreateSectionCard("桥接服务");
+        var card = CreateSectionCard(L("桥接服务", "Bridge Service"));
         var grid = new Grid { Margin = new Thickness(0, 12, 0, 0) };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
-        AddMetricCell(grid, 0, 0, "监听地址", snapshot.EndpointDisplay, AccentBrush, isMono: true);
-        AddMetricCell(grid, 0, 1, "构建版本", snapshot.VersionDisplay, TextSecondary, isMono: true);
-        AddMetricCell(grid, 1, 0, "通信协议", snapshot.Protocol, TextSecondary, isMono: true, topMargin: 12);
-        AddMetricCell(grid, 1, 1, "宿主进程", $"PID {snapshot.ProcessId}", TextMuted, isMono: true, topMargin: 12);
+        AddMetricCell(grid, 0, 0, L("监听地址", "Endpoint"), snapshot.GetEndpointDisplay(currentLanguage), AccentBrush, isMono: true);
+        AddMetricCell(grid, 0, 1, L("构建版本", "Build"), snapshot.VersionDisplay, TextSecondary, isMono: true);
+        AddMetricCell(grid, 1, 0, L("通信协议", "Protocol"), snapshot.Protocol, TextSecondary, isMono: true, topMargin: 12);
+        AddMetricCell(grid, 1, 1, L("宿主进程", "Host Process"), $"PID {snapshot.ProcessId}", TextMuted, isMono: true, topMargin: 12);
+        bridgeHealthValueText = AddMetricCell(grid, 2, 0, L("运行统计", "Runtime Stats"), L("暂无请求", "No requests yet"), TextMuted, isMono: true, topMargin: 12);
+        hotReloadReadyValueText = AddMetricCell(grid, 2, 1, L("热重载", "Hot Reload"), L("未由热重载宿主启动", "Not launched by hot-reload host"), TextMuted, isMono: false, topMargin: 12);
 
+        RefreshBridgeHealth();
         ((StackPanel)card.Child).Children.Add(grid);
         return card;
     }
 
+    private void RefreshBridgeHealth()
+    {
+        var health = TcpCommandServer.Health.Snapshot();
+        if (bridgeHealthValueText is not null)
+        {
+            bridgeHealthValueText.Text = StatusViewModel.FormatBridgeHealthMetrics(health, currentLanguage);
+            bridgeHealthValueText.Foreground = health.Completed <= 0
+                ? TextMuted
+                : health.RecentFailures > 0 ? AmberBrush : TextSecondary;
+            bridgeHealthValueText.ToolTip = CreatePrismToolTip(
+                L("桥接运行统计", "Bridge Runtime Stats"),
+                StatusViewModel.FormatBridgeHealthTooltip(health, currentLanguage));
+        }
+
+        if (hotReloadReadyValueText is not null)
+        {
+            var hostAvailable = HotReloadPreference.HostAvailable;
+            var enabled = HotReloadPreference.Read(snapshot.RuntimeDirectory);
+            var ready = hostAvailable && enabled;
+            hotReloadReadyValueText.Text = StatusViewModel.FormatHotReloadReadiness(hostAvailable, enabled, currentLanguage);
+            hotReloadReadyValueText.Foreground = ready ? EmeraldBrush : TextMuted;
+        }
+    }
+
     private UIElement BuildDocumentCard()
     {
-        var card = CreateSectionCard("当前工作区", topMargin: 12);
+        var card = CreateSectionCard(L("当前工作区", "Workspace"), topMargin: 12);
         var stack = (StackPanel)card.Child;
 
         var docRow = new Grid { Margin = new Thickness(0, 10, 0, 0) };
         docRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         docRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
+        var docDisplay = snapshot.GetDocumentDisplay(currentLanguage);
         var docInfo = new StackPanel();
         docInfo.Children.Add(new TextBlock
         {
-            Text = "活动文档",
+            Text = L("活动文档", "Active Document"),
             FontSize = 13.5,
             Foreground = TextMuted
         });
         docInfo.Children.Add(new TextBlock
         {
-            Text = snapshot.DocumentDisplay,
+            Text = docDisplay,
             FontSize = 17,
             FontWeight = FontWeights.Medium,
             Foreground = snapshot.DocumentTitle is null ? TextMuted : TextPrimary,
             TextTrimming = TextTrimming.CharacterEllipsis,
-            ToolTip = snapshot.DocumentDisplay,
+            ToolTip = docDisplay,
             Margin = new Thickness(0, 3, 10, 0)
         });
         Grid.SetColumn(docInfo, 0);
@@ -1657,7 +1888,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
             {
                 var color = saved ? PrismEmerald : PrismAmber;
                 var bg = FreezeBrush(Color.FromArgb(0x22, color.R, color.G, color.B));
-                badgeStack.Children.Add(CreatePill(saved ? "已保存" : "未保存", bg, FreezeBrush(color), isMono: false, leftMargin: 8));
+                badgeStack.Children.Add(CreatePill(saved ? L("已保存", "Saved") : L("未保存", "Unsaved"), bg, FreezeBrush(color), isMono: false, leftMargin: 8));
             }
             Grid.SetColumn(badgeStack, 1);
             docRow.Children.Add(badgeStack);
@@ -1673,7 +1904,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
 
         stack.Children.Add(new TextBlock
         {
-            Text = "运行目录",
+            Text = L("运行目录", "Runtime Directory"),
             FontSize = 13.5,
             Foreground = TextMuted
         });
@@ -1714,7 +1945,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
 
     private UIElement BuildActivityCard()
     {
-        var card = CreateSectionCard("近期执行记录");
+        var card = CreateSectionCard(L("近期执行记录", "Recent Activity"));
         var stack = (StackPanel)card.Child;
 
         activityText = new TextBlock
@@ -1739,7 +1970,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
 
         var batchHeader = new TextBlock
         {
-            Text = "近期 AI 执行批次",
+            Text = L("近期 AI 执行批次", "Recent AI Batches"),
             Foreground = TextMuted,
             FontSize = 13,
             Margin = new Thickness(0, 0, 0, 8)
@@ -1780,7 +2011,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
 
         batchEmptyHint = new TextBlock
         {
-            Text = "当前还没有 AI 执行记录",
+            Text = L("当前还没有 AI 执行记录", "No AI execution records yet"),
             Foreground = TextMuted,
             FontSize = 13,
             HorizontalAlignment = HorizontalAlignment.Center,
@@ -1796,7 +2027,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
         actionRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         actionRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-        locateButton = CreateActionButton("在模型中高亮选中", primary: false);
+        locateButton = CreateActionButton(L("在模型中高亮选中", "Highlight in Model"), primary: false);
         locateButton.Height = 36;
         locateButton.FontSize = 13.5;
         locateButton.Padding = new Thickness(16, 0, 16, 0);
@@ -1822,6 +2053,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
 
     internal void UpdateActivity(string activity, string undo, bool idle, bool sameDocument, bool render)
     {
+        RefreshBridgeHealth();
         if (activityText is not null) activityText.Text = activity;
         if (undoText is not null) undoText.Text = undo;
         if (locateButton is not null)
@@ -1834,20 +2066,22 @@ internal sealed class ObsidianPrismStatusWindow : Window
             compactLocateButton.IsEnabled = idle;
             compactLocateButton.Opacity = idle ? 1.0 : 0.45;
         }
+        var runningNotice = L("AI 执行中，完成后可定位", "AI running — locate available when done");
+        var noRecordNotice = L("当前文档没有最近构件记录", "No recent element records in this document");
         if (!idle)
         {
-            if (locateMessage is not null) locateMessage.Text = "AI 执行中，完成后可定位";
-            if (compactLocateMessage is not null) compactLocateMessage.Text = "AI 执行中，完成后可定位";
+            if (locateMessage is not null) locateMessage.Text = runningNotice;
+            if (compactLocateMessage is not null) compactLocateMessage.Text = runningNotice;
         }
         else if (!sameDocument)
         {
-            if (locateMessage is not null) locateMessage.Text = "当前文档没有最近构件记录";
-            if (compactLocateMessage is not null) compactLocateMessage.Text = "当前文档没有最近构件记录";
+            if (locateMessage is not null) locateMessage.Text = noRecordNotice;
+            if (compactLocateMessage is not null) compactLocateMessage.Text = noRecordNotice;
         }
         else
         {
-            if (locateMessage?.Text == "AI 执行中，完成后可定位") locateMessage.Text = string.Empty;
-            if (compactLocateMessage?.Text == "AI 执行中，完成后可定位") compactLocateMessage.Text = string.Empty;
+            if (locateMessage?.Text is "AI 执行中，完成后可定位" or "AI running — locate available when done") locateMessage.Text = string.Empty;
+            if (compactLocateMessage?.Text is "AI 执行中，完成后可定位" or "AI running — locate available when done") compactLocateMessage.Text = string.Empty;
         }
         // Render priority stays above Input; do not allow arbitrary input events while a
         // native API operation/transaction is on the stack.
@@ -1869,18 +2103,18 @@ internal sealed class ObsidianPrismStatusWindow : Window
 
         var leftActions = new StackPanel { Orientation = Orientation.Horizontal };
 
-        var openDirBtn = CreateActionButton("打开日志目录", primary: false);
+        var openDirBtn = CreateActionButton(L("打开日志目录", "Open Logs"), primary: false);
         openDirBtn.Click += (_, _) => OpenRuntimeDirectory();
         leftActions.Children.Add(openDirBtn);
 
-        copyButton = CreateActionButton("复制状态", primary: false);
+        copyButton = CreateActionButton(L("复制状态", "Copy Status"), primary: false);
         copyButton.Margin = new Thickness(10, 0, 0, 0);
         copyButton.Click += (_, _) => CopyStatusToClipboard();
         leftActions.Children.Add(copyButton);
 
         Grid.SetColumn(leftActions, 0);
 
-        var confirmBtn = CreateActionButton("确认", primary: true);
+        var confirmBtn = CreateActionButton(L("确认", "Confirm"), primary: true);
         confirmBtn.IsDefault = true;
         confirmBtn.MinWidth = 96;
         confirmBtn.Click += (_, _) =>
@@ -1916,15 +2150,17 @@ internal sealed class ObsidianPrismStatusWindow : Window
     {
         try
         {
-            Clipboard.SetText(StatusViewModel.FormatClipboardSummary(snapshot));
+            var health = TcpCommandServer.Health.Snapshot();
+            var hotReloadReady = HotReloadPreference.HostAvailable && HotReloadPreference.Read(snapshot.RuntimeDirectory);
+            Clipboard.SetText(StatusViewModel.FormatClipboardSummary(snapshot, health, hotReloadReady, currentLanguage));
             if (copyButton is null) return;
-            copyButton.Content = "已复制 ✓";
+            copyButton.Content = L("已复制 ✓", "Copied ✓");
             copyResetTimer?.Stop();
             copyResetTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1600) };
             copyResetTimer.Tick += (_, _) =>
             {
                 copyResetTimer.Stop();
-                if (copyButton is not null) copyButton.Content = "复制状态";
+                if (copyButton is not null) copyButton.Content = L("复制状态", "Copy Status");
             };
             copyResetTimer.Start();
         }
@@ -1957,7 +2193,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
         };
     }
 
-    private static void AddMetricCell(Grid grid, int row, int col, string label, string value, Brush valueBrush, bool isMono, double topMargin = 0)
+    private static TextBlock AddMetricCell(Grid grid, int row, int col, string label, string value, Brush valueBrush, bool isMono, double topMargin = 0)
     {
         var panel = new StackPanel { Margin = new Thickness(col == 1 ? 14 : 0, topMargin, 0, 0) };
         panel.Children.Add(new TextBlock
@@ -1966,7 +2202,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
             FontSize = 13.5,
             Foreground = TextMuted
         });
-        panel.Children.Add(new TextBlock
+        var valueBlock = new TextBlock
         {
             Text = value,
             FontFamily = isMono ? MonoFont : SansFont,
@@ -1975,10 +2211,12 @@ internal sealed class ObsidianPrismStatusWindow : Window
             Foreground = valueBrush,
             TextTrimming = TextTrimming.CharacterEllipsis,
             Margin = new Thickness(0, 3, 0, 0)
-        });
+        };
+        panel.Children.Add(valueBlock);
         Grid.SetRow(panel, row);
         Grid.SetColumn(panel, col);
         grid.Children.Add(panel);
+        return valueBlock;
     }
 
     private static Border CreateStatusBadge(EngineState state, string label)
@@ -2048,7 +2286,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
             BorderThickness = new Thickness(0),
             Cursor = Cursors.Hand,
             VerticalAlignment = VerticalAlignment.Top,
-            ToolTip = CreatePrismToolTip(null, "关闭且不保存 (Esc)")
+            ToolTip = CreatePrismToolTip(null, L("关闭且不保存 (Esc)", "Close without saving (Esc)"))
         };
         ToolTipService.SetInitialShowDelay(btn, 0);
         btn.Template = CloseButtonTemplate.Value;

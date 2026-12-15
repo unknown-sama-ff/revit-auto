@@ -69,4 +69,5 @@
     <Compile Include="../../v27/Wave2FlowRules.cs" Link="Wave2FlowRules.cs" />
     <Compile Include="../../v27/DomesticColdRouteRules.cs" Link="DomesticColdRouteRules.cs" />
   </ItemGroup>
+  <ItemGroup><Compile Include="../../v27/BridgeRuntimeHealth.cs" Link="BridgeRuntimeHealth.cs" /><Compile Include="../../v27/CoordinationRoutingRules.cs" Link="CoordinationRoutingRules.cs" /></ItemGroup>
 </Project>

@@ -1,3 +1,5 @@
+import {layoutLabels} from './drawing-label-layout.mjs';
+export {layoutLabels};
 import {validateAnnotationCreation} from './annotation-creation.mjs';
 import {z} from 'zod';
 import {validateDrawingProjection} from './drawing-040-input.mjs';
@@ -7,7 +9,7 @@ const id=z.number().int().positive().safe(),pos=z.number().finite().positive();
 export const tileFields={documentIdentity:z.string().min(1).max(200),expectedRevision:z.number().int().nonnegative(),elementIds:z.array(id).min(1).max(10000).refine(v=>new Set(v).size===v.length),
  floorPlanTypeId:id,planLevelId:id,titleBlockId:id,textTypeId:id,sheetPrefix:z.string().trim().min(1).max(24),namePrefix:z.string().trim().min(1).max(60).refine(v=>![...v].some(c=>c.charCodeAt(0)<32||'{}[]|;<>?'.includes(c)||c===String.fromCharCode(47)||c===String.fromCharCode(92)||c===':'),'Native view name contains a prohibited character.').default('机电综合平面'),
  scale:z.union([z.literal(50),z.literal(100)]),overlapMm:pos.max(10000).default(1000),paddingMm:pos.max(5000).default(500),rightTitleWidthMm:pos.max(1000).default(95),
- dimensionChains:z.array(z.object({axis:z.enum(["right","up"]),elementIds:z.array(id).min(2).max(20).refine(v=>new Set(v).size===v.length)}).strict()).max(20).default([]),tagRules:z.array(z.object({categoryId:z.number().int().negative(),tagTypeId:id,widthPaperMm:pos.max(120),heightPaperMm:pos.max(40)}).strict()).max(40).default([])};
+ dimensionChains:z.array(z.object({axis:z.enum(["right","up"]),elementIds:z.array(id).min(2).max(20).refine(v=>new Set(v).size===v.length)}).strict()).max(20).default([]),tagRules:z.array(z.object({categoryId:z.number().int().negative(),tagTypeId:id,priority:z.number().int().min(-100).max(100).optional(),widthPaperMm:pos.max(120),heightPaperMm:pos.max(40)}).strict()).max(40).default([])};
 const rect=(q)=>q.length===4&&q.every(finite)&&q[0]<q[2]&&q[1]<q[3];
 const hit=(a,b)=>a[2]>b[0]&&b[2]>a[0]&&a[3]>b[1]&&b[3]>a[1];
 const point=(xMm,yMm,zMm=0)=>({xMm,yMm,zMm});
@@ -44,7 +46,7 @@ export function tiledPlan(a,src){
  const ext=[0,1,2].map(i=>rows.reduce(([lo,hi],e)=>[Math.min(lo,e.ext[i][0]-p),Math.max(hi,e.ext[i][1]+p)],[Infinity,-Infinity]));
  const tiles=tileGrid([ext[0][0],ext[1][0],ext[0][1],ext[1][1]],[(content[2]-content[0])*s,(content[3]-content[1])*s],a.overlapMm);
  const z=(ext[2][0]+ext[2][1])/2,tagRules=new Map(a.tagRules.map(t=>[t.categoryId,t]));if(tagRules.size!==a.tagRules.length)throw Error('Ambiguous tag rules.');
- const used=new Set(),review=[],batches=[];
+ const used=new Set(),review=[],batches=[],blocked=new Map();
  for(const {n,bounds:B,adjacent} of tiles){
  const [l,b,r,t]=B,x=(l+r)/2,y=(b+t)/2,title=(a.namePrefix??'机电综合平面')+(/[一-鿿]/u.test(a.namePrefix??'机电综合平面')?'-':' ')+n,number=a.sheetPrefix+n;
  const ops=[validateDrawingProjection({operationType:'create_drawing_projection',id:'tile',name:title,viewFamilyTypeId:a.floorPlanTypeId,planLevelId:a.planLevelId,scale:s,originMm:[x,y,z],right:[1,0,0],up:[0,1,0],spanMm:[r-l,t-b,ext[2][1]-ext[2][0]]})];
@@ -67,18 +69,28 @@ export function tiledPlan(a,src){
  const p=v=>axis?point(lane,v,z):point(v,lane,z);
  ops.push({operationType:'create_drawing_dimension',viewId:'@tile',sourceElementIds:[lo.id,hi.id],axis:chain.axis,start:p(lo.v),end:p(hi.v)});occupied.push(box);
  }}
+ const labels=[];
  for(const {e,x:ex,y:ey} of rows){
- if(used.has(e.id)||ex<l||ex>r||ey<b||ey>t)continue;
- const rule=tagRules.get(e.categoryId);if(!rule)continue;
- const lane=tagLane([(ex-x)/s,(ey-y)/s],rule.widthPaperMm,rule.heightPaperMm,occupied,[(l-x)/s,(b-y)/s,(r-x)/s,(t-y)/s]);if(!lane)continue;
- used.add(e.id);occupied.push(lane.r);ops.push({operationType:'create_tag',viewId:'@tile',elementId:e.id,tagTypeId:rule.tagTypeId,...point(x+lane.x*s,y+lane.y*s,z),leader:false});
+   if(used.has(e.id)||ex<l||ex>r||ey<b||ey>t)continue;
+   const rule=tagRules.get(e.categoryId);if(!rule)continue;
+   labels.push({id:e.id,priority:rule.priority,anchor:[(ex-x)/s,(ey-y)/s],leader:false,
+     measuredRect:[0,0,rule.widthPaperMm,rule.heightPaperMm],tagTypeId:rule.tagTypeId});
+ }
+ const types=new Map(labels.map(q=>[q.id,q.tagTypeId]));
+ const solved=layoutLabels({labels,usable:[(l-x)/s,(b-y)/s,(r-x)/s,(t-y)/s],
+    obstacles:occupied.map((rect,i)=>({id:'dimension:'+i,rect}))});
+ for(const q of solved.review)blocked.set(q.id,{...q,sheetNumber:number});
+ for(const q of solved.placed){
+   used.add(q.id);
+   ops.push({operationType:'create_tag',viewId:'@tile',elementId:q.id,tagTypeId:types.get(q.id),
+     ...point(x+q.center[0]*s,y+q.center[1]*s,z),leader:false});
  }
  const sheet=planSheetSet({priorOperations:ops,titleBlockId:tb.id,customSheets:[{number,name:title,views:[{viewId:'@tile',point:point((content[0]+content[2])/2,(content[1]+content[3])/2)}]}]});
  const dirs={west:'西',east:'东',north:'北',south:'南'},index=Object.entries(adjacent).filter(([,v])=>v).map(([k,v])=>dirs[k]+'接 '+a.sheetPrefix+v).join('；');
  ops.push(...sheet.operations);const sheetNote={textTypeId:a.textTypeId,text:number+' / '+tiles.length+(index?'　'+index:''),point:point(area[0]+2,area[1]+10),widthMm:right-area[0]-4};
  batches.push({number,bounds:B,adjacent,sheetNote,operations:ops,executionMode:'atomic',nativeAuditRequired:true});
  }
- for(const {e} of rows)if(!used.has(e.id))review.push({elementId:e.id,cause:tagRules.has(e.categoryId)?'no_clear_tag_lane':'no_measured_tag_rule'});
+ for(const {e} of rows)if(!used.has(e.id))review.push({...blocked.get(e.id),elementId:e.id,cause:tagRules.has(e.categoryId)?'no_clear_tag_lane':'no_measured_tag_rule'});
  return {readOnly:true,requiresPlanConfirmation:true,compliance:'not_certified',scale:s,overlapMm:a.overlapMm,batches,review};
 }
 
@@ -218,9 +230,9 @@ export function linkedGridDimensionCandidate({viewId,candidates,start,end}){
 }
 
 // Read-only candidate generation. Revit placement and final tag bounds still require native verification.
-export function planLinkedGridAndLeader(view, samples=[]){
+export function planLinkedGridAndLeader(view, samples=[], paper={}){
  const ev=view.planEvidence, grids=view.linkedGridEvidence, ann=view.annotations;
- const result={operations:[],holds:[],visibleGrids:grids?.candidates?.map(g=>g.name)??[]};
+ const result={operations:[],holds:[],review:[],nativeAuditRequired:true,visibleGrids:grids?.candidates?.map(g=>g.name)??[]};
  const v3=p=>Array.isArray(p)&&p.length===3&&p.every(finite);
  if(!ev||![ev.originMm,ev.right,ev.up].every(v3)||!Array.isArray(ev.bounds)||!rect(ev.bounds)||
     !finite(view.scale)||view.scale<=0||!Number.isSafeInteger(view.id)||view.id<=0||
@@ -230,13 +242,13 @@ export function planLinkedGridAndLeader(view, samples=[]){
  const {originMm:o,right:r,up:u,bounds:b}=ev,s=view.scale,occupied=ann.map(a=>a.rect);
  const inside=q=>q[0]>=b[0]+1&&q[1]>=b[1]+1&&q[2]<=b[2]-1&&q[3]<=b[3]-1&&!occupied.some(a=>hit(q,a));
  const world=([x,y])=>point(...o.map((v,i)=>v+s*(r[i]*x+u[i]*y)));
- const paper=p=>[r,u].map(a=>a.reduce((sum,k,i)=>sum+k*(p[i]-o[i]),0)/s);
+ const paperPoint=p=>[r,u].map(a=>a.reduce((sum,k,i)=>sum+k*(p[i]-o[i]),0)/s);
  if(!grids?.candidates||grids.unresolved?.length)result.holds.push('unresolved_linked_grid_evidence');
  else {
    const groups=[[],[]];
    for(const g of grids.candidates){
      if(!v3(g.startMm)||!v3(g.endMm)){result.holds.push('invalid_grid');continue;}
-     const a=paper(g.startMm),c=paper(g.endMm);
+     const a=paperPoint(g.startMm),c=paperPoint(g.endMm);
      const axis=Math.abs(a[0]-c[0])<1e-5?0:Math.abs(a[1]-c[1])<1e-5?1:-1;
      if(axis<0){result.holds.push('oblique_grid_requires_review');continue;}
      groups[axis].push({g,pos:a[axis],min:Math.min(a[1-axis],c[1-axis]),max:Math.max(a[1-axis],c[1-axis])});
@@ -266,18 +278,35 @@ export function planLinkedGridAndLeader(view, samples=[]){
    a.tagEvidence.references?.length===1&&Number.isSafeInteger(a.typeId)&&a.typeId>0&&
    /^\d+x\d+\s+B[+-]\d+\.\d$/.test(a.tagEvidence.text));
  const used=new Set(ann.flatMap(a=>a.tagEvidence?.references?.map(q=>q.elementId)??[]));
- if(sample)for(const d of ev.ducts??[]){
-   if(used.has(d.id)||!Number.isSafeInteger(d.id)||d.id<=0||![d.widthMm,d.heightMm,d.bottomMm].every(finite)||
-      d.widthMm<=0||d.heightMm<=0||!v3(d.centerMm))continue;
-   const a=paper(d.centerMm);
-   const lane=tagLane(a,42,6,occupied,b);if(!lane)continue;
-   const box=[Math.min(a[0],lane.r[0]),Math.min(a[1],lane.r[1]),Math.max(a[0],lane.r[2]),Math.max(a[1],lane.r[3])];
-   if(!inside(box))continue;
-   result.operations.push({operationType:'create_tag',viewId:view.id,elementId:d.id,tagTypeId:sample.typeId,
-      ...world([lane.x,lane.y]),leader:true,reviewedMepLeader:{
+ const ducts=(ev.ducts??[]).filter(d=>!used.has(d.id));
+ const candidates=[];
+ const byId=new Map();
+ for(const d of ducts){
+   if(!Number.isSafeInteger(d.id)||d.id<=0||![d.widthMm,d.heightMm,d.bottomMm].every(finite)||
+      d.widthMm<=0||d.heightMm<=0||!v3(d.centerMm)||!sample){
+      result.review.push({id:d.id,anchor:d.anchor??null,cause:sample?'invalid_native_geometry':'missing_native_dual_field_sample'});continue;
+   }
+   // Measured tag boxes can include a previous leader; never shrink them.
+   const measured=Array.isArray(sample.rect)&&rect(sample.rect)?sample.rect:null;
+   // The historical direct helper permits an unmeasured preview. Public
+   // drawing.audit rejects it before reaching this branch.
+   result.sampleBoundsSource=measured?'native_tag_rect':'legacy_estimate_requires_review';
+   const w=measured?Math.max(42,measured[2]-measured[0]):42;
+   const h=measured?Math.max(6,measured[3]-measured[1]):6;
+   candidates.push({id:d.id,anchor:paperPoint(d.centerMm),measuredRect:[0,0,w,h],priority:d.priority??0});
+   byId.set(d.id,d);
+ }
+ const layout=layoutLabels({labels:candidates,usable:paper.usable??b,viewport:b,
+   obstacles:[...occupied.map((rect,i)=>({id:ann[i]?.id??'annotation:'+i,rect})),...(paper.obstacles??[])]});
+ result.review.push(...layout.review);
+ result.placements=layout.placed;
+ for(const q of layout.placed){
+   const d=byId.get(q.id);
+   result.operations.push({operationType:'create_tag',viewId:view.id,elementId:q.id,tagTypeId:sample.typeId,
+      ...world(q.center),leader:true,reviewedMepLeader:{
         sizeText:Math.round(d.widthMm)+'x'+Math.round(d.heightMm),
-        elevationText:'B'+(d.bottomMm>=0?'+':'')+d.bottomMm.toFixed(1)}});
-   break;
+        elevationText:'B'+(d.bottomMm>=0?'+':'')+d.bottomMm.toFixed(1),
+        ...(q.path.length===3?{elbowMm:world(q.path[1])}:{})}});
  }
  if(!result.operations.some(op=>op.operationType==='create_tag'))result.holds.push(sample?'no_safe_untagged_duct':'missing_native_dual_field_sample');
  return result;

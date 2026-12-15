@@ -22,7 +22,13 @@ internal static class AnnotationInputRules
             !(type.ValueKind == JsonValueKind.String && type.GetString() is { Length: > 1 } reference && reference[0] == '@'))
             throw Invalid("An optional annotation type must be a positive id or a prior @reference when supplied.");
         if(kind=="create_tag" && op.TryGetProperty("reviewedMepLeader",out var request)){
-            if(request.ValueKind!=JsonValueKind.Object || request.EnumerateObject().Count()!=2 || !JsonDefaults.Bool(op,"leader") ||
+            if(request.ValueKind!=JsonValueKind.Object) throw Invalid("Invalid reviewed MEP leader.");
+            var bent=request.TryGetProperty("elbowMm",out var elbow);
+            if(bent && (elbow.ValueKind!=JsonValueKind.Object || elbow.EnumerateObject().Count()!=3 ||
+               new[]{"xMm","yMm","zMm"}.Any(key=>!elbow.TryGetProperty(key,out var p) || p.ValueKind!=JsonValueKind.Number ||
+                   !p.TryGetDouble(out var v) || !double.IsFinite(v) || Math.Abs(v)>1e7)))
+                throw Invalid("Invalid reviewed leader elbow.");
+            if(request.EnumerateObject().Count()!=(bent?3:2) || !JsonDefaults.Bool(op,"leader") ||
                !JsonDefaults.Has(op,"tagTypeId") || !request.TryGetProperty("sizeText",out var size) || !request.TryGetProperty("elevationText",out var elev) ||
                size.ValueKind!=JsonValueKind.String || elev.ValueKind!=JsonValueKind.String || size.GetString() is not {Length:>1 and <=50} s ||
                elev.GetString() is not {Length:>1 and <=50} z || string.IsNullOrWhiteSpace(s) || string.IsNullOrWhiteSpace(z) ||

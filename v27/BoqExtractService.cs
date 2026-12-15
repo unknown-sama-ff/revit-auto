@@ -25,6 +25,8 @@ internal static class BoqExtractService
         BuiltInCategory.OST_StructuralColumns,
         BuiltInCategory.OST_StructuralFraming,
         BuiltInCategory.OST_StructuralFoundation,
+        BuiltInCategory.OST_Truss,
+        BuiltInCategory.OST_StructuralTruss,
         BuiltInCategory.OST_Rebar,
         BuiltInCategory.OST_PipeCurves,
         BuiltInCategory.OST_PipeFitting,
@@ -69,7 +71,7 @@ internal static class BoqExtractService
         }
         else
         {
-            targetCategories.AddRange(DefaultBoqCategories);
+            targetCategories.AddRange(DefaultBoqCategories.Union(IfcExportService.InventoryCategories));
         }
 
         var catFilter = new ElementMulticategoryFilter(targetCategories);
@@ -144,9 +146,14 @@ internal static class BoqExtractService
             {
                 if (details.Count < req.MaxDetailRows)
                 {
+                    long? hostId = el is FamilyInstance fi && bic is ("OST_Doors" or "OST_Windows")
+                        ? fi.Host?.Id.Value : null;
                     details.Add(new
                     {
                         elementId = el.Id.Value,
+                        uniqueId = el.UniqueId,
+                        inventoryValue = el.get_Parameter(IfcExportService.InventoryGuid)?.AsString(),
+                        hostId, missingHost = BoqExtractRules.MissingHost(bic, hostId),
                         discipline,
                         level = levelName,
                         levelEvidence,

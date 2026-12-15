@@ -19,7 +19,11 @@ export function validateAnnotationInput(op){
  }
  if(op.operationType==='create_tag'&&Object.hasOwn(op,'reviewedMepLeader')){
    const req=op.reviewedMepLeader, size=req?.sizeText,z=req?.elevationText;
-   if(!req||typeof req!=='object'||Array.isArray(req)||Object.keys(req).length!==2||op.leader!==true||op.tagTypeId==null||
+   const bent=req!=null&&Object.hasOwn(req,'elbowMm'),p=req?.elbowMm;
+   if(bent&&(!p||typeof p!=='object'||Array.isArray(p)||Object.keys(p).length!==3||
+      !['xMm','yMm','zMm'].every(k=>Number.isFinite(p[k])&&Math.abs(p[k])<=1e7)))
+     throw invalid('Invalid reviewed leader elbow.');
+   if(!req||typeof req!=='object'||Array.isArray(req)||Object.keys(req).length!==(bent?3:2)||op.leader!==true||op.tagTypeId==null||
       [size,z].some(t=>typeof t!=='string'||!t.trim()||t.length<2||t.length>50||/[\u0000-\u001f\u007f]/u.test(t))||
       size.includes(z)||z.includes(size))throw invalid('Native MEP leader requires separate reviewed size/elevation tokens.');
  }

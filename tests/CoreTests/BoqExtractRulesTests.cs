@@ -14,6 +14,38 @@ internal static class BoqExtractRulesTests
 
     public static void Run(Action<string, Action> test)
     {
+        test("All-discipline inventory retains legacy MEP bytes and rejects malformed UniqueIds", () =>
+        {
+            const string id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee-12345678";
+            if (IfcExportRules.InventoryCode(id) != "RA-AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE-12345678") throw new Exception();
+            foreach (var invalid in new string?[] { null, "", id+"\n", id.Replace('a','!'), "42" })
+                Throws("invalid_ifc_export_request", () => IfcExportRules.InventoryCode(invalid));
+        });
+        test("All-discipline scope is opt-in and requires a scoped IFC4 mapping", () =>
+        {
+            if (IfcExportRules.AllDisciplines(Json("{}")) || !IfcExportRules.AllDisciplines(Json("""{"inventoryScope":"allDisciplines"}"""))) throw new Exception();
+            Throws("invalid_ifc_export_request", () => IfcExportRules.AllDisciplines(Json("""{"inventoryScope":null}""")));
+            var request = JsonSerializer.Serialize(new { documentIdentity="doc", expectedRevision=1,
+                outputDirectory=Path.Combine(Path.GetTempPath(), "revit-auto-exports"), fileName="test.ifc",
+                inventoryScope="allDisciplines", filterViewId=42, inventoryPset=true, ifcVersion="IFC4" });
+            if (!IfcExportRules.Parse(Json(request)).AllDisciplines) throw new Exception();
+            Throws("invalid_ifc_export_request", () => IfcExportRules.Parse(Json(request.Replace("IFC4","IFC2x3CV2"))));
+            Throws("invalid_ifc_export_request", () => IfcExportRules.Parse(Json(request.Replace("true","false"))));
+            foreach(var entity in new[]{"IfcWall","IfcDoor","IfcWindow","IfcSlab","IfcCurtainWall","IfcStair","IfcColumn","IfcBeam","IfcFooting","IfcElementAssembly","IfcPipeSegment"})
+                if(!IfcExportRules.InventoryEntities.Contains(entity)) throw new Exception(entity);
+            if(!IfcExportRules.InventoryMapping.Contains("InventoryCode\tText\tRevitAuto_InventoryCode")) throw new Exception();
+        });
+        test("BOQ all-discipline categories and missing hosts never guess source ownership", () =>
+        {
+            foreach(var c in new[]{"Walls","Doors","Windows","Floors","CurtainWallPanels","CurtainWallMullions","Stairs"})
+                if(BoqExtractRules.ClassifyDiscipline("OST_"+c)!="Architecture") throw new Exception(c);
+            foreach(var c in new[]{"StructuralColumns","StructuralFraming","StructuralFoundation","Truss","StructuralTruss"})
+                if(BoqExtractRules.ClassifyDiscipline("OST_"+c)!="Structure") throw new Exception(c);
+            foreach(var c in new[]{"DuctInsulations","PipeInsulations","FireAlarmDevices","CableTrayFitting"})
+                if(BoqExtractRules.ClassifyDiscipline("OST_"+c)!="MEP") throw new Exception(c);
+            if(!BoqExtractRules.MissingHost("OST_Doors",null) || !BoqExtractRules.MissingHost("OST_Windows",-1) ||
+                BoqExtractRules.MissingHost("OST_Doors",4) || BoqExtractRules.MissingHost("OST_Walls",null)) throw new Exception();
+        });
         test("BOQ railing attribution uses native hosts and refuses ambiguous or absent evidence", () =>
         {
             if (BoqExtractRules.ResolveRailingLevel(100, 200, [300]) != (100L, "native-railing-level") ||
