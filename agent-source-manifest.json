@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "kind": "reusable-agent-source",
-  "generatedAtUtc": "2026-12-15T01:02:56.557Z",
+  "generatedAtUtc": "2026-12-15T01:06:19.146Z",
   "publicationPerformed": false,
   "counts": {
     "files": 686,
@@ -2669,8 +2669,8 @@
     {
       "path": "v27/ConnectionStatus.cs",
       "source": "v27/ConnectionStatus.cs",
-      "bytes": 12680,
-      "sha256": "2ea4bfd635d0f7fdbadcaa42eabb3e875e7409f7a3abbfd119bfbca2cd3d20ea"
+      "bytes": 12597,
+      "sha256": "79e9f795cdb8e27d7bb12bc3ac1541bfcf7dc4c26d493be8f85e27b90a5c4a49"
     },
     {
       "path": "v27/ConnectorReadPolicy.cs",

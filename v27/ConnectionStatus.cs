@@ -193,9 +193,7 @@ public sealed class ConnectionStatus : IExternalCommand
                 if (targetView is not null)
                 {
                     uiDoc.RequestViewChange(targetView);
-                    window?.ShowLocateMessage(CurrentLanguage == UiLanguage.EnUs
-                        ? $"View-only batch; switched to: {targetView.Name}"
-                        : $"该批次仅涉及视图，已切换到：{targetView.Name}");
+                    window?.ShowLocateMessage(L($"该批次仅涉及视图，已切换到：{targetView.Name}", $"View-only batch; switched to: {targetView.Name}"));
                     window?.EnterCompactMode();
                     return;
                 }
