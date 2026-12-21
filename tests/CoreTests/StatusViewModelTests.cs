@@ -254,8 +254,29 @@ static class StatusViewModelTests
             var summary = StatusViewModel.FormatClipboardSummary(snapshot, clean, true, UiLanguage.EnUs);
             if (!summary.Contains("(Connected)") ||
                 !summary.Contains("Document: No active project") ||
+                !summary.Contains("Checkpoint save: off (max 10)") ||
                 !summary.Contains("Health: 12 calls · 0 failed · peak 18 ms | HotReload: ready"))
                 throw new Exception("Unexpected English clipboard summary: " + summary);
+        });
+
+        test("StatusViewModel formats stage checkpoint summary in Chinese and English with and without receipt", () =>
+        {
+            var empty = new StageCheckpointSaveSettings(Enabled: false, MaxBackups: 10);
+            if (StatusViewModel.FormatStageCheckpointSummary(empty, UiLanguage.ZhCn) != "保留上限 10 份 · 当前模型尚无检查点记录" ||
+                StatusViewModel.FormatStageCheckpointSummary(empty, UiLanguage.EnUs) != "Keep up to 10 · No checkpoint yet for active model")
+                throw new Exception("Unexpected empty stage checkpoint summary");
+
+            var savedUtc = DateTimeOffset.Parse("2026-12-15T08:30:00Z");
+            var withReceipt = new StageCheckpointSaveSettings(
+                Enabled: true,
+                MaxBackups: 15,
+                LastBackupPath: Path.Combine("D:", "models", "_checkpoints", "demo-stage1-20261215-163000.rvt"),
+                LastSavedUtc: savedUtc);
+            var zh = StatusViewModel.FormatStageCheckpointSummary(withReceipt, UiLanguage.ZhCn);
+            var en = StatusViewModel.FormatStageCheckpointSummary(withReceipt, UiLanguage.EnUs);
+            if (!zh.Contains("保留上限 15 份") || !zh.Contains("demo-stage1-20261215-163000.rvt") ||
+                !en.Contains("Keep up to 15") || !en.Contains("demo-stage1-20261215-163000.rvt"))
+                throw new Exception($"Unexpected stage checkpoint receipt summary: {zh} / {en}");
         });
     }
 }

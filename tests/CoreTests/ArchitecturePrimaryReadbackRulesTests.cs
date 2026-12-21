@@ -13,6 +13,18 @@ internal static class ArchitecturePrimaryReadbackRulesTests
 
     public static void Run(Action<string, Action> test)
     {
+        test("native wall-end cut requires a three-edge notch at the true axis endpoint", () =>
+        {
+            (double X,double Z)[] ring = [(0,0),(4200,0),(4200,2400),(1200,2400),
+                (1200,3000),(4200,3000),(4200,4300),(0,4300)];
+            var match = ArchitecturePrimaryReadbackRules.ReadWallEndNotches(ring,4200,2700,3000,600);
+            if (match.Count != 1 || match[0] != (1200,4200,2400,3000))
+                throw new Exception("Exact native end notch was not reconstructed.");
+            if (ArchitecturePrimaryReadbackRules.ReadWallEndNotches(ring,4500,2700,3000,600).Count != 0 ||
+                ArchitecturePrimaryReadbackRules.ReadWallEndNotches(ring,4200,2703,3000,600).Count != 0 ||
+                ArchitecturePrimaryReadbackRules.ReadWallEndNotches(ring,4200,2700,3000,601).Count != 0)
+                throw new Exception("An unproven wall endpoint, station or dimension was accepted.");
+        });
         test("wall readback compares type level geometry height offset and flags", () =>
         {
             var op = Json("""{"operationType":"create_wall","wallTypeId":10,"levelId":20,"start":{"xMm":0,"yMm":0,"zMm":0},"end":{"xMm":3000,"yMm":0,"zMm":0},"heightMm":3000,"offsetMm":100,"flip":false,"structural":true}""");

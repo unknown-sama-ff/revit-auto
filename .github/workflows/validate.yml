@@ -8,6 +8,8 @@ on:
 permissions:
   contents: read
 
+# Portable contracts only. Installed Autodesk SDK validation is isolated on Windows.
+# Supported native years: 2025 and 2026 (.NET 8), 2027 (.NET 10); no net48 fallback.
 jobs:
   portable-contracts:
     name: Portable MCP and core contracts

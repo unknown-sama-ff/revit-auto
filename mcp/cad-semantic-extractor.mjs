@@ -1,8 +1,12 @@
 import { readCadText, writeNewArtifact } from './local-files.mjs';
+import { cadBlockName, collectCadXrefs, decodeHatchBoundary, readLeader } from './cad-dxf-evidence.mjs';
+
+import { buildExpectedScopeLedger, scopeFloorKey } from './cad-expected-scope.mjs';
+import { parseCodeDimensions, validFloorQuantities } from './cad-scope-matching.mjs';
 
 const FOUNDATION_PRIMITIVE_FIELDS = {
   CIRCLE: ['p', 'r'],
-  INSERT: ['p', 'b', 's', 'r', 'a'],
+  INSERT: ['p', 'b', 's', 'r', 'a', 'effectiveBlockName', 'effectiveNameSource', 'dynamicProperties'],
   LINE: ['p1', 'p2'],
   LWPOLYLINE: ['pts', 'c', 'b']
 };
@@ -26,18 +30,6 @@ function cleanCadText(raw) {
     .replace(/%%[uUcCdDpP]/g, '')
     .replace(/\s+/g, ' ')
     .trim();
-}
-
-const openingCodePattern = /^(GFMJ|GFMY|GFMB|FMB|FM[甲乙丙]?|FJM|MLC|FC[JY]?|LBY|BYC|GM|LM|TM|DM|CM|MQ|MC|LC|GC|TC|PC|GDC|M|C)[\s_-]*(\d{2,3})(\d{2})(-[0-9A-Za-z]+)?$/iu;
-
-function parseCodeDimensions(code) {
-  const m = openingCodePattern.exec(code);
-  if (!m) return null;
-  const prefix = m[1].toUpperCase();
-  const widthMm = Number(m[2]) * 100;
-  const heightMm = Number(m[3]) * 100;
-  if (widthMm < 300 || widthMm > 20000 || heightMm < 300 || heightMm > 15000) return null;
-  return { prefix, widthMm, heightMm, code: prefix + m[2] + m[3] + (m[4] ?? '') };
 }
 
 export function classifyOpeningCode(code, description = '') {
@@ -64,9 +56,9 @@ export function classifyOpeningCode(code, description = '') {
     category = 'fire_door';
     fireRating = '丙级';
     materialClass = 'steel_fire_door';
-  } else if (/^FM/.test(prefix)) {
+  } else if (/^G?FM/.test(prefix)) {
     category = 'fire_door';
-    fireRating = '防火门';
+    fireRating = dims?.grade ? dims.grade+'级' : '防火门';
     materialClass = 'steel_fire_door';
   } else if (/^MLC|^MC/.test(prefix)) {
     category = 'door_window_combo';
@@ -80,7 +72,7 @@ export function classifyOpeningCode(code, description = '') {
   } else if (/^LM/.test(prefix)) {
     category = 'aluminum_glass_door';
     materialClass = 'aluminum_glass';
-  } else if (/^M|^TM|^DM|^CM/.test(prefix)) {
+  } else if (/^M|^TM|^DM|^CM|^BM|^ZM/.test(prefix)) {
     category = 'door';
     materialClass = 'wood_or_composite_door';
   } else if (/^LBY|^BY/.test(prefix)) {
@@ -242,6 +234,7 @@ function parseScheduleTables(textRecords) {
   const headers = textRecords.filter(t => t.text === '设计编号' || t.text === '门窗编号' || t.text === '编号');
   const tables = [];
   const codeMap = new Map();
+  const scheduleRows = [];
 
   for (const hdr of headers) {
     const sub = textRecords.filter(t =>
@@ -257,7 +250,8 @@ function parseScheduleTables(textRecords) {
     const typeCol = headerBand.find(t => /^类型$|^门窗类型$|^形式$/.test(t.text));
     const noteCol = headerBand.find(t => /^备注$|^说明$/.test(t.text));
     const floorCols = headerBand
-      .filter(t => t.x > hdr.x + 1200 && (!totCol || t.x < totCol.x - 150) && /^(?:B\d+|-\d+|\d{1,2}F?|RF|屋面|夹层)$/i.test(t.text))
+      .filter(t => t.x > hdr.x + 1200 && (!totCol || t.x < totCol.x - 150) &&
+        /^(?:B[1-9]\d*|[1-9]\d{0,2}F|RF|MEZZ|MRF)$/u.test(scopeFloorKey(t.text)))
       .sort((a, b) => a.x - b.x);
     const titleObj = sub.find(t => /门表|窗表|门窗表|防火卷帘表/.test(t.text));
     const rows = [];
@@ -267,9 +261,25 @@ function parseScheduleTables(textRecords) {
       if (Math.abs(t.x - hdr.x) > 900 || t.y >= hdr.y - 150) continue;
       if (!parseCodeDimensions(t.text.toUpperCase())) continue;
       const rowItems = sub.filter(c => Math.abs(c.y - t.y) < 180);
-      const totCell = totCol
-        ? rowItems.find(c => Math.abs(c.x - totCol.x) < 700 && /^\d+$/.test(c.text))
-        : null;
+      // Adjacent quantity columns can be much closer than a text width. Assign
+      // each numeric cell to only its nearest header. Never choose by input order.
+      const columns = [...floorCols,...(totCol?[totCol]:[])];
+      const quantityCells = new Map(columns.map(c=>[c,[]]));
+      let ambiguousCells = false;
+      for (const c of rowItems) {
+        if (!/^\d+$/.test(c.text) || !columns.length) continue;
+        const distances=columns.map(col=>Math.abs(c.x-col.x));
+        const closest=Math.min(...distances);
+        const col=columns[distances.indexOf(closest)];
+        if (closest >= (col===totCol?700:260)) continue;
+        if (distances.indexOf(closest)!==distances.lastIndexOf(closest)) {
+          ambiguousCells=true;
+          continue;
+        }
+        quantityCells.get(col).push(c);
+      }
+      const totals=quantityCells.get(totCol)??[];
+      const totCell=totals.length===1?totals[0]:null;
       const sizeCell = sizeCol
         ? rowItems.find(c => Math.abs(c.x - sizeCol.x) < 1200 && /\d+\s*[xX×\*]\s*\d+/.test(c.text))
         : rowItems.find(c => /\d{3,5}\s*[xX×\*]\s*\d{3,5}/.test(c.text));
@@ -283,10 +293,14 @@ function parseScheduleTables(textRecords) {
         ? rowItems.find(c => Math.abs(c.x - noteCol.x) < 2500 && c.text !== '-' && c.text.length >= 2)
         : null;
       let perFloorQty = null;
+      const floorQuantities=[];
       if (floorCols.length > 0) {
         const floorMap = {};
         for (const fc of floorCols) {
-          const cell = rowItems.find(c => Math.abs(c.x - fc.x) < 260 && /^\d+$/.test(c.text));
+          const cells=quantityCells.get(fc);
+          const cell=cells.length===1?cells[0]:null;
+          floorQuantities.push({floorKey:scopeFloorKey(fc.text),columnHandle:fc.handle,columnCoordinates:fc.coordinates,
+            quantity:cell?Number(cell.text):null,quantityHandle:cell?.handle,quantityCoordinates:cell?.coordinates});
           if (cell) {
             const n = Number(cell.text);
             if (n > 0) floorMap[fc.text.toUpperCase()] = n;
@@ -322,6 +336,13 @@ function parseScheduleTables(textRecords) {
         scheduleQty: qty
       };
       rows.push(entry);
+      scheduleRows.push({
+        src:t.src,code:entry.code,handle:t.handle,coordinates:t.coordinates,quantity:totCell ? qty : null,
+        quantityHandle:totCell?.handle,quantityCoordinates:totCell?.coordinates,
+        ...(floorQuantities.length?{floorQuantities}:{}),
+        quantityIssue:ambiguousCells || totals.length!==1 ? 'schedule_total_unverified' :
+          floorQuantities.length && !validFloorQuantities(floorQuantities,qty) ? 'schedule_floor_quantities_unverified' : null
+      });
       const existing = codeMap.get(entry.code);
       if (!existing || qty > existing.scheduleQty) codeMap.set(entry.code, entry);
     }
@@ -336,7 +357,7 @@ function parseScheduleTables(textRecords) {
     }
   }
 
-  return { tables, scheduleCodes: codeMap };
+  return { tables, scheduleCodes: codeMap, scheduleRows };
 }
 
 export async function extractCadSemantics(input) {
@@ -398,20 +419,45 @@ export async function extractCadSemantics(input) {
   const foundationCapEntities = [];
   const steelBeamEntities = [];
   const dropSlabEntities = [];
+  const leaders = [], hatches = [], xrefRecords = [], dynamicBlocks = [];
 
   for (const rec of allRecords) {
     const t = rec.t || rec.type;
     const layer = String(rec.l || rec.layer || '0');
     const srcLabel = rec.__src;
+    const identity = { src: srcLabel, layer, handle: rec.h ?? rec.handle ?? null };
+    if (t === 'XREF') {
+      xrefRecords.push(rec);
+      continue;
+    }
+    if (t === 'HATCH' || t === 'DXF_RAW' && rec.entityType === 'HATCH') {
+      hatches.push({ ...identity, ...decodeHatchBoundary(rec) });
+      continue;
+    }
+    if (['LEADER', 'MLEADER', 'MULTILEADER'].includes(t)) {
+      const leader = readLeader(rec);
+      leaders.push({ ...identity, type: t, ...leader });
+      // The 340 annotation may also have its own TEXT/MTEXT record. Preserve
+      // explicit links rather than creating a second text or a second room.
+      continue;
+    }
+    const blockName = t === 'INSERT' ? cadBlockName(rec) : '';
+    if (t === 'INSERT' && typeof rec.effectiveBlockName === 'string' &&
+        rec.effectiveBlockName.trim() && rec.effectiveNameSource !== 'blockDefinition') {
+      dynamicBlocks.push({ ...identity, blockName: rec.b ?? rec.blockName, effectiveBlockName: blockName,
+        effectiveNameSource: rec.effectiveNameSource ?? null,
+        dynamicProperties: Array.isArray(rec.dynamicProperties) ? rec.dynamicProperties.slice(0, 32) : [] });
+    }
 
     // Layer-driven geometric cues
     if (/栏杆|扶手|railing|balustrade/i.test(layer) && (t === 'LINE' || t === 'LWPOLYLINE' || t === 'POLYLINE')) {
       guardrailVectorLayers.set(layer, (guardrailVectorLayers.get(layer) || 0) + 1);
     }
-    if (/^pile|桩/i.test(layer) && (t === 'CIRCLE' || t === 'INSERT' || t === 'LWPOLYLINE')) {
+    if ((/^pile|桩/i.test(layer) || /^pile|桩/i.test(blockName)) && (t === 'CIRCLE' || t === 'INSERT' || t === 'LWPOLYLINE')) {
       pileEntities.push(foundationPrimitiveEvidence(rec, srcLabel, layer, t));
     }
-    if (/^base_de|^base_dash|承台|独基|基础/i.test(layer) && (t === 'LWPOLYLINE' || t === 'LINE' || t === 'INSERT')) {
+    if ((/^base_de|^base_dash|承台|独基|基础/i.test(layer) || /^base_de|^base_dash|承台|独基|基础/i.test(blockName)) &&
+        (t === 'LWPOLYLINE' || t === 'LINE' || t === 'INSERT')) {
       foundationCapEntities.push(foundationPrimitiveEvidence(rec, srcLabel, layer, t));
     }
     if (/beam_steel|钢梁|钢结构/i.test(layer) && (t === 'LINE' || t === 'LWPOLYLINE')) {
@@ -422,9 +468,14 @@ export async function extractCadSemantics(input) {
     }
 
     // Plan INSERT attributes (doors/windows/louvers/fire-doors/curtain-walls)
-    if (t === 'INSERT' && Array.isArray(rec.a) && rec.a.length > 0) {
-      for (const attr of rec.a) {
-        const val = cleanCadText(String(attr?.val ?? attr?.value ?? ''));
+    if (t === 'INSERT') {
+      const attrs = rec.a ?? rec.attributes;
+      const values = Array.isArray(attrs)
+        ? attrs.filter(a => a?.visible !== false).map(a => a?.val ?? a?.value ?? '') : [];
+      // One occurrence per INSERT. A specific instance code outranks a generic
+      // definition; when attributes do not identify an opening, try the true name.
+      for (const value of [...values, blockName]) {
+        const val = cleanCadText(String(value));
         const tag = classifyOpeningCode(val);
         if (tag.widthMm !== null) {
           planInsertTagCounts.set(tag.code, (planInsertTagCounts.get(tag.code) || 0) + 1);
@@ -444,7 +495,8 @@ export async function extractCadSemantics(input) {
       if (!text) continue;
       const x = Math.round(rec.p?.[0] ?? 0);
       const y = Math.round(rec.p?.[1] ?? 0);
-      textRecords.push({ src: srcLabel, layer, text, x, y });
+      textRecords.push({ src: srcLabel, layer, text, x, y, handle:identity.handle,
+        coordinates:Number.isFinite(rec.p?.[0]) && Number.isFinite(rec.p?.[1]) ? {xMm:rec.p[0],yMm:rec.p[1]} : null });
 
       // Guardrails vs Parapets
       if (/护窗栏杆/.test(text)) {
@@ -508,7 +560,7 @@ export async function extractCadSemantics(input) {
   }
 
   // Merge Schedule Tables + Plan INSERT tags into unified opening inventory
-  const { tables: scheduleTables, scheduleCodes } = parseScheduleTables(textRecords);
+  const { tables: scheduleTables, scheduleCodes, scheduleRows } = parseScheduleTables(textRecords);
   const detailSills = detailSillHeights(textRecords);
   const aliasesByCode = new Map();
   const planWidthsByCode = new Map();
@@ -620,7 +672,20 @@ export async function extractCadSemantics(input) {
     readOnly: !input.outputJsonPath,
     sources: sourceStats,
     totalRecordsScanned: allRecords.length,
+    expectedScopeLedger: buildExpectedScopeLedger({
+      primitives:allRecords, scheduleRows,
+      coordinateFrame:input.scopeOptions?.coordinateFrame, frames:input.scopeOptions?.frames,
+      elevationCallout:extractElevationCallout,
+      isRoomLabel:name=>ROOM_NAME_REGEX.test(name),
+      openingCode:value=>parseCodeDimensions(cleanCadText(String(value ?? '')).toUpperCase())?.code
+    }),
     totalTextsScanned: textRecords.length,
+    xrefs: collectCadXrefs(xrefRecords),
+    dynamicBlocks: { count: dynamicBlocks.length, samples: dynamicBlocks.slice(0, 20) },
+    leaders: { count: leaders.length, reviewCount: leaders.filter(x => x.requiresReview).length,
+      samples: leaders.slice(0, 30) },
+    hatches: { count: hatches.length, reviewCount: hatches.filter(x => x.status === 'review').length,
+      samples: hatches.slice(0, 30).map(({ loops, ...row }) => ({ ...row, loopCount: loops.length })) },
     openings: {
       scheduleTables,
       categoryTotals: openingCategoryTotals,
@@ -679,6 +744,9 @@ export async function extractCadSemantics(input) {
   if (typeof input.outputJsonPath === 'string' && input.outputJsonPath.trim()) {
     const artifact = {
       ...report,
+      leaders: { ...report.leaders, records: leaders },
+      dynamicBlocks: { ...report.dynamicBlocks, records: dynamicBlocks },
+      hatches: { ...report.hatches, records: hatches },
       elevations: { ...report.elevations, callouts: elevationCallouts },
       rooms: { ...report.rooms, labels: roomLabels },
       structure: { ...report.structure, pilePrimitives: pileEntities, foundationCapPrimitives: foundationCapEntities }

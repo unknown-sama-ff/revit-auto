@@ -349,6 +349,33 @@ internal static class ArchitecturePrimaryReadbackRules
         ArchitecturePlacementReadbackRules.Require(expected.Placement, actual.Placement);
     }
 
+    internal static IReadOnlyList<(double Left, double Right, double Bottom, double Top)> ReadWallEndNotches(
+        IReadOnlyList<(double X, double Z)> ring, double wallLength, double station, double width, double height)
+    {
+        const double tolerance = .10;
+        var result = new List<(double, double, double, double)>();
+        bool Near(double a, double b) => Math.Abs(a - b) <= tolerance;
+        if (!double.IsFinite(wallLength) || !double.IsFinite(station) || !double.IsFinite(width) ||
+            !double.IsFinite(height) || wallLength <= 0 || width <= .2 || height <= .2 || ring.Count < 8 ||
+            ring.Any(p => !double.IsFinite(p.X) || !double.IsFinite(p.Z))) return result;
+        (double X, double Z) P(int i) => ring[(i + ring.Count) % ring.Count];
+        for (var i = 0; i < ring.Count; i++)
+        {
+            var a=P(i); var b=P(i+1); var c=P(i+2); var d=P(i+3);
+            var previous=P(i-1); var next=P(i+4);
+            if (!Near(a.X,d.X) || !Near(b.X,c.X) || !Near(a.Z,b.Z) || !Near(c.Z,d.Z) ||
+                !Near(previous.X,a.X) || !Near(next.X,d.X) ||
+                (previous.Z-a.Z)*(d.Z-a.Z) >= 0 || (next.Z-d.Z)*(a.Z-d.Z) >= 0 ||
+                (!Near(a.X,0) && !Near(a.X,wallLength))) continue;
+            var left=Math.Min(a.X,b.X); var right=Math.Max(a.X,b.X);
+            var bottom=Math.Min(a.Z,d.Z); var top=Math.Max(a.Z,d.Z);
+            if (left < -tolerance || right > wallLength+tolerance || !Near(right-left,width) ||
+                !Near(top-bottom,height) || Math.Abs((left+right)/2-station)>2) continue;
+            result.Add((left,right,bottom,top));
+        }
+        return result;
+    }
+
     internal static bool SameOpeningSize(double widthMm, double heightMm, double otherWidthMm, double otherHeightMm) =>
         widthMm > 0 && heightMm > 0 && otherWidthMm > 0 && otherHeightMm > 0 &&
         Math.Abs(widthMm - otherWidthMm) <= 1.0 && Math.Abs(heightMm - otherHeightMm) <= 1.0;
@@ -362,6 +389,15 @@ internal static class ArchitecturePrimaryReadbackRules
                 "The target must have finite positive nominal dimensions and match the original within 1 mm unless allowSizeChange is true.");
         return before with { Hosted = before.Hosted with { TypeId = typeId }, WidthMm = widthMm, HeightMm = heightMm };
     }
+
+    internal static bool IsFlushFrame(double hostFaceA, double hostFaceB, double frameMin, double frameMax,
+        double hostStart, double hostEnd, double bodyStart, double bodyEnd, double toleranceMm = .5) =>
+        new[] {hostFaceA, hostFaceB, frameMin, frameMax, hostStart, hostEnd, bodyStart, bodyEnd, toleranceMm}.All(double.IsFinite)
+        && toleranceMm is > 0 and <= 1 && Math.Abs(hostFaceA-hostFaceB)>toleranceMm
+        && frameMax>frameMin && hostEnd>hostStart && bodyEnd>bodyStart
+        && Math.Abs(frameMin-Math.Min(hostFaceA,hostFaceB))<=toleranceMm
+        && Math.Abs(frameMax-Math.Max(hostFaceA,hostFaceB))<=toleranceMm
+        && bodyStart >= hostStart-toleranceMm && bodyEnd <= hostEnd+toleranceMm;
 
     internal static void RequireHostedOpeningType(HostedOpeningTypeReadback expected, HostedOpeningTypeReadback actual)
     {

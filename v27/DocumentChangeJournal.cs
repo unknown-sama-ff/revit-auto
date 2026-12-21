@@ -22,7 +22,15 @@ internal sealed class DocumentChangeJournal(int capacity = 128, int elementLimit
         records.Enqueue(new(revision,DateTimeOffset.UtcNow,operation,names.ToArray(),a.Take(elementLimit).ToArray(),m.Take(elementLimit).ToArray(),d.Take(elementLimit).ToArray(),a.Length,m.Length,d.Length,a.Length>elementLimit||m.Length>elementLimit||d.Length>elementLimit));
         while(records.Count>capacity)records.Dequeue();
     }
-    public object Since(long sinceRevision, long currentRevision, int limit=40)
+    // A rollback may raise DocumentChanged even when it leaves no native delta.
+    // This receipt is only for local non-mutating exports; it never revalidates a stale plan.
+    internal static bool ProvesSingleEmptyRollback(DocumentChangeHistory history, string transactionName)
+        => history.HistoryComplete && !history.HasMore && history.CurrentRevision == history.SinceRevision + 1
+           && history.Changes is [var change] && change.Revision == history.CurrentRevision
+           && change.Operation == "TransactionRolledBack" && change.TransactionNames is [var name] && name == transactionName
+           && !change.ElementIdsTruncated && change.AddedCount == 0 && change.ModifiedCount == 0 && change.DeletedCount == 0
+           && change.AddedElementIds.Length == 0 && change.ModifiedElementIds.Length == 0 && change.DeletedElementIds.Length == 0;
+    public DocumentChangeHistory Since(long sinceRevision, long currentRevision, int limit=40)
     {
         if(sinceRevision<0||sinceRevision>currentRevision)throw new ArgumentOutOfRangeException(nameof(sinceRevision));
         var matching=records.Where(r=>r.Revision>sinceRevision&&r.Revision<=currentRevision).ToArray();

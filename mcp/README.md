@@ -156,8 +156,132 @@ For delivery, opt into `inventoryScope: "allDisciplines"` with `coordinationTake
 | `clearance` | `lowestMm` from native headroom audit, across covered floor/support samples |
 | `mep` | `openEnds` (after confirmed legal boundaries), `islands`, `oneWay` from disconnect and connected-component audits |
 | `ifc` | `schema: "IFC4"`, `inventoryScope: "allDisciplines"`, `identityCovered`, `identityConflicts` from IFC4 Pset reconciliation |
-| `boq` | `inventoryScope: "allDisciplines"`, `missing` from the coordination quantity takeoff |
+| `boq` | `inventoryScope: "allDisciplines"`, `missing` from the coordination quantity takeoff; optional `missingHostCount`, `zeroQuantityCount`, `openingAreaUncalibrated`, `healthWarnings`, `healthBlockers` from the same BOQ extraction revision |
 | `drawing` | `awaitingReview`, `overlaps`, `outOfBounds` from actual sheet evidence and label review |
 | `bridge` | `sha256`, `complete`, and the structured payload from `revit_bridge_health` |
 
+For BOQ opening quantities, use `openingAreaM2` and inspect `openingAreaSource`. The original `areaM2` and legacy rollups are not redefined. Health evidence is additive: hosted openings with no host or confirmed zero-quantity bodies warn in `fast` and block formal issue in `precision`; uncalibrated openings and heuristic findings are warnings. An older receipt without health evidence preserves its original evaluation, not a new health Pass.
+
 Thresholds affect this **report only**. They never relax a native transaction gate. Minimum headroom cannot be configured below 2,200 mm; hard clashes and one-way connections remain zero-tolerance. A finding that violates a hard limit is a **Blocker** even if the remaining coverage is incomplete; otherwise omitted/partial/stale evidence stays **unknown**, not Pass. Unresolved soft findings are **Warning**. The output returns JSON with individual checks, coverage gaps and original digests, and a Markdown table.
+### 阶段检查点（独立于建模档位）
+
+- 默认关闭。面板先读 `revit_context_get` 返回的 `stageCheckpointSave.enabled`、`maxBackups`、`lastBackupPath`、`lastSavedUtc`；最近路径和时间仅对应当前本地模型，没有记录时为 `null`。只有明确要求变更偏好才调用 `revit_lifecycle_checkpoint_preference_set({enabled, maxBackups})`，范围 1–50，默认 10；该调用不保存模型。
+- 显式的阶段收口流程：读取同文档修订，调用 `revit_lifecycle_checkpoint_prepare({documentIdentity, expectedRevision, stageId})` 获得 10 分钟预览，随后仅调用一次 `revit_lifecycle_checkpoint_save_once({operationId, requestSha256, authorization})`。快速档开启偏好时可用 `authorization: null`；快速档未开启或精细档，必须先由用户明确授权该预览，才可传 `CONFIRM_STAGE_CHECKPOINT_SAVE`。工具不自行证明聊天身份。不会在普通建模计划完成、切档、只读查询或 UI 初始化时自动保存。
+- 原生检查当前 RVT 的身份、修订、固定本地磁盘文件及字节摘要；未落盘、只读、工作共享/云、正在编辑、有待提交计划、原生警告、未覆盖的碰撞检查或保存以来未解释的删除一律不放行。碰撞是有界的建筑、结构与机电模型类别原生实体扫描（含已加载链接），不接受调用方提交的“零碰撞”计数或豁免；无可信注册证据的碰撞按阻断处理。也不替代精细档的正式签发体检。
+- 只有已校验的 `_checkpoints/<模型名>-<阶段>-<UTC yyyyMMdd-HHmmss>.rvt` 备份才可进入 `Document.Save()`。保存需匹配原生成功事件、文档清洁状态、同一文件路径及磁盘回读。回执提供 `backupPath`、`backupSha256`、`backupBytes`、`savedSha256`、`elapsedMs` 和 `health`。轮替只删私有账册中能验证文件身份及哈希属于插件的旧备份；其它文件保留。原生保存后若轮替失败，显示维护告警，不以重试保存处理。
+- 遇断连、超时或 `save_outcome_unknown`，只读 `revit_lifecycle_checkpoint_get({operationId, requestSha256})`；不得重发保存。核心重载后若会话收据不可用，人工核对磁盘文件、备份及私有尝试记录。此流程不关闭、重启或重新打开 Revit。
+
+
+### 工具档案和按需 Schema
+
+默认 `full` 继续注册全部工具。通过 `node revit-custom.mjs --profile core` 或 `REVIT_AUTO_TOOL_PROFILE=cad_modeling` 可以缩小会话初始工具清单。预置档有 `core`、`cad_modeling`、`mep_coord`、`audit_delivery` 和 `full`；环境变量也支持 `cad,structure` 这类分组组合（始终加上 `core`）。启动参数优先，配置拼错时拒绝启动。
+
+- `revit_toolsets`：以 `action` 选择 `list`、`activate` / `deactivate`（另须 `group`）、`profile`（另须 `profile`）或 `reset`。只影响本个 MCP 会话；可见集合实际改变时通知客户端。
+- `REVIT_AUTO_SCHEMA_MODE=facade` 固定只列核心与三个工具控制入口。用 `revit_describe_tool` 获取目标工具完整输入 Schema；用 `revit_call_tool` 传 `{ name, arguments }` 按需调用。两者的 `name` 都接受逻辑 API 名或 MCP 工具名。
+- 档案不是安全角色。切换分组、Schema 查询和转发不会授予写权限；转发仍走目标的参数校验、原回调和既有审批/授权门禁。不要用它替代计划预览或用户批准。
+
+`revit_file_info` 只读检查本地 RVT/RFA/RTE 的 OLE 文件头和 `BasicFileInfo`，不调用或启动 Revit。可用 `path`、`paths` 或非递归 `directory` 三选一；`maxFiles` 默认 25、最多 100。未确认的版本或工作共享信息保持空值；这不是模型完整性检查。返回的中心路径仅是原文件记录，探针不会访问该位置，不宜用于公开日志。
+
+### 多实例、弹窗与原生 API 只读帮助
+
+- **多 Revit 实例**：未指定 `REVIT_AI_CONFIG` 时，MCP 发现本地版本／PID 注册，并验证 PID、进程启动时间和目标标识。多个活跃实例时返回 `ambiguous_target`；先用 `revit_target_list` 查看，再用 `revit_target_switch` 选 `targetId`（或 PID＋可选年份）。`{ reset: true }` 清除会话绑定。切目标不会切换 Revit 文档或改变模型；旧实例的计划不能在另一实例确认。注册中含本地令牌，不能对外分享。显式 `REVIT_AI_CONFIG` 仍独占，不扫描其他实例；未发现注册时才考虑 legacy 配置。
+- **弹窗策略**：设置面板可分别选择“自动取消保存提醒（永不保存）”与“自动关闭外部工具失败通知”。保存提醒默认开启、外部工具失败默认关闭；只处理精确白名单，普通保存确认和未知弹窗原样保留。测试副本生命周期租约期间全部保留给停机门禁。无效本地配置禁止自动关闭；环境变量 `REVIT_AUTO_CLOSE_DIALOGS`、`REVIT_AUTO_CLOSE_SAVE_REMINDER`、`REVIT_AUTO_CLOSE_EXTERNAL_TOOL_FAILURE` 的 `false`/ `0` 只能关闭。通过 `revit_bridge_health` 查看有界且脱敏的 `modalDialogPolicy`。
+- **原生 API 帮助**：`revit_api_help` 归 `admin`。用 `{mode:"search", query:"Wall", assembly:"RevitAPI"}` 查找当前已加载的公共类型，或用 `{mode:"type", query:"Autodesk.Revit.DB.Wall", memberKind:"methods", memberFilter:"Create", limit:20}` 查看声明签名。支持分页；短名不唯一时返回候选。不读取活动模型、不调用检索到的方法、不加载外部程序集。
+
+### 批次步骤引用、CAD 空间查询和 PDF 复核
+
+- **步骤输出引用**：保留原有 `@stepId`。少量明确支持的 ElementId 字段可用 `{"$ref":"copied.created[1]"}`；还支持 `elementId`、`changed[0]`、`evidence.materialId` 等白名单 ID。索引从 0 开始，必须指向已声明的前序步骤；隔离组不能跨组引用。原预览保留引用对象，执行前在当前事务组解析并按真实 ID 再验证。越界或原生参数不是 ElementId 时不默认代值、不放行；必须加载支持 `plan-step-ref-v1` 的后端。已有确证／数值专用输入仍不接受推迟引用。
+- **CAD 空间工具**：`revit_cad_profile`、`revit_cad_query`、`revit_cad_cluster_text` 均读取 `geometryJsonlPath`，不启动 CAD。坐标用 JSONL 源坐标；`bbox` 看实体范围，`band` 用零基索引和实体中心确定 X/Y 带，两者互斥。后续分页必须沿用相同查询和未改变的文件，游标只在创建它的 MCP 进程可用。文字聚类支持 `weak`、`normal`、`strong`，字高可显式回退，成组结果用于复核而不是建模授权。
+- **矢量 PDF**：`revit_pdf_qa` 可查空白、文字重叠、有效纸框、字体、预期注记和两版差异；`revit_pdf_read_schedule` 优先读取有笔画网格，退回对齐推断时明确标记。未支持编码、加密、解压上限或以栅格为主的页面不能判 `clean`；工具不做 OCR，不替代实图确认。可把 QA 返回的精简 `deliveryReceipt` 作为 `revit_delivery_readiness` 的可选 `pdfQa`，形成第八项；省略后仍保留原七项。
+
+### 建筑收口、图面装箱与局部复拍
+
+- `revit_geometry_priority_join_plan` 只读接收已检查的相交/相邻对，按显式类别优先级输出候选 `join_geometry`；同级、证据不全和已满足项分别回执，不代为审批。
+- `create_room_finishes`、`split_multilayer_wall`、`split_multilayer_floor`、`excavate_toposolid` 仅通过精确固定文档与修订的原子计划执行；旧插件缺少 `architecture-finish-site-v1` 时在预览派发前拒绝。类型均由调用方显式选定。不能审核的门洞或复杂几何不静默建造。
+- `revit_sheet_pack_plan` 只读排版：可绘区、标题预留、禁放区及间距均纳入几何装箱，溢出项不缩放或强排。操作候选需审批、原生回读与实图复核。
+- `create_family_legend` 要求现有图例、明确样板构件和既有类型；不凭空建图例，旧插件缺少 `legend-from-families-v1` 时拒绝。
+- `revit_view_inspect_region` 需要精确固定文档与修订，归一化范围从裁剪局部坐标左下计算；临时裁剪回滚并复核文档、视图和 PNG 后才回执。不保存、不切换视图，断线不自动重放，旧插件缺少 `view-region-inspect-v1` 时拒绝。
+
+### IFC 导出后检查与 IDS
+
+- `revit_ifc_inspect`：从授权目录只读检查 `.ifc` STEP，支持 `topN`；返回文件 SHA-256、模式版本、类型计数、楼层、属性集、分类、构件码覆盖及不完整项。不打开 Revit，不解析实体几何用于验收。
+- `revit_ifc_validate_ids`：传 `ifcPath`，以及 `idsPath` 或 `specifications`（二选一）；可用 `maxFailuresPerSpec` 限制样本。支持 [buildingSMART IDS 1.0](https://github.com/buildingSMART/Standards-builds/blob/main/IDS/1.0/ids.xsd) 六类条件，未知语义返回 `partial`，可确认的失败优先。拒绝 DTD/自定义实体和不安全正则；不替代完整 IFC/IDS 模式认证。 若数值涉及物理单位而未能确认以 IDS 所需单位表达，则返回未核实，不直接比较模型原始数值。
+- `revit_delivery_readiness` 可接收上述工具的 `deliveryReceipt` 作为 `idsAudit`；可信计数的 pass/fail 分别映射 Pass/Blocker，partial、空验证或矛盾计数为 unknown。未提供不改变既有检查项。回执仅为调用方提供的证据，不代表签发审批。
+
+### Revit 版本边界
+
+2025/2026 使用 `net8.0-windows`；2027 使用 `net10.0-windows`。2024 及更早（`net48`）不支持。MCP 根据所选实例真实宣告的 `features` 前置拒绝不可用的原生工具，不以年份猜测已加载功能。`install-v27.ps1 -RevitYear <年份> -DryRun` 可只读核对该年实例。正式离线构建用 `build-v27.ps1` 分别选择 `-RevitYear 2025`、`-RevitYear 2027` 并提供互不相同的 `.tmp/verify-*` 输出目录。
+
+
+### 防漏建完整度（只读）
+
+`revit_audit_run` 省略 `auditScope` 时保留全量审计。新版本可选以下范围。
+
+| 范围 | 返回内容 |
+|---|---|
+| `overview` | 分类计数、警告与警告分组 |
+| `architecture` | 概况及建筑几何，支持 `deepSteelGeometry` |
+| `completeness` | 仅防漏建快照，支持 `completenessOptions` |
+| `full` | 上述检查、电气标记和设备端口，可加 `includeBimHealth` |
+
+检查 `auditCoverage` 中各项是否执行。未扫描的部分不得按零问题处理。
+显式选范围需要原生能力 `scoped-model-audit-v1`。连接旧核心时，图模对照、
+批次汇总和视觉复核会沿用原来的全量查询。显式选项不兼容时直接报错。
+
+1. 从 `revit_cad_semantic_extract` 或 `revit_cad_build_pipeline` 保存
+   `expectedScopeLedger`。含多个图幅时传 `scopeOptions.frames` 标定图幅
+   范围及偏移；只有核实坐标同属模型内部毫米系才声明
+   `scopeOptions.coordinateFrame: "revit-internal-mm"`。无法可靠识别的
+   图幅和图元保留待复核；没有输入证据不表示没有漏项。
+   单层图幅可在同一帧内填 `floorKey`、`elevationMm`、`elevationHandle`。
+   标高以项目原点为基准，单位为毫米。句柄须对应帧内唯一可核对的标高文字，
+   例如图上标注 +5.100 时填 5100。台账里的已确认标高与原生层在 1 mm 内
+   唯一对应时才按实测高度绑定。有重名、同高或显式层名矛盾时需要复核。
+2. 读取 `revit_context_get` 的文档身份与修订。用
+   `revit_audit_run` 传同一文档的 `expectedRevision` 和
+   `completenessOptions.scopeDigest`（范围各输入的已审核摘要），取
+   `completenessAudit`。该层回报首层有效地坪覆盖、门窗净法向贴合、墙端
+   接触及定位。指定已核实的首层或轮廓可消除层/轮廓歧义。架空、天井、井道
+   等只按有依据的几何排除；未知轮廓、3D 几何或 2D 描线不可当作通过。
+3. 调用 `revit_cad_completeness_diff`，传入同一
+   `scopeDigest`、`documentIdentity`、`revision`、上面两份结果
+   （字段名 `expectedScopeLedger` 和 `nativeReadback`），或省略
+   `nativeReadback` 并传 `nativeOptions` 收集固定文档修订的原生审计。
+   CAD 差项的 `exemptions` 要逐条填写对应范围 ID、原因类别、CAD 句柄、
+   坐标和依据；构造声明 `constructionExemptions` 要逐条匹配原生问题
+   代码、构件 ID、坐标及句柄，门窗声明还须匹配实测偏移。
+   可直接传含 `completenessAudit` 的整份原生回执，内外文档及修订必须一致。
+   `reviewGroups` 汇总复核原因和操作建议，`coverageSummary` 分列未覆盖面积与定位框，
+   `levelBindings` 保留采用的楼层依据。墙体断口可查 `gapStart`、`gapEnd` 及 `gapLengthMm`。
+   同一地坪的定位框仅用于定位。完整阻断、未核和排除记录分别见
+   `findings`、`uncertainties`、`waived`。
+   门窗按完整编号核对实例、类型和族名，保留防火等级及型号后缀。
+   有分层数量列时，除合计外还核对每层，缺格或矛盾留待复核。
+   `revit_boq_export` 的 CAD 对账表沿用同一规则，已筛选或截断的明细不补零。
+4. 快速档以 `modelingMode: "fast"` 输出非阻塞的「阶段漏项与构造风险清单」。
+   正式签发在 `revit_delivery_readiness` 用 `modelingMode: "precision"`，
+   除原有证据外附 `completeness: { documentIdentity, expectedScopeLedger,
+   nativeReadback, exemptions?, constructionExemptions? }`。工具重新计算
+   差量，不接受简单的通过布尔值；任一已知 P0 或缺证据使
+   `readyForIssue` / `formalIssueReady` 为 false。体检不写模、不代替签发审批，
+   也不将调用者传来的快照当作经过数字签名的证据。
+
+### 宿主窗框居中与构造完整度
+
+- `generate_parametric_family` 的 `hosted_window` / `hosted_smoke_awning`
+  默认 `frameNormalOffsetMm: 0`；可选有限值 −100 至 +100 mm，正向朝族的外侧。
+  先核对可唯一识别的原生宿主中心面及两侧面，再按实际位置生成固定窗框、平面窗框线和活动扇。
+  参数范围是输入上限，不保证任何具体墙厚均可放下；证据不足或偏出可用墙厚时不能放行。
+  输出为独立 RFA，不覆盖原族或自动载入。
+- 审查并加载目标族后，用 `change_hosted_opening_type` 原位换型，
+  验证时可显式传 `expectedWindowFrameNormalOffsetMm: 0`。该路径不能同时
+  改洞口尺寸或使用门框贴面检查。目标是新生成的受控窗时即使不给此字段仍核验；
+  宿主、洞口、窗台、方向、开启状态和窗框位置证据不足时回滚。
+  族生成与首件项目换型是两个不同检查。
+- 构造审计仅在原生证实反坎顶与同轴上墙底完整贴合时消除孤墙提示，
+  不豁免平面断口。坡屋面按多个有证据的向上坡面投影及檐脊真实 Z 值复核；
+  不把包围盒当屋面、平屋面当坡屋面，也不以屋面匹配替代楼层或地坪闭合。
+- 对正交柱实体逐段核对水平面面积与实体总体积，按实际切口检查墙端。
+  不规则柱、网格、多实体和超出预算的项目保持未核实。窗平面可识别本插件
+  生成的成对固定框标记。普通门开启扇的长线不能证明门框偏位。审计仅采样
+  各层代表性平面，仍需结合实际视图检查。

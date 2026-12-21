@@ -1,0 +1,149 @@
+
+import {z} from 'zod';
+
+// Each logical name is deliberately assigned once. Registration and the stdio
+// contract tests reject drift in either direction.
+const groupMembers = {
+  core: ['revit.bridge.health', 'revit.target.list', 'revit.target.switch', 'revit.context.get', 'revit.file.info', 'revit.inspect', 'revit.modeling.kickoff.request', 'revit.modeling.kickoff.status', 'revit.operations.list', 'revit.plan.cancel', 'revit.plan.confirm', 'revit.plan.create', 'revit.plan.get', 'revit.search', 'revit.workflow.list'],
+  cad: ['revit.cad.profile', 'revit.cad.query', 'revit.cad.cluster_text', 'revit.cad.completeness_diff', 'revit.cad.align_structure', 'revit.cad.build_pipeline', 'revit.cad.diff_plan', 'revit.cad.mapping_draft', 'revit.cad.orchestrate_multistory', 'revit.cad.preflight', 'revit.cad.preflight_window', 'revit.cad.revision_diff', 'revit.cad.safe_batch.preview', 'revit.cad.semantic_extract', 'revit.cad.solve_stairs', 'revit.cad.solve_topology', 'revit.cad.trace_index', 'revit.cad.vertical_alignment', 'revit.links.cad_geometry'],
+  architecture: ['revit.geometry.priority_join_plan', 'revit.families.audit', 'revit.family.library.get', 'revit.local.family.scan', 'revit.room.get', 'revit.room.lighting.preview', 'revit.type.resolve'],
+  structure: ['revit.stairs.connections', 'revit.structural.analytical_audit', 'revit.structural.end_contact', 'revit.structural.horizontal_framing_plan', 'revit.structural.roof_framing_plan'],
+  mep: ['revit.connector.resolve', 'revit.flow.diagnose', 'revit.mep.autoconnect_plan', 'revit.mep.clash_resolve_plan', 'revit.mep.connectivity_acceptance', 'revit.mep.continuous_elevation.review', 'revit.mep.crossing_stock.preflight', 'revit.mep.crossing.scan', 'revit.mep.delivery_wave.review', 'revit.mep.disconnects', 'revit.mep.duct_terminal_adapter_plan', 'revit.mep.elevation_zoning.plan', 'revit.mep.local_offset_certify', 'revit.mep.penetration_collision_split', 'revit.mep.reroute_plan', 'revit.mep.service_identification.plan', 'revit.mep.service_palette.plan', 'revit.mep.system_balance', 'revit.mep.topology.review', 'revit.mep.tray_adaptive_angle.review', 'revit.mep.tray_horizontal_detour.review', 'revit.mep.visual_topology.review'],
+  coordination: ['revit.coordination.continuity_corridor', 'revit.coordination.continuity_review', 'revit.coordination.fabrication_register', 'revit.coordination.port_led_tray_preflight', 'revit.coordination.route_preflight', 'revit.coordination.system_islands', 'revit.coordination.wave2_audit'],
+  drawing: ['revit.drawing.audit', 'revit.drawing.coordination_sections_plan', 'revit.drawing.coordination_sheet_index_plan', 'revit.drawing.datum_bubble_plan', 'revit.drawing.datum_layout_evidence', 'revit.drawing.plan', 'revit.drawing.sheet_note_plan', 'revit.drawing.source', 'revit.drawing.tiled_plan', 'revit.sheet_set.export', 'revit.sheet_set.plan', 'revit.sheet.layout', 'revit.sheet.pack_plan', 'revit.view.inspect_region', 'revit.view.export_image', 'revit.view.export_images', 'revit.view.get', 'revit.view.navigate'],
+  audit: ['revit.audit.run', 'revit.changes.get', 'revit.collision.check', 'revit.document.version_diff', 'revit.electrical.audit', 'revit.element.dependencies', 'revit.element.storage_schemas', 'revit.links.elements', 'revit.links.list', 'revit.links.vertical_probe', 'revit.model.outliers', 'revit.saved.verify', 'revit.visual.qa_bundle', 'revit.visual.repair_plan'],
+  delivery: ['revit.ifc.inspect', 'revit.ifc.validate_ids', 'revit.pdf.qa', 'revit.pdf.read_schedule', 'revit.boq.export', 'revit.boq.extract', 'revit.delivery.export', 'revit.delivery.penetrations', 'revit.delivery.readiness', 'revit.export.dwg', 'revit.export.families', 'revit.export.ifc', 'revit.material.quantities', 'revit.parameter_table.export', 'revit.schedule.data'],
+  lifecycle: ['revit.lifecycle.checkpoint_get', 'revit.lifecycle.checkpoint_preference_set', 'revit.lifecycle.checkpoint_prepare', 'revit.lifecycle.checkpoint_save_once', 'revit.lifecycle.get', 'revit.lifecycle.open_saved_copy_once', 'revit.lifecycle.post_exit_once', 'revit.lifecycle.prepare', 'revit.lifecycle.save_once', 'revit.lifecycle.stop', 'revit.lifecycle.verify_scope'],
+  admin: ['revit.ai.batch.list', 'revit.api.help', 'revit.call_tool', 'revit.describe_tool', 'revit.import.commit', 'revit.import.preview', 'revit.parameter_import.preview', 'revit.toolsets', 'revit.workflow.run'],
+};
+export const TOOL_GROUPS = Object.freeze(Object.keys(groupMembers));
+export const TOOL_GROUP_BY_NAME = Object.freeze(Object.fromEntries(
+  Object.entries(groupMembers).flatMap(([group,names]) => names.map(name => [name,group])),
+));
+if (Object.values(groupMembers).flat().length !== Object.keys(TOOL_GROUP_BY_NAME).length)
+  throw new Error('Duplicate logical tool membership.');
+
+export const TOOL_PROFILES = Object.freeze({
+  core: Object.freeze(['core']),
+  cad_modeling: Object.freeze(['core','cad','architecture','structure']),
+  mep_coord: Object.freeze(['core','mep','coordination']),
+  audit_delivery: Object.freeze(['core','audit','drawing','delivery']),
+  full: TOOL_GROUPS,
+});
+const controls = new Set(['revit.toolsets','revit.describe_tool','revit.call_tool']);
+const fail = (code,message) => { throw Object.assign(new Error(message),{code}); };
+const groupsFor = name => {
+  if (!Object.hasOwn(TOOL_PROFILES,name)) fail('unknown_tool_profile', 'Unknown tool profile: '+name);
+  return new Set(TOOL_PROFILES[name]);
+};
+const group = name => {
+  if (!TOOL_GROUPS.includes(name)) fail('unknown_tool_group','Unknown tool group: '+name);
+  return name;
+};
+export function parseToolProfileConfig(argv=[],env={}) {
+  let cli;
+  for (let i=0; i<argv.length; i++) {
+    const token=argv[i];
+    if (token!=='--profile' && !token.startsWith('--profile='))
+      fail('invalid_tool_profile_option','Unknown MCP startup option: '+token);
+    if (cli!==undefined) fail('invalid_tool_profile_option','Specify --profile only once.');
+    cli=token==='--profile' ? argv[++i] : token.slice('--profile='.length);
+    if (!cli || cli.startsWith('--')) fail('invalid_tool_profile_option','--profile needs a profile name.');
+    groupsFor(cli);
+  }
+  const selection=cli ?? env.REVIT_AUTO_TOOL_PROFILE ?? 'full';
+  const initial=selection.includes(',') || (!Object.hasOwn(TOOL_PROFILES,selection) && TOOL_GROUPS.includes(selection))
+    ? new Set(['core',...selection.split(',').map(s=>group(s.trim()))]) : groupsFor(selection);
+  const mode=env.REVIT_AUTO_SCHEMA_MODE ?? 'direct';
+  if (!['direct','facade'].includes(mode)) fail('unknown_tool_schema_mode','Expected direct or facade schema mode.');
+  return {initial,mode};
+}
+
+export const toolsetsSchema=z.strictObject({
+  action:z.enum(['list','activate','deactivate','profile','reset']),
+  group:z.string().min(1).max(50).optional(),
+  profile:z.string().min(1).max(50).optional(),
+}).superRefine((args,ctx)=>{
+  const wantsGroup=['activate','deactivate'].includes(args.action);
+  if(wantsGroup!==(args.group!==undefined) || (args.action==='profile')!==(args.profile!==undefined))
+    ctx.addIssue({code:'custom',message:'Supply only the group or profile required by this action.'});
+});
+export const describeToolSchema=z.strictObject({name:z.string().min(1).max(160)});
+export const callToolSchema=describeToolSchema.extend({arguments:z.record(z.string(),z.unknown()).optional()});
+
+export function strictToolSchema(shape) {
+  return typeof shape?.safeParse==='function' ? (typeof shape.strict==='function' ? shape.strict() : shape) : z.strictObject(shape);
+}
+
+export function createToolProfileRegistry({initial,mode},onChanged) {
+  const entries=new Map(), aliases=new Map();
+  let active=new Set(initial);
+  function add(name,tool) {
+    if (!Object.hasOwn(TOOL_GROUP_BY_NAME,name)) fail('tool_group_missing','No explicit group for '+name);
+    const exposedName=name.replaceAll('.','_');
+    if (entries.has(name) || aliases.has(exposedName)) fail('duplicate_tool_name','Duplicate tool: '+name);
+    entries.set(name,{...tool,name,exposedName,group:TOOL_GROUP_BY_NAME[name]});
+    aliases.set(exposedName,name);
+  }
+  function entry(name) {
+    const found=entries.get(name) ?? entries.get(aliases.get(name));
+    if(!found) fail('tool_not_found','Unknown MCP tool: '+name);
+    return found;
+  }
+  function sync(notify) {
+    let changed=false;
+    for(const t of entries.values()) {
+      const enabled=controls.has(t.name) || (mode==='facade' ? t.group==='core' : active.has(t.group));
+      if (t.registration.enabled!==enabled) {
+        // RegisteredTool.enabled is a public SDK field. Batch toggles and notify once.
+        t.registration.enabled=enabled;
+        changed=true;
+      }
+    }
+    if(changed && notify) onChanged();
+  }
+  function snapshot() {
+    const visible=[...entries.values()].filter(t=>t.registration.enabled);
+    return {schemaMode:mode,activeGroups:[...active],profiles:TOOL_PROFILES,
+      groups:TOOL_GROUPS.map(name=>({name,count:[...entries.values()].filter(t=>t.group===name).length})),
+      visibleToolCount:visible.length};
+  }
+  return {
+    add,
+    start(){
+      for(const name of Object.keys(TOOL_GROUP_BY_NAME))
+        if(!entries.has(name)) fail('tool_registration_missing','Tool group lists unregistered tool '+name);
+      sync(false);
+    },
+    manage(args){
+      args=toolsetsSchema.parse(args);
+      if(args.action==='profile') active=groupsFor(args.profile);
+      if(args.action==='reset') active=new Set(initial);
+      if(args.action==='activate') active.add(group(args.group));
+      if(args.action==='deactivate'){
+        const g=group(args.group);
+        if(g==='core') fail('core_tool_group_required','The core tool group cannot be deactivated.');
+        active.delete(g);
+      }
+      sync(true);
+      return snapshot();
+    },
+    describe(name){
+      const t=entry(name);
+      return {logicalName:t.name,name:t.exposedName,group:t.group,visible:t.registration.enabled,
+        description:t.description,annotations:t.annotations,
+        inputSchema:z.toJSONSchema(t.inputSchema,{io:'input'}),
+        ...(t.outputSchema?{outputSchema:z.toJSONSchema(t.outputSchema,{io:'output'})}:{})};
+    },
+    async invoke(name,args,extra){
+      const t=entry(name);
+      if(controls.has(t.name)) fail('nested_tool_control_denied','Call tool controls directly, not through the facade.');
+      const parsed=await t.inputSchema.safeParseAsync(args??{});
+      if(!parsed.success) fail('invalid_tool_arguments',parsed.error.message);
+      const result=await t.callback(parsed.data,extra);
+      if(!result.isError && t.outputSchema && !(await t.outputSchema.safeParseAsync(result.structuredContent)).success)
+        fail('invalid_tool_output','The target did not return its declared structured output.');
+      return result;
+    },
+  };
+}

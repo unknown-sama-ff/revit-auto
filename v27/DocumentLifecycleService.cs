@@ -44,6 +44,11 @@ internal static class DocumentLifecycleService
 
     public static object Dispatch(UIApplication app, string method, JsonElement parameters, CancellationToken cancellation)
     {
+        if (method.StartsWith("revit.lifecycle.checkpoint_", StringComparison.Ordinal))
+        {
+            if (leaseActive || exitPosted || shuttingDown) throw new BridgeException("lifecycle_busy", "The stage checkpoint cannot overlap another lifecycle lease.");
+            return StageCheckpointSaveService.Dispatch(app, method, parameters, cancellation);
+        }
         if (method == "revit.lifecycle.prepare") { DocumentLifecycleRules.Exact(parameters); return Prepare(app, cancellation); }
         var input = DocumentLifecycleRules.Action(parameters, method == "revit.lifecycle.verify_scope");
         var request = Store.Request(input.Id, input.Hash).Value;
@@ -370,13 +375,7 @@ internal static class DocumentLifecycleService
     {
         using var process = Process.GetCurrentProcess(); var exe = process.MainModule?.FileName ?? throw new BridgeException("lifecycle_process_unknown", "The Revit executable identity is unavailable.");
         var version = FileVersionInfo.GetVersionInfo(exe).FileVersion ?? "";
-        #if REVIT2025
-        const int expectedMajor = 25;
-#elif REVIT2026
-        const int expectedMajor = 26;
-#else
-        const int expectedMajor = 27;
-#endif
+        var expectedMajor = RevitVersionCompatRules.Build.ApiMajor;
         if (!Version.TryParse(version, out var parsedVersion) || parsedVersion.Major != expectedMajor)
             throw new BridgeException("lifecycle_version_unsupported", $"Expected Revit executable major {expectedMajor}.");
         return Freeze(new { pid = process.Id, startTimeUtc = process.StartTime.ToUniversalTime().ToString("O", System.Globalization.CultureInfo.InvariantCulture), exePath = exe, exeSha256 = Hash(exe), version,

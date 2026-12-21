@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const EXPORT_ROOT = path.join(ROOT, 'exports');
@@ -34,6 +35,40 @@ export async function permittedPath(file, { includePackageRoot = false } = {}) {
   return resolved;
 }
 
+// A watchdog stop can leave valid, newline-terminated JSONL. Bind native
+// preflight output to its completed run before treating it as a drawing.
+export async function verifyCadPreflightGeometry(file, bytes) {
+  return verifyCadPreflightDigest(file, bytes.length, createHash('sha256').update(bytes).digest('hex'));
+}
+
+// Stream consumers bind the exact bytes already read, without a second read.
+export async function verifyCadPreflightDigest(file, byteCount, sha256) {
+  const dir = path.dirname(file);
+  if (path.basename(file).toLowerCase() !== 'geometry.jsonl' ||
+      !/^cad-preflight-[a-f0-9]{32}$/i.test(path.basename(dir))) return;
+  const incomplete = reason => Object.assign(
+    new Error(`Incomplete CAD preflight geometry (${reason}). Check the run manifest before modeling.`),
+    { code: 'cad_geometry_incomplete' });
+  const receipt = path.join(dir, 'manifest.json');
+  let manifest;
+  try {
+    const info = await fs.lstat(receipt);
+    if (!info.isFile() || info.size > 1024 * 1024) throw new Error();
+    manifest = JSON.parse((await fs.readFile(receipt, 'utf8')).replace(/^\uFEFF/u, ''));
+  } catch {
+    throw incomplete('missing or invalid manifest');
+  }
+  if (manifest?.status !== 'cad-preflight-complete-review-logs' || manifest.consoleExitCode !== 0 ||
+      manifest.stallDetected || manifest.timedOut || manifest.skipGeometryJsonl || manifest.modelWindow) {
+    throw incomplete(manifest?.stallReason || manifest?.status || 'unfinished run');
+  }
+  const artifact = manifest.artifacts?.['geometry.jsonl'];
+  if (!byteCount || artifact?.bytes !== byteCount || typeof artifact.sha256 !== 'string' ||
+      sha256 !== artifact.sha256.toLowerCase()) {
+    throw incomplete('geometry size or SHA-256 mismatch');
+  }
+}
+
 export async function readCadText(file, extension) {
   const resolved = await permittedPath(file, { includePackageRoot: true });
   if (path.extname(resolved).toLowerCase() !== extension) throw new Error(`Expected a ${extension} CAD extraction file.`);
@@ -51,6 +86,7 @@ export async function readCadText(file, extension) {
       offset += bytesRead;
     }
     if (offset !== size) throw new Error('The CAD extraction file changed while being read.');
+    if (extension === '.jsonl') await verifyCadPreflightGeometry(resolved, buffer.subarray(0, offset));
     return new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, offset));
   } finally {
     await handle.close();

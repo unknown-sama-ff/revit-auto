@@ -22,6 +22,13 @@ const revitCatalog = {
 };
 const opening = (code, category, widthMm = 1000, heightMm = 2000) => ({ code, category, widthMm, heightMm });
 
+test('project-specific door codes are countable without permission to clone the generic door family',()=>{
+  const inventory=['BM0722','ZM1122'].map(code=>classifyOpeningCode(code));
+  const plan=buildOpeningTypeCopyPlan({semanticReport:{openings:{inventory}},revitCatalog,isLiveCatalog:true});
+  assert.equal(plan.operations.length,0);
+  assert.deepEqual(plan.skippedCodes.map(x=>x.reason),['explicit_door_mapping_required','explicit_door_mapping_required']);
+});
+
 test('unmapped schedule types get a dedicated validated copy batch and unique safe names', () => {
   const rows = [
     opening('M0920', 'door', 902.5, 2000.3), opening('FM1020', 'fire_door'),

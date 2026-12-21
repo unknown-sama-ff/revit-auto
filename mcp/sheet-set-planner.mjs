@@ -191,6 +191,10 @@ export async function exportSheetSetBundle({
     throw new Error('Every sheet entry must have a positive integer sheetId/viewId.');
   }
 
+  if (exportDwg && (!['R2013', 'R2018'].includes(dwgVersion) || !['Millimeter', 'Meter'].includes(dwgUnit))) {
+    throw new Error('Sheet-set DWG export requires R2013/R2018 and Millimeter/Meter.');
+  }
+
   const safeDir = await newDeliveryDirectory(outputDirectory);
   await fs.mkdir(safeDir, { recursive: true });
   const safeName = String(bundleName || 'sheet-set').replace(/[^a-zA-Z0-9_-]/g, '_');
@@ -215,9 +219,9 @@ export async function exportSheetSetBundle({
       expectedRevision,
       viewIds,
       outputDirectory: safeDir,
-      filePrefix: safeName,
-      fileVersion: dwgVersion,
-      exportUnit: dwgUnit
+      fileNamePrefix: safeName,
+      acadVersion: dwgVersion,
+      targetUnit: dwgUnit
     }, signal);
   }
 

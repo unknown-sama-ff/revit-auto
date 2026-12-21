@@ -2,6 +2,9 @@ using System.Text.Json;
 
 namespace RevitAutoV27;
 
+internal readonly record struct WindowCenterCandidate(double StationMm, double NormalAlignment);
+internal readonly record struct WindowCenterResolution(double HostCenterMm, double FrameCenterMm, bool CreateCenterReference);
+
 // Pure validation rules for Slice #41 (+ R21 double_door upgrade): generate_parametric_family.
 internal static class ParametricFamilyGeneratorRules
 {
@@ -11,12 +14,138 @@ internal static class ParametricFamilyGeneratorRules
         storedVolts is double value && double.IsFinite(value) && double.IsFinite(nominalVolts) &&
         nominalVolts > 0 && Math.Abs(value-nominalVolts) <= .1;
 
-    public static readonly string[] GeometryKinds = ["box_extrusion", "canopy_extrusion", "louver_array", "double_door", "round_pile", "rectangular_cap", "polygon_cap", "mep_support_frame", "coordination_lighting_connector_retrofit", "mep_inline_pipe_accessory", "mep_inline_duct_accessory", "mep_duct_terminal_flush", "mep_penetration_sleeve_round", "mep_penetration_sleeve_rectangular", "autonomous_coordination_device", "mep_mixed_tray_tee"];
+    public static readonly string[] GeometryKinds = ["hosted_window", "hosted_smoke_awning", "box_extrusion", "canopy_extrusion", "louver_array", "double_door", "hosted_specialty_door", "round_pile", "rectangular_cap", "polygon_cap", "mep_support_frame", "coordination_lighting_connector_retrofit", "mep_inline_pipe_accessory", "mep_inline_duct_accessory", "mep_duct_terminal_flush", "mep_penetration_sleeve_round", "mep_penetration_sleeve_rectangular", "autonomous_coordination_device", "mep_mixed_tray_tee"];
 
     internal static bool IsGeneratedName(string name) =>
         name.StartsWith("RA_Gen_", StringComparison.Ordinal) && name.Length > 7 && name.All(c=>char.IsAsciiLetterOrDigit(c) || c is '_' or '-') ||
         name.StartsWith("RA_自建_", StringComparison.Ordinal) && name.Length > 6 && name.All(c=>char.IsAsciiLetterOrDigit(c) || c is '_' or '-' || c is >= '一' and <= '鿿');
     private static BridgeException Invalid(string message) => new("invalid_operation", message);
+
+    private static void ValidateSpecialtyDoor(JsonElement op)
+    {
+        ValidateAllowed(op, ["operationType", "id", "dependencies", "geometryKind", "familyName", "templatePath",
+            "saveRfaPath", "loadIntoProject", "doorIntent", "leafCount", "frameWidthMm", "leafThicknessMm",
+            "widthMm", "heightMm", "depthMm", "fireClass", "hingeSide", "swingDirection", "frameNormalOffsetMm"]);
+        if (op.TryGetProperty("frameNormalOffsetMm", out var offset) && (offset.ValueKind != JsonValueKind.Number || !offset.TryGetDouble(out var shift) || !double.IsFinite(shift) || shift is < -200 or > 200))
+            throw Invalid("Frame normal offset must be a finite dimension from -200 to 200 mm.");
+        var name = JsonDefaults.String(op, "familyName") ?? "";
+        var intent = JsonDefaults.String(op, "doorIntent");
+        var fire = intent == "steel_fire_coordination";
+        var template = JsonDefaults.String(op, "templatePath") ?? "";
+        var target = JsonDefaults.String(op, "saveRfaPath") ?? "";
+        static bool Local(string path) => path.Length > 3 && char.IsAsciiLetter(path[0]) && path[1] == ':' &&
+            (path[2] is '/' or '\\') && path[3..].Split('/', '\\').All(s => s is not ("" or "." or "..") &&
+            !s.EndsWith('.') && !s.EndsWith(' ') && !s.Any(c => char.IsControl(c) || "<>:\"|?*".Contains(c)));
+        if (!IsGeneratedName(name) || name.Length > 64 || !Local(template) || !Local(target) ||
+            !template.EndsWith(".rft", StringComparison.OrdinalIgnoreCase) || target.Replace('\\','/').Split('/').Last() != name + ".rfa" ||
+            JsonDefaults.Get(op, "loadIntoProject").ValueKind != JsonValueKind.False)
+            throw Invalid("Specialty doors require a local template and a matching new, unloaded coordination family.");
+        if (intent is not ("steel_fire_coordination" or "steel_exterior" or "frosted_shower" or "accessible_swing") ||
+            (fire ? JsonDefaults.String(op, "fireClass") is not ("甲" or "乙" or "丙") : op.TryGetProperty("fireClass", out _)) ||
+            JsonDefaults.Get(op, "leafCount").ValueKind != JsonValueKind.Number || !op.GetProperty("leafCount").TryGetInt32(out var leaves) ||
+            leaves is <1 or >2 || (leaves == 2 && (intent is "frosted_shower" or "accessible_swing" || op.TryGetProperty("hingeSide", out _))) ||
+            (op.TryGetProperty("hingeSide", out _) && JsonDefaults.String(op, "hingeSide") is not ("left" or "right")) ||
+            (op.TryGetProperty("swingDirection", out _) && JsonDefaults.String(op, "swingDirection") is not ("positive" or "negative")))
+            throw Invalid("Specify a supported coordination intent and leaf count. Only a scheduled fire door may carry a design class.");
+        ValidateDimension(op, "widthMm", 500, 3000);
+        ValidateDimension(op, "heightMm", 1600, 3600);
+        ValidateDimension(op, "depthMm", 40, 350);
+        ValidateDimension(op, "frameWidthMm", 15, 100);
+        ValidateDimension(op, "leafThicknessMm", 6, 110);
+        var leafWidth = (PlanRules.Number(op, "widthMm") - 2 * PlanRules.Number(op, "frameWidthMm") - (leaves - 1) * 4) / leaves;
+        if (leafWidth is <350 or >1500 || PlanRules.Number(op, "leafThicknessMm") > PlanRules.Number(op, "depthMm"))
+            throw Invalid("Door leaves do not fit the proposed frame.");
+    }
+
+    internal const double WindowNormalOffsetLimitMm = 100;
+    internal const double WindowCenterToleranceMm = 2;
+    internal const string WindowFrameEvidence = "RA_WindowFrameCenterEvidence";
+    internal const string WindowPlanEvidence = "RA_WindowPlanCenterEvidence";
+    internal const string WindowKindParam = "RA_WindowCoordinationKind";
+    internal const string WindowOffsetParam = "RA_WindowFrameNormalOffsetMm";
+    internal const string WindowExteriorAxisParam = "RA_WindowExteriorAxisSign";
+    internal const string WindowCenterBindingParam = "RA_WindowCenterBinding";
+    internal const string WindowEqDatum = "RA_HostWallCenter";
+    internal const string WindowEqBinding = "prototype_face_eq";
+
+    internal static bool IsWindowNormalOffset(double paddingMm) =>
+        double.IsFinite(paddingMm) && Math.Abs(paddingMm) <= WindowNormalOffsetLimitMm;
+
+    internal static double ReadWindowNormalOffsetMm(JsonElement op, string key = "frameNormalOffsetMm")
+    {
+        if (!op.TryGetProperty(key, out var value)) return 0;
+        if (value.ValueKind != JsonValueKind.Number || !value.TryGetDouble(out var offset) || !IsWindowNormalOffset(offset))
+            throw Invalid(key + " must be a finite dimension from -100 to 100 mm.");
+        return offset;
+    }
+
+    // Coordinates are signed along the wall exterior normal. Parallel split faces may
+    // provide several coplanar samples; divergent, missing or reversed evidence is rejected.
+    internal static double RequireWindowFrameCenterMm(IReadOnlyList<double> interior, IReadOnlyList<double> exterior,
+        IReadOnlyList<double> centerReferenceMm, double offsetMm)
+    {
+        const double planeTolerance = .10;
+        static bool Unique(IReadOnlyList<double> values) => values.Count > 0
+            && values.All(double.IsFinite) && values.Max() - values.Min() <= planeTolerance;
+        if (!Unique(interior) || !Unique(exterior) || centerReferenceMm.Count != 1 ||
+            !double.IsFinite(centerReferenceMm[0]) || !IsWindowNormalOffset(offsetMm))
+            throw Invalid("Window template requires unique host side planes and one verified Center (Front/Back) reference.");
+        var a = interior.Average();
+        var b = exterior.Average();
+        var mid = a + (b - a) / 2;
+        if (b - a <= planeTolerance || !double.IsFinite(mid) || Math.Abs(centerReferenceMm[0] - mid) > planeTolerance)
+            throw Invalid("The native window center reference does not bisect the opposed host side faces.");
+        return mid + offsetMm;
+    }
+
+    // Family-generation only. The native caller establishes actual planar, parallel host
+    // faces and supplies signed stations along the exterior normal, never aperture bounds.
+    internal static WindowCenterResolution ResolveWindowCenter(double[] interiorFaceMm, double[] exteriorFaceMm,
+        IReadOnlyList<WindowCenterCandidate> centerCandidates, double offsetMm)
+    {
+        const double planeToleranceMm = .10;
+        const double parallelThreshold = .999999;
+        if (!IsWindowNormalOffset(offsetMm))
+            throw new BridgeException("window_frame_offset_invalid", "Window frame setback must be finite and within ±100 mm.");
+        if (centerCandidates is null || centerCandidates.Count > 1)
+            throw new BridgeException("window_center_ambiguous", "Expected zero or one named Center (Front/Back) reference; duplicate candidates are not safe to replace.");
+
+        var create = centerCandidates.Count == 0;
+        static bool ValidSide(double[] faces, bool requireSingleFace) =>
+            faces is { Length: > 0 } &&
+            (!requireSingleFace || faces.Length == 1) &&
+            faces.All(double.IsFinite) &&
+            faces.Max() - faces.Min() <= planeToleranceMm;
+
+        if (!ValidSide(interiorFaceMm, create) || !ValidSide(exteriorFaceMm, create))
+            throw new BridgeException("window_host_faces_invalid", "A missing center can be reconstructed only from one finite planar interior face and one finite planar exterior face.");
+        var inner = interiorFaceMm.Average();
+        var outer = exteriorFaceMm.Average();
+        var thickness = outer - inner;
+        var midpoint = inner + thickness / 2;
+        var frameCenter = midpoint + offsetMm;
+        if (!double.IsFinite(thickness) || thickness <= planeToleranceMm ||
+            !double.IsFinite(midpoint) || !double.IsFinite(frameCenter))
+            throw new BridgeException("window_host_faces_invalid", "The signed exterior face must lie beyond the interior face with measurable positive wall thickness.");
+
+        if (!create)
+        {
+            var center = centerCandidates[0];
+            var alignment = Math.Abs(center.NormalAlignment);
+            if (!double.IsFinite(alignment) || alignment < parallelThreshold || alignment > 1.000001)
+                throw new BridgeException("window_center_nonparallel", "The named window center reference is not parallel to the host side faces.");
+            if (!double.IsFinite(center.StationMm) || Math.Abs(center.StationMm - midpoint) > planeToleranceMm)
+                throw new BridgeException("window_center_not_bisecting", "The named window center reference does not bisect the opposed host side faces within 0.10 mm.");
+        }
+
+        return new(midpoint, frameCenter, create);
+    }
+
+    internal static bool MatchesWindowFrameCenter(double expectedMm, double measuredMinMm, double measuredMaxMm,
+        double toleranceMm = WindowCenterToleranceMm) =>
+        double.IsFinite(expectedMm) && double.IsFinite(measuredMinMm) && double.IsFinite(measuredMaxMm) &&
+        double.IsFinite(toleranceMm) && toleranceMm >= 0 && measuredMaxMm >= measuredMinMm &&
+        Math.Abs(measuredMinMm + (measuredMaxMm - measuredMinMm) / 2 - expectedMm) <= toleranceMm;
 
     private static void ValidateMixedTrayTee(JsonElement op)
     {
@@ -35,12 +164,13 @@ internal static class ParametricFamilyGeneratorRules
         if (type != "generate_parametric_family")
             throw Invalid($"Unsupported parametric family operation '{type}'.");
 
+        if (JsonDefaults.String(op, "geometryKind") == "hosted_specialty_door") { ValidateSpecialtyDoor(op); return; }
         if(JsonDefaults.String(op,"geometryKind")=="mep_mixed_tray_tee"){ ValidateMixedTrayTee(op);return; }
         ValidateAllowed(op, [
             "operationType", "id", "dependencies", "familyName", "templatePath",
             "geometryKind", "widthMm", "depthMm", "heightMm", "count", "spacingMm",
             "loadIntoProject", "saveRfaPath", "frameWidthMm", "leafThicknessMm", "types", "profileMm", "materialName", "diameterMm", "lengthMm", "systemType", "pressureClass",
-             "innerDiameterMm", "innerWidthMm", "innerHeightMm", "wallThicknessMm", "connectorKind", "autonomous", "mountDatum", "inletFace", "inletHeightMm", "voltageV", "poles", "apparentLoadVa", "powerFactor", "sourceFamilyId", "seismicBrace"
+             "innerDiameterMm", "innerWidthMm", "innerHeightMm", "wallThicknessMm", "connectorKind", "autonomous", "mountDatum", "inletFace", "inletHeightMm", "voltageV", "poles", "apparentLoadVa", "powerFactor", "sourceFamilyId", "seismicBrace", "frameNormalOffsetMm"
         ]);
 
         var name = JsonDefaults.String(op, "familyName");
@@ -48,6 +178,8 @@ internal static class ParametricFamilyGeneratorRules
             throw Invalid("generate_parametric_family familyName must be 1..64 chars of letters, digits, '_', or '-'.");
 
         var geomKind = JsonDefaults.String(op, "geometryKind") ?? "box_extrusion";
+        if (!IsHostedWindow(geomKind) && op.TryGetProperty("frameNormalOffsetMm", out _))
+            throw Invalid("frameNormalOffsetMm belongs only to an isolated hosted window or specialty door.");
         if(op.TryGetProperty("seismicBrace",out var brace) &&
             (geomKind!="mep_support_frame" || brace.ValueKind!=JsonValueKind.String ||
              brace.GetString() is not ("left" or "right") || !name.StartsWith("RA_自建_抗震支吊架",StringComparison.Ordinal) ||
@@ -144,6 +276,19 @@ internal static class ParametricFamilyGeneratorRules
             if (op.TryGetProperty("templatePath", out var template) &&
                 (template.ValueKind != JsonValueKind.String || !template.GetString()!.EndsWith(".rft", StringComparison.OrdinalIgnoreCase)))
                 throw Invalid("Optional sleeve templatePath must identify a local .rft file.");
+            return;
+        }
+        if (IsHostedWindow(geomKind))
+        {
+            ValidateAllowed(op, ["operationType","id","dependencies","familyName","geometryKind","templatePath","saveRfaPath","loadIntoProject","widthMm","heightMm","depthMm","count","frameNormalOffsetMm"]);
+            _ = ReadWindowNormalOffsetMm(op);
+            if (!IsGeneratedName(name) || JsonDefaults.Get(op,"loadIntoProject").ValueKind != JsonValueKind.False ||
+                JsonDefaults.String(op,"templatePath")?.EndsWith(".rft",StringComparison.OrdinalIgnoreCase)!=true ||
+                JsonDefaults.String(op,"saveRfaPath")?.Replace('\\','/').Split('/').Last()!=name+".rfa" ||
+                JsonDefaults.Get(op,"count").ValueKind!=JsonValueKind.Number || !op.GetProperty("count").TryGetInt32(out var panes) ||
+                panes is <1 or >12 || PlanRules.Number(op,"widthMm")/panes is <300 or >2400 ||
+                PlanRules.Number(op,"heightMm") is <300 or >3600 || PlanRules.Number(op,"depthMm") is <60 or >200)
+                throw Invalid("Hosted window requires a named standalone RFA, window RFT and 1..12 valid bays.");
             return;
         }
         if (IsIsolatedArtifact(geomKind))
@@ -296,7 +441,8 @@ internal static class ParametricFamilyGeneratorRules
             ValidateAllowed(op, ["operationType","id","dependencies","familyName","geometryKind","templatePath","saveRfaPath","loadIntoProject","widthMm","depthMm","heightMm","connectorKind","autonomous","mountDatum","inletFace","inletHeightMm","voltageV","poles","apparentLoadVa","powerFactor"]);
         return JsonSerializer.SerializeToElement(fields);
     }
-    internal static bool IsIsolatedArtifact(string kind) => kind=="mep_mixed_tray_tee" || IsAutonomousDevice(kind) || IsSleeve(kind) || IsInlineAccessory(kind) || kind is "mep_duct_terminal_flush" or "mep_support_frame" or "coordination_lighting_connector_retrofit";
+    internal static bool IsHostedWindow(string kind) => kind is "hosted_window" or "hosted_smoke_awning";
+    internal static bool IsIsolatedArtifact(string kind) => IsHostedWindow(kind) || kind=="hosted_specialty_door" || kind=="mep_mixed_tray_tee" || IsAutonomousDevice(kind) || IsSleeve(kind) || IsInlineAccessory(kind) || kind is "mep_duct_terminal_flush" or "mep_support_frame" or "coordination_lighting_connector_retrofit";
     internal static bool IsInlineAccessory(string kind) => kind is "mep_inline_pipe_accessory" or "mep_inline_duct_accessory";
 
     internal static bool IsFoundation(string kind) => kind is "round_pile" or "rectangular_cap" or "polygon_cap";

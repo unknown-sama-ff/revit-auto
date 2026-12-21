@@ -143,8 +143,10 @@ internal static partial class CollisionCheckService
     }
 
     public static object Check(UIApplication app, JsonElement parameters, CancellationToken cancellation)
+        => CheckCore(app, CollisionCheckRules.Parse(parameters), cancellation);
+
+    private static object CheckCore(UIApplication app, CollisionCheckInput input, CancellationToken cancellation, bool linkedOnly = false)
     {
-        var input = CollisionCheckRules.Parse(parameters);
         var doc = app.ActiveUIDocument?.Document ?? throw new BridgeException("no_active_document", "Open a project first.");
         var identity = RevitCommandRouter.Identity(doc);
         var revision = RevitCommandRouter.Revision(doc);
@@ -165,7 +167,7 @@ internal static partial class CollisionCheckService
         var clearanceMeasurements = new List<object>();
         var boxes = new Dictionary<long, CollisionBounds>();
         var snapshots = new Dictionary<(long Link, long Element), GeometrySnapshot>();
-        var categories = input.CandidateCategories.Select(name => NativeCategories[name]).ToArray();
+        var categories = input.CandidateCategories.Select(name => NativeCategories.TryGetValue(name,out var native) ? native : Enum.Parse<BuiltInCategory>(name)).ToArray();
         using var categoryFilter = new ElementMulticategoryFilter(categories);
         var missingBoundsCount = 0;
         var inventoryCount = 0;
@@ -190,6 +192,7 @@ internal static partial class CollisionCheckService
             }
             // Bounds-only inventory: locate unsupported envelopes instead of silently claiming completeness.
             // No geometry is read for spatially distant elements. Cap and disclose this broad-stage work.
+            if (!linkedOnly)
             using (var inventory = new FilteredElementCollector(doc).WherePasses(categoryFilter).WhereElementIsNotElementType())
             {
                 foreach (var element in inventory)
@@ -208,6 +211,7 @@ internal static partial class CollisionCheckService
                     else boxes[element.Id.Value] = bounds;
                 }
             }
+            if (!linkedOnly)
             foreach (var target in targets)
             {
                 CheckBudget(clock, cancellation);

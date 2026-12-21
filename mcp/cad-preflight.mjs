@@ -8,6 +8,8 @@ import {permittedPath, readCadText} from './local-files.mjs';
 import { z } from 'zod';
 import { buildStallReceipt, CircuitBreaker, classifyCadConsoleLog } from './stall-recovery.mjs';
 import { reviewGbCadMep } from './cad-gb-mep.mjs';
+import { cadBlockName, collectCadXrefs } from './cad-dxf-evidence.mjs';
+export { decodeHatchBoundary } from './cad-dxf-evidence.mjs';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '..');
 const PREFLIGHT_SCRIPT = path.join(REPO_ROOT, 'tools', 'inspect-cad-preflight.ps1');
@@ -177,9 +179,11 @@ export const CAD_PREFLIGHT_GUIDE = {
   version: '2026-11-27',
   priorityMainline: 'agent-driven-mcp-auto-modeling',
   apiIntegrationDeferred: true,
+  coordinateSafety: '坐标距离以模型空间包围盒最远角为保守上界，阈值 coordinateWarningM / coordinateLimitM 默认 10000 / 32000 m。单位优先取核实后的 coordinateUnits (m/mm)，否则取 INSUNITS。建议值为待减去的 XY 原点（mm），不修改图纸，平移后复查。',
   gbMepReview: {
     purpose: '只读识别国标常用机电图层、规格、图面区域提示与天正代理；结果不是落模指令。',
     regionEvidence: '用 regions 提交已核实的平面/非平面区域的原图坐标。图框边带应单独标注，不要把整个平面外包矩形当作要剥离的图框。没有已确认平面边界时仅报告候选标题和分类。',
+    gravityEvidence: 'gravitySamples 仅为未绑定的重力排水标注，system=null 时专业未核实。仅在已确认图例为管径-管长(米)-坡度(%) 后设置 diameterLengthSlopePercent=true。',
     bindingEvidence: 'maxBindingDistance 使用图纸坐标单位；只绑定已确认平面内、语义相容的直线与文字。等距、跨区、重复争用、代理或几何截断均不推断。'
   },
   mandatoryPreModelingGate: [
@@ -263,6 +267,9 @@ export const cadPreflightRequestSchema = {
   requiredSkills: z.array(z.string().trim().min(1).max(120)).max(50).optional(),
   timeoutSeconds: z.number().int().min(1).max(300).optional(),
   stallTimeoutSeconds: z.number().int().min(5).max(300).optional(),
+  coordinateUnits: z.enum(['mm', 'm']).optional(),
+  coordinateWarningM: z.number().finite().positive().optional(),
+  coordinateLimitM: z.number().finite().positive().optional(),
   gbMepReview: z.object({
     regions: z.array(z.object({
       id: z.string().min(1).max(100),
@@ -271,6 +278,7 @@ export const cadPreflightRequestSchema = {
       min: z.tuple([z.number().finite(), z.number().finite()]),
       max: z.tuple([z.number().finite(), z.number().finite()])
     })).max(256).optional(),
+    diameterLengthSlopePercent: z.boolean().optional(),
     maxBindingDistance: z.number().finite().positive().optional(),
     maxPairChecks: z.number().int().min(1).max(1000000).optional()
   }).optional(),
@@ -287,7 +295,7 @@ async function readGbMepGeometry(file, signal) {
       if (!line.trim()) continue;
       if (entities.length + invalidRows >= 150000)
         return { entities, invalidRows, geometryTruncated: true };
-      try { entities.push(JSON.parse(line)); } catch { invalidRows++; }
+      try { entities.push(JSON.parse(line.trim())); } catch { invalidRows++; }
     }
     return { entities, invalidRows, geometryTruncated: false };
   } finally {
@@ -337,6 +345,8 @@ function normalizePreflightInput(raw) {
   const paperSpaceTexts = Array.isArray(raw.paperSpaceTexts) ? raw.paperSpaceTexts : [];
   const dimensions = Array.isArray(raw.dimensions) ? raw.dimensions : [];
   const blocks = Array.isArray(raw.blocks) ? raw.blocks : [];
+  const xrefs = collectCadXrefs(raw.xrefs, Array.isArray(raw.entities)
+    ? raw.entities.filter(row => row?.t === 'XREF') : []);
   const countsByType = raw.countsByType && typeof raw.countsByType === 'object' && !Array.isArray(raw.countsByType) ? raw.countsByType : {};
   const countsByLayer = raw.countsByLayer && typeof raw.countsByLayer === 'object' && !Array.isArray(raw.countsByLayer) ? raw.countsByLayer : {};
   const paperSpaceCountsByType = raw.paperSpaceCountsByType && typeof raw.paperSpaceCountsByType === 'object' && !Array.isArray(raw.paperSpaceCountsByType) ? raw.paperSpaceCountsByType : {};
@@ -390,6 +400,7 @@ function normalizePreflightInput(raw) {
     dimensions,
     dimensionsTruncated: raw.dimensionsTruncated === true,
     blocks,
+    xrefs,
     blocksTruncated: raw.blocksTruncated === true,
     paperSpaceTexts,
     paperSpaceTextsTruncated: raw.paperSpaceTextsTruncated === true
@@ -422,6 +433,202 @@ export function evaluateSkillsReadiness({ availableSkills, requiredSkills } = {}
   };
 }
 
+// Geometry is counted per model-space entity, not per vertex or expanded
+// block child. Never use paper-space coordinates or block-local measurements.
+export function modelEntityBounds(e) {
+  if (!e || ![e.space, e.layout].every(v => v == null ||
+      /^(?:model(?:[ _-]?space)?)?$/i.test(String(v).trim())) ||
+      e.measurementSpace === 'block_local') return null;
+  const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+  let dimensions = 2;
+  const add = (p, r = 0) => {
+    if (!p) return;
+    const [x,y,z] = Array.isArray(p) ? p : [p.x,p.y,p.z];
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(r)) return;
+    if (Number.isFinite(z)) dimensions = 3;
+    const point = [x,y,Number.isFinite(z) ? z : 0];
+    for (let i = 0; i < 3; ++i) {
+      const radius = i < 2 ? Math.abs(r) : 0;
+      min[i] = Math.min(min[i], point[i] - radius);
+      max[i] = Math.max(max[i], point[i] + radius);
+    }
+  };
+  const round = /^(?:CIRCLE|ARC)$/i.test(e.t ?? e.type);
+  add(e.p ?? e.position ?? e.center ?? e.point, round ? e.radius ?? e.r : 0);
+  add(e.p1 ?? e.start);
+  add(e.p2 ?? e.end);
+  for (const k of ['p10', 'p13', 'p14']) add(e[k]);
+  const vertices = e.pts ?? e.vertices ?? e.points;
+  if (Array.isArray(vertices)) for (const p of vertices) add(p);
+  return min[0] === Infinity ? null : { min, max, dimensions };
+}
+
+function unionBounds(target, next) {
+  target.dimensions = Math.max(target.dimensions, next.dimensions);
+  for (let i = 0; i < 3; ++i) {
+    target.min[i] = Math.min(target.min[i], next.min[i]);
+    target.max[i] = Math.max(target.max[i], next.max[i]);
+  }
+  return target;
+}
+
+function inlineBounds(entities) {
+  if (!Array.isArray(entities) || !entities.length) return null;
+  let box = null;
+  for (const e of entities) {
+    const b = modelEntityBounds(e);
+    if (b) box = box ? unionBounds(box, b) : b;
+  }
+  return box ? { extMin: box.min.slice(0, box.dimensions), extMax: box.max.slice(0, box.dimensions) } : null;
+}
+
+const MAX_CLUSTER_ROWS = 150000;
+const CORE_SHARE = 0.60;
+const SECONDARY_SHARE = 0.20;
+
+function centeredEnvelope(min,max) {
+  const center = i => min[i] / 2 + max[i] / 2;
+  const shift = [Math.round(center(0)), Math.round(center(1))];
+  const radiusM = Math.hypot(...min.map((v,i) =>
+    Math.max(Math.abs(v - (shift[i] ?? 0)), Math.abs(max[i] - (shift[i] ?? 0))))) / 1000;
+  return { shift, radiusM };
+}
+
+// Deterministic linear-size grid/8-neighbour connectivity. A compact plurality
+// is not enough: reject comparable separate zones and project-spanning geometry.
+// This is an advisory envelope of the available evidence, not a crop/write plan.
+function analyzeCoordinateCluster(entities, scale, limitM, overallMin, overallMax, incomplete) {
+  if (!Array.isArray(entities) || !entities.length) return null;
+  const records = [], byHandle = new Map();
+  for (const e of entities.slice(0, MAX_CLUSTER_ROWS)) {
+    const b = modelEntityBounds(e);
+    if (!b || ![...b.min, ...b.max].every(v => Number.isFinite(v * scale))) continue;
+    const handle = typeof (e.h ?? e.handle) === 'string' ? (e.h ?? e.handle).trim().toUpperCase() : '';
+    const prev = handle ? byHandle.get(handle) : undefined;
+    if (prev) { unionBounds(prev, b); continue; }
+    const layer = typeof (e.l ?? e.layer) === 'string' ? (e.l ?? e.layer).slice(0, 200) : null;
+    const item = { ...b, handle: handle.slice(0,64) || null, layer };
+    records.push(item);
+    if (handle) byHandle.set(handle, item);
+  }
+  if (!records.length) return null;
+  const total = records.length;
+  const unavailable = (status, largestClusterRatio = null) => ({
+    status, totalSampledEntities: total, coreEntityCount: 0, outlierEntityCount: 0, outlierRatio: null,
+    largestClusterRatio, coreBoundingBoxMm: null, coreSuggestedOriginShiftMm: null,
+    coreMaxDistanceAfterShiftM: null, coreFitsRevitLimit: false, outlierSampleHandles: []
+  });
+  if (incomplete || entities.length > MAX_CLUSTER_ROWS) return unavailable('incomplete-geometry');
+  if (total < 5) return unavailable('insufficient-samples');
+
+  const cellMm = limitM * 1000 / 8;
+  const coord = (b,i) => (b.min[i] / 2 + b.max[i] / 2) * scale;
+  const cells = new Map();
+  for (const b of records) {
+    const x = Math.floor(coord(b,0)/cellMm), y = Math.floor(coord(b,1)/cellMm);
+    if (!Number.isSafeInteger(x) || !Number.isSafeInteger(y)) return unavailable('manual-partition');
+    const key = `${x},${y}`;
+    if (!cells.has(key)) cells.set(key, { x, y, items: [] });
+    cells.get(key).items.push(b);
+  }
+  const seen = new Set();
+  let largest = [], secondSize = 0;
+  for (const [key, cell] of cells) {
+    if (seen.has(key)) continue;
+    const queue = [cell], cluster = [];
+    seen.add(key);
+    for (let i=0; i<queue.length; ++i) {
+      const { x, y, items } = queue[i];
+      for (const b of items) cluster.push(b);
+      for (let dx=-1; dx<=1; ++dx) for (let dy=-1; dy<=1; ++dy) {
+        const neighbour = `${x+dx},${y+dy}`;
+        if (cells.has(neighbour) && !seen.has(neighbour)) {
+          seen.add(neighbour);
+          queue.push(cells.get(neighbour));
+        }
+      }
+    }
+    if (cluster.length > largest.length) {
+      secondSize = largest.length;
+      largest = cluster;
+    } else if (cluster.length > secondSize) secondSize = cluster.length;
+  }
+  const share = largest.length / total;
+  if (share < CORE_SHARE || secondSize / total >= SECONDARY_SHARE) return unavailable('manual-partition',share);
+
+  const core = largest.slice(1).reduce(unionBounds, {
+    min: largest[0].min.slice(), max: largest[0].max.slice(), dimensions: largest[0].dimensions
+  });
+  const selected = new Set(largest);
+  const outside = records.filter(b => !selected.has(b));
+  // Do not silently label a long line entering the main area as disposable.
+  if (outside.some(b => [0,1].every(i => b.min[i] <= core.max[i] && b.max[i] >= core.min[i]))) {
+    return unavailable('crossing-geometry-review', share);
+  }
+  const dim = Math.max(core.dimensions, overallMin.length);
+  const min = core.min.slice(0,dim).map(v=>v*scale), max = core.max.slice(0,dim).map(v=>v*scale);
+  // CAD sidecars often omit Z. Preserve the full known vertical envelope.
+  if (overallMin.length === 3) {
+    min[2] = Math.min(min[2],overallMin[2]);
+    max[2] = Math.max(max[2],overallMax[2]);
+  }
+  const { shift, radiusM } = centeredEnvelope(min,max);
+  return {
+    status: radiusM <= limitM ? 'dominant-core' : 'core-over-limit',
+    totalSampledEntities: total, coreEntityCount: largest.length, outlierEntityCount: outside.length,
+    outlierRatio: outside.length/total, largestClusterRatio: share,
+    coreBoundingBoxMm: { min, max }, coreSuggestedOriginShiftMm: { xMm: shift[0], yMm: shift[1] },
+    coreMaxDistanceAfterShiftM: radiusM, coreFitsRevitLimit: radiusM <= limitM,
+    outlierSampleHandles: outside.slice(0,10).map(b => ({
+      handle: b.handle, layer: b.layer, coordinatesMm: { xMm: coord(b,0), yMm: coord(b,1) }
+    }))
+  };
+}
+
+// EXTMIN/EXTMAX are drawing units, not paper units. The farthest corner can
+// combine axes from opposite corners, especially west/south of the origin.
+function coordinateCheck({ extMin, extMax, insunits, texts }, {
+  coordinateUnits, coordinateWarningM = 10000, coordinateLimitM = 32000, coordinateGeometry, coordinateGeometryIncomplete
+}) {
+  if (![coordinateWarningM, coordinateLimitM].every(Number.isFinite) ||
+      coordinateWarningM <= 0 || coordinateLimitM <= coordinateWarningM)
+    fail('invalid_coordinate_thresholds', 'Expected 0 < coordinateWarningM < coordinateLimitM.');
+  if (coordinateUnits !== undefined && !['mm', 'm'].includes(coordinateUnits))
+    fail('invalid_coordinate_units', 'Expected coordinateUnits to be m or mm.');
+  const headerScale = INSUNITS_MM_PER_UNIT[insunits];
+  // A diameter legend in mm does NOT establish the coordinate scale.
+  const metreNote = texts.some(t => /(?:坐标(?:单位)?(?:为|以|采用|[:：])|其[余它他](?:均)?(?:为|以|采用))米(?:计|为单位|[，,。；;]|$)/u
+    .test(stripMtextFormatting(t?.text).replace(/\s+/g, '')));
+  const unitsConflict = metreNote && headerScale !== 1000 && coordinateUnits === undefined;
+  const scale = coordinateUnits === 'm' ? 1000 : coordinateUnits === 'mm' ? 1 : headerScale;
+  const source = { mmPerUnit: scale ?? null, unitSource: coordinateUnits ? 'explicit' : 'INSUNITS', unitsConflict };
+  const unavailable = reason => ({
+    ...source, status: 'warning', reason, maxDistanceFromOriginM: null,
+    maxAbsoluteCoordinateM: null, boundingBoxMm: null, suggestedOriginShiftMm: null, clusterAnalysis: null
+  });
+  if (!scale) return unavailable('unknown-drawing-units');
+  if (!extMin || !extMax || ![2, 3].includes(extMin.length) || extMin.length !== extMax.length ||
+      !extMin.every((v, i) => Number.isFinite(v) && Number.isFinite(extMax[i]) && v <= extMax[i]))
+    return unavailable('invalid-or-missing-model-extents');
+  const min = extMin.map(v => v * scale), max = extMax.map(v => v * scale);
+  const absolute = min.map((v, i) => Math.max(Math.abs(v), Math.abs(max[i])));
+  const distanceM = Math.hypot(...absolute) / 1000;
+  if (!Number.isFinite(distanceM)) return unavailable('invalid-or-missing-model-extents');
+  const status = distanceM > coordinateLimitM ? 'exceeds_revit_limit' :
+    distanceM > coordinateWarningM || unitsConflict ? 'warning' : 'ok';
+  // Reference to SUBTRACT from XY in mm, never a write or an automatic shift.
+  const { shift, radiusM: shiftedDistance } = centeredEnvelope(min,max);
+  const clusterAnalysis = !unitsConflict && shiftedDistance > coordinateLimitM
+    ? analyzeCoordinateCluster(coordinateGeometry, scale, coordinateLimitM, min, max, coordinateGeometryIncomplete)
+    : null;
+  return {
+    ...source, status, maxDistanceFromOriginM: distanceM, maxAbsoluteCoordinateM: Math.max(...absolute) / 1000,
+    boundingBoxMm: { min, max }, clusterAnalysis, warningThresholdM: coordinateWarningM, limitM: coordinateLimitM,
+    suggestedOriginShiftMm: unitsConflict || status === 'ok' ? null : { xMm: shift[0], yMm: shift[1] },
+    ...(status !== 'ok' && !unitsConflict && { shiftOperation: 'subtract-xy', maxDistanceAfterShiftM: shiftedDistance })
+  };
+}
+
 export function evaluateCadCompleteness(rawData, options = {}) {
   const data = normalizePreflightInput(rawData);
   const modelingGoal = options.modelingGoal ?? 'general';
@@ -438,9 +645,8 @@ export function evaluateCadCompleteness(rawData, options = {}) {
   const blockAttrTexts = [];
   const blockNames = [];
   for (const blk of data.blocks) {
-    if (typeof blk?.blockName === 'string' && blk.blockName.trim()) {
-      blockNames.push(blk.blockName.trim());
-    }
+    const name = cadBlockName(blk);
+    if (name) blockNames.push(name);
     if (Array.isArray(blk?.attributes)) {
       for (const attr of blk.attributes) {
         const val = stripMtextFormatting(attr?.value ?? '');
@@ -483,7 +689,7 @@ export function evaluateCadCompleteness(rawData, options = {}) {
     15
   );
   const pipeOrDuctSpecMatches = uniqueSample(
-    allStrings.flatMap(s => s.match(/(?:DN|De|DN\/De|Φ|φ)\s*\d{2,4}|\d{3,4}\s*[xX×\*]\s*\d{3,4}/g) ?? []),
+    allStrings.flatMap(s => s.match(/(?<![a-zA-Z0-9.])(?:DN|De|d|DN\/De|Φ|φ)\s*\d{2,4}(?![\d.])|\d{3,4}\s*[xX×\*]\s*\d{3,4}/g) ?? []),
     25
   );
   const componentKeywordMatches = uniqueSample(
@@ -521,6 +727,33 @@ export function evaluateCadCompleteness(rawData, options = {}) {
   const missingOrAmbiguousItems = [];
   const warnings = [];
   const checks = {};
+
+  const geometry = !data.extMin && !data.extMax ? inlineBounds(rawData.entities) : null;
+  const coordinateSafety = coordinateCheck(geometry ? { ...data, ...geometry } : data, {
+    ...options, coordinateGeometry: options.coordinateGeometry ?? rawData.entities
+  });
+  coordinateSafety.boundsSource = geometry ? 'inline-model-geometry' : 'EXTMIN/EXTMAX';
+  const exceedsLimit = coordinateSafety.status === 'exceeds_revit_limit';
+  if (coordinateSafety.unitsConflict) {
+    const msg = '模型空间文字提示米制坐标，但 INSUNITS 未确认米制。不得套用管径单位；请先核实控制点并显式指定 coordinateUnits，重算原点距离。';
+    warnings.push(msg);
+    missingOrAmbiguousItems.push(msg);
+  } else if (coordinateSafety.reason) {
+    warnings.push('模型空间范围或绘图单位缺失/无效，无法核验原点距离；请复核 EXTMIN/EXTMAX 与 INSUNITS。');
+  } else if (coordinateSafety.status !== 'ok') {
+    const radius = coordinateSafety.maxDistanceFromOriginM.toFixed(2);
+    const action = coordinateSafety.maxDistanceAfterShiftM > coordinateSafety.limitM
+      ? '仅平移 XY 后仍超限，需分区或复核高程与异常图元。' : '平移后重新预检。';
+    const cluster = coordinateSafety.clusterAnalysis;
+    const guidance = cluster?.coreFitsRevitLimit
+      ? `核心区样本平移后半径 ${cluster.coreMaxDistanceAfterShiftM.toFixed(2)} m；发现 ${cluster.outlierEntityCount} 个远端候选图元。请先核查并限定工程区，再减去核心区建议原点并重新预检；原图仍阻断。`
+      : cluster
+        ? '未能确认可安全平移的单一核心区，请人工分区或补齐几何证据。'
+        : '';
+    const msg = `模型空间包围盒距原点最远 ${radius} m，${exceedsLimit ? '超过 Revit 距离限制，阻止按原坐标建模' : '超过安全预警距离'}。建模前先执行坐标平移（毫米坐标减去建议原点），${action}${guidance}`;
+    warnings.push(msg);
+    if (exceedsLimit) missingOrAmbiguousItems.push(msg);
+  }
 
   // 1. Parsing & Proxy Integrity
   const parsingIssues = [];
@@ -728,6 +961,12 @@ export function evaluateCadCompleteness(rawData, options = {}) {
   }
 
   // Check if significant geometry lives inside nested blocks (INSERTs) or unsupported entities
+  const unresolvedXrefs = data.xrefs.filter(x => x.resolutionStatus !== 'resolved' || !x.xrefPath);
+  if (unresolvedXrefs.length) {
+    missingOrAmbiguousItems.push(`外部参照有 ${unresolvedXrefs.length} 项未解析或缺路径，需人工核对参照完整性。未访问外部路径。`);
+  }
+  const unknownBlocks = data.blocks.filter(b => ['anonymousUnresolved', 'readError'].includes(b?.effectiveNameSource));
+  if (unknownBlocks.length) warnings.push(`有 ${unknownBlocks.length} 条匿名块或读取异常记录需核对真实块名。`);
   const nonSimpleRatio = data.modelSpaceEntityCount > 0
     ? Number(((data.geometrySummary.other + data.geometrySummary.proxy) / data.modelSpaceEntityCount).toFixed(3))
     : 0;
@@ -747,12 +986,20 @@ export function evaluateCadCompleteness(rawData, options = {}) {
     proxyEntityCount: data.proxyEntityCount,
     insunits: data.insunits,
     measurement: data.measurement,
+    coordinateSafety,
     dimensionMismatchCount: dimConsistency.mismatchCount,
     verifiedItems,
     missingOrAmbiguousItems
   })).digest('hex');
 
-  const userConfirmationGate = verdict === 'complete'
+  const userConfirmationGate = exceedsLimit || coordinateSafety.unitsConflict
+    ? {
+        required: true, canStartModelingNow: false, bypassedByProjectAuthorization: false,
+        verdict: 'incomplete', blockedBy: 'coordinateSafety',
+        prompt: coordinateSafety.unitsConflict ? '坐标单位冲突，复核后重新预检。' : '原坐标超限。请先确认局部原点并平移或分区，重新预检后再建模。',
+        choices: [{ id: 'review_coordinates', label: '复核坐标并重新预检' }]
+      }
+    : verdict === 'complete'
     ? {
         required: true,
         canStartModelingNow: false,
@@ -783,6 +1030,7 @@ export function evaluateCadCompleteness(rawData, options = {}) {
     revitMutated: false,
     modelingGoal,
     verdict,
+    coordinateSafety,
     preflightDigestSha256: digest,
     skillsCheck,
     drawingStats: {
@@ -809,6 +1057,13 @@ export function evaluateCadCompleteness(rawData, options = {}) {
     extractedHighlights: {
       topLayers,
       topBlocks,
+      xrefs: data.xrefs,
+      dynamicBlockSamples: data.blocks.filter(b => b?.effectiveNameSource && b.effectiveNameSource !== 'blockDefinition')
+        .slice(0, 20).map(b => ({
+          handle: b.handle, blockName: b.blockName, effectiveBlockName: cadBlockName(b),
+          effectiveNameSource: b.effectiveNameSource,
+          dynamicProperties: Array.isArray(b.dynamicProperties) ? b.dynamicProperties.slice(0, 32) : []
+        })),
       scaleMatches,
       elevationSamples: elevationMatches.slice(0, 15),
       pipeOrDuctSpecs: pipeOrDuctSpecMatches.slice(0, 20),
@@ -1194,20 +1449,36 @@ export async function runCadPreflight(args = {}, signal, dependencies = {}) {
     }
   }
 
-  const report = evaluateCadCompleteness(rawData, {
+  const reviewOptions = {
     modelingGoal: args.modelingGoal,
+    coordinateUnits: args.coordinateUnits,
+    coordinateWarningM: args.coordinateWarningM,
+    coordinateLimitM: args.coordinateLimitM,
     availableSkills: args.availableSkills,
     requiredSkills: args.requiredSkills
-  });
+  };
+  let report = evaluateCadCompleteness(rawData, reviewOptions);
+  let sidecar;
+  const needsCluster = report.coordinateSafety.maxDistanceAfterShiftM > report.coordinateSafety.limitM;
+  if (sourceEvidence?.geometryJsonlPath && (needsCluster || args.gbMepReview !== undefined)) {
+    try {
+      sidecar = await readGbMepGeometry(sourceEvidence.geometryJsonlPath, signal);
+    } catch (err) {
+      if (signal?.aborted || args.gbMepReview !== undefined) throw err;
+      extraWarnings.push('模型空间几何边车不可读，未能给出核心区平移建议；原图坐标阻断仍生效。');
+    }
+    if (needsCluster && sidecar) report = evaluateCadCompleteness(rawData, {
+      ...reviewOptions, coordinateGeometry: sidecar.entities,
+      coordinateGeometryIncomplete: sidecar.geometryTruncated || sidecar.invalidRows !== 0
+    });
+  }
   if (extraWarnings.length) {
     report.warnings = [...extraWarnings, ...report.warnings];
   }
 
   if (args.gbMepReview !== undefined) {
     const embedded = rawData?.entities;
-    const data = sourceEvidence?.geometryJsonlPath
-      ? await readGbMepGeometry(sourceEvidence.geometryJsonlPath, signal)
-      : { entities: Array.isArray(embedded) ? embedded.slice(0, 150000) : [],
+    const data = sidecar ?? { entities: Array.isArray(embedded) ? embedded.slice(0, 150000) : [],
           invalidRows: 0, geometryTruncated: Array.isArray(embedded) && embedded.length > 150000 };
     const hasGeometry = Boolean(sourceEvidence?.geometryJsonlPath || Array.isArray(embedded));
     const incomplete = !hasGeometry || data.geometryTruncated || data.invalidRows !== 0;

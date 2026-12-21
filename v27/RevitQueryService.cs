@@ -31,13 +31,14 @@ internal static class RevitQueryService
             documentScope = authPref.DocumentScope,
             allowedDocumentCount = authPref.AllowedDocumentCount
         };
-        var modelingPolicy = new { label = ModelingKickoff.Label(modelingMode), summary = ModelingKickoff.Summary(modelingMode), requiresKickoffConfirmation = true };
-        if (app.ActiveUIDocument?.Document is not { } doc) return new { active = false, modelingMode, modelingPolicy, hotReloadAvailable, hotReloadEnabled, standingAuthorization, coordinationMode, autonomousFamilyEnabled, libraryPaths, revitInstallDirectory, message = "Open a project in Revit first." };
+        var modelingPolicy = ModelingKickoff.Policy(modelingMode);
+        var stageCheckpointSave = StageCheckpointSaveService.Context(app.ActiveUIDocument?.Document);
+        if (app.ActiveUIDocument?.Document is not { } doc) return new { active = false, modelingMode, modelingPolicy, hotReloadAvailable, hotReloadEnabled, standingAuthorization, coordinationMode, autonomousFamilyEnabled, libraryPaths, revitInstallDirectory, stageCheckpointSave, message = "Open a project in Revit first." };
         var worksets = BimWorksets.Read(doc);
         return new
         {
             isWorkshared = worksets.IsWorkshared, activeWorksetId = worksets.ActiveWorksetId, worksets = worksets.Worksets,
-            active = true, modelingMode, modelingPolicy, hotReloadAvailable, hotReloadEnabled, standingAuthorization, coordinationMode, autonomousFamilyEnabled, libraryPaths, revitInstallDirectory, revitVersion = app.Application.VersionNumber, revitBuild = app.Application.VersionBuild,
+            active = true, modelingMode, modelingPolicy, hotReloadAvailable, hotReloadEnabled, standingAuthorization, coordinationMode, autonomousFamilyEnabled, libraryPaths, revitInstallDirectory, stageCheckpointSave, revitVersion = app.Application.VersionNumber, revitBuild = app.Application.VersionBuild,
             document = new { title = doc.Title, path = doc.PathName, identity = RevitCommandRouter.Identity(doc), revision = RevitCommandRouter.Revision(doc), isWorkshared = doc.IsWorkshared, isReadOnly = doc.IsReadOnly, isModified = doc.IsModified, isFamilyDocument = doc.IsFamilyDocument },
             // Document title and OwnerFamily.Name are distinct evidence; never guess one from the other.
             familyDocumentScope = doc.IsFamilyDocument ? FamilyTextService.Scope(doc) : null,
@@ -215,6 +216,30 @@ internal static class RevitQueryService
     public static object Audit(UIApplication app, JsonElement parameters)
     {
         var doc = app.ActiveUIDocument?.Document ?? throw new BridgeException("no_active_document", "Open a project first.");
+        var scope = ModelAuditScope.Read(parameters);
+        var documentIdentity = RevitCommandRouter.Identity(doc);
+        var documentRevision = RevitCommandRouter.Revision(doc);
+        const string snapshotPolicy = "ui-thread-json-v1";
+        if (!scope.Overview)
+            return NativeReadSnapshot.Freeze(new
+            {
+                documentIdentity, documentRevision, snapshotPolicy, auditScope = scope.Name, auditCoverage = scope.Coverage,
+                completenessAudit = CompletenessAuditService.Run(doc, parameters)
+            });
+        var warnings = doc.GetWarnings();
+        var counts = Counts(doc);
+        var warningDetails = warnings.Take(200).Select(w => new { failureDefinitionId = w.GetFailureDefinitionId().Guid,
+            description = w.GetDescriptionText(), failingElementIds = w.GetFailingElements().Select(id => id.Value).ToArray() }).ToArray();
+        var warningSummary = ModelWarningSummary.Build(warnings.Select(w => new ModelWarningSummary.Row(
+            w.GetFailureDefinitionId().Guid, w.GetSeverity().ToString(), w.GetDescriptionText(),
+            () => w.GetFailingElements().Select(id => id.Value))).ToArray());
+        if (!scope.Full)
+            return NativeReadSnapshot.Freeze(new
+            {
+                documentIdentity, documentRevision, snapshotPolicy, auditScope = scope.Name, auditCoverage = scope.Coverage,
+                counts, warnings = warningDetails, warningCount = warnings.Count, warningSummary,
+                architectureGeometryAudit = scope.Architecture ? ArchitecturalGeometryAuditService.Run(doc, scope.DeepSteelGeometry) : null
+            });
         var instances = new FilteredElementCollector(doc).OfClass(typeof(FamilyInstance)).Cast<FamilyInstance>().Where(f => f.Category?.Id.Value is (long)BuiltInCategory.OST_LightingFixtures or (long)BuiltInCategory.OST_LightingDevices or (long)BuiltInCategory.OST_ElectricalEquipment).ToList();
         var mechanicalPortRows = new FilteredElementCollector(doc).OfClass(typeof(FamilyInstance)).Cast<FamilyInstance>()
             .Where(f => f.Category?.Id.Value == (long)BuiltInCategory.OST_MechanicalEquipment)
@@ -232,26 +257,21 @@ internal static class RevitQueryService
                 default: unknown.Add(row); break;
             }
         }
-        var warnings = doc.GetWarnings();
         return NativeReadSnapshot.Freeze(new
         {
-            documentIdentity = RevitCommandRouter.Identity(doc), documentRevision = RevitCommandRouter.Revision(doc), snapshotPolicy = "ui-thread-json-v1", counts = Counts(doc),
-            warnings = warnings.Take(200).Select(w => new { failureDefinitionId = w.GetFailureDefinitionId().Guid,
-                description = w.GetDescriptionText(), failingElementIds = w.GetFailingElements().Select(id => id.Value).ToArray() }).ToArray(),
-            warningCount = warnings.Count,
-            warningSummary = ModelWarningSummary.Build(warnings.Select(w => new ModelWarningSummary.Row(
-                w.GetFailureDefinitionId().Guid, w.GetSeverity().ToString(), w.GetDescriptionText(),
-                () => w.GetFailingElements().Select(id => id.Value))).ToArray()),
+            documentIdentity, documentRevision, snapshotPolicy, auditScope = scope.Name, auditCoverage = scope.Coverage,
+            counts, warnings = warningDetails, warningCount = warnings.Count, warningSummary,
             unmarkedElectricalElementIds = instances.Where(f => string.IsNullOrEmpty(f.get_Parameter(BuiltInParameter.ALL_MODEL_MARK)?.AsString())).Select(f => f.Id.Value).ToArray(),
             duplicateMarks = instances.GroupBy(f => f.get_Parameter(BuiltInParameter.ALL_MODEL_MARK)?.AsString()).Where(g => !string.IsNullOrWhiteSpace(g.Key) && g.Count() > 1).Select(g => new { mark = g.Key, elementIds = g.Select(f => f.Id.Value).ToArray() }).ToArray(),
             unconnectedMechanicalPorts = unconnected,
             connectedMechanicalPorts = connected,
             unknownMechanicalPorts = unknown,
             mechanicalPortAudit = new { totalCount = mechanicalPortRows.Length, scannedCount = mechanicalPortSample.Length, truncated = mechanicalPortRows.Length > mechanicalPortSample.Length, classification = "connected|unconnected|unknown" },
-            bimHealth = JsonDefaults.Bool(parameters, "includeBimHealth")
+            bimHealth = scope.BimHealth
                 ? BimGovernanceAudit.Build(doc, (int)Math.Clamp(JsonDefaults.Int64(parameters, "bimHealthTopN") ?? 20, 1, 100))
                 : null,
-            architectureGeometryAudit = ArchitecturalGeometryAuditService.Run(doc, JsonDefaults.Bool(parameters, "deepSteelGeometry") == true)
+            completenessAudit = CompletenessAuditService.Run(doc, parameters),
+            architectureGeometryAudit = ArchitecturalGeometryAuditService.Run(doc, scope.DeepSteelGeometry)
         });
     }
     private static MechanicalPortAuditState MechanicalPortState(object row)

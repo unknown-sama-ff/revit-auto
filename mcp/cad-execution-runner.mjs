@@ -418,6 +418,7 @@ export async function runStagedExecution({
     throw new Error('Supply the operator-approved modeling kickoff ID and matching scope together.');
   if (!['dry-run-preview', 'execute'].includes(mode)) throw new Error('Invalid execution mode.');
   const invoke = callRevitImpl ?? ((method, params) => callRevit(method, params, undefined, {
+    ...(method==='revit.audit.run'?{preferredAuditScope:'architecture'}:{}),
     requiredFeatures: mode === 'execute' && ['revit.plan.create', 'revit.plan.confirm'].includes(method)
       ? ['plan-confirm-document-path-pin'] : []
   }));

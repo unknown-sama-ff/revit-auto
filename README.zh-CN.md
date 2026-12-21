@@ -17,6 +17,26 @@ flowchart LR
   E --> F["回读、审计、视图与工程量"]
 ```
 
+## Revit 支持范围与离线编译
+
+仅支持 Revit **2025 / 2026 / 2027**。2025/2026 用 `net8.0-windows`（API 主版本 `25`／`26`），2027 用 `net10.0-windows`（API 主版本 `27`）；不支持 2024 及更早的 `net48` 版本。核心插件、可选热重载宿主及 Revit 安装必须配对到同一年份，不能跨年份混装。
+
+用 `install-v27.ps1 -RevitYear <年份> -DryRun` 只读核对安装和该年份的桥接实例。回环端口监听不等于已认证连通。以下仅用已安装 SDK 隔离编译，不安装、不加载：
+
+```powershell
+.\build-v27.ps1 -RevitYear 2025 -SkipTests -OutputDirectory .tmp\verify-build-2025
+.\build-v27.ps1 -RevitYear 2027 -SkipTests -OutputDirectory .tmp\verify-build-2027
+```
+
+隔离编译不等于实机验收。公开 CI 在没有 Autodesk SDK 的环境中执行便携契约测试。
+
+## v0.6.2：防漏建四层门禁、窗族 EQ 居中、BOQ 工程量体检与钢结构精度审计
+
+- **防漏建四层门禁与按需审计**：新增 `revit_cad_completeness_diff`、图模差量对照（`zero-omission-gate` / `cad-expected-scope` / `cad-completeness-diff` / `cad-scope-matching` / `completeness-review`）、原生 `CompletenessAuditRules/Service` 与 `auditScope`（`full` / `overview` / `architecture` / `completeness`）按需审计。
+- **窗族 EQ 居中与 BOQ 体检**：补齐无中心参照面窗模板的原生 EQ 等分约束（`frameNormalOffsetMm` 支持 `−100～+100 mm`）与 `≤ 2 mm` 受控换型；保留原 `areaM2` 并新增国标门窗洞口面积 `openingAreaM2`、`healthCheck` 体检、`BOQ体检` 工作表及 `revit_delivery_readiness` 可选门禁。
+- **钢结构精度、检查点与平台升级**：强化钢结构实体/接头/基准阶跃审计并新增 `steel-bearing.mjs` 与 `FamilyDatumService.cs`；修复阶段检查点保存碰撞排除与同阶段撤销追踪；一并整合 `v0.6.1` 之后的双语面板、标高气泡分层、GB 50500 模板、纯 Node 矢量 PDF 质检与离线 IFC4/IDS 验证、多实例发现、弹窗策略、`$ref` 链式引用及 Revit 2025–2027 兼容矩阵硬化。
+- **说明**：广联达 GFC 导出功能将于 `v0.7.0` 独立发布，本版不包含 GFC。
+
 ## v0.6.1：CAD 语义泛化、通用协调批量预检、桥接抗断连与自检诊断
 
 - **CAD 语义泛化**：统一识别中英文、简写、楼层前缀、全角与非标准分隔符，覆盖 4 套设计院命名风格，歧义与脏数据坚持 fail-closed 留待复核。

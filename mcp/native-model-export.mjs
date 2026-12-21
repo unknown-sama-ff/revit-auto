@@ -35,7 +35,9 @@ export async function exportNativeModel(format,args,call,signal){
   }
   const native=await call('revit.export.'+format,{...request,...(ifc?(selected===undefined?{}:{filterViewId:selected}):{viewIds:[selected]})},signal,feature);
   const files=ifc?[native]:native?.files;
-  if(native?.documentIdentity!==request.documentIdentity||(native.documentRevision!==request.expectedRevision && !(ifc&&request.inventoryPset===true&&native.inventoryModelStateVerified===true&&native.inventoryRequestedRevision===request.expectedRevision))||
+  const exactExportRollback=ifc&&request.inventoryPset!==true&&native?.emptyExportRollback===true&&
+    native.documentRequestedRevision===request.expectedRevision&&native.documentRevision-1===request.expectedRevision;
+  if(native?.documentIdentity!==request.documentIdentity||(native.documentRevision!==request.expectedRevision && !exactExportRollback && !(ifc&&request.inventoryPset===true&&native.inventoryModelStateVerified===true&&native.inventoryRequestedRevision===request.expectedRevision))||
     native.exported!==true||native.saved!==false||typeof native.documentModifiedBefore!=='boolean'||native.documentModifiedBefore!==native.documentModifiedAfter||
     !Array.isArray(files)||!files.length||files.some(f=>!f||typeof f.outputPath!=='string'||!f.outputPath.toLowerCase().endsWith('.'+format)||
       !Number.isSafeInteger(f.bytes)||f.bytes<=0||!(/^[a-f0-9]{64}$/i).test(f.sha256)))

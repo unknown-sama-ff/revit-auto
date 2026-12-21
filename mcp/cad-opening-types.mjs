@@ -131,6 +131,10 @@ export function buildOpeningTypeCopyPlan({ semanticReport, revitCatalog = null, 
       continue;
     }
     if (!hasDimensions) continue;
+    if (/^(?:BM|ZM)\d/u.test(normalizedCode) && !specialtyKey) {
+      skip(code, 'explicit_door_mapping_required', '本项目门型代号只可用于对账，须绑定对应门族后再建模。');
+      continue;
+    }
     if (!validId(sourceTypeId) || (wide && (sourceTypeId === catalog.defaultDoorSymbolId ||
         catalog.singleLeafDoorSymbolIds?.includes(sourceTypeId)))) {
       if (wide) skip(code, 'missing_double_door_source', '缺少经明确绑定的双扇门源类型，已跳过类型复制。');

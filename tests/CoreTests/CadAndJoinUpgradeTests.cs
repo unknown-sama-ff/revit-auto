@@ -7,6 +7,21 @@ internal static class CadAndJoinUpgradeTests
 
     public static void Run(Action<string, Action> test)
     {
+        test("Steel splice uses fine underside and reversed adjacent axes without treating overlapping runs as joints", () =>
+        {
+            var a = new SteelMemberProfile(1,7,"Framing","Beam","Steel","channel","C",100,180,
+                null,null,null,null,null,null,null,new(0,0,115),new(1000,0,115),FineSolidCount:1);
+            var b = a with { ElementId=2, StartMm=new(2010,33,115), EndMm=new(1010,33,115),
+                BottomZMm=90, TopZMm=170 };
+            if (ArchitecturalGeometryAuditRules.ScreenSteelSplice(a,b) is not
+                { AxisLateralOffsetMm:33, UndersideStepMm:10, JointStationGapMm:10 } ||
+                ArchitecturalGeometryAuditRules.ScreenSteelSplice(b,a) is null) throw new Exception("missed splice");
+            var aligned = a with { ElementId=3, StartMm=new(1000,0,115), EndMm=new(2000,0,115) };
+            foreach (var skip in new[]{aligned, b with { FineSolidCount=0 }, b with { TypeId=8 },
+                b with { EndMm=new(800,33,115) }, b with { EndMm=new(1010,33,145) },
+                b with { BottomZMm=null }, b with { EndMm=new(1050,33,115) }})
+                if (ArchitecturalGeometryAuditRules.ScreenSteelSplice(a,skip)!=null) throw new Exception("false splice");
+        });
         test("Steel overlap uses 3D projection and does not collapse slope, level or end-to-end joints", () =>
         {
             var zero = new SteelPoint(0,0,0);
@@ -26,6 +41,74 @@ internal static class CadAndJoinUpgradeTests
                 !ArchitecturalGeometryAuditRules.IsSteelEndpointGap(2.01) ||
                 ArchitecturalGeometryAuditRules.IsSteelEndpointGap(double.NaN))
                 throw new Exception("Strict steel gap threshold is wrong.");
+        });
+        test("Steel splice detects gently sloped end-bay transitions and skips steep slopes", () =>
+        {
+            var sloped = new SteelMemberProfile(10, 7, "Framing", "Beam", "Steel", "channel", "C", 6562, 6827,
+                null, null, null, null, null, null, null, new(0, 0, 6573.25), new(7600, 0, 6562.911), FineSolidCount: 1);
+            var flat = sloped with { ElementId = 11, StartMm = new(7600, 0, 6562.911), EndMm = new(16300, 0, 6562.911) };
+            if (ArchitecturalGeometryAuditRules.ScreenSteelSplice(sloped, flat) is not null)
+                throw new Exception("Aligned sloped-to-flat joint should not flag a splice step.");
+            var stepped = sloped with { ElementId = 12, StartMm = new(7600, 0, 6573.25), EndMm = new(16300, 0, 6573.25) };
+            if (ArchitecturalGeometryAuditRules.ScreenSteelSplice(sloped, stepped) is not { Evidence: "sloped_facing_endpoint_axis_step" } hit ||
+                Math.Abs(hit.UndersideStepMm - 10.339) > 0.01)
+                throw new Exception("Missed stepped sloped-to-flat joint.");
+            var steep = sloped with { ElementId = 13, StartMm = new(7600, 0, 6573.25), EndMm = new(16300, 0, 7200) };
+            if (ArchitecturalGeometryAuditRules.ScreenSteelSplice(sloped, steep) is not null)
+                throw new Exception("Steeply sloped member should be skipped.");
+        });
+        test("ScreenSteelFrameDatumSteps flags mismatched primary frames including custom Other/NonStructural families and skips secondary runs", () =>
+        {
+            var f1 = new SteelMemberProfile(1, 100, "Framing", "NonStructural", "Other", "Frame-A", "T1", 6000, 7248.25,
+                null, null, null, null, null, null, null, null, null, FineSolidCount: 19,
+                MinXMm: -100, MaxXMm: 100, MinYMm: 0, MaxYMm: 29000);
+            var f2 = f1 with { ElementId = 2, TypeId = 101, Family = "Frame-B", TopZMm = 7237.911,
+                MinXMm = 7500, MaxXMm = 7700, FineSolidCount = 31 };
+            var f3 = f1 with { ElementId = 3, TypeId = 102, Family = "Frame-C", TopZMm = 7248.0,
+                MinXMm = 15100, MaxXMm = 15300 };
+            var tie = f1 with { ElementId = 4, TypeId = 200, Role = "Beam", Material = "Steel", Family = "PipeTie",
+                TopZMm = 7140, MinXMm = 0, MaxXMm = 8500, MinYMm = 0, MaxYMm = 120, FineSolidCount = 1 };
+            var purlin = tie with { ElementId = 5, TypeId = 201, Family = "Purlin", TopZMm = 7040,
+                MinYMm = 6000, MaxYMm = 6100 };
+            var steps = ArchitecturalGeometryAuditRules.ScreenSteelFrameDatumSteps([f1, f2, f3, tie, purlin]);
+            if (steps.Length != 2 || Math.Abs(steps[0].TopElevationStepMm - 10.339) > 0.01)
+                throw new Exception($"Expected 2 cross-bay frame datum step candidates, got {steps.Length}.");
+            var report = ArchitecturalGeometryAuditRules.Analyze([], [], [], [], 0, 0,
+                steelGeometry: new SteelGeometryAudit([], [], [], [], [], [f1, f2], false, FrameDatumStepCandidates: steps));
+            if (!report.EnvelopeAndSiteWarnings.Contains("steel_frame_datum_step (count=2)"))
+                throw new Exception("Missing steel_frame_datum_step warning in audit report.");
+        });
+        test("SelectBoundedTipSamples deduplicates jitter and bounds dense cross-sections while preserving extrema", () =>
+        {
+            var rect = new SteelPoint[] { new(0, 0, 0), new(0, 0.04, 0), new(0, 100, 0), new(0, 100, 50), new(0, 0, 50) };
+            var rectOut = ArchitecturalGeometryAuditRules.SelectBoundedTipSamples(rect, new(1, 0, 0), 16);
+            if (rectOut.Length != 4) throw new Exception($"Expected 4 deduplicated rect vertices, got {rectOut.Length}.");
+
+            var circle = Enumerable.Range(0, 32).Select(i =>
+            {
+                var ang = i * (2 * Math.PI / 32);
+                return new SteelPoint(0, 15 * Math.Cos(ang), 15 * Math.Sin(ang));
+            }).ToArray();
+            var circOut = ArchitecturalGeometryAuditRules.SelectBoundedTipSamples(circle, new(1, 0, 0), 16);
+            if (circOut.Length != 16) throw new Exception($"Expected 16 bounded tip samples, got {circOut.Length}.");
+            if (circOut.Max(p => p.Y) < 14.99 || circOut.Min(p => p.Y) > -14.99 ||
+                circOut.Max(p => p.Z) < 14.99 || circOut.Min(p => p.Z) > -14.99)
+                throw new Exception("Circle extrema were not preserved by SelectBoundedTipSamples.");
+        });
+        test("HasInteriorMidSpanSupport clears free-ended purlins on seat brackets without hiding truly floating beams", () =>
+        {
+            var seat = (MinX: 925d, MaxX: 1075d, MinY: -180d, MaxY: 0d, MinZ: 1300d, MaxZ: 1400d, Category: "GenericModel");
+            if (!ArchitecturalGeometryAuditRules.HasInteriorMidSpanSupport(
+                new(0, -100, 1410), new(2000, -100, 1410), 1400, [seat]))
+                throw new Exception("Expected mid-span seat bracket to support free-ended purlin.");
+            var floating = (MinX: 925d, MaxX: 1075d, MinY: -180d, MaxY: 0d, MinZ: 1200d, MaxZ: 1290d, Category: "GenericModel");
+            if (ArchitecturalGeometryAuditRules.HasInteriorMidSpanSupport(
+                new(0, -100, 1410), new(2000, -100, 1410), 1400, [floating]))
+                throw new Exception("Disconnected bracket 110 mm below purlin must not clear orphan.");
+            var atEnd = (MinX: -50d, MaxX: 50d, MinY: -180d, MaxY: 0d, MinZ: 1300d, MaxZ: 1400d, Category: "GenericModel");
+            if (ArchitecturalGeometryAuditRules.HasInteriorMidSpanSupport(
+                new(0, -100, 1410), new(2000, -100, 1410), 1400, [atEnd]))
+                throw new Exception("End-only box should not count as interior mid-span support.");
         });
         test("Live steel evidence never substitutes planar guesses and exposes unresolved coverage", () =>
         {

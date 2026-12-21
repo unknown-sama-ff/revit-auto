@@ -289,6 +289,7 @@ MepMixedJunctionRulesTests.Run(Test);
 ElementStorageSchemaRulesTests.Run(Test);
 SheetLayoutRulesTests.Run(Test);
 ViewportLabelRulesTests.Run(Test);
+DatumBubbleRulesTests.Run(Test);
 DocumentLifecycleRulesTests.Run(Test);
 LifecycleQueuePolicyTests.Run(Test);
 TitleBlockChangeRulesTests.Run(Test);
@@ -343,6 +344,7 @@ Phase2BatchARulesTests.Run(Test);
 Phase2BatchBRulesTests.Run(Test);
 Phase3UpgradeRulesTests.Run(Test);
 BoqExtractRulesTests.Run(Test);
+BoqHealthCheckRulesTests.Run(Test);
 StatusViewModelTests.Run(Test);
 CommercialCadToBimRulesTests.Run(Test);
 var valid = Json("""[{"operationType":"create_level","id":"level1","name":"AI Level","elevationMm":0},{"operationType":"create_grid","id":"grid1","name":"AI Grid","start":{"xMm":0,"yMm":0},"end":{"xMm":3000,"yMm":0}}]""");
@@ -522,6 +524,19 @@ Test("change journal caps element payload while preserving real counts", () => {
     var journal=new DocumentChangeJournal(4,2);journal.Record(1,"Undo",["撤销"],[1,2,3],[],[]);
     var change=JsonSerializer.SerializeToElement(journal.Since(0,1),JsonDefaults.Options).GetProperty("changes")[0];
     if(change.GetProperty("addedCount").GetInt32()!=3||change.GetProperty("addedElementIds").GetArrayLength()!=2||!change.GetProperty("elementIdsTruncated").GetBoolean())throw new Exception("Change truncation hidden.");
+});
+Test("IFC export accepts only a proven single empty rollback revision", () => {
+    const string owned = "Owned Export";
+    var journal = new DocumentChangeJournal();
+    journal.Record(1, "TransactionRolledBack", [owned], [], [], []);
+    if (!DocumentChangeJournal.ProvesSingleEmptyRollback(journal.Since(0,1),owned)) throw new Exception("Receipt rejected.");
+    if (DocumentChangeJournal.ProvesSingleEmptyRollback(journal.Since(0,1),"Other")) throw new Exception("Foreign rollback accepted.");
+    if (DocumentChangeJournal.ProvesSingleEmptyRollback(journal.Since(0,2),owned)) throw new Exception("Incomplete history accepted.");
+    journal.Record(2, "TransactionRolledBack", [owned], [], [42], []);
+    if (DocumentChangeJournal.ProvesSingleEmptyRollback(journal.Since(1,2),owned)) throw new Exception("Non-empty rollback accepted.");
+    if (DocumentChangeJournal.ProvesSingleEmptyRollback(journal.Since(0,2),owned)) throw new Exception("Multi-event history accepted.");
+    journal.Record(3, "TransactionCommitted", [owned], [], [], []);
+    if (DocumentChangeJournal.ProvesSingleEmptyRollback(journal.Since(2,3),owned)) throw new Exception("Commit accepted.");
 });
 Test("a chat approval after 30 minutes still has a valid default preview", () => {
     var plan=new ModelPlan {DocumentIdentity="A",DocumentRevision=2,Summary="waiting for human chat",Operations=[]};
@@ -1187,6 +1202,17 @@ Test("streamed MEP pagination equals whole-list pagination for all bounded windo
     }
 });
 Test("bridge health reports bounded redacted authenticated outcomes", BridgeRuntimeHealthTests.Counters);
+StageCheckpointFilesTests.Run(Test);
+StageCheckpointSaveRulesTests.Run(Test);
+BridgeInstanceRulesTests.Run(Test);
+ModalDialogPolicyRulesTests.Run(Test);
+ApiHelpRulesTests.Run(Test);
+ArchitectureFinishAndSiteRulesTests.Run(Test);
+LegendGenerationRulesTests.Run(Test);
+ViewRegionInspectRulesTests.Run(Test);
+RevitVersionCompatRulesTests.Run(Test);
+PlanReferenceRulesTests.Run(Test);
+CompletenessAuditRulesTests.Run(Test);
 Console.WriteLine($"{tests} core validation/lifecycle tests passed.");
 
 sealed class NativeTestDocument { public bool Open { get; set; } = true; }

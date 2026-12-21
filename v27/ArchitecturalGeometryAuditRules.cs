@@ -152,7 +152,15 @@ internal readonly record struct SteelMemberProfile(long ElementId, long TypeId, 
     long? StructuralMaterialId, string? StructuralMaterialName,
     double? StartCutbackMm, double? EndCutbackMm, SteelPoint? StartMm, SteelPoint? EndMm,
     double? CrossSectionRotationDegrees = null, int? NativeYJustification = null,
-    int? NativeZJustification = null, bool? Mirrored = null, int FineSolidCount = 0);
+    int? NativeZJustification = null, bool? Mirrored = null, int FineSolidCount = 0,
+    double? MinXMm = null, double? MaxXMm = null, double? MinYMm = null, double? MaxYMm = null);
+internal readonly record struct SteelSpliceCandidate(long FirstId, long SecondId,
+    double JointStationGapMm, double AxisLateralOffsetMm, double UndersideStepMm,
+    double TopStepMm, string Evidence = "parallel_axis_and_fine_extents_verify_both_bearings");
+internal readonly record struct SteelFrameDatumStepCandidate(long FirstId, long SecondId,
+    string FirstFamily, string SecondFamily, string Category,
+    double TopElevationStepMm, double TransverseSpanOverlapFraction, double AxisSeparationMm,
+    string Evidence = "parallel_frame_top_extent_step_verify_matched_station");
 internal sealed record SteelGeometryAudit(
     SteelDuplicateFinding[] DuplicateOrOverlappingBeams,
     SteelDuplicateFinding[] DuplicateOrOverlappingColumns,
@@ -160,7 +168,9 @@ internal sealed record SteelGeometryAudit(
     BeamEndpointGapFinding[] StructuralBeamEndpointGaps,
     SteelAuditUnknown[] Unknown,
     SteelMemberProfile[] Members,
-    bool Truncated, SteelDuplicateFinding[]? DuplicateEnvelopeCandidates = null);
+    bool Truncated, SteelDuplicateFinding[]? DuplicateEnvelopeCandidates = null,
+    SteelSpliceCandidate[]? SpliceAlignmentCandidates = null,
+    SteelFrameDatumStepCandidate[]? FrameDatumStepCandidates = null);
 
 internal sealed record ArchitecturalGeometryAuditReport(
     int ScannedWallCount,
@@ -253,7 +263,217 @@ internal static class ArchitecturalGeometryAuditRules
         return (Math.Max(startOffset, endOffset), hi-lo);
     }
 
+    // Screening only. LocationCurve Z may be a justification datum rather than the bearing face.
+    // Compare adjacent ends, not overlapping parallel runs. Use projected stations in either direction.
+    // Supports horizontal members (fine extents) and gently sloped members (facing endpoint Z, <= ~2.86 deg).
+    internal static SteelSpliceCandidate? ScreenSteelSplice(in SteelMemberProfile a, in SteelMemberProfile b)
+    {
+        if (a.Category != "Framing" || b.Category != "Framing" || a.Material != "Steel" || b.Material != "Steel" ||
+            a.TypeId <= 0 || a.TypeId != b.TypeId || a.ElementId == b.ElementId ||
+            a.FineSolidCount < 1 || b.FineSolidCount < 1 ||
+            a.StartMm is not {} p || a.EndMm is not {} q || b.StartMm is not {} r || b.EndMm is not {} s ||
+            a.BottomZMm is not double ab || b.BottomZMm is not double bb ||
+            a.TopZMm is not double at || b.TopZMm is not double bt || !(at > ab && bt > bb)) return null;
+        var u = q-p;
+        var v = s-r;
+        if (u.Length < 100 || v.Length < 100) return null;
+        bool horizA = Math.Abs(u.Z) <= 0.1, horizB = Math.Abs(v.Z) <= 0.1;
+        if ((!horizA && Math.Abs(u.Z) / u.Length > 0.005) || (!horizB && Math.Abs(v.Z) / v.Length > 0.005)) return null;
+        var uXy = new SteelPoint(u.X, u.Y, 0);
+        var vXy = new SteelPoint(v.X, v.Y, 0);
+        if (uXy.Length < 100 || vXy.Length < 100) return null;
+        var n = uXy * (1 / uXy.Length);
+        var normal = new SteelPoint(-n.Y, n.X, 0);
+        if (Math.Abs(vXy.Dot(normal)) > 0.1) return null;
+        double x = (r-p).Dot(n), y = (s-p).Dot(n);
+        double gap = Math.Max(Math.Min(x,y)-uXy.Dot(n), -Math.Max(x,y));
+        double lateral = Math.Abs((r-p).Dot(normal));
+        if (!(gap >= -1 && gap <= 25 && lateral <= 100)) return null;
+        if (horizA && horizB)
+        {
+            double bottom = Math.Abs(ab-bb), top = Math.Abs(at-bt);
+            double step = Math.Max(lateral, Math.Max(bottom,top));
+            if (!(step > 1 && step <= 100)) return null;
+            return new(a.ElementId,b.ElementId,gap,lateral,bottom,top);
+        }
+        // For gently sloped members (e.g., end-bay transition purlins), compare facing axis endpoints at the joint.
+        var aEnd = Math.Abs(x) <= Math.Abs(x - uXy.Dot(n)) || Math.Abs(y) <= Math.Abs(y - uXy.Dot(n)) ? p : q;
+        var bEnd = (r - aEnd).Length <= (s - aEnd).Length ? r : s;
+        double zStep = Math.Abs(aEnd.Z - bEnd.Z);
+        double slopedStep = Math.Max(lateral, zStep);
+        if (!(slopedStep > 1 && slopedStep <= 100)) return null;
+        return new(a.ElementId,b.ElementId,gap,lateral,zStep,zStep,"sloped_facing_endpoint_axis_step");
+    }
+
+    // Screens parallel primary steel/custom-family frame assemblies across bays (e.g., gable vs typical portal frames)
+    // whose fine top extents diverge (1.5..100 mm). Handles user-authored RFA families whose StructuralMaterialType
+    // is "Other" and StructuralType is "NonStructural". Excludes secondary purlins/tie-pipes (Framing span < 12000 mm)
+    // and unrelated concrete members. Raw max Z can include ridge endplates/gussets; callers must confirm matched
+    // transverse stations with solid probes before adjusting secondary purlins.
+    internal static SteelFrameDatumStepCandidate[] ScreenSteelFrameDatumSteps(IReadOnlyList<SteelMemberProfile> profiles)
+    {
+        var results = new List<SteelFrameDatumStepCandidate>();
+        static bool IsPrimarySteelOrCustomFrame(in SteelMemberProfile p) =>
+            p.Material is "Steel" or "Other" or "unknown" &&
+            p.FineSolidCount > 0 &&
+            p.TopZMm is double tz && double.IsFinite(tz) &&
+            p.MinXMm is double minX && p.MaxXMm is double maxX &&
+            p.MinYMm is double minY && p.MaxYMm is double maxY &&
+            maxX >= minX && maxY >= minY &&
+            p.TypeId > 0 &&
+            ((p.Category == "Framing" && Math.Max(maxX - minX, maxY - minY) >= 12000) ||
+             (p.Category == "Column" && p.Role == "Column"));
+        var frames = profiles.Where(p => IsPrimarySteelOrCustomFrame(p)).ToArray();
+        for (int i = 0; i < frames.Length && results.Count < MaxFindingsPerKind; i++)
+        {
+            var a = frames[i];
+            double ax = (a.MinXMm!.Value + a.MaxXMm!.Value) * 0.5;
+            double ay = (a.MinYMm!.Value + a.MaxYMm!.Value) * 0.5;
+            double awx = a.MaxXMm.Value - a.MinXMm.Value;
+            double awy = a.MaxYMm.Value - a.MinYMm.Value;
+            bool aAlongY = awy >= awx;
+            for (int j = i + 1; j < frames.Length && results.Count < MaxFindingsPerKind; j++)
+            {
+                var b = frames[j];
+                if (a.Category != b.Category || a.ElementId == b.ElementId) continue;
+                if (a.TypeId == b.TypeId || a.Material != b.Material) continue;
+                double bx = (b.MinXMm!.Value + b.MaxXMm!.Value) * 0.5;
+                double by = (b.MinYMm!.Value + b.MaxYMm!.Value) * 0.5;
+                double topStep = Math.Abs(a.TopZMm!.Value - b.TopZMm!.Value);
+                if (topStep <= 1.5 || topStep > 100) continue;
+                if (a.Category == "Framing")
+                {
+                    double bwx = b.MaxXMm.Value - b.MinXMm.Value;
+                    double bwy = b.MaxYMm.Value - b.MinYMm.Value;
+                    if ((bwy >= bwx) != aAlongY) continue;
+                    double sep = aAlongY ? Math.Abs(ax - bx) : Math.Abs(ay - by);
+                    if (sep < 1500 || sep > 25000) continue;
+                    double lo = aAlongY ? Math.Max(a.MinYMm.Value, b.MinYMm.Value) : Math.Max(a.MinXMm.Value, b.MinXMm.Value);
+                    double hi = aAlongY ? Math.Min(a.MaxYMm.Value, b.MaxYMm.Value) : Math.Min(a.MaxXMm.Value, b.MaxXMm.Value);
+                    double lenA = aAlongY ? awy : awx, lenB = aAlongY ? bwy : bwx;
+                    double shorter = Math.Min(lenA, lenB), longer = Math.Max(lenA, lenB);
+                    if (shorter <= 100 || shorter / longer < 0.85) continue;
+                    double overlapFrac = (hi - lo) / shorter;
+                    if (overlapFrac < 0.8) continue;
+                    results.Add(new(a.ElementId, b.ElementId, a.Family, b.Family, a.Category,
+                        topStep, overlapFrac, sep));
+                }
+                else
+                {
+                    double dx = Math.Abs(ax - bx), dy = Math.Abs(ay - by);
+                    double sep = Math.Max(dx, dy);
+                    if (Math.Min(dx, dy) > 100 || sep < 1500 || sep > 25000) continue;
+                    results.Add(new(a.ElementId, b.ElementId, a.Family, b.Family, a.Category,
+                        topStep, 1.0, sep));
+                }
+            }
+        }
+        return results.ToArray();
+    }
+
     internal static bool IsSteelEndpointGap(double mm) => double.IsFinite(mm) && mm > 2.0 && mm <= 100;
+
+    // Deterministically deduplicates (0.1 mm grid) and bounds tip-section vertices to at most maxSamples
+    // points while preserving extreme/perimeter coverage on filleted C-channels, H-sections, and round rods.
+    internal static SteelPoint[] SelectBoundedTipSamples(
+        IReadOnlyList<SteelPoint> tipPoints, SteelPoint axisDirection, int maxSamples = 16)
+    {
+        if (tipPoints.Count == 0 || maxSamples <= 0) return [];
+        var unique = new List<SteelPoint>();
+        var seen = new HashSet<(long, long, long)>();
+        foreach (var p in tipPoints)
+        {
+            if (!double.IsFinite(p.X) || !double.IsFinite(p.Y) || !double.IsFinite(p.Z)) continue;
+            var key = ((long)Math.Round(p.X * 10.0), (long)Math.Round(p.Y * 10.0), (long)Math.Round(p.Z * 10.0));
+            if (seen.Add(key)) unique.Add(p);
+        }
+        if (unique.Count <= maxSamples) return [.. unique];
+
+        var len = Math.Sqrt(axisDirection.X * axisDirection.X + axisDirection.Y * axisDirection.Y + axisDirection.Z * axisDirection.Z);
+        var ax = len > 1e-9 ? new SteelPoint(axisDirection.X / len, axisDirection.Y / len, axisDirection.Z / len) : new SteelPoint(1, 0, 0);
+        var seed = Math.Abs(ax.Z) < 0.9 ? new SteelPoint(0, 0, 1) : new SteelPoint(0, 1, 0);
+        var ux = ax.Y * seed.Z - ax.Z * seed.Y;
+        var uy = ax.Z * seed.X - ax.X * seed.Z;
+        var uz = ax.X * seed.Y - ax.Y * seed.X;
+        var uLen = Math.Sqrt(ux * ux + uy * uy + uz * uz);
+        var u = new SteelPoint(ux / uLen, uy / uLen, uz / uLen);
+        var v = new SteelPoint(ax.Y * u.Z - ax.Z * u.Y, ax.Z * u.X - ax.X * u.Z, ax.X * u.Y - ax.Y * u.X);
+
+        var cx = unique.Average(p => p.X);
+        var cy = unique.Average(p => p.Y);
+        var cz = unique.Average(p => p.Z);
+        double U(SteelPoint p) => (p.X - cx) * u.X + (p.Y - cy) * u.Y + (p.Z - cz) * u.Z;
+        double V(SteelPoint p) => (p.X - cx) * v.X + (p.Y - cy) * v.Y + (p.Z - cz) * v.Z;
+
+        var chosen = new List<int>();
+        var chosenSet = new HashSet<int>();
+        void Pick(Func<SteelPoint, double> score)
+        {
+            if (chosen.Count >= maxSamples) return;
+            var bestIdx = -1;
+            var bestVal = double.NegativeInfinity;
+            for (var i = 0; i < unique.Count; i++)
+            {
+                var val = score(unique[i]);
+                if (val > bestVal) { bestVal = val; bestIdx = i; }
+            }
+            if (bestIdx >= 0 && chosenSet.Add(bestIdx)) chosen.Add(bestIdx);
+        }
+        Pick(p => U(p));
+        Pick(p => -U(p));
+        Pick(p => V(p));
+        Pick(p => -V(p));
+        Pick(p => U(p) + V(p));
+        Pick(p => -U(p) - V(p));
+        Pick(p => U(p) - V(p));
+        Pick(p => -U(p) + V(p));
+
+        if (chosen.Count < maxSamples)
+        {
+            var ordered = Enumerable.Range(0, unique.Count)
+                .OrderBy(i => Math.Atan2(V(unique[i]), U(unique[i])))
+                .ToArray();
+            var need = maxSamples - chosen.Count;
+            for (var k = 0; k < need; k++)
+            {
+                var start = (int)((long)k * ordered.Length / need);
+                for (var step = 0; step < ordered.Length; step++)
+                {
+                    var idx = ordered[(start + step) % ordered.Length];
+                    if (chosenSet.Add(idx)) { chosen.Add(idx); break; }
+                }
+            }
+        }
+        return chosen.OrderBy(i => i).Select(i => unique[i]).ToArray();
+    }
+
+    // Detects a structural support (column, bracket, connection, foundation) bearing an interior point
+    // of a beam/purlin whose two endpoints stop freely (e.g., short wall purlins between openings).
+    internal static bool HasInteriorMidSpanSupport(
+        SteelPoint start, SteelPoint end, double beamMinZMm,
+        IReadOnlyList<(double MinX, double MaxX, double MinY, double MaxY, double MinZ, double MaxZ, string Category)> supports,
+        double lateralPadMm = 200.0, double verticalTolMm = 5.0)
+    {
+        var dx = end.X - start.X;
+        var dy = end.Y - start.Y;
+        var lenSq = dx * dx + dy * dy;
+        if (lenSq <= 1.0) return false;
+        foreach (var s in supports)
+        {
+            if (s.Category is not ("Column" or "GenericModel" or "Connection" or "Foundation")) continue;
+            if (s.MaxZ < beamMinZMm - verticalTolMm || s.MinZ > beamMinZMm + verticalTolMm) continue;
+            var cx = (s.MinX + s.MaxX) * 0.5;
+            var cy = (s.MinY + s.MaxY) * 0.5;
+            var t = ((cx - start.X) * dx + (cy - start.Y) * dy) / lenSq;
+            if (t <= 0.02 || t >= 0.98) continue;
+            var px = start.X + t * dx;
+            var py = start.Y + t * dy;
+            var halfW = (s.MaxX - s.MinX) * 0.5 + lateralPadMm;
+            var halfD = (s.MaxY - s.MinY) * 0.5 + lateralPadMm;
+            if (Math.Abs(px - cx) <= halfW && Math.Abs(py - cy) <= halfD) return true;
+        }
+        return false;
+    }
     public const double MinReportedVerticalGapMm = 10.0;
     public const double MaxReportedVerticalGapMm = 1000.0;
     public const double MinRoofProtrusionMm = 50.0;
@@ -526,6 +746,8 @@ internal static class ArchitecturalGeometryAuditRules
             Add("duplicate_or_overlapping_columns", steelGeometry.DuplicateOrOverlappingColumns.Length);
             Add("orphan_or_fragment_structural_members", steelGeometry.OrphanOrFragmentStructuralMembers.Length);
             Add("steel_geometry_unknown", steelGeometry.Unknown.Length);
+            if (steelGeometry.FrameDatumStepCandidates is { Length: > 0 } datumSteps)
+                Add("steel_frame_datum_step", datumSteps.Length);
             if (steelGeometry.Truncated) envelopeAndSiteWarnings.Add("steel_geometry_truncated");
         }
         if (uncappedRooftopEnclosures.Count > 0)

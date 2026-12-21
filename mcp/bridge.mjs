@@ -1,15 +1,16 @@
 import {validateWave2HeatmapView, wave2Feature} from './wave2-compliance.mjs';
 import net from 'node:net';
 import {validateDrawingProjection} from './drawing-040-input.mjs';
-import fs from 'node:fs/promises';
+import { createTargetRouter } from './bridge-targets.mjs';
+import { inspectPlanStepReferences, stepRefFeature } from './plan-step-ref.mjs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
-import {isFlushTerminal,isMixedTrayTee,isCoordinationExecution,isCoordinationDevice,validateNative036Operation} from './native-036-input.mjs';
+import {isSpecialtyDoor,isFlushTerminal,isMixedTrayTee,isCoordinationExecution,isCoordinationDevice,validateNative036Operation} from './native-036-input.mjs';
 import { bimOperationNames } from './bim-governance.mjs';
 import { isAutonomousCoordinationFamily,validateAutonomousCoordinationFamily,isSleeveGeneration,validateSleeveGeneration,isInlineAccessoryGeneration, mepAuthoringFeatures, validateInlineAccessoryGeneration } from './mep-authoring-input.mjs';
 import { buildStallReceipt, classifyRevitBridgeStall, inspectRevitHostState } from './stall-recovery.mjs';
-const runtime = path.resolve(import.meta.dirname,'..','runtime','bridge.json');
+const runtime = path.resolve(import.meta.dirname,'..','runtime');
 // Adapted from rvt-mcp ToolGateway.TransportGrace (e49c796, Apache-2.0).
 // The native deadline stays authoritative; let its structured receipt arrive before the transport gives up.
 const TRANSPORT_GRACE_MS = 5000;
@@ -21,6 +22,7 @@ const requestPlanId = params => typeof params?.planId === 'string' && params.pla
 const hasDocumentPin = params => typeof params.documentIdentity === 'string' && params.documentIdentity.trim() &&
   Number.isSafeInteger(params.expectedRevision) && params.expectedRevision >= 0;
 const READONLY_NATIVE_METHODS = new Set([
+  'revit.api.help',
   'revit.view.selection_filter', 'revit.parameter_table.resolve', 'revit.coordination.route_preflight',
   'revit.audit.run', 'revit.changes.get', 'revit.collision.check', 'revit.connector.resolve',
   'revit.coordination.continuity_corridor', 'revit.coordination.wave2_audit', 'revit.ai.batch.list', 'revit.context.get', 'revit.electrical.audit', 'revit.element.dependencies', 'revit.element.storage_schemas', 'revit.document.version_diff',
@@ -30,14 +32,31 @@ const READONLY_NATIVE_METHODS = new Set([
   'revit.saved.verify', 'revit.search', 'revit.sheet.layout', 'revit.drawing.source', 'revit.stairs.connections', 'revit.type.resolve', 'revit.view.get'
 ]);
 const SAFE_READONLY_RETRY_METHODS = new Set([...READONLY_NATIVE_METHODS, 'revit.plan.get', 'revit.bridge.info']);
-const NATIVE_FEATURE_BY_METHOD = Object.freeze({'revit.coordination.route_preflight':'coordination-route-preflight-v1','revit.coordination.continuity_corridor':'mep-continuity-corridor-preview-v1','revit.coordination.wave2_audit':'coordination-compliance-wave2-v1','revit.links.vertical_probe':'linked-vertical-solid-probe-v1','revit.changes.get':'document-change-history','revit.room.get':'room-boundaries','revit.type.resolve':'native-type-resolver','revit.view.export_image':'view-image-export','revit.view.export_images':'batch-view-image-export','revit.view.get':'view-settings','revit.connector.resolve':'connector-resolution','revit.audit.run':'mechanical-port-audit-tristate','revit.electrical.audit':'electrical-circuit-audit','revit.collision.check':'collision-check','revit.flow.diagnose':'flow-direction-diagnostic','revit.external_asset.metadata':'external-family-metadata-audit','revit.family.library.get':'controlled-family-loading','revit.family.text_notes':'family-text-notes','revit.element.dependencies':'bounded-element-dependencies','revit.stairs.connections':'native-stair-connections','revit.element.storage_schemas':'element-storage-schema-audit','revit.document.version_diff':'document-version-diff','revit.sheet.layout':'sheet-layout-diagnostics',...Object.fromEntries(['prepare','get','verify_scope','save_once','post_exit_once','open_saved_copy_once','stop'].map(action=>['revit.lifecycle.'+action,'local-test-copy-lifecycle']))});
+const NATIVE_FEATURE_BY_METHOD = Object.freeze({'revit.view.inspect_region':'view-region-inspect-v1','revit.api.help':'readonly-api-help-v1','revit.coordination.route_preflight':'coordination-route-preflight-v1','revit.coordination.continuity_corridor':'mep-continuity-corridor-preview-v1','revit.coordination.wave2_audit':'coordination-compliance-wave2-v1','revit.links.vertical_probe':'linked-vertical-solid-probe-v1','revit.changes.get':'document-change-history','revit.room.get':'room-boundaries','revit.type.resolve':'native-type-resolver','revit.view.export_image':'view-image-export','revit.view.export_images':'batch-view-image-export','revit.view.get':'view-settings','revit.connector.resolve':'connector-resolution','revit.audit.run':'mechanical-port-audit-tristate','revit.electrical.audit':'electrical-circuit-audit','revit.collision.check':'collision-check','revit.flow.diagnose':'flow-direction-diagnostic','revit.external_asset.metadata':'external-family-metadata-audit','revit.family.library.get':'controlled-family-loading','revit.family.text_notes':'family-text-notes','revit.element.dependencies':'bounded-element-dependencies','revit.stairs.connections':'native-stair-connections','revit.element.storage_schemas':'element-storage-schema-audit','revit.document.version_diff':'document-version-diff','revit.sheet.layout':'sheet-layout-diagnostics',...Object.fromEntries(['prepare','get','verify_scope','save_once','post_exit_once','open_saved_copy_once','stop'].map(action=>['revit.lifecycle.'+action,'local-test-copy-lifecycle']))});
 const WRITE_COMMIT_METHODS = new Set(['revit.plan.confirm', 'revit.import.commit']);
 // Test-copy lifecycle actions have a separate durable receipt and stop contract;
 // the currently active document may be a different copy, or there may be none.
 const usesLifecycleReceipt = method => method.startsWith('revit.lifecycle.');
-let cachedReadOnlyBridgeInfo;
-let cachedReadOnlyBridgeInfoExpiresAt = 0;
-let lastKnownRevitPid = null;
+// Bind a route once per command, including retries and read-only receipt recovery.
+// All tools in an outer MCP operation share one switch lock, not just each individual frame.
+export function createBridgeSession(runtimeDirectory=runtime) {
+  const targets=createTargetRouter(runtimeDirectory,(route,signal)=>
+    exchange(route,'revit.bridge.info',{},signal,{timeoutOverrideMs:2500,skipGrace:true}));
+  const session={targets};
+  return {
+    listRevitTargets:targets.list,
+    async switchRevitTarget(input,signal) {
+      const result=await targets.change(input,signal);
+      session.cachedReadOnlyBridgeInfo=undefined;
+      session.lastKnownRevitPid=null;
+      return result;
+    },
+    withRevitTargetScope:targets.scope,
+    callRevit:(...args)=>targets.scope(()=>dispatch(session,...args))
+  };
+}
+
+export const {callRevit,listRevitTargets,switchRevitTarget,withRevitTargetScope}=createBridgeSession();
 
 function requireFeatures(info, required, describe = missing =>
   'The loaded plugin lacks required capabilities: '+missing.join(', ')+'. No target query was sent.') {
@@ -48,9 +67,18 @@ function requireFeatures(info, required, describe = missing =>
 }
 
 // Internal dispatch requirements never become native request parameters.
-export async function callRevit(method,params = {},signal,{requiredFeatures=[],inspectHostState=inspectRevitHostState,probeTimeoutMs=2000}={}) {
+async function dispatch(session,method,params = {},signal,{requiredFeatures=[],preferredAuditScope,inspectHostState=inspectRevitHostState,probeTimeoutMs=2000}={}) {
   if(!Array.isArray(requiredFeatures)||requiredFeatures.length>64||requiredFeatures.some(f=>typeof f!=='string'||!f.trim()||f.length>200))
     throw Object.assign(new Error('Invalid internal requiredFeatures.'),{code:'invalid_required_features'});
+  if (method==='revit.audit.run') {
+    const scope=params.auditScope??preferredAuditScope??'full';
+    if (!['full','overview','architecture','completeness'].includes(scope) ||
+        (scope!=='full' && (params.includeBimHealth===true || params.bimHealthTopN!==undefined)) ||
+        (scope!=='full' && scope!=='architecture' && params.deepSteelGeometry===true) ||
+        (scope!=='full' && scope!=='completeness' && params.completenessOptions!==undefined))
+      throw Object.assign(new Error('检查范围与参数冲突。请选用完整审计，或移除本次不检查的选项。'),{code:'invalid_audit_scope'});
+    if (params.auditScope!==undefined) requiredFeatures=[...requiredFeatures,'scoped-model-audit-v1'];
+  }
   if(method==='revit.plan.create' && params.mepRouteGate?.domesticColdRoute) requiredFeatures=[...new Set([...requiredFeatures,'mep-domestic-cold-route-v1'])];
   if(method==='revit.plan.create') {
     const invalid=(code,message)=>{throw Object.assign(new Error(message),{code});};
@@ -58,6 +86,8 @@ export async function callRevit(method,params = {},signal,{requiredFeatures=[],i
     if(mode!==undefined && mode!=='atomic' && mode!=='group_isolated')
       invalid('invalid_execution_mode','executionMode must be atomic or group_isolated.');
     const operations=Array.isArray(params.operations)?params.operations:[];
+    if(inspectPlanStepReferences(operations,{executionMode:mode}).hasReferences)
+      requiredFeatures=[...new Set([...requiredFeatures,stepRefFeature])];
     if(params.coordinationFirstArticleProbe!==undefined && typeof params.coordinationFirstArticleProbe!=='boolean')
       invalid('coordination_probe_invalid','coordinationFirstArticleProbe must be a boolean.');
     if(params.coordinationFirstArticleProbe===true){
@@ -101,6 +131,8 @@ export async function callRevit(method,params = {},signal,{requiredFeatures=[],i
       invalid('operation_requires_atomic','Batch rollback requires a standalone atomic plan.');
     const sleeve=operations.find(isSleeveGeneration);
     if(sleeve){if(mode==='group_isolated'||operations.length!==1)invalid('operation_requires_atomic','Sleeve generation requires standalone atomic.');const {groupKey,...op}=sleeve;validateSleeveGeneration(op);}
+    if(operations.some(isSpecialtyDoor)&&(mode==='group_isolated'||operations.length!==1))
+      invalid('operation_requires_atomic','Hosted specialty door generation requires a standalone atomic plan.');
     const flush = operations.find(o=>isFlushTerminal(o)||isMixedTrayTee(o));
     if(flush&&(mode==='group_isolated'||operations.length!==1))invalid('operation_requires_atomic','Flush terminal RFA generation must be a standalone atomic plan.');
     for(const op of operations){if(op&&typeof op==='object'){const {groupKey,...operation}=op;validateNative036Operation(operation);}}
@@ -173,22 +205,28 @@ export async function callRevit(method,params = {},signal,{requiredFeatures=[],i
     requiredFeatures=[...new Set([...requiredFeatures,'readonly-schedule-data'])];
   if(method==='revit.mep.disconnects')
     requiredFeatures=[...new Set([...requiredFeatures,'readonly-mep-disconnects'])];
-  if (method === 'revit.bridge.info') {const info=await exchangeReadOnly(method,params,signal);if(Number.isInteger(info?.pid)&&info.pid>0)lastKnownRevitPid=info.pid;requireFeatures(info,requiredFeatures);return info;}
+  const selected=await session.targets.resolve(signal);
+  const {route}=selected;
+  if (method === 'revit.bridge.info') {
+    const info=selected.info??await exchangeReadOnly(route,method,params,signal);
+    session.targets.confirm(selected,info);
+    if(Number.isInteger(info?.pid)&&info.pid>0) session.lastKnownRevitPid=info.pid;
+    requireFeatures(info,requiredFeatures);
+    return info;
+  }
   // Explicit safety requirements use fresh host evidence, including when a caller enabled the optional cache.
   const cacheMs = READONLY_NATIVE_METHODS.has(method)&&requiredFeatures.length===0
     ? Math.max(0, Math.min(600000, Number(process.env.REVIT_AI_READONLY_BRIDGE_INFO_CACHE_MS) || 0))
     : 0;
-  if (!cacheMs) {
-    cachedReadOnlyBridgeInfo = undefined;
-    cachedReadOnlyBridgeInfoExpiresAt = 0;
-  }
-  const info = cacheMs && cachedReadOnlyBridgeInfo && Date.now() < cachedReadOnlyBridgeInfoExpiresAt
-    ? cachedReadOnlyBridgeInfo
-    : await exchangeReadOnly('revit.bridge.info',{},signal);
-  if (Number.isInteger(info?.pid) && info.pid > 0) lastKnownRevitPid = info.pid;
-  if (cacheMs && info !== cachedReadOnlyBridgeInfo) {
-    cachedReadOnlyBridgeInfo = info;
-    cachedReadOnlyBridgeInfoExpiresAt = Date.now() + cacheMs;
+  const cached=session.cachedReadOnlyBridgeInfo;
+  const reuse=cacheMs && !route.targetIdentity && cached && cached.port===route.port &&
+    cached.token===route.token && Date.now()<cached.expiresAt;
+  if (!cacheMs) session.cachedReadOnlyBridgeInfo=undefined;
+  const info=selected.info??(reuse ? cached.info : await exchangeReadOnly(route,'revit.bridge.info',{},signal));
+  session.targets.confirm(selected,info,requestPlanId(params));
+  if (Number.isInteger(info?.pid) && info.pid > 0) session.lastKnownRevitPid = info.pid;
+  if (cacheMs && !reuse && !route.targetIdentity) {
+    session.cachedReadOnlyBridgeInfo={info,port:route.port,token:route.token,expiresAt:Date.now()+cacheMs};
   }
   if (info.protocol !== 'revit-auto-2027-v2') throw new Error('An old or incompatible Revit add-in is still running. Save your project and restart Revit. Writes are blocked before sending any model operation.');
   requireFeatures(info,requiredFeatures);
@@ -246,6 +284,8 @@ export async function callRevit(method,params = {},signal,{requiredFeatures=[],i
     if(params.operations?.some(op=>op.operationType==='set_view_display'))required.push('controlled-view-display');
     if(params.operations?.some(op=>op.operationType==='connect_mixed_tray_tee_outward'))required.push('mep-port-led-tray-route-v1');
     if(params.operations?.some(op=>op.operationType==='create_filled_region'))required.push('controlled-2d-annotations');
+    if(params.operations?.some(op=>["create_room_finishes","split_multilayer_wall","split_multilayer_floor","excavate_toposolid"].includes(op.operationType)))required.push('architecture-finish-site-v1');
+    if(params.operations?.some(op=>op.operationType==='create_family_legend'))required.push('legend-from-families-v1');
     if(params.operations?.some(op=>op.operationType==='join_geometry'))required.push('controlled-geometry-join');
     if(params.operations?.some(op=>op.operationType==='join_geometry'&&(op.action==='ensure_first_cuts'||Object.hasOwn(op,'ensureFirstCutting'))))required.push('deterministic-join-cut-order');
     if(params.operations?.some(op=>op.operationType==='set_material_appearance'&&(Object.hasOwn(op,'surfaceForegroundPatternId')||Object.hasOwn(op,'surfaceBackgroundPatternId')||Object.hasOwn(op,'cutForegroundPatternId')||Object.hasOwn(op,'surfacePatternSpec'))))required.push('material-fill-patterns');
@@ -269,6 +309,7 @@ export async function callRevit(method,params = {},signal,{requiredFeatures=[],i
     if(params.operations?.some(op=>op.operationType==='move_drawing_placement'))required.push('drawing-placement-move');
     if(params.operations?.some(op=>op.operationType==='move_lighting_fixtures'))required.push('controlled-lighting-move');
     if(params.operations?.some(op=>op.operationType==='move_viewport_label'))required.push('viewport-label-offset');
+    if(params.operations?.some(op=>op.operationType==='move_datum_bubble'))required.push('view-datum-bubble');
     if(params.operations?.some(op=>op.operationType==='configure_view'&&Object.hasOwn(op,'cropBounds')))required.push('explicit-crop-bounds');
     if(params.operations?.some(op=>op.placementMode==='legacyPoint'))required.push('legacy-point-placement');
     if(params.operations?.some(op=>op.operationType==='create_panel_schedule'&&op.name!==undefined))required.push('panel-schedule-naming');
@@ -279,7 +320,29 @@ export async function callRevit(method,params = {},signal,{requiredFeatures=[],i
     if(params.operations?.some(op=>['create_tag','create_dimension'].includes(op.operationType)))required.push('annotation-input-contracts');
     requireFeatures(info,required,missing => 'The running plugin lacks '+missing.join(', ')+'. Save your work and restart Revit to load the staged plugin. No model plan was created or submitted.');
   }
-  return executeWithStallRecovery(method, params, signal, { observedPid: info?.pid ?? lastKnownRevitPid, inspectHostState, probeTimeoutMs });
+  // A workflow may prefer a smaller response when it only consumes one section.
+  // On older bridges keep the original full query; never retry or downgrade an explicit request.
+  if (method==='revit.audit.run' && params.auditScope===undefined && preferredAuditScope &&
+      Array.isArray(info.features) && info.features.includes('scoped-model-audit-v1'))
+    params={...params,auditScope:preferredAuditScope};
+  const result=await executeWithStallRecovery(route,method, params, signal, { observedPid: info?.pid ?? session.lastKnownRevitPid, inspectHostState, probeTimeoutMs });
+  if (method==='revit.audit.run' && params.auditScope!==undefined) {
+    const scope=params.auditScope, coverage=result?.auditCoverage;
+    const overview=scope!=='completeness', architecture=scope==='architecture'||scope==='full',
+      completeness=scope==='completeness'||scope==='full';
+    if (result?.auditScope!==scope || coverage?.countsAndWarnings!==overview ||
+        coverage.architectureGeometry!==architecture || coverage.completeness!==completeness ||
+        coverage.equipmentPorts!==(scope==='full') || coverage.electricalMarks!==(scope==='full') ||
+        coverage.bimHealth!==(params.includeBimHealth===true) || coverage.deepSteelGeometry!==(params.deepSteelGeometry===true) ||
+        (overview && !Number.isSafeInteger(result.warningCount)) || (architecture && !result.architectureGeometryAudit) ||
+        (completeness && !result.completenessAudit) ||
+        (params.documentIdentity!==undefined && params.documentIdentity!==result.documentIdentity) ||
+        (params.expectedRevision!==undefined && params.expectedRevision!==result.documentRevision))
+      throw Object.assign(new Error('原生审计返回的检查范围、文档或修订与请求不一致，请重新核对当前项目。'),
+        {code:'audit_scope_mismatch'});
+  }
+  session.targets.remember(route,requestPlanId(result));
+  return result;
 }
 
 function waitBounded(ms, signal) {
@@ -291,10 +354,10 @@ function waitBounded(ms, signal) {
   });
 }
 
-async function exchangeReadOnly(method, params, signal) {
+async function exchangeReadOnly(route,method, params, signal) {
   for (let retry = 0; ; retry++) {
     try {
-      return await exchange(method, params, signal);
+      return await exchange(route,method, params, signal);
     } catch (error) {
       if (!disconnect(error) || signal?.aborted || retry === READONLY_RETRY_DELAYS_MS.length) {
         if (error?.[TRANSPORT_FAILURE] && retry > 0) error.details.readOnlyReconnectRetries = retry;
@@ -305,12 +368,12 @@ async function exchangeReadOnly(method, params, signal) {
   }
 }
 
-async function verifyLostWrite(method, params, signal, probeTimeoutMs) {
+async function verifyLostWrite(route,method, params, signal, probeTimeoutMs) {
   const planId = requestPlanId(params);
   const options = { timeoutOverrideMs: Math.min(2500, probeTimeoutMs), skipGrace: true };
   if (WRITE_COMMIT_METHODS.has(method) && planId) {
     try {
-      const plan = await exchange('revit.plan.get', { planId }, signal, options);
+      const plan = await exchange(route,'revit.plan.get', { planId }, signal, options);
       if (typeof plan?.status === 'string' && plan.status !== 'unknown') {
         return { attempted: true, method: 'revit.plan.get', planId, verified: true,
           observedStatus: plan.status, committed: plan.status === 'committed' };
@@ -320,7 +383,7 @@ async function verifyLostWrite(method, params, signal, probeTimeoutMs) {
     }
   }
   try {
-    const context = await exchange('revit.context.get', {}, signal, options);
+    const context = await exchange(route,'revit.context.get', {}, signal, options);
     const revision = context?.document?.revision;
     return { attempted: true, method: 'revit.context.get', ...(planId ? { planId } : {}),
       verified: false, ...(Number.isSafeInteger(revision) ? { observedRevision: revision } : {}),
@@ -333,13 +396,13 @@ async function verifyLostWrite(method, params, signal, probeTimeoutMs) {
   }
 }
 
-async function executeWithStallRecovery(method, params, signal, { observedPid = null, inspectHostState = inspectRevitHostState, probeTimeoutMs = 2000 } = {}) {
+async function executeWithStallRecovery(route,method, params, signal, { observedPid = null, inspectHostState = inspectRevitHostState, probeTimeoutMs = 2000 } = {}) {
   // The CAD JSONL option writes a file, so it is never replayed.
   const readOnly = SAFE_READONLY_RETRY_METHODS.has(method) &&
     !(method === 'revit.links.cad_geometry' && params.outputJsonlPath !== undefined);
   const planId = requestPlanId(params);
   try {
-    return await (readOnly ? exchangeReadOnly(method, params, signal) : exchange(method, params, signal));
+    return await (readOnly ? exchangeReadOnly(route,method, params, signal) : exchange(route,method, params, signal));
   } catch (error) {
     const readOnlyRetried = (error?.details?.readOnlyReconnectRetries ?? 0) > 0;
     const mayHaveWritten = !readOnly && !usesLifecycleReceipt(method) && error?.[TRANSPORT_FAILURE] === true && error.details.requestMayHaveBeenSent === true;
@@ -347,7 +410,7 @@ async function executeWithStallRecovery(method, params, signal, { observedPid = 
     if (usesLifecycleReceipt(method) && error?.[TRANSPORT_FAILURE]) {
       if (error.details.requestMayHaveBeenSent && typeof params.operationId === 'string' &&
           /^[a-f0-9]{64}$/i.test(params.requestSha256 ?? '')) {
-        error.details.recovery = { method: 'revit.lifecycle.get',
+        error.details.recovery = { method: method.startsWith('revit.lifecycle.checkpoint_') ? 'revit.lifecycle.checkpoint_get' : 'revit.lifecycle.get',
           params: { operationId: params.operationId, requestSha256: params.requestSha256 } };
       }
       throw error;
@@ -358,15 +421,14 @@ async function executeWithStallRecovery(method, params, signal, { observedPid = 
     if (error?.[TRANSPORT_FAILURE] && error.code === 'bridge_timeout' && !signal?.aborted) {
       const recoveryActions = readOnlyRetried ? ['readonly_bridge_reconnect_retry'] : [];
       let bridgeAlive = false;
-      let pid = Number.isInteger(observedPid) && observedPid > 0 ? observedPid : lastKnownRevitPid;
+      let pid = Number.isInteger(observedPid) && observedPid > 0 ? observedPid : null;
 
       recoveryActions.push('bridge_liveness_probe');
       try {
-        const probeInfo = await exchange('revit.bridge.info', {}, signal, { timeoutOverrideMs: Math.min(2000, probeTimeoutMs), skipGrace: true });
+        const probeInfo = await exchange(route,'revit.bridge.info', {}, signal, { timeoutOverrideMs: Math.min(2000, probeTimeoutMs), skipGrace: true });
         bridgeAlive = probeInfo?.protocol === 'revit-auto-2027-v2';
         if (Number.isInteger(probeInfo?.pid) && probeInfo.pid > 0) {
           pid = probeInfo.pid;
-          lastKnownRevitPid = pid;
         }
       } catch {
         bridgeAlive = false;
@@ -385,7 +447,7 @@ async function executeWithStallRecovery(method, params, signal, { observedPid = 
       let postTimeoutVerification = null;
       if (mayHaveWritten && bridgeAlive) {
         recoveryActions.push('post_timeout_readonly_plan_verification');
-        postTimeoutVerification = await verifyLostWrite(method, params, signal, probeTimeoutMs);
+        postTimeoutVerification = await verifyLostWrite(route,method, params, signal, probeTimeoutMs);
       }
 
       const classified = classifyRevitBridgeStall({ code: error.code, bridgeAlive, hostState, method, planId });
@@ -418,7 +480,7 @@ async function executeWithStallRecovery(method, params, signal, { observedPid = 
     if (disconnect(error) || (mayHaveWritten && !signal?.aborted)) {
       const classified = classifyRevitBridgeStall({ code: error.code, method, planId });
       const verify = mayHaveWritten && !signal?.aborted
-        ? await verifyLostWrite(method, params, signal, probeTimeoutMs) : null;
+        ? await verifyLostWrite(route,method, params, signal, probeTimeoutMs) : null;
       error.details = {
         ...error.details,
         stallReceipt: buildStallReceipt({
@@ -441,11 +503,7 @@ async function executeWithStallRecovery(method, params, signal, { observedPid = 
   }
 }
 
-async function exchange(method,params = {},signal,{timeoutOverrideMs=null,skipGrace=false}={}) {
-  const settings = JSON.parse((await fs.readFile(process.env.REVIT_AI_CONFIG || runtime,'utf8')).replace(/^\uFEFF/,''));
-  const port = Number(settings.port); const token = settings.token;
-  if (!Number.isInteger(port) || port < 1024 || port > 65535 || typeof token !== 'string' || token.length < 40)
-    throw new Error('Invalid bridge settings. Run install-v27.ps1 first.');
+async function exchange({port,token,targetIdentity},method,params = {},signal,{timeoutOverrideMs=null,skipGrace=false}={}) {
   const requestedTimeout=timeoutOverrideMs !== null ? Number(timeoutOverrideMs) : Number(process.env.REVIT_AI_TIMEOUT_MS || 180000);
   if (!Number.isFinite(requestedTimeout)) throw new Error('REVIT_AI_TIMEOUT_MS must be a finite number.');
   const minTimeout = timeoutOverrideMs !== null ? 100 : 1000;
@@ -475,7 +533,7 @@ async function exchange(method,params = {},signal,{timeoutOverrideMs=null,skipGr
     signal?.addEventListener('abort',cancelled,{once:true});
     socket.on('connect',() => {
       requestMayHaveBeenSent = true;
-      socket.write(JSON.stringify({requestId,method,params,token,deadlineUnixMs:Date.now()+timeout})+'\n');
+      socket.write(JSON.stringify({requestId,method,params,token,targetIdentity,deadlineUnixMs:Date.now()+timeout})+'\n');
     });
     socket.on('data',chunk => {
       buffer += decoder.write(chunk);
@@ -483,6 +541,9 @@ async function exchange(method,params = {},signal,{timeoutOverrideMs=null,skipGr
       const i = buffer.indexOf('\n'); if (i < 0) return;
       try {
         const payload = JSON.parse(buffer.slice(0,i));
+        // The bridge must never echo transport credentials, even in a native rejection.
+        if (JSON.stringify(payload).includes(JSON.stringify(token).slice(1,-1)))
+          return finish(reject,transportError('invalid_bridge_response','Credential-bearing bridge response refused.'));
         if (payload.protocol !== 'revit-auto-2027-v2') return finish(reject,transportError('bridge_protocol_mismatch','An old/incompatible Revit add-in answered. Verify the original plan status before changing the connection or retrying a write.'));
         if (payload.ok) finish(resolve,payload.result || {});
         else {const error = new Error(payload.error?.message || 'Revit rejected the operation.'); error.code=payload.error?.code; error.details=payload.error?.details; finish(reject,error);}

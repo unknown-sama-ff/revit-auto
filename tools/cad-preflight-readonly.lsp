@@ -92,12 +92,141 @@
              val (cp-dxf 1 ad)
              out (strcat out sep "{\"tag\":" (cp-quote tag)
                          ",\"value\":" (cp-quote val)
+                         ",\"visible\":" (if (= (logand 1 (if (cp-dxf 70 ad) (cp-dxf 70 ad) 0)) 0) "true" "false")
                          ",\"p\":" (cp-pt2 (cp-dxf 10 ad)) "}")
              sep ","
              ac (1+ ac)
              ae (entnext ae)))
-      (t (setq ae (entnext ae)))))
+      (t (setq ae nil))))
   (strcat out "]"))
+; Resolve a pointer only if it leads to a named block definition. No COM,
+; evaluation, file resolution or writes (including dynamic property updates).
+(defun cp-block-target (ref / record name)
+  (if (eq (type ref) 'STR) (setq ref (handent ref)))
+  (if (and (eq (type ref) 'ENAME)
+           (setq record (entget ref))
+           (member (cp-dxf 0 record) '("BLOCK" "BLOCK_RECORD"))
+           (eq (type (setq name (cp-dxf 2 record))) 'STR)
+           (> (strlen name) 0) (/= (substr name 1 1) "*"))
+    name))
+(defun cp-rep-tag (obj / extra reg)
+  (if (and obj (setq extra (assoc -3 (entget obj '("AcDbBlockRepBTag"))))
+           (setq reg (cadr extra)))
+    (cp-block-target (cp-dxf 1005 (cdr reg)))))
+(defun cp-extension (record / start)
+  (if (setq start (member '(102 . "{ACAD_XDICTIONARY") record))
+    (if (= (caadr start) 360) (cdadr start))))
+(defun cp-dict-child (dict key / row)
+  (if (and dict (setq row (dictsearch dict key))) (cp-dxf -1 row)))
+(defun cp-rep-dict-name (dict / key child row code name)
+  (foreach key '("AcDbRepData" "AcDbBlockRepBTag" "REPDATA" "REPTAG")
+    (if (and (not name) (setq child (cp-dict-child dict key)))
+      (progn
+        (setq row (entget child))
+        (foreach code '(340 341 1005)
+          (if (not name) (setq name (cp-block-target (cp-dxf code row))))))))
+  name)
+; Keep bounded, typed cache samples, not a guess at their authored labels.
+(defun cp-cache-params (dict / item key obj pair n sep result)
+  (setq result "[" sep "" n 0)
+  (if dict
+    (foreach item (entget dict)
+      (cond
+        ((= (car item) 3) (setq key (cdr item)))
+        ((and key (< n 32) (member (car item) '(350 360))
+              (setq obj (entget (cdr item))) (= (cp-dxf 0 obj) "XRECORD"))
+         (foreach pair obj
+           (if (and (< n 32) (member (car pair) '(1 10 40 41 70 90 140 300 301 302 303 304))
+                    (or (numberp (cdr pair)) (eq (type (cdr pair)) 'STR)
+                        (and (= (car pair) 10) (listp (cdr pair)))))
+             (setq result (strcat result sep "{\"key\":" (cp-quote key)
+                       ",\"group\":" (itoa (car pair)) ",\"value\":"
+                       (cond
+                         ((numberp (cdr pair)) (cp-num (cdr pair)))
+                         ((listp (cdr pair)) (cp-pt (cdr pair)))
+                         (t (cp-quote (substr (cdr pair) 1 256)))) "}")
+                   n (1+ n) sep ",")))))))
+  (strcat result "]"))
+(defun cp-block-fields (name data / blk owner ext rep result origin cache)
+  (setq origin "blockDefinition")
+  (if (and (eq (type name) 'STR) (= (strcase (substr name 1 2)) "*U"))
+    (progn
+      (setq blk (tblobjname "BLOCK" name)
+            owner (if blk (cp-dxf 330 (entget blk)))
+            ext (cp-extension data)
+            rep (cp-dict-child ext "AcDbBlockRepresentation"))
+      (cond
+        ((or (setq result (cp-rep-tag owner)) (setq result (cp-rep-tag blk)))
+         (setq origin "AcDbBlockRepBTag"))
+        ((or (setq result (cp-rep-dict-name rep)) (setq result (cp-rep-dict-name ext))
+             (and owner (setq result (cp-rep-dict-name (cp-extension (entget owner))))))
+         (setq origin "representationDictionary"))
+        (t (setq origin "anonymousUnresolved")))
+      (setq cache (cp-dict-child (cp-dict-child rep "AppDataCache") "ACAD_ENHANCEDBLOCKDATA"))))
+  (strcat ",\"effectiveBlockName\":" (cp-quote (if result result name))
+          ",\"effectiveNameSource\":" (cp-quote origin)
+          ",\"dynamicProperties\":" (cp-cache-params cache)))
+(defun cp-safe-block-fields (name data / result)
+  (setq result (vl-catch-all-apply 'cp-block-fields (list name data)))
+  (if (vl-catch-all-error-p result)
+    (strcat ",\"effectiveBlockName\":" (cp-quote name)
+            ",\"effectiveNameSource\":\"readError\",\"dynamicProperties\":[]")
+    result))
+(defun cp-write-xrefs (f gf / blk flags state row sep)
+  (princ "\"xrefs\":[" f)
+  (setq blk (tblnext "BLOCK" T) sep "")
+  (while blk
+    (setq flags (cp-dxf 70 blk))
+    (if (and (numberp flags) (> (logand flags 12) 0))
+      (progn
+        (setq state (if (> (logand flags 32) 0) "resolved" "unresolved")
+              row (strcat "{\"t\":\"XREF\",\"blockName\":" (cp-quote (cp-dxf 2 blk))
+                   ",\"flags\":" (itoa flags) ",\"xrefPath\":" (cp-quote (cp-dxf 1 blk))
+                   ",\"resolutionStatus\":" (cp-quote state) "}"))
+        (princ (strcat sep row) f)
+        (setq sep ",")
+        (if gf (progn (write-line row gf) (setq geomCount (1+ geomCount))))))
+    (setq blk (tblnext "BLOCK")))
+  (princ "]," f))
+
+; LEADER has a 340 annotation pointer. MULTILEADER embeds one or more
+; LEADER_LINE{ ... } contexts; other 10 groups are NOT arrow vertices.
+(defun cp-leader-fields (typ data / annotation id txt base pair k v line pts branches firstPt out sep row p)
+  (if (= typ "LEADER")
+    (progn
+      (setq id (cp-dxf 340 data))
+      (if (and (eq (type id) 'ENAME) (setq annotation (entget id)))
+        (progn
+          (setq base (cp-dxf 10 annotation))
+          (if (member (cp-dxf 0 annotation) '("TEXT" "MTEXT" "ATTRIB"))
+            (setq txt (cp-mtext annotation)))))
+      (foreach pair data
+        (if (= (car pair) 10) (setq pts (cons (cdr pair) pts))))
+      (if pts (setq branches (list (reverse pts)))))
+    (foreach pair data
+      (setq k (car pair) v (cdr pair))
+      (cond
+        ((and (= k 304) (equal v "LEADER_LINE{")) (setq line T pts nil))
+        ((and line (= k 10)) (setq pts (cons v pts)))
+        ((and line (= k 305))
+         (if pts (setq branches (cons (reverse pts) branches)))
+         (setq line nil pts nil))
+        ((and (= k 304) (not txt)) (setq txt v))
+        ((and (= k 12) (not line) (not base)) (setq base v)))))
+  (setq out "[" sep "")
+  (foreach row (reverse branches)
+    (if (not firstPt) (setq firstPt (car row)))
+    (setq out (strcat out sep "[") sep "")
+    (foreach p row (setq out (strcat out sep (cp-pt p)) sep ","))
+    (setq out (strcat out "]") sep ","))
+  (strcat ",\"leaderLines\":" out "],\"p\":" (cp-pt firstPt)
+          ",\"textPoint\":" (cp-pt base) ",\"v\":" (cp-quote txt)
+          ",\"annotationHandle\":" (cp-quote (cp-dxf 5 annotation))))
+(defun cp-write-leader (gf qh qLayer typ data / fields)
+  (setq fields (vl-catch-all-apply 'cp-leader-fields (list typ data)))
+  (if (vl-catch-all-error-p fields)
+    (setq fields ",\"leaderLines\":[],\"readError\":true"))
+  (write-line (strcat "{\"t\":" (cp-quote typ) ",\"h\":" qh ",\"l\":" qLayer fields "}") gf))
 (defun cp-layouts (/ dict item out)
   (setq dict (dictsearch (namedobjdict) "ACAD_LAYOUT") out nil)
   (foreach item dict
@@ -216,10 +345,11 @@
                         blay effLay qLay fbJson p1 p2 pc rr a1 a2 childH txtVal textRot textH
                         subName subQ subPt subSx subSy subRot
                         subIns subAng)
-  (if (and gf (< depth 4) (< geomCount 80000)
+  (if (and gf
            (listp insPt) (>= (length insPt) 2)
            (not (wcmatch (strcase bname) "`*D*,`*MODEL_SPACE,`*PAPER_SPACE*")))
     (progn
+      (cp-need (< depth 12) "block-depth-limit")
       (setq bdef (tblsearch "BLOCK" bname))
       (if bdef
         (progn
@@ -230,7 +360,8 @@
                 ix (car insPt) iy (cadr insPt)
                 cs (cos rot) sn (sin rot)
                 fbJson (strcat ",\"fb\":" qBname))
-          (while (and be (< geomCount 80000))
+          (while be
+            (cp-need (< geomCount 150000) "geometry-row-limit-use-model-windows")
             (if (= (logand geomCount 255) 0)
               (cp-need (< (- (getvar "MILLISECS") started) budgetMs)
                        "internal-time-budget-exceeded"))
@@ -332,7 +463,24 @@
                          (cp-expand-block gf qh effLay subName subQ subIns
                            (* sx subSx) (* sy subSy) subAng (1+ depth)))))))))
             (setq be (entnext be))))))))
-(defun cp-main (/ out geomOut gf geomCount before started budgetStr budgetMs f
+; Preserve ordered numeric DXF groups for review without treating them as solved curves.
+(defun cp-write-raw (gf qh qLayer typ d / pair code val sep)
+  (princ (strcat "{\"t\":\"DXF_RAW\",\"h\":" qh ",\"l\":" qLayer
+                 ",\"entityType\":" (cp-quote typ)
+                 (if (= typ "HATCH") ",\"boundaryEncoding\":\"entget-ocs-radians\"" "")
+                 ",\"numericGroups\":[") gf)
+  (setq sep "")
+  (foreach pair d
+    (setq code (car pair) val (cdr pair))
+    (cond
+      ((numberp val)
+       (princ (strcat sep "[" (itoa code) "," (cp-num val) "]") gf)
+       (setq sep ","))
+      ((and (listp val) (numberp (car val)) (numberp (cadr val)))
+       (princ (strcat sep "[" (itoa code) "," (cp-pt val) "]") gf)
+       (setq sep ","))))
+  (write-line "]}" gf))
+(defun cp-main (/ chunkStart out geomOut gf geomCount before started budgetStr budgetMs f
                   lay layCount laySep layouts layName layQuotes qLayer qh
                   ss ssn n e d typ h layer skipGeom winStart winLimit winEnd winPrev winTail
                   countsByType countsByLayer proxyCount lineCount polyCount
@@ -342,7 +490,7 @@
                   psSs psN psIdx psE psD psTyp psCounts psTexts
                   psTextCount psTextTrunc ssAfter extMin extMax item
                   txtVal qTxt rot meas dimTxt qDimTxt p10 p13 p14
-                  bname qBname sx sy sz attJson)
+                  bname qBname sx sy sz attJson blockFields)
   (cp-need (member (getvar "LISPSYS") '(1 2))
            "unicode-engine-unavailable-no-setting-change")
   (cp-need (= (strcase (getvar "DWGNAME")) "SOURCE.DWG")
@@ -358,13 +506,13 @@
         before (getvar "DBMOD")
         started (getvar "MILLISECS")
         gf nil
-        geomCount 0)
+        geomCount 0 chunkStart 0)
   (cp-need (= before 0) "drawing-already-modified-on-open")
   (setq f (open out "w"))
   (cp-need f "cannot-open-json-output")
   (if (and geomOut (> (strlen geomOut) 0))
     (progn
-      (setq gf (open geomOut "w"))
+      (setq gf (open geomOut "w" "utf8"))
       (cp-need gf "cannot-open-geometry-jsonl-output")))
   (setq extMin (getvar "EXTMIN") extMax (getvar "EXTMAX"))
   (princ "{\"schemaVersion\":1,\"status\":\"cad-preflight-readonly\"," f)
@@ -399,6 +547,7 @@
     (setq laySep "," layCount (1+ layCount) lay (tblnext "LAYER")))
   (princ (strcat "],\"layerCount\":" (itoa layCount)
                  ",\"layersTruncated\":" (if lay "true" "false") ",") f)
+  (cp-write-xrefs f gf)
   (setq ss (ssget "_X" '((410 . "Model"))) ssn (if ss (sslength ss) 0))
   (setq winLimit (atoi (if (getenv "CAD_PREFLIGHT_WINDOW_LIMIT") (getenv "CAD_PREFLIGHT_WINDOW_LIMIT") "0"))
         winStart (atoi (if (getenv "CAD_PREFLIGHT_WINDOW_START") (getenv "CAD_PREFLIGHT_WINDOW_START") "0"))
@@ -424,6 +573,13 @@
         textCap 2000 dimCap 1500 blockCap 1500
         textTrunc nil dimTrunc nil blockTrunc nil)
   (while (< n winEnd)
+    (if (and gf (>= (- geomCount chunkStart) 2048))
+      (progn
+        (close gf)
+        (setq gf (open geomOut "a" "utf8") chunkStart geomCount)
+        (cp-need gf "cannot-append-geometry-jsonl-output")
+        (princ (strcat "\nCAD_PREFLIGHT_PROGRESS rows=" (itoa geomCount)
+                       " ms=" (itoa (- (getvar "MILLISECS") started))))))
     (if (= (logand n 255) 0)
       (cp-need (< (- (getvar "MILLISECS") started) budgetMs)
                "internal-time-budget-exceeded"))
@@ -537,21 +693,32 @@
                  ",\"p14\":" p14
                  ",\"r\":" (cp-num4 rot) "}") gf)
                (setq geomCount (1+ geomCount)))))
+          ((member typ '("LEADER" "MLEADER" "MULTILEADER"))
+           (setq otherCount (1+ otherCount))
+           (if gf
+             (progn (cp-write-leader gf qh qLayer typ d)
+                    (setq geomCount (1+ geomCount)))))
           ((= typ "INSERT")
            (setq blockCount (1+ blockCount)
                  bname (cp-dxf 2 d)
                  qBname (cp-quote bname)
+                 blockFields (cp-safe-block-fields bname d)
                  sx (cp-dxf 41 d)
                  sy (cp-dxf 42 d)
                  sz (cp-dxf 43 d)
                  rot (if (cp-dxf 50 d) (cp-dxf 50 d) 0.0)
                  attJson nil)
+           (if (and (= (cp-dxf 66 d) 1) (or gf (<= blockCount blockCap)))
+             (progn
+               (setq attJson (vl-catch-all-apply 'cp-attribs (list e)))
+               (if (vl-catch-all-error-p attJson)
+                 (setq attJson "[]" blockFields (strcat blockFields ",\"attributeReadError\":true"))))
+             (setq attJson "[]"))
            (if (<= blockCount blockCap)
              (progn
-               (setq attJson (if (= (cp-dxf 66 d) 1) (cp-attribs e) "[]"))
                (setq blocks (cons (strcat "{\"handle\":" qh
                  ",\"layer\":" qLayer
-                 ",\"blockName\":" qBname
+                 ",\"blockName\":" qBname blockFields
                  ",\"point\":" (cp-pt (cp-dxf 10 d))
                  ",\"scale\":[" (cp-num (if sx sx 1.0)) ","
                                 (cp-num (if sy sy 1.0)) ","
@@ -561,10 +728,8 @@
              (setq blockTrunc T))
            (if (and gf (not skipGeom))
              (progn
-               (if (not attJson)
-                 (setq attJson (if (= (cp-dxf 66 d) 1) (cp-attribs e) "[]")))
                (write-line (strcat "{\"t\":\"INSERT\",\"h\":" qh ",\"l\":" qLayer
-                 ",\"b\":" qBname ",\"p\":" (cp-pt2 (cp-dxf 10 d))
+                 ",\"b\":" qBname blockFields ",\"p\":" (cp-pt2 (cp-dxf 10 d))
                  ",\"s\":[" (cp-num4 (if sx sx 1.0)) ","
                             (cp-num4 (if sy sy 1.0)) "]"
                  ",\"r\":" (cp-num4 rot)
@@ -573,8 +738,13 @@
                (if (eq (type bname) 'STR)
                  (cp-expand-block gf qh layer bname qBname (cp-dxf 10 d)
                    (if sx sx 1.0) (if sy sy 1.0) rot 0)))))
-          (t (setq otherCount (1+ otherCount))))))
+          (t (setq otherCount (1+ otherCount))))
+        (if (and gf (or skipGeom (member typ '("HATCH" "ELLIPSE" "SPLINE" "WIPEOUT"))))
+          (progn
+            (cp-write-raw gf qh qLayer typ d)
+            (setq geomCount (1+ geomCount))))))
     (setq n (1+ n)))
+  (cp-need (< geomCount 150000) "geometry-row-limit-use-model-windows")
   (if gf (progn (close gf) (setq gf nil)))
   (setq ssAfter (ssget "_X" '((410 . "Model"))))
   (cp-need (= (if ssAfter (sslength ssAfter) 0) ssn)

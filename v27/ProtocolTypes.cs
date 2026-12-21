@@ -188,18 +188,19 @@ internal static class PlanRules
     {
         "move_lighting_fixtures", "adjust_structural_endpoints",
         "create_family_instance", "duplicate_type", "duplicate_architecture_type", "set_parameter", "delete_element", "rollback_ai_batch", "refresh_qa_coordination_view", "place_qa_issue_markers", "clear_qa_issue_markers", "load_family",
-        "create_level", "create_grid", "create_structural_column", "create_structural_beam", "create_isolated_foundation", "create_wall_foundation", "create_rebar_set", "create_rebar_stirrup", "create_ceiling", "create_wall", "create_floor", "create_opening", "create_room", "create_stair", "create_railing", "configure_curtain_wall_type", "configure_railing_type", "create_material", "duplicate_material", "create_footprint_roof", "assign_material", "set_compound_layer_material", "set_compound_layer_width", "set_compound_layers", "create_fill_pattern", "set_material_appearance", "paint_face", "create_direct_shape", "edit_slab_shape", "create_toposolid", "create_room_separation", "create_model_line", "create_filled_region", "move_elements", "rotate_elements", "copy_elements", "mirror_elements", "join_geometry",
+        "create_level", "create_grid", "create_structural_column", "create_structural_beam", "create_isolated_foundation", "create_wall_foundation", "create_rebar_set", "create_rebar_stirrup", "create_ceiling", "create_wall", "create_floor", "create_opening", "create_room_finishes", "split_multilayer_wall", "split_multilayer_floor", "excavate_toposolid", LegendGenerationRules.Operation, "create_room", "create_stair", "create_railing", "configure_curtain_wall_type", "configure_railing_type", "create_material", "duplicate_material", "create_footprint_roof", "assign_material", "set_compound_layer_material", "set_compound_layer_width", "set_compound_layers", "create_fill_pattern", "set_material_appearance", "paint_face", "create_direct_shape", "edit_slab_shape", "create_toposolid", "create_room_separation", "create_model_line", "create_filled_region", "move_elements", "rotate_elements", "copy_elements", "mirror_elements", "join_geometry",
         "create_circuit", "create_wire", "create_cable_tray", "create_conduit", "create_view_plan", "create_view_3d", Wave2HeatmapViewRules.Operation, "create_drawing_projection", "create_drawing_dimension", "create_view_section", "set_view_display", "create_elevation_views", "create_callout_view", "apply_view_template", "set_view_filter_override", "edit_curtain_grid", "create_wall_sweep", "switch_join_order", "unjoin_geometry", "cut_geometry_void", "create_toposolid_subdivision", "set_toposolid_stability", "bind_shared_parameter", "write_element_storage_metadata", "place_duct_end_cap", ColdWaterRiserTerminalRules.Operation, "break_mep_curve", "insert_inline_accessory", "duplicate_mep_insulation_type", "add_mep_insulation", "create_flex_mep", "create_extrusion_roof", "create_roof_edge_element", "create_shaft_opening", "create_ramp", "create_spot_annotation", "configure_color_fill_scheme", "create_revision_cloud", "configure_schedule_formatting", "configure_project_coordinates", "create_model_group", "place_model_group", "purge_unused_elements", "create_area_reinforcement", "create_path_reinforcement", "create_beam_system", "create_structural_truss", "create_structural_brace", "generate_parametric_family", "configure_pipe_type", "configure_mep_system_type", "adjust_mep_curve_endpoint", "reshape_tray_route_stock", "connect_mixed_tray_tee_outward", RefinedCoordinationRfi.AdaptiveJunction, MepCoordinationExecutionRules.Bridge, MepCoordinationExecutionRules.Offset, MepCoordinationExecutionRules.Branch, MepCoordinationExecutionRules.Reduce, "configure_duct_type", "configure_cable_tray_type", "resize_mep_run", "place_penetration_sleeves", "activate_coordination_sleeve_symbol", "configure_wall_cross_section", "set_coreless_compound_layers", "create_analytical_member", "create_analytical_panel", "create_mep_space", "create_hvac_zone", "create_mep_system", "set_element_phase", "manage_design_option", "create_sheet", "create_schedule",
-        "create_panel_schedule", "configure_view", "place_viewport", "move_drawing_placement", "move_viewport_label", "change_titleblock_type", "change_hosted_opening_type", "create_pipe", "create_duct", "connect_elements", "create_fitting", "create_tag", "create_dimension", "create_text_note", "create_detail_line"
+        "create_panel_schedule", "configure_view", "place_viewport", "move_drawing_placement", "move_viewport_label", "change_titleblock_type", "move_datum_bubble", "change_hosted_opening_type", "create_pipe", "create_duct", "connect_elements", "create_fitting", "create_tag", "create_dimension", "create_text_note", "create_detail_line"
     };
-    public static List<JsonElement> Validate(JsonElement input)
+    public static List<JsonElement> Validate(JsonElement input, string executionMode = PlanExecutionRules.Atomic)
     {
         if (input.ValueKind != JsonValueKind.Array) throw new BridgeException("invalid_plan", "operations must be an array.");
         var operations = input.EnumerateArray().Select(x => x.Clone()).ToList();
         if (operations.Count != 1 && operations.Any(o => JsonDefaults.String(o, "operationType") == "set_active_workset"))
             throw BimOperationRules.Invalid("set_active_workset must be a standalone plan because it changes session state.");
         if (operations.Count is < 1 or > MaxOperations) throw new BridgeException("invalid_plan", $"A plan needs 1..{MaxOperations} operations.");
-        var strippedOperations = operations.Select(PlanExecutionRules.StripMetadata).ToList();
+        var strippedOperations = PlanReferenceRules.ValidateOrder(operations, executionMode)
+            .Select(PlanExecutionRules.StripMetadata).ToList();
         var known = new HashSet<string>(StringComparer.Ordinal);
         foreach (var op in strippedOperations)
         {
@@ -306,6 +307,8 @@ internal static class PlanRules
                 case "create_view_3d": case "create_view_section": case "set_view_display": ViewCreationAndDisplayRules.Validate(op); break;
                 case "create_elevation_views": case "create_callout_view": case "apply_view_template": case "set_view_filter_override": ViewDocumentationUpgradeRules.Validate(op); break;
                 case "edit_curtain_grid": CurtainGridEditRules.Validate(op); break;
+                case "create_room_finishes": case "split_multilayer_wall": case "split_multilayer_floor": case "excavate_toposolid": ArchitectureFinishAndSiteRules.Validate(op); break;
+                case LegendGenerationRules.Operation: _ = LegendGenerationRules.Parse(op); break;
                 case "create_wall_sweep": WallSweepRules.Validate(op); break;
                 case "switch_join_order": case "unjoin_geometry": case "cut_geometry_void": GeometryCutAndJoinRules.Validate(op); break;
                 case "create_toposolid_subdivision": case "set_toposolid_stability": case "bind_shared_parameter": case "write_element_storage_metadata": SiteAndMetadataUpgradeRules.Validate(op); break;
@@ -369,12 +372,18 @@ internal static class PlanRules
                 case "place_viewport": Require(op, "sheetId"); Require(op, "viewId"); Point(op); break;
                 case "move_drawing_placement": DrawingPlacementRules.Validate(op); break;
                 case "move_viewport_label": ViewportLabelRules.Validate(op); break;
+                case "move_datum_bubble": DatumBubbleRules.Parse(op); break;
                 case "change_titleblock_type": TitleBlockChangeRules.Validate(op); break;
                 case "change_hosted_opening_type":
                     if (JsonDefaults.Int64(op, "elementId") is not > 0 || JsonDefaults.Int64(op, "typeId") is not > 0 ||
-                        op.EnumerateObject().Any(p => p.Name is not ("operationType" or "id" or "dependencies" or "elementId" or "typeId" or "allowSizeChange")) ||
-                        (op.TryGetProperty("allowSizeChange", out var allowResize) && allowResize.ValueKind is not (JsonValueKind.True or JsonValueKind.False)))
-                        throw new BridgeException("invalid_hosted_opening_type_change", "Use explicit existing elementId and typeId and optional boolean allowSizeChange.");
+                        op.EnumerateObject().Any(p => p.Name is not ("operationType" or "id" or "dependencies" or "elementId" or "typeId" or "allowSizeChange" or "requireFlushFrame" or "expectedWindowFrameNormalOffsetMm")) ||
+                        (op.TryGetProperty("allowSizeChange", out var allowResize) && allowResize.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) ||
+                        (op.TryGetProperty("requireFlushFrame", out var flush) && flush.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) ||
+                        (op.TryGetProperty("expectedWindowFrameNormalOffsetMm", out var windowOffset) &&
+                         (windowOffset.ValueKind != JsonValueKind.Number || !windowOffset.TryGetDouble(out var offsetMm) ||
+                          !double.IsFinite(offsetMm) || Math.Abs(offsetMm) > 100 ||
+                          allowResize.ValueKind == JsonValueKind.True || flush.ValueKind == JsonValueKind.True)))
+                        throw new BridgeException("invalid_hosted_opening_type_change", "Use explicit existing elementId and typeId; a window-frame offset requires an unchanged opening and excludes flush-frame flags.");
                     break;
                 case "connect_elements": case "create_fitting": MepConnectionInputRules.Validate(op); break;
             }
@@ -389,6 +398,7 @@ internal static class PlanRules
         ElectricalRunRules.ValidatePlan(strippedOperations);
         DrawingPlacementRules.ValidatePlan(strippedOperations);
         ViewportLabelRules.ValidatePlan(strippedOperations);
+        DatumBubbleRules.ValidatePlan(strippedOperations);
         LightingMoveRules.ValidatePlan(strippedOperations);
         TitleBlockChangeRules.ValidatePlan(strippedOperations);
         ArchitectureRules.ValidatePlan(strippedOperations);

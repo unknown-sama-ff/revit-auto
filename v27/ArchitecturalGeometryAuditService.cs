@@ -267,8 +267,9 @@ internal static class ArchitecturalGeometryAuditService
             foundationCount, roomCount, activeMaterials, curtainWalls, wallRoofPairs, ReadSteelGeometry(doc, deepSteelGeometry));
     }
 
+    private sealed record SteelSolidBox(Solid Solid, XYZ Min, XYZ Max);
     private sealed record SteelNative(Element Element, string Category, XYZ? Start, XYZ? End,
-        List<Solid> Solids, List<XYZ> Points, XYZ? Min, XYZ? Max);
+        List<Solid> Solids, List<SteelSolidBox> SolidBoxes, List<XYZ> Points, XYZ? Min, XYZ? Max);
 
     private static SteelGeometryAudit ReadSteelGeometry(Document doc, bool deep)
     {
@@ -315,6 +316,7 @@ internal static class ArchitecturalGeometryAuditService
                 var type = sym?.Name ?? doc.GetElement(element.GetTypeId())?.Name ?? "";
                 var transform = instance?.GetTransform();
                 var solids = new List<Solid>();
+                var solidBoxes = new List<SteelSolidBox>();
                 var points = new List<XYZ>();
                 XYZ? min = null, max = null;
                 void Collect(GeometryElement? geometry)
@@ -325,11 +327,19 @@ internal static class ArchitecturalGeometryAuditService
                         if (obj is GeometryInstance gi) Collect(gi.GetInstanceGeometry());
                         if (obj is not Solid solid || solid.Faces.Size == 0 || solid.Volume <= 0) continue;
                         solids.Add(solid);
-                        foreach (Edge edge in solid.Edges) points.AddRange(edge.Tessellate());
+                        var solidPts = new List<XYZ>();
+                        foreach (Edge edge in solid.Edges) solidPts.AddRange(edge.Tessellate());
+                        if (solidPts.Count > 0)
+                        {
+                            solidBoxes.Add(new(solid,
+                                new XYZ(solidPts.Min(p => p.X), solidPts.Min(p => p.Y), solidPts.Min(p => p.Z)),
+                                new XYZ(solidPts.Max(p => p.X), solidPts.Max(p => p.Y), solidPts.Max(p => p.Z))));
+                            points.AddRange(solidPts);
+                        }
                     }
                 }
                 try { Collect(element.get_Geometry(options)); }
-                catch { solids.Clear(); points.Clear(); }
+                catch { solids.Clear(); solidBoxes.Clear(); points.Clear(); }
                 if (points.Count > 0)
                 {
                     min = new XYZ(points.Min(p=>p.X), points.Min(p=>p.Y), points.Min(p=>p.Z));
@@ -372,8 +382,10 @@ internal static class ArchitecturalGeometryAuditService
                     Cutback(BuiltInParameter.START_JOIN_CUTBACK), Cutback(BuiltInParameter.END_JOIN_CUTBACK),
                     start is null ? null : Point(start), end is null ? null : Point(end),
                     rotation, Integer(BuiltInParameter.Y_JUSTIFICATION), Integer(BuiltInParameter.Z_JUSTIFICATION),
-                    instance?.Mirrored, solids.Count));
-                members.Add(new(element,label,start,end,solids,points,min,max));
+                    instance?.Mirrored, solids.Count,
+                    min is null ? null : Mm(min.X), max is null ? null : Mm(max.X),
+                    min is null ? null : Mm(min.Y), max is null ? null : Mm(max.Y)));
+                members.Add(new(element,label,start,end,solids,solidBoxes,points,min,max));
             }
         }
 
@@ -384,19 +396,38 @@ internal static class ArchitecturalGeometryAuditService
             a.Min is not null && a.Max is not null && b.Min is not null && b.Max is not null &&
             a.Min.X <= b.Max.X && b.Min.X <= a.Max.X && a.Min.Y <= b.Max.Y && b.Min.Y <= a.Max.Y &&
             a.Min.Z <= b.Max.Z && b.Min.Z <= a.Max.Z;
-        var structural = members.Where(m => m.Category is "Column" or "Framing").ToArray();
+        var splices = new List<SteelSpliceCandidate>();
+        var byId = profiles.ToDictionary(p => p.ElementId);
+        var structural = members.Where(m => m.Category is "Column" or "Framing")
+            .OrderBy(m => m.Min?.X ?? double.PositiveInfinity).ToArray();
+        var endpointTargets = members.Where(m => m.Category != "Panel" && m.SolidBoxes.Count > 0 && m.Min is not null && m.Max is not null)
+            .OrderBy(m => m.Min!.X).ToArray();
+        var targetMaxXPrefix = new double[endpointTargets.Length];
+        for (var k = 0; k < endpointTargets.Length; k++)
+            targetMaxXPrefix[k] = k == 0 ? endpointTargets[k].Max!.X : Math.Max(targetMaxXPrefix[k - 1], endpointTargets[k].Max!.X);
         int pairs = 0, booleans = 0, projections = 0;
+        var contactEps = Ft(0.05);
+        var splicePadX = Ft(200);
         for (var i = 0; i < structural.Length; i++)
         {
             var a = structural[i];
             if (watch.Elapsed.TotalSeconds > totalSeconds || pairs >= maxPairs) { truncated = true; break; }
             var hasAxis = a.Start is not null && a.End is not null && a.Start.DistanceTo(a.End) > Ft(1);
+            var aProfile = byId[a.Element.Id.Value];
+            var aMaxX = a.Max?.X ?? double.PositiveInfinity;
             for (var j = i+1; j < structural.Length; j++)
             {
-                if (++pairs >= maxPairs || watch.Elapsed.TotalSeconds > totalSeconds) { truncated = true; break; }
                 var b = structural[j];
+                if (a.Min is not null && b.Min is not null && b.Min.X > aMaxX + splicePadX) break;
+                if (++pairs >= maxPairs || watch.Elapsed.TotalSeconds > totalSeconds) { truncated = true; break; }
                 var wider = BoundsIntersect(a,b);
                 if (a.Category != b.Category) continue;
+                if (a.Category == "Framing" && ArchitecturalGeometryAuditRules.ScreenSteelSplice(
+                    aProfile, byId[b.Element.Id.Value]) is { } splice)
+                {
+                    if (splices.Count < 256) splices.Add(splice);
+                    else truncated = true;
+                }
                 var hasBothAxes = hasAxis && b.Start is not null && b.End is not null;
                 var (offset, length) = hasBothAxes
                     ? ArchitecturalGeometryAuditRules.SteelAxisOverlap(Point(a.Start!), Point(a.End!), Point(b.Start!), Point(b.End!))
@@ -407,15 +438,18 @@ internal static class ArchitecturalGeometryAuditService
                 if (!wider && offset > 1) continue;
                 var booleanUnknown = false;
                 var crosses = false;
-                foreach (var sa in a.Solids)
+                foreach (var sa in a.SolidBoxes)
                 {
-                    foreach (var sb in b.Solids)
+                    foreach (var sb in b.SolidBoxes)
                     {
+                        if (sa.Min.X > sb.Max.X || sb.Min.X > sa.Max.X ||
+                            sa.Min.Y > sb.Max.Y || sb.Min.Y > sa.Max.Y ||
+                            sa.Min.Z > sb.Max.Z || sb.Min.Z > sa.Max.Z) continue;
                         if (++booleans > maxBooleanChecks || watch.Elapsed.TotalSeconds > totalSeconds)
                         { truncated = true; booleanUnknown = true; break; }
                         try
                         {
-                            using var intersection = BooleanOperationsUtils.ExecuteBooleanOperation(sa,sb,BooleanOperationsType.Intersect);
+                            using var intersection = BooleanOperationsUtils.ExecuteBooleanOperation(sa.Solid,sb.Solid,BooleanOperationsType.Intersect);
                             if (intersection.Volume > Ft(0.1)*Ft(0.1)*Ft(0.1)) { crosses = true; break; }
                         }
                         catch { booleanUnknown = true; }
@@ -445,37 +479,62 @@ internal static class ArchitecturalGeometryAuditService
                 var nominal = isStart ? a.Start : a.End;
                 var side = isStart ? -1 : 1;
                 var extremum = a.Points.Max(p=>side*(p-nominal).DotProduct(axisDirection));
-                var tipSamples = a.Points.Where(p=>extremum-side*(p-nominal).DotProduct(axisDirection) <= Ft(1))
-                    .GroupBy(p=>(p.X,p.Y,p.Z)).Select(g=>g.First()).Take(17).ToArray();
+                var rawTipPoints = a.Points.Where(p=>extremum-side*(p-nominal).DotProduct(axisDirection) <= Ft(1))
+                    .Select(Point).ToArray();
+                var tipSamples = ArchitecturalGeometryAuditRules.SelectBoundedTipSamples(rawTipPoints, Basis(axisDirection), 16)
+                    .Select(p => new XYZ(Ft(p.X), Ft(p.Y), Ft(p.Z))).ToArray();
                 var endpointName = a.Category == "Column"
                     ? ((a.Start.Z <= a.End.Z) == isStart ? "bottom" : "top")
                     : (isStart ? "start" : "end");
-                if (tipSamples.Length > 16) { Unk(a.Element,"Endpoint", $"{endpointName}: Too many tip vertices for bounded sampling."); continue; }
+                if (tipSamples.Length == 0) { Unk(a.Element,"Endpoint", $"{endpointName}: No usable tip vertices for sampling."); continue; }
                 var anyCandidate = false;
                 var best = double.PositiveInfinity;
                 double? bestMax = null;
                 SteelNative? nearest = null;
-                foreach (var target in members)
+                var searchPad = Ft(50);
+                var samplePad = Ft(100);
+                var qMinX = Math.Min(nominal.X, tipSamples.Min(p => p.X)) - searchPad;
+                var qMaxX = Math.Max(nominal.X, tipSamples.Max(p => p.X)) + searchPad;
+                int lo = 0, hi = endpointTargets.Length - 1, hiIdx = -1;
+                while (lo <= hi)
+                {
+                    var mid = (lo + hi) / 2;
+                    if (endpointTargets[mid].Min!.X <= qMaxX) { hiIdx = mid; lo = mid + 1; }
+                    else hi = mid - 1;
+                }
+                for (var tIdx = hiIdx; tIdx >= 0 && targetMaxXPrefix[tIdx] >= qMinX; tIdx--)
                 {
                     if (watch.Elapsed.TotalSeconds > totalSeconds) { truncated = true; break; }
-                    if (target.Element.Id == a.Element.Id || target.Category == "Panel" || target.Solids.Count == 0) continue;
-                    if (!Contains(target,nominal,Ft(50)) && !tipSamples.Any(p=>Contains(target,p,Ft(50)))) continue;
+                    var target = endpointTargets[tIdx];
+                    if (target.Max!.X < qMinX) continue;
+                    if (target.Element.Id == a.Element.Id) continue;
+                    if (!Contains(target,nominal,searchPad) && !tipSamples.Any(p=>Contains(target,p,searchPad))) continue;
                     anyCandidate = true;
                     var perPoint = new List<double>();
                     foreach (var sample in tipSamples)
                     {
                         var localDistance = double.PositiveInfinity;
-                        foreach (var solid in target.Solids)
-                        foreach (Face face in solid.Faces)
+                        foreach (var sb in target.SolidBoxes)
                         {
-                            if (++projections > 250_000 || watch.Elapsed.TotalSeconds > totalSeconds)
-                            { truncated = true; break; }
-                            try
+                            if (sample.X < sb.Min.X - samplePad || sample.X > sb.Max.X + samplePad ||
+                                sample.Y < sb.Min.Y - samplePad || sample.Y > sb.Max.Y + samplePad ||
+                                sample.Z < sb.Min.Z - samplePad || sample.Z > sb.Max.Z + samplePad) continue;
+                            foreach (Face face in sb.Solid.Faces)
                             {
-                                var hit = face.Project(sample);
-                                if (hit is not null && hit.Distance < localDistance) localDistance = hit.Distance;
+                                if (++projections > 500_000 || watch.Elapsed.TotalSeconds > totalSeconds)
+                                { truncated = true; break; }
+                                try
+                                {
+                                    var hit = face.Project(sample);
+                                    if (hit is not null && hit.Distance < localDistance)
+                                    {
+                                        localDistance = hit.Distance;
+                                        if (localDistance <= contactEps) break;
+                                    }
+                                }
+                                catch { }
                             }
-                            catch { }
+                            if (truncated || localDistance <= contactEps) break;
                         }
                         if (truncated) break;
                         if (double.IsFinite(localDistance)) perPoint.Add(localDistance);
@@ -485,8 +544,39 @@ internal static class ArchitecturalGeometryAuditService
                     best = perPoint.Min();
                     bestMax = perPoint.Count == tipSamples.Length ? perPoint.Max() : null;
                     nearest = target;
+                    if (best <= contactEps && bestMax is { } tight && tight <= contactEps) break;
                 }
                 if (truncated) break;
+                bool EmbeddedAtEndpoint(SteelNative source, SteelNative target, XYZ endPt)
+                {
+                    var pad = Ft(100);
+                    foreach (var sa in source.SolidBoxes)
+                    {
+                        if (endPt.X < sa.Min.X - pad || endPt.X > sa.Max.X + pad ||
+                            endPt.Y < sa.Min.Y - pad || endPt.Y > sa.Max.Y + pad ||
+                            endPt.Z < sa.Min.Z - pad || endPt.Z > sa.Max.Z + pad) continue;
+                        foreach (var sb in target.SolidBoxes)
+                        {
+                            if (endPt.X < sb.Min.X - pad || endPt.X > sb.Max.X + pad ||
+                                endPt.Y < sb.Min.Y - pad || endPt.Y > sb.Max.Y + pad ||
+                                endPt.Z < sb.Min.Z - pad || endPt.Z > sb.Max.Z + pad) continue;
+                            if (sa.Min.X > sb.Max.X || sb.Min.X > sa.Max.X ||
+                                sa.Min.Y > sb.Max.Y || sb.Min.Y > sa.Max.Y ||
+                                sa.Min.Z > sb.Max.Z || sb.Min.Z > sa.Max.Z) continue;
+                            if (++booleans > maxBooleanChecks || watch.Elapsed.TotalSeconds > totalSeconds) return false;
+                            try
+                            {
+                                using var ix = BooleanOperationsUtils.ExecuteBooleanOperation(sa.Solid, sb.Solid, BooleanOperationsType.Intersect);
+                                if (ix.Volume <= Ft(0.1) * Ft(0.1) * Ft(0.1)) continue;
+                                foreach (Edge e in ix.Edges)
+                                    foreach (var pt in e.Tessellate())
+                                        if (pt.DistanceTo(endPt) <= pad) return true;
+                            }
+                            catch { }
+                        }
+                    }
+                    return false;
+                }
                 if (!anyCandidate)
                 {
                     endpointsWithoutSupport++;
@@ -494,8 +584,11 @@ internal static class ArchitecturalGeometryAuditService
                 }
                 else if (nearest is null) Unk(a.Element,"Endpoint", $"{endpointName}: Nearby geometry was found but no usable face projection.");
                 else if (ArchitecturalGeometryAuditRules.IsSteelEndpointGap(Mm(best)))
-                    gaps.Add(new(a.Element.Id.Value,endpointName,nearest.Category,nearest.Element.Id.Value,Mm(best),
-                        "FineSolidTipVertexToFaceSample",bestMax is { } mx ? Mm(mx) : null));
+                {
+                    if (!EmbeddedAtEndpoint(a, nearest, nominal))
+                        gaps.Add(new(a.Element.Id.Value,endpointName,nearest.Category,nearest.Element.Id.Value,Mm(best),
+                            "FineSolidTipVertexToFaceSample",bestMax is { } mx ? Mm(mx) : null));
+                }
                 else if (bestMax is { } spread && ArchitecturalGeometryAuditRules.IsSteelEndpointGap(Mm(spread)))
                     gaps.Add(new(a.Element.Id.Value,endpointName,nearest.Category,nearest.Element.Id.Value,Mm(best),
                         "UnevenFaceContactCandidate",Mm(spread)));
@@ -504,9 +597,39 @@ internal static class ArchitecturalGeometryAuditService
             }
             if (!truncated && endpointsWithoutSupport == 2 && a.Category == "Framing")
             {
-                if (Mm(a.Start.DistanceTo(a.End)) >= 300)
-                    fragments.Add(new(a.Element.Id.Value,"BothEndsWithoutNearbySupportCandidate",Mm(a.Start.DistanceTo(a.End))));
-                Unk(a.Element,"OrphanCandidate","No endpoint support in scanned categories within search bounds; verify intended joints and connected detail.");
+                var midSupported = false;
+                if (a.Min is not null && a.Max is not null)
+                {
+                    var padXy = Ft(200);
+                    var midCandidates = new List<(double MinX, double MaxX, double MinY, double MaxY, double MinZ, double MaxZ, string Category)>();
+                    var mMinX = a.Min.X - padXy;
+                    var mMaxX = a.Max.X + padXy;
+                    int mLo = 0, mHi = endpointTargets.Length - 1, mHiIdx = -1;
+                    while (mLo <= mHi)
+                    {
+                        var mid = (mLo + mHi) / 2;
+                        if (endpointTargets[mid].Min!.X <= mMaxX) { mHiIdx = mid; mLo = mid + 1; }
+                        else mHi = mid - 1;
+                    }
+                    for (var tIdx = mHiIdx; tIdx >= 0 && targetMaxXPrefix[tIdx] >= mMinX; tIdx--)
+                    {
+                        var t = endpointTargets[tIdx];
+                        if (t.Max!.X < mMinX || t.Element.Id == a.Element.Id) continue;
+                        if (t.Category is not ("Column" or "GenericModel" or "Connection" or "Foundation")) continue;
+                        if (t.Max.Y < a.Min.Y - padXy || t.Min!.Y > a.Max.Y + padXy) continue;
+                        if (t.Max.Z < a.Min.Z - Ft(5) || t.Min.Z > a.Min.Z + Ft(5)) continue;
+                        midCandidates.Add((Mm(t.Min.X), Mm(t.Max.X), Mm(t.Min.Y), Mm(t.Max.Y), Mm(t.Min.Z), Mm(t.Max.Z), t.Category));
+                    }
+                    if (midCandidates.Count > 0)
+                        midSupported = ArchitecturalGeometryAuditRules.HasInteriorMidSpanSupport(
+                            Point(a.Start), Point(a.End), Mm(a.Min.Z), midCandidates);
+                }
+                if (!midSupported)
+                {
+                    if (Mm(a.Start.DistanceTo(a.End)) >= 300)
+                        fragments.Add(new(a.Element.Id.Value,"BothEndsWithoutNearbySupportCandidate",Mm(a.Start.DistanceTo(a.End))));
+                    Unk(a.Element,"OrphanCandidate","No endpoint support in scanned categories within search bounds; verify intended joints and connected detail.");
+                }
             }
         }
 
@@ -553,7 +676,8 @@ internal static class ArchitecturalGeometryAuditService
             }
             if (truncated) break;
         }
-        return new(beams.ToArray(),columns.ToArray(),fragments.ToArray(),gaps.ToArray(),unknown.ToArray(),profiles.ToArray(),truncated,duplicateEnvelopes.ToArray());
+        var frameDatumSteps = ArchitecturalGeometryAuditRules.ScreenSteelFrameDatumSteps(profiles);
+        return new(beams.ToArray(),columns.ToArray(),fragments.ToArray(),gaps.ToArray(),unknown.ToArray(),profiles.ToArray(),truncated,duplicateEnvelopes.ToArray(),splices.ToArray(),frameDatumSteps);
     }
 
     private static (double NormalX, double NormalY)[]? ReadPaintedColumnFaceNormals(

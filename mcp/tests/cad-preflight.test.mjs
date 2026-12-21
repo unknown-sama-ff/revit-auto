@@ -348,6 +348,19 @@ test('evaluateCadCompleteness detects INSUNITS vs MEASUREMENT unit conflict and 
   assert.ok(report.warnings.some(msg => /手动改字且与几何实测值不一致/.test(msg)));
 });
 
+test('Large sidecars rotate UTF-8 writers only between complete model entities', async () => {
+  const src = await fs.readFile(lspScript, 'utf8');
+  assert.equal(src.match(/\(open geomOut "w" "utf8"\)/g)?.length, 1);
+  assert.match(src, /\(while \(< n winEnd\)\s+\(if \(and gf \(>= \(- geomCount chunkStart\) 2048\)\)\s+\(progn\s+\(close gf\)\s+\(setq gf \(open geomOut "a" "utf8"\) chunkStart geomCount\)\s+\(cp-need gf/);
+  assert.doesNotMatch(src, /geomCount 80000/);
+  assert.match(src, /\(while be\s+\(cp-need \(< geomCount 150000\) "geometry-row-limit-use-model-windows"\)/);
+  assert.match(src, /\(cp-need \(< depth 12\) "block-depth-limit"\)/);
+});
+test('Unsolved native outlines keep ordered numeric groups outside solved primitives', async () => {
+  const src = await fs.readFile(lspScript, 'utf8');
+  assert.match(src, /"HATCH" "ELLIPSE" "SPLINE" "WIPEOUT"[\s\S]*?\(cp-write-raw gf qh qLayer typ d\)\s+\(setq geomCount \(1\+ geomCount\)\)/);
+  assert.match(src, /DXF_RAW.*qh.*qLayer[\s\S]*?numericGroups[\s\S]*?\(foreach pair d/);
+});
 test('Nested CAD annotations retain child provenance and label local dimensions', async () => {
   const source = await fs.readFile(lspScript, 'utf8');
   const begin = source.indexOf('(defun cp-expand-block');
@@ -369,4 +382,154 @@ test('CAD preflight preserves World-XY filled symbols in polygon order and does 
   assert.match(helper, /equal normal '\(0\.0 0\.0 1\.0\)/);
   assert.match(source, /\(= btyp "SOLID"\)/);
   assert.match(source, /\(= typ "SOLID"\)/);
+});
+
+test('coordinate guard uses farthest XYZ corner in metres, not the diagonal span or paper space', () => {
+  const report = (insunits, extMin, extMax, options) =>
+    evaluateCadCompleteness({...completeFixture(), insunits, extMin, extMax}, options);
+  const normal=report(4, [-6000000, 0], [0,8000000]);
+  assert.equal(normal.coordinateSafety.maxDistanceFromOriginM,10000);
+  assert.equal(normal.coordinateSafety.status,'ok');
+  assert.equal(normal.coordinateSafety.suggestedOriginShiftMm,null);
+  const warning=report(6, [-12000, 0, 0], [-10000,9000,0]);
+  assert.equal(warning.coordinateSafety.status,'warning');
+  assert.equal(warning.coordinateSafety.maxDistanceFromOriginM,15000);
+  assert.equal(warning.coordinateSafety.maxAbsoluteCoordinateM,12000);
+  assert.deepEqual(warning.coordinateSafety.boundingBoxMm,{min:[-12000000,0,0],max:[-10000000,9000000,0]});
+  assert.deepEqual(warning.coordinateSafety.suggestedOriginShiftMm,{xMm:-11000000,yMm:4500000});
+  assert.equal(warning.verdict,'complete');
+  const blocked=report(6,[24000,24000],[24001,24001]);
+  assert.equal(blocked.coordinateSafety.status,'exceeds_revit_limit');
+  assert.equal(blocked.verdict,'incomplete');
+  assert.equal(blocked.userConfirmationGate.blockedBy,'coordinateSafety');
+  assert.ok(blocked.missingOrAmbiguousItems.some(s=>s.includes('平移')));
+  assert.ok(blocked.coordinateSafety.maxDistanceAfterShiftM < 1);
+  const vertical=report(4,[0,0,0],[1000,0,33000000]);
+  assert.ok(vertical.coordinateSafety.maxDistanceAfterShiftM>32000);
+  assert.ok(vertical.warnings.some(s=>s.includes('分区或复核高程')));
+  for (const invalid of [report(0,[0,0],[1,1]), report(6,[2,2],[1,1]),report(6,[0,0],[NaN,0])]) {
+    assert.equal(invalid.coordinateSafety.status,'warning');
+    assert.equal(invalid.coordinateSafety.maxDistanceFromOriginM,null);
+  }
+});
+
+test('assembly drawing units are reviewed separately from diameter units; guard options reach MCP', async () => {
+  const preflightData={...completeFixture(), extMin:[60000, 40000], extMax:[60200, 40025],
+    texts:[{text:'图示管径为毫米，其余均以米计。'}]};
+  const normal=await runCadPreflight({preflightData});
+  assert.equal(normal.coordinateSafety.unitsConflict,true);
+  assert.equal(normal.userConfirmationGate.blockedBy,'coordinateSafety');
+  const checked=await runCadPreflight({preflightData,coordinateUnits:'m'});
+  assert.equal(checked.coordinateSafety.status,'exceeds_revit_limit');
+  assert.equal(checked.coordinateSafety.mmPerUnit,1000);
+  const custom=await runCadPreflight({preflightData,coordinateUnits:'mm',coordinateWarningM:25,coordinateLimitM:70});
+  assert.equal(custom.coordinateSafety.status,'exceeds_revit_limit');
+  assert.throws(()=>evaluateCadCompleteness(preflightData,{coordinateLimitM:5}),/coordinateWarningM/);
+  assert.throws(()=>evaluateCadCompleteness(preflightData,{coordinateUnits:'cm'}),/coordinateUnits/);
+});
+
+test('inline model geometry fallback excludes paper space and includes circle radius',()=>{
+  const r=evaluateCadCompleteness({insunits:6,entities:[
+    {t:'CIRCLE',p:[12000,0],r:4}, {type:'LINE',start:[12,2],end:[13,4]},
+    {t:'LINE',space:'paper',p1:[50000,0],p2:[60000,0]}]});
+  assert.deepEqual(r.coordinateSafety.boundingBoxMm,{min:[12000,-4000],max:[12004000,4000]});
+  assert.equal(r.coordinateSafety.status,'warning');
+});
+
+const clusterFixture = entities => ({
+  ...completeFixture(), insunits: 6, extMin: [0, 0, -2], extMax: [1000000, 6800000, 3], entities
+});
+const compactCore = (x = 500000, y = 3400000, n = 10) => Array.from({ length: n }, (_, i) => ({
+  type: 'LINE', handle: 'A' + i, layer: 'CORE', start: [x + 40*i,y + 30*i], end: [x + 40*i + 20,y + 30*i + 10]
+}));
+
+test('dominant CAD core isolates remote and origin records but does not unblock the original', () => {
+  const entities = [
+    ...compactCore(),
+    { t: 'CIRCLE', h: 'F0', l: 'REFERENCE', p: [0,0], r: 1 },
+    { t: 'LINE', h: 'F1', p1: [1000000,6800000], p2: [1000001,6800001] },
+    { t: 'LINE', h: 'F1', fb: 'BLOCK', p1: [1000000,6800000], p2: [1000002,6800002] },
+    { t: 'POINT', h: 'PP', space: 'paper', p: [0,0] },
+    { t: 'POINT', h: 'P2', layout: 'Sheet 1', p: [0,0] }
+  ];
+  const report = evaluateCadCompleteness(clusterFixture(entities));
+  const c = report.coordinateSafety.clusterAnalysis;
+  assert.equal(c.status, 'dominant-core');
+  assert.equal(c.coreFitsRevitLimit, true);
+  assert.equal(c.totalSampledEntities,12);
+  assert.equal(c.coreEntityCount,10);
+  assert.equal(c.outlierEntityCount,2);
+  assert.equal(c.outlierRatio,2/12);
+  assert.deepEqual(c.coreBoundingBoxMm,{ min:[500000000,3400000000,-2000], max:[500380000,3400280000,3000] });
+  assert.deepEqual(c.coreSuggestedOriginShiftMm, { xMm:500190000,yMm:3400140000 });
+  assert.equal(c.coreMaxDistanceAfterShiftM,Math.hypot(190,140,3));
+  assert.deepEqual(c.outlierSampleHandles.map(e=>e.handle), ['F0','F1']);
+  assert.equal(c.outlierSampleHandles[0].layer, 'REFERENCE');
+  assert.equal(report.coordinateSafety.status,'exceeds_revit_limit');
+  assert.equal(report.userConfirmationGate.blockedBy,'coordinateSafety');
+  assert.equal(report.userConfirmationGate.canStartModelingNow,false);
+  assert.deepEqual(report.userConfirmationGate.choices.map(x=>x.id), ['review_coordinates']);
+  assert.ok(report.warnings.some(w=>w.includes('2 个远端候选图元')));
+});
+
+test('comparable remote zones require partition, even if one passes the minimum core share', () => {
+  for (const n of [10,6]) {
+    const second = compactCore(850000, 6100000, n).map((e,i)=>({ ...e, handle:'B'+i }));
+    const c = evaluateCadCompleteness(clusterFixture([...compactCore(),...second])).coordinateSafety.clusterAnalysis;
+    assert.equal(c.status,'manual-partition');
+    assert.equal(c.coreFitsRevitLimit,false);
+    assert.equal(c.coreSuggestedOriginShiftMm,null);
+    assert.equal(c.outlierEntityCount,0);
+    assert.deepEqual(c.outlierSampleHandles,[]);
+  }
+});
+
+test('compact large-origin drawing and unavailable geometry do not trigger clustering', () => {
+  const compact = evaluateCadCompleteness({
+    ...clusterFixture(compactCore()), extMin:[500000,3400000], extMax:[500380,3400280]
+  });
+  assert.equal(compact.coordinateSafety.status,'exceeds_revit_limit');
+  assert.ok(compact.coordinateSafety.maxDistanceAfterShiftM < 1000);
+  assert.equal(compact.coordinateSafety.clusterAnalysis,null);
+  assert.equal(evaluateCadCompleteness(clusterFixture(undefined)).coordinateSafety.clusterAnalysis,null);
+});
+
+test('long entities touching the core are not reported as disposable outliers', () => {
+  const c = evaluateCadCompleteness(clusterFixture([
+    ...compactCore(),
+    {type:'LINE',handle:'LONG',start:[500000,3400000],end:[900000,3400000]}
+  ])).coordinateSafety.clusterAnalysis;
+  assert.equal(c.status,'crossing-geometry-review');
+  assert.equal(c.coreFitsRevitLimit,false);
+  assert.deepEqual(c.outlierSampleHandles,[]);
+});
+
+test('core diagnostics preserve an excessive vertical envelope when CAD geometry only has XY', () => {
+  const report = evaluateCadCompleteness({ ...clusterFixture(compactCore()), extMax:[1000000,6800000,40000] });
+  assert.equal(report.coordinateSafety.clusterAnalysis.status,'core-over-limit');
+  assert.equal(report.coordinateSafety.clusterAnalysis.coreFitsRevitLimit,false);
+  assert.ok(report.coordinateSafety.clusterAnalysis.coreMaxDistanceAfterShiftM > 40000);
+});
+
+test('preflight reads geometry sidecar for cluster advice without MEP review, malformed data stays unverified', async () => {
+  const dir = await fs.mkdtemp(path.join(repoRoot,'cad-cluster-test-'));
+  try {
+    const filePath = path.join(dir,'preflight.json');
+    const sidecar = path.join(dir,'geometry.jsonl');
+    await fs.writeFile(filePath,JSON.stringify(clusterFixture(undefined)));
+    const lines = [...compactCore(), { t:'POINT',h:'F0',p:[0,0] }].map(e=>JSON.stringify(e)).join('\n');
+    await fs.writeFile(sidecar, lines+'\n');
+    const valid = await runCadPreflight({ filePath });
+    assert.equal(valid.gbMepReview,undefined);
+    assert.equal(valid.coordinateSafety.clusterAnalysis.coreFitsRevitLimit,true);
+    assert.equal(valid.coordinateSafety.clusterAnalysis.outlierEntityCount,1);
+    assert.equal(valid.userConfirmationGate.blockedBy,'coordinateSafety');
+    await fs.writeFile(sidecar,lines+'\n{broken');
+    const invalid = await runCadPreflight({ filePath });
+    assert.equal(invalid.coordinateSafety.clusterAnalysis.status,'incomplete-geometry');
+    assert.equal(invalid.coordinateSafety.clusterAnalysis.coreFitsRevitLimit,false);
+    assert.equal(invalid.userConfirmationGate.blockedBy,'coordinateSafety');
+  } finally {
+    await fs.rm(dir,{ recursive:true, force:true });
+  }
 });

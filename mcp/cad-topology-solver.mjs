@@ -2938,6 +2938,7 @@ function resolveOpeningSymbolId(o, input) {
   if (wideDoor && !specialtyKey && !usable(doubleSymbol)) return null;
   if (o.tagCode && usable(map?.[o.tagCode])) return map[o.tagCode];
   if (o.sourceTagCode && usable(map?.[o.sourceTagCode])) return map[o.sourceTagCode];
+  if (/^(?:BM|ZM)\d/u.test(tag.code) && !specialtyKey) return null;
   const category = o.kind === 'door' ? 'OST_Doors' : 'OST_Windows';
   const plannedSource = input.plannedOpeningTypes?.[`${category}:${o.tagCode}`];
   if (usable(plannedSource) && (!wideDoor || specialtyKey || plannedSource === doubleSymbol)) return plannedSource;

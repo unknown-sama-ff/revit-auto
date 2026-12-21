@@ -15,9 +15,10 @@
     <EnableDefaultPageItems>false</EnableDefaultPageItems>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>RevitAutoV27</AssemblyName>
-    <Version>0.6.1</Version>
+    <Version>0.6.2</Version>
     <RootNamespace>RevitAutoV27</RootNamespace>
     <LangVersion>latest</LangVersion>
     <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
@@ -29,6 +30,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Using Include="System.IO" />
+    <Compile Include="..\v27\RevitVersionCompatRules.cs" Link="RevitVersionCompatRules.cs" />
     <Compile Include="..\v27\HotReloadPreference.cs" Link="HotReloadPreference.cs" />
   </ItemGroup>
   <ItemGroup>
@@ -89,6 +91,12 @@
     </Task>
   </UsingTask>
   <Target Name="ValidateRevitApiDirectory" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="'$(RevitYear)' != '2025' And '$(RevitYear)' != '2026' And '$(RevitYear)' != '2027'" Text="Unsupported RevitYear. Use 2025, 2026 or 2027." />
+    <!-- Command-line MSBuild properties can override conditional assignments. Validate the effective tuple. -->
+    <Error Condition="('$(RevitYear)' == '2025' And ('$(RevitApiMajor)' != '25' Or '$(TargetFramework)' != 'net8.0-windows')) Or
+                      ('$(RevitYear)' == '2026' And ('$(RevitApiMajor)' != '26' Or '$(TargetFramework)' != 'net8.0-windows')) Or
+                      ('$(RevitYear)' == '2027' And ('$(RevitApiMajor)' != '27' Or '$(TargetFramework)' != 'net10.0-windows'))"
+           Text="RevitYear, RevitApiMajor and TargetFramework do not match." />
     <Error Condition="'$(RevitApiMajor)' == ''" Text="Unsupported RevitYear. Use 2025, 2026 or 2027." />
     <Error Condition="!Exists('$(RevitInstallDir)\RevitAPI.dll') Or !Exists('$(RevitInstallDir)\RevitAPIUI.dll')"
            Text="Revit API DLLs are missing. Use build-v27.ps1 -RevitInstallDir or set REVIT_$(RevitYear)_INSTALL_DIR. Autodesk API DLLs are not distributed with this project." />

@@ -220,8 +220,9 @@ internal static class IfcExportService
 #if REVIT2027 || REVIT2026
         string? mappingName=null;
 #endif
+        const string transactionName = "AI Controlled IFC Export (Rollback-Safe)";
         bool exported;
-        using (var tx = new Transaction(doc, "AI Controlled IFC Export (Rollback-Safe)"))
+        using (var tx = new Transaction(doc, transactionName))
         {
             if (tx.Start() != TransactionStatus.Started)
                 throw new BridgeException("ifc_export_failed", "Could not start Revit transaction for IFC export.");
@@ -303,7 +304,12 @@ internal static class IfcExportService
         var info = new FileInfo(fullPath);
         if ((info.Attributes & FileAttributes.ReparsePoint) != 0)
             throw IfcExportRules.Invalid("IFC output cannot be a filesystem link.");
-        if (info.Length <= 0 || doc.IsModified != modifiedBefore || !input.InventoryPset && RevitCommandRouter.Revision(doc) != input.ExpectedRevision)
+        var revisionAfter = RevitCommandRouter.Revision(doc);
+        var emptyExportRollback = revisionAfter > input.ExpectedRevision && !input.InventoryPset &&
+            DocumentChangeJournal.ProvesSingleEmptyRollback(
+                RevitCommandRouter.ChangeDetails(doc, input.ExpectedRevision, 2), transactionName);
+        if (info.Length <= 0 || doc.IsModified != modifiedBefore || doc.GetWarnings().Count != warnings ||
+            !input.InventoryPset && revisionAfter != input.ExpectedRevision && !emptyExportRollback)
             throw new BridgeException("ifc_export_unverified", "IFC file or unchanged model state could not be verified.");
         string sha256;
         using (var stream = File.OpenRead(fullPath))
@@ -313,6 +319,8 @@ internal static class IfcExportService
         {
             documentIdentity = RevitCommandRouter.Identity(doc),
             documentRevision = RevitCommandRouter.Revision(doc),
+            documentRequestedRevision = input.ExpectedRevision,
+            emptyExportRollback,
             exported = true,
             outputPath = fullPath,
             exists = true,

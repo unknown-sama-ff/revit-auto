@@ -61,11 +61,51 @@ function Resolve-V27RevitDirectory([string]$Path,[ValidateSet('2025','2026','202
   if($directory.IndexOfAny([char[]]';,') -ge 0){throw 'Revit install directory cannot contain MSBuild property separators (; or ,).'}
   return $directory
 }
-function Assert-V27Dll([string]$Root,[string]$Path) {
+# Never import a plugin into the executing CLR. Inspect the actual PE references,
+# not a folder name (an incorrectly copied DLL can have the right path and name).
+function Assert-V27ApiReferences([string]$Dll,[ValidateSet('2025','2026','2027')][string]$Year) {
+  $majors=@{}
+  if($PSVersionTable.PSEdition -eq 'Desktop'){
+    # Desktop's reflection-only context refuses two same-name DLLs. Isolate each
+    # metadata read so hot host and core cannot alias or poison a later check.
+    $references=& (Join-Path $PSHOME 'powershell.exe') -NoProfile -NonInteractive -Command {
+      param([string]$File)
+      $ErrorActionPreference='Stop'
+      $metadata=[Reflection.Assembly]::ReflectionOnlyLoad([IO.File]::ReadAllBytes($File))
+      foreach($reference in $metadata.GetReferencedAssemblies()){
+        if($reference.Name -in @('RevitAPI','RevitAPIUI')){
+          [pscustomobject]@{Name=$reference.Name;Major=$reference.Version.Major}
+        }
+      }
+    } -Args $Dll
+    if($LASTEXITCODE -ne 0){throw 'Plugin metadata inspection failed.'}
+    foreach($reference in $references){$majors[$reference.Name]=$reference.Major}
+  }else{
+    $stream=[IO.File]::OpenRead($Dll)
+    $pe=$null
+    try {
+      $pe=[Reflection.PortableExecutable.PEReader]::new($stream)
+      $reader=[Reflection.Metadata.PEReaderExtensions]::GetMetadataReader($pe)
+      foreach($handle in $reader.AssemblyReferences){
+        $reference=$reader.GetAssemblyReference($handle)
+        $majors[$reader.GetString($reference.Name)]=$reference.Version.Major
+      }
+    }finally{
+      if($null -ne $pe){$pe.Dispose()}
+      $stream.Dispose()
+    }
+  }
+  foreach($name in @('RevitAPI','RevitAPIUI')){
+    if($majors[$name] -ne ([int]$Year-2000)){throw "Plugin must reference $name for Revit $Year."}
+  }
+}
+
+function Assert-V27Dll([string]$Root,[string]$Path,[string]$RevitYear) {
   $dll=Resolve-V27PackagePath $Root $Path
   if(-not(Test-Path -LiteralPath $dll -PathType Leaf)){throw 'Build-v27.ps1 must succeed before installation.'}
   $identity=[Reflection.AssemblyName]::GetAssemblyName($dll)
   if($identity.Name -ne 'RevitAutoV27'){throw 'AssemblyPath must identify the compiled RevitAutoV27 assembly.'}
+  if($RevitYear){Assert-V27ApiReferences $dll $RevitYear}
   $parent=[IO.DirectoryInfo]::new([IO.Path]::GetDirectoryName($dll))
   while($null -ne $parent){
     if(Test-Path -LiteralPath (Join-Path $parent.FullName 'mcp\package.json') -PathType Leaf){
@@ -150,7 +190,89 @@ function Get-V27InstallCandidates([string]$Year) {
   }
 }
 
-function Get-V27EnvironmentReport([string]$Root,[string]$Year,[string]$InstallDir,[bool]$RequireHot=$false,[string]$AssemblyPath=''){
+# F3 registrations are private flat objects. Only a canonical PID, target ID
+# and port escape this helper. No parser text, raw filenames or credentials.
+function Read-V27InstanceEndpoint([IO.FileInfo]$File,[string]$Year) {
+  try {
+    if(($File.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $File.Length -gt 65536){return}
+    $raw=[IO.File]::ReadAllText($File.FullName,[Text.UTF8Encoding]::new($false,$true))
+    # Count scalar pairs before ConvertFrom-Json (which silently folds duplicate keys).
+    $pair='"[a-zA-Z]+"\s*:\s*(?:"(?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[0-9A-Fa-f]{4}))*"|[1-9][0-9]{0,9})'
+    if($raw -cnotmatch ('\A\s*\{\s*(?:'+$pair+'\s*,\s*){7}'+$pair+'\s*\}\s*\z')){return}
+    # Keep round-trip timestamp precision on hosts which coerce ISO strings to DateTime.
+    $record=ConvertFrom-Json -InputObject ($raw -creplace '("(?:processStartUtc|startedUtc)"\s*:\s*")','$1utc:')
+    $keys=@($record.PSObject.Properties.Name)
+    foreach($key in @('schemaVersion','targetId','port','token','pid','processStartUtc','revitYear','startedUtc')){
+      if($keys -cnotcontains $key){return}
+    }
+    foreach($key in @('schemaVersion','pid','port','revitYear')){
+      if($record.$key -isnot [int] -and $record.$key -isnot [long]){return}
+    }
+    if($record.schemaVersion -ne 1 -or $record.revitYear -ne [int]$Year -or $record.pid -gt [int]::MaxValue -or
+       $record.port -lt 1024 -or $record.port -gt 65535 -or $record.token -isnot [string] -or
+       $record.token -cnotmatch '\A[!-~]{40,512}\z' -or $record.targetId -cne "revit-$Year-$($record.pid)" -or
+       $File.Name -cne "bridge-$Year-$($record.pid).json"){return}
+    # Accept the MCP router's UTC spellings, preserving all seven .NET ticks.
+    $start=$null
+    foreach($stamp in @($record.processStartUtc,$record.startedUtc)){
+      if($stamp -cnotmatch '\Autc:([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.([0-9]{1,7}))?(?:Z|\+00:00)\z'){return}
+      $canonical=$Matches[1]+'.'+([string]$Matches[2]).PadRight(7,'0')+'Z'
+      $instant=[DateTime]::ParseExact($canonical,'O',[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::RoundtripKind)
+      if($instant.Ticks -le 621355968000000000 -or ($null -ne $start -and $instant -lt $start)){return}
+      $start=$instant
+    }
+    [ordered]@{targetId=$record.targetId;pid=[int]$record.pid;port=[int]$record.port}
+  }catch{return}
+}
+
+function Get-V27BridgeDiagnostics([string]$Root,[ValidateSet('2025','2026','2027')][string]$Year) {
+  $rows=[Collections.Generic.List[object]]::new()
+  $legacy=[ordered]@{configured=$false;loopbackTcp=$false}
+  $summary=[ordered]@{source='none';registeredInstanceCount=0;listeningInstanceCount=0;invalidRegistrationCount=0;
+    instances=$rows;legacy=$legacy;listenerSnapshotAvailable=$false;scanComplete=$false}
+  try {
+    # Passive snapshot only: no connection to a running Revit, no RPC, no authentication.
+    $ports=@{}
+    $loopback=[Net.IPAddress]::Loopback
+    foreach($endpoint in [Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners()){
+      if($endpoint.Address.Equals($loopback) -or $endpoint.Address.Equals([Net.IPAddress]::Any)){$ports[$endpoint.Port]=$true}
+    }
+    $summary.listenerSnapshotAvailable=$true
+  }catch{$ports=@{}}
+  try {
+    $runtime=[IO.DirectoryInfo]::new((Join-Path $Root 'runtime'))
+    for($dir=$runtime;$null -ne $dir;$dir=$dir.Parent){
+      if(!$dir.Exists -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)){return $summary}
+    }
+    $config=Join-Path $runtime.FullName 'bridge.json'
+    try {
+      $file=Get-Item -LiteralPath $config -Force -ErrorAction Stop
+      if(!$file.PSIsContainer -and !($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -and $file.Length -le 65536){
+        $settings=Read-V27BridgeSettings $config
+        $legacy.configured=$true
+        $legacy.loopbackTcp=$ports.ContainsKey([int]$settings.port)
+        $summary.source='legacy'
+      }
+    }catch{}
+    # The F3 router uses legacy only when no instance files exist (any year).
+    $registry=@($runtime.EnumerateFiles() | Where-Object {$_.Name -match '^bridge-.*\.json$'} | Select-Object -First 257)
+    if($registry.Count){$summary.source='registry'}
+    if($registry.Count -gt 256){return $summary}
+    foreach($f in ($registry | Sort-Object Name)){
+      if($f.Name -notlike "bridge-$Year-*.json"){continue}
+      $entry=Read-V27InstanceEndpoint $f $Year
+      if(!$entry){$summary.invalidRegistrationCount++;continue}
+      $entry.loopbackTcp=$ports.ContainsKey($entry.port)
+      $rows.Add($entry)
+      $summary.registeredInstanceCount++
+      if($entry.loopbackTcp){$summary.listeningInstanceCount++}
+    }
+    $summary.scanComplete=$true
+  }catch{}
+  return $summary
+}
+
+function Get-V27EnvironmentReport([string]$Root,[ValidateSet('2025','2026','2027')][string]$Year,[string]$InstallDir,[bool]$RequireHot=$false,[string]$AssemblyPath=''){
   $ErrorActionPreference='Stop'
   $checks=[Collections.Generic.List[object]]::new()
   function Add-Check([string]$Code,[bool]$Ok,[string]$Fix){
@@ -172,8 +294,8 @@ function Get-V27EnvironmentReport([string]$Root,[string]$Year,[string]$InstallDi
     $hostDll=Join-Path $Root "v27-hotload\bin\Release\host$suffix\RevitAutoV27.dll"
     $isHot=$item.Assembly -eq $hostDll
     $expected=if($RequireHot -or $isHot){$hostDll}elseif($AssemblyPath){Resolve-V27PackagePath $Root $AssemblyPath}else{Get-V27DefaultDll $Root $Year}
-    $addinOk=$item.AddInId -eq '6E95F8A9-7A3D-4B4A-9C4F-93F1D92F31C8' -and $item.FullClassName -eq 'RevitAutoV27.App' -and $item.Assembly -eq $expected -and (Assert-V27Dll $Root $expected) -eq $expected
-    if($isHot){$hotOk=[bool](Assert-V27Dll $Root "v27\bin\Release\hot-dev$suffix\RevitAutoV27.dll")}
+    $addinOk=$item.AddInId -eq '6E95F8A9-7A3D-4B4A-9C4F-93F1D92F31C8' -and $item.FullClassName -eq 'RevitAutoV27.App' -and $item.Assembly -eq $expected -and (Assert-V27Dll $Root $expected $Year) -eq $expected
+    if($isHot){$hotOk=[bool](Assert-V27Dll $Root "v27\bin\Release\hot-dev$suffix\RevitAutoV27.dll" $Year)}
   } catch {}
   Add-Check 'addin.registration' $addinOk "Check the per-user manifest and year-specific DLL; rerun install-v27.ps1 -RevitYear $Year when approved."
   if($RequireHot -or $isHot){Add-Check 'hotload.core' $hotOk "Check the matching host/core directories; build with dev-hot-reload.ps1 -RevitYear $Year -NoTrigger."}
@@ -187,20 +309,11 @@ function Get-V27EnvironmentReport([string]$Root,[string]$Year,[string]$InstallDi
     } finally {Pop-Location}
   } catch {}
   Add-Check 'mcp.dependencies' $deps 'Check Node.js >=20.11 and run npm ci --ignore-scripts in mcp.'
-  $valid=$false
-  $connected=$false
-  try {
-    $config=Join-Path $Root 'runtime\bridge.json'
-    foreach($part in @((Split-Path $config -Parent),$config)){
-      if((Get-Item -LiteralPath $part -Force).Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Unsafe configuration path'}
-    }
-    $settings=Read-V27BridgeSettings $config
-    $valid=$true
-    $tcp=[Net.Sockets.TcpClient]::new()
-    try {$connected=$tcp.ConnectAsync([Net.IPAddress]::Loopback,[int]$settings.port).Wait(800) -and $tcp.Connected}
-    finally {$tcp.Dispose()}
-  } catch {}
-  Add-Check 'bridge.configuration' $valid 'Check local runtime settings and permissions; do not share the token.'
+  $bridge=Get-V27BridgeDiagnostics $Root $Year
+  $legacy=$bridge.source -eq 'legacy'
+  $valid=$bridge.scanComplete -and (($legacy -and $bridge.legacy.configured) -or $bridge.registeredInstanceCount -gt 0)
+  $connected=$bridge.scanComplete -and (($legacy -and $bridge.legacy.loopbackTcp) -or $bridge.listeningInstanceCount -gt 0)
+  Add-Check 'bridge.configuration' $valid "Check local settings, registration files for Revit $Year and permissions; keep credentials private."
   Add-Check 'bridge.loopbackTcp' $connected 'Verify the local listener and configured port. TCP only, not an authenticated handshake.'
-  [ordered]@{schemaVersion=1;dryRun=$true;revitYear=$Year;apiDirectory=$api;hotReload=$isHot;ok=(@($checks | Where-Object {!$_.ok}).Count -eq 0);checks=$checks} | ConvertTo-Json -Depth 5
+  [ordered]@{schemaVersion=1;dryRun=$true;revitYear=$Year;apiDirectory=$api;hotReload=$isHot;ok=(@($checks | Where-Object {!$_.ok}).Count -eq 0);checks=$checks;bridgeDiagnostics=$bridge} | ConvertTo-Json -Depth 5
 }

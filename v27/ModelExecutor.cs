@@ -36,11 +36,29 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
             _ => BimVisualOperations.Execute(Doc, op)
         };
     }
+    private readonly PlanReferenceRules.Outputs stepOutputs = new();
+    private JsonElement originalOperation;
+    internal JsonElement ResolvePlanReferences(JsonElement operation)
+    {
+        originalOperation = operation;
+        return stepOutputs.Resolve(operation, id => Doc.GetElement(new ElementId(id)) is { IsValidObject: true });
+    }
+    internal void RecordPlanOutput(JsonElement operation, OperationReceipt receipt)
+    {
+        if (JsonDefaults.String(operation, "id") is { } key) stepOutputs.Record(key, receipt);
+    }
+    private bool ParameterIsReference(string name)
+    {
+        if (JsonDefaults.String(originalOperation, "operationType") == "set_parameter")
+            return PlanReferenceRules.IsReference(JsonDefaults.Get(originalOperation, "value"));
+        return PlanReferenceRules.IsReference(JsonDefaults.Get(JsonDefaults.Get(originalOperation, "parameters"), name));
+    }
     private readonly Dictionary<string, Type> predicted = new(StringComparer.Ordinal);
     private readonly Dictionary<string, JsonElement> predictedOperations = new(StringComparer.Ordinal);
     private readonly Dictionary<long, JsonElement> materializedOperations = new();
     private readonly ArchitectureTypeCopyService architectureCopies = new();
     private readonly ViewportLabelService viewportLabels = new();
+    private readonly DatumBubbleService datumBubbles = new();
     private readonly ArchitecturePrimaryReadbackService primaryReadback = new();
     private readonly HostedOpeningTypeChangeService hostedOpeningTypeChanges = new();
     private readonly List<(long ElementId, JsonElement Operation)> gridCreations = new();
@@ -150,7 +168,10 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
     private readonly RoofCreationService roofCreations = new();
     private readonly AnnotationCreationService annotationCreations = new();
     private readonly ElectricalRunService electricalRuns = new();
+    private readonly ArchitectureFinishAndSiteService architectureFinishes = new();
+    private readonly LegendGenerationService familyLegends = new();
     private readonly GeometryJoinService geometryJoins = new();
+    internal void VerifyArchitectureFinishesAndLegends(string phase) { architectureFinishes.Verify(Doc, phase); familyLegends.VerifyCompleted(); }
     internal object VerifyGeometryJoins(string phase) => geometryJoins.VerifyCompleted(Doc, phase);
     internal object? VerifyHostedOpeningTypeChanges(string phase) => hostedOpeningTypeChanges.VerifyCompleted(Doc, phase);
     internal object VerifyWallFoundations(string phase) => wallFoundations.VerifyCompleted(Doc, phase);
@@ -336,6 +357,7 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
         return new { copiedTypes, copiedPlacementCount = architecturePlacements.Count, actualPlacedTypesVerifiedBeforeCommit = true };
     }
     internal object VerifyViewportLabels(string phase) => viewportLabels.VerifyCompleted(Doc, phase);
+    internal void VerifyDatumBubbles() => datumBubbles.VerifyCompleted();
     internal object PreviewRoomCreation(JsonElement op)
     {
         var level = Level(op);
@@ -655,6 +677,9 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
     public void Validate(JsonElement op) => Validate(op,null);
     internal void Validate(JsonElement op, MepRouteTransactionGate.SprinklerProbe? sprinklerPreview)
     {
+        // Never execute projected aliases: both transaction loops resolve the reviewed
+        // selectors first and run this native validation again against the actual IDs.
+        op = PlanReferenceRules.Preview(op);
         var kind = JsonDefaults.String(op, "operationType")!;
         switch (kind)
         {
@@ -689,6 +714,8 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
             case "create_elevation_views": case "create_callout_view": case "apply_view_template": case "set_view_filter_override":
                 ViewDocumentationUpgradeService.Validate(Doc, op, CheckElementValue); break;
             case "edit_curtain_grid": CurtainGridEditService.Validate(Doc, op, CheckElementValue); break;
+            case "create_room_finishes": case "split_multilayer_wall": case "split_multilayer_floor": case "excavate_toposolid": ArchitectureFinishAndSiteService.Validate(Doc, op); break;
+            case LegendGenerationRules.Operation: LegendGenerationService.Validate(Doc, op); break;
             case "create_wall_sweep": WallSweepService.Validate(Doc, op, CheckElementValue); break;
             case "switch_join_order": case "unjoin_geometry": case "cut_geometry_void":
                 GeometryCutAndJoinService.Validate(Doc, op, CheckElementValue); break;
@@ -889,6 +916,7 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
             case "place_viewport": Check<ViewSheet>(op, "sheetId"); Check<View>(op, "viewId"); break;
             case "move_drawing_placement": DrawingPlacementService.Validate(Doc, op); break;
             case "move_viewport_label": ViewportLabelService.Validate(Doc, op); break;
+            case "move_datum_bubble": DatumBubbleService.Validate(Doc, op); break;
             case "change_titleblock_type": TitleBlockChangeService.Validate(Doc, op); break;
             case "create_pipe":
                 var pipePreviewType = Check<PipeType>(op, "pipeTypeId");
@@ -1131,6 +1159,8 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
             case "create_elevation_views": case "create_callout_view": case "apply_view_template": case "set_view_filter_override":
                 return TrackNative036(ViewDocumentationUpgradeService.Execute(Doc, op, Id));
             case "edit_curtain_grid": return CurtainGridEditService.Execute(Doc, op, Id);
+            case "create_room_finishes": case "split_multilayer_wall": case "split_multilayer_floor": case "excavate_toposolid": return architectureFinishes.Execute(Doc, op);
+            case LegendGenerationRules.Operation: return familyLegends.Apply(Doc, op);
             case "create_wall_sweep": return WallSweepService.Execute(Doc, op, Id);
             case "switch_join_order": case "unjoin_geometry": case "cut_geometry_void":
                 return GeometryCutAndJoinService.Execute(Doc, op, Id);
@@ -1552,6 +1582,7 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                 documentationPlacements.Add((op.Clone(), placementReceipt.Changed.Count > 0));
                 return placementReceipt;
             case "move_viewport_label": return viewportLabels.Apply(Doc, op);
+            case "move_datum_bubble": return datumBubbles.Apply(Doc, op);
             case "create_sheet":
                 var sheet = ViewSheet.Create(Doc, JsonDefaults.Has(op, "titleBlockId") ? Id(op, "titleBlockId") : ElementId.InvalidElementId);
                 sheet.SheetNumber = JsonDefaults.String(op, "number")!; sheet.Name = JsonDefaults.String(op, "name")!; created = sheet; break;
@@ -2070,6 +2101,10 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
     }
     private bool SetParameter(Element e, string name, JsonElement value)
     {
+        // A late-bound parameter may exist only after its owner has been created.
+        // Do not let an output ID become an integer, flag, text or value with units.
+        if (ParameterIsReference(name) && Parameter(e, name).StorageType != StorageType.ElementId)
+            throw new BridgeException("invalid_plan_reference", "A structured parameter reference requires ElementId storage.");
         if (name is "BIP:ALL_MODEL_INSTANCE_COMMENTS" or "BIP:RBS_CTC_SERVICE_TYPE") {
             if(value.ValueKind!=JsonValueKind.String) throw Invalid("MEP service and Comments require a string.");
             var key=name=="BIP:ALL_MODEL_INSTANCE_COMMENTS"?BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS:BuiltInParameter.RBS_CTC_SERVICE_TYPE;

@@ -6,6 +6,33 @@ internal static class ModelWarningSummaryTests
 {
     public static void Run(Action<string, Action> test)
     {
+        test("scoped audit retains all default scans and isolates the exact requested evidence", () =>
+        {
+            foreach (var name in new string?[] { null, "full", "overview", "architecture", "completeness" })
+            {
+                var scope = ModelAuditScope.Read(name is null ? JsonDefaults.Empty : JsonSerializer.SerializeToElement(new { auditScope = name }));
+                if (scope.Full != (name is null or "full") || scope.Overview != (name != "completeness") ||
+                    scope.Architecture != (scope.Full || name == "architecture") ||
+                    scope.Completeness != (scope.Full || name == "completeness"))
+                    throw new Exception("Unexpected audit coverage.");
+                var coverage = JsonSerializer.SerializeToElement(scope.Coverage);
+                if (coverage.GetProperty("equipmentPorts").GetBoolean() != scope.Full ||
+                    coverage.GetProperty("completeness").GetBoolean() != scope.Completeness)
+                    throw new Exception("Skipped evidence was certified.");
+            }
+        });
+        test("scoped audit refuses conflicting options before collecting evidence", () =>
+        {
+            foreach (var request in new object[] { new { auditScope="fast" }, new { auditScope=1 },
+                new {auditScope="overview",deepSteelGeometry=true}, new {auditScope="completeness",includeBimHealth=true},
+                new {auditScope="architecture",completenessOptions=new {}}, new {auditScope="overview",bimHealthTopN=10} })
+            {
+                try { ModelAuditScope.Read(JsonSerializer.SerializeToElement(request)); }
+                catch (BridgeException ex) when (ex.Code == "invalid_audit_scope") { continue; }
+                throw new Exception("An incompatible requested option was silently ignored.");
+            }
+        });
+
         static JsonElement Build(params ModelWarningSummary.Row[] rows) =>
             JsonSerializer.SerializeToElement(ModelWarningSummary.Build(rows),
                 new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });

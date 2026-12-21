@@ -30,6 +30,54 @@ async function fixture(handler, {oldVersion=false,confirmationMode='chat',featur
 }
 const send=(socket,result)=>socket.end(JSON.stringify({protocol:'revit-auto-2027-v2',ok:true,result})+'\n');
 
+test('scoped audits select one native section, verify pins and preserve older full-only bridges',async()=>{
+  const previous=process.env.REVIT_AI_CONFIG;
+  for(const modern of [false,true]) {
+    const requests=[];
+    let wrongScope=false;
+    const f=await fixture((request,socket)=>{
+      requests.push(request.params);
+      const {auditScope}=request.params;
+      if (!auditScope) return send(socket,{warningCount:1});
+      const full=auditScope==='full',architecture=full||auditScope==='architecture';
+      const overview=auditScope!=='completeness',completeness=full||!overview;
+      send(socket,{auditScope,documentIdentity:'sample',documentRevision:8,
+        auditCoverage:{countsAndWarnings:overview,architectureGeometry:architecture,
+          equipmentPorts:full,electricalMarks:full,completeness:wrongScope?!completeness:completeness,
+          bimHealth:false,deepSteelGeometry:false},
+        ...(overview?{warningCount:1}:{}),...(architecture?{architectureGeometryAudit:{}}:{}),
+        ...(completeness?{completenessAudit:{complete:false}}:{})});
+    },{features:['mechanical-port-audit-tristate',...(modern?['scoped-model-audit-v1']:[])]});
+    try {
+      process.env.REVIT_AI_CONFIG=f.config;
+      const call=(params,preferredAuditScope)=>callRevit('revit.audit.run',params,undefined,{preferredAuditScope});
+      const pins={documentIdentity:'sample',expectedRevision:8};
+      const overview=await call(pins,'overview');
+      assert.equal(overview.warningCount,1);
+      assert.deepEqual(requests[0],modern?{...pins,auditScope:'overview'}:pins);
+      assert.ok(!Object.hasOwn(pins,'auditScope'));
+      if(!modern){
+        await assert.rejects(call({...pins,auditScope:'overview'}),{code:'feature_not_loaded'});
+        assert.equal(requests.length,1);
+        continue;
+      }
+      for(const auditScope of ['overview','architecture','completeness','full'])
+        assert.equal((await call({...pins,auditScope})).auditScope,auditScope);
+      await assert.rejects(call({...pins,auditScope:'overview',deepSteelGeometry:true}),{code:'invalid_audit_scope'});
+      await assert.rejects(call({...pins,auditScope:'architecture',completenessOptions:{}}),{code:'invalid_audit_scope'});
+      await assert.rejects(call({...pins,auditScope:'completeness',includeBimHealth:true}),{code:'invalid_audit_scope'});
+      assert.equal(requests.length,5);
+      await assert.rejects(call({...pins,expectedRevision:9,auditScope:'architecture'}),{code:'audit_scope_mismatch'});
+      wrongScope=true;
+      await assert.rejects(call(pins,'completeness'),{code:'audit_scope_mismatch'});
+      assert.equal(requests.length,7);
+    } finally {
+      if(previous===undefined)delete process.env.REVIT_AI_CONFIG;else process.env.REVIT_AI_CONFIG=previous;
+      await f.close();
+    }
+  }
+});
+
 test('read-only runtime health performs only an authenticated bridge-info query',async t=>{
   const sample={schemaVersion:1,readOnly:true,scope:'current-core-completed-authenticated-commands',
     loadedVersion:'0.6.1.0',hotReloadHostAvailable:true,hotReloadReady:false,bridge:{completed:20,failed:1,
@@ -733,4 +781,24 @@ test('MEP authoring and v0.3.6 operations require their loaded features before n
       }
     }
   }
+});
+
+test('native modal policy is passed through the read-only MCP health tool without native model requests',async()=>{
+  const sample={schemaVersion:1,readOnly:true,modalDialogPolicy:{configStatus:'loaded',autoCloseSaveReminder:true,
+    autoCloseExternalToolFailure:false,modalDialogsClosed:[{dialogId:'TaskDialog_Project_Not_Saved_Recently',rule:'save_reminder_cancel',overrideResult:2}],
+    revitSaid:[{dialogId:'fixture-unknown',action:'left_open',messageSummary:'A dialog was left for the operator.'}]}};
+  const f=await fixture(()=>assert.fail('Modal health must not call a document/API operation.'),{
+    features:['bridge-runtime-health-v1','modal-dialog-policy-v1'],runtimeHealth:sample});
+  const client=new Client({name:'modal-health-contract',version:'1.0'});
+  try {
+    await client.connect(new StdioClientTransport({command:process.execPath,args:[path.resolve(import.meta.dirname,'../revit-custom.mjs')],
+      env:{REVIT_AI_CONFIG:f.config},stderr:'pipe'}));
+    const tool=(await client.listTools()).tools.find(t=>t.name==='revit_bridge_health');
+    assert.equal(tool?.annotations.readOnlyHint,true);
+    assert.equal(tool.annotations.destructiveHint,false);
+    const out=await client.callTool({name:tool.name,arguments:{}});
+    assert.notEqual(out.isError,true);
+    assert.deepEqual(JSON.parse(out.content[0].text).modalDialogPolicy,sample.modalDialogPolicy);
+    assert.equal(f.bridgeInfoCalls,1);
+  } finally { await client.close(); await f.close(); }
 });

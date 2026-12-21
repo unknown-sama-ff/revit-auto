@@ -22,11 +22,7 @@ if($DryRun){
 if($HotReload){
   if($AssemblyPath){throw 'Do not combine -HotReload with -AssemblyPath.'}
   $hostFolder = if($RevitYear -eq '2027'){'host'}else{"host-revit$RevitYear"}
-  $hotFolder = if($RevitYear -eq '2027'){'hot-dev'}else{"hot-dev-revit$RevitYear"}
   $AssemblyPath=Join-Path $root "v27-hotload\bin\Release\$hostFolder\RevitAutoV27.dll"
-  if(-not (Test-Path -LiteralPath (Join-Path $root "v27\bin\Release\$hotFolder\RevitAutoV27.dll") -PathType Leaf)){
-    throw "Build the core with dev-hot-reload.ps1 -RevitYear $RevitYear -NoTrigger first."
-  }
 }
 if([string]::IsNullOrWhiteSpace($AssemblyPath)){$AssemblyPath=Get-V27DefaultDll $root $RevitYear}
 if($RevitInstallDir){$null=Resolve-V27RevitDirectory $RevitInstallDir $RevitYear}
@@ -40,7 +36,11 @@ foreach($otherYear in @('2025','2026','2027')){
     throw "A Revit $otherYear binary cannot be registered for Revit $RevitYear."
   }
 }
-$dll=Assert-V27Dll $root $AssemblyPath
+if($resolvedAssembly -eq $expectedHostAssembly){
+  $coreFolder=if($RevitYear -eq '2027'){'hot-dev'}else{"hot-dev-revit$RevitYear"}
+  $null=Assert-V27Dll $root "v27\bin\Release\$coreFolder\RevitAutoV27.dll" $RevitYear
+}
+$dll=Assert-V27Dll $root $AssemblyPath $RevitYear
 $template=Join-Path $root 'v27\RevitAutoV27.addin.example'
 [xml]$addin=Get-Content -LiteralPath $template -Raw
 if($addin.RevitAddIns.AddIn.FullClassName -ne 'RevitAutoV27.App' -or $addin.RevitAddIns.AddIn.AddInId -ne '6E95F8A9-7A3D-4B4A-9C4F-93F1D92F31C8'){

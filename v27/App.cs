@@ -17,8 +17,16 @@ public sealed class App : IExternalApplication
     public static string? InformationalVersion { get; private set; }
     public static string? LastError { get; private set; }
     public static string ConnectionMessage { get; private set; } = "等待 Revit 初始化";
+    internal static bool DialogHandlerConnected { get; private set; }
+
+    // A previous hot host may lack dialog forwarding. Do not advertise it on version alone.
+    public void HotDialogHandlerConnected() => DialogHandlerConnected = true;
+
     public Result OnStartup(UIControlledApplication application)
     {
+        if (!RevitVersionCompatRules.Build.MatchesRuntime(application.ControlledApplication.VersionNumber,
+                typeof(Document).Assembly.GetName().Version?.Major, typeof(UIApplication).Assembly.GetName().Version?.Major))
+            return Result.Failed;
         application.ControlledApplication.ApplicationInitialized += Initialize;
         application.ControlledApplication.DocumentChanged += DocumentChanged;
         application.ControlledApplication.DocumentClosed += DocumentClosed;
@@ -26,7 +34,8 @@ public sealed class App : IExternalApplication
         application.ControlledApplication.DocumentSaved += DocumentLifecycleEvents.OnSaved;
         application.ControlledApplication.DocumentOpened += DocumentLifecycleEvents.OnOpened;
         application.ControlledApplication.DocumentClosing += DocumentLifecycleEvents.OnClosing;
-        application.DialogBoxShowing += DocumentLifecycleEvents.OnDialog;
+        application.DialogBoxShowing += ModalDialogPolicyService.HandleDialog;
+        DialogHandlerConnected = true;
         application.ApplicationClosing += DocumentLifecycleEvents.OnApplicationClosing;
         application.Idling += Idling;
         var panel = application.CreateRibbonPanel("Revit-Auto");
@@ -97,6 +106,10 @@ public sealed class App : IExternalApplication
     }
     public void HotStart()
     {
+        var target = RevitVersionCompatRules.Build;
+        if (typeof(Document).Assembly.GetName().Version?.Major != target.ApiMajor ||
+            typeof(UIApplication).Assembly.GetName().Version?.Major != target.ApiMajor)
+            throw new InvalidOperationException("Revit API major does not match the current core.");
         HotReloadPreference.HostAvailable = true;
         Initialize(null, null!);
     }
@@ -106,6 +119,7 @@ public sealed class App : IExternalApplication
         ConnectionStatus.Shutdown();
         DocumentLifecycleService.Shutdown();
         server?.Dispose(); server = null;
+        ModalDialogPolicyService.Reset();
         handler?.Dispose(); handler = null;
         try { DocumentLifecycleEvents.ShutdownClose(); }
         catch (Exception error) { Log.Write("Lifecycle shutdown evidence failed: " + error); }
@@ -114,13 +128,19 @@ public sealed class App : IExternalApplication
         externalEvent?.Dispose(); externalEvent = null;
         CurrentEngineState = EngineState.Initializing;
     }
+    public void HotShutdown()
+    {
+        var finalInstance = server;
+        try { HotStop(); }
+        finally { finalInstance?.RemoveInstanceRegistration(); }
+    }
     public void HotDocumentChanged(object? sender, DocumentChangedEventArgs e) => DocumentChanged(sender, e);
     public void HotDocumentClosed(object? sender, DocumentClosedEventArgs e) => DocumentClosed(sender, e);
     public void HotDocumentSaving(object? sender, DocumentSavingEventArgs e) => DocumentLifecycleEvents.OnSaving(sender, e);
     public void HotDocumentSaved(object? sender, DocumentSavedEventArgs e) => DocumentLifecycleEvents.OnSaved(sender, e);
     public void HotDocumentOpened(object? sender, DocumentOpenedEventArgs e) => DocumentLifecycleEvents.OnOpened(sender, e);
     public void HotDocumentClosing(object? sender, DocumentClosingEventArgs e) => DocumentLifecycleEvents.OnClosing(sender, e);
-    public void HotDialogBoxShowing(object? sender, DialogBoxShowingEventArgs e) => DocumentLifecycleEvents.OnDialog(sender, e);
+    public void HotDialogBoxShowing(object? sender, DialogBoxShowingEventArgs e) => ModalDialogPolicyService.HandleDialog(sender, e);
     public void HotApplicationClosing(object? sender, ApplicationClosingEventArgs e) => DocumentLifecycleEvents.OnApplicationClosing(sender, e);
     private bool legacyHotRibbonChecked;
 
@@ -155,7 +175,10 @@ public sealed class App : IExternalApplication
         // Prevent new work and close connections first. Keep lifecycle event
         // listeners installed until their final durable record has been flushed.
         DocumentLifecycleService.Shutdown();
-        server?.Dispose(); handler?.Dispose();
+        server?.Dispose();
+        server?.RemoveInstanceRegistration();
+        ModalDialogPolicyService.Reset();
+        handler?.Dispose();
         try { DocumentLifecycleEvents.ShutdownClose(); }
         catch (Exception error) { Log.Write("Lifecycle shutdown evidence failed: " + error); }
         application.ControlledApplication.ApplicationInitialized -= Initialize;
@@ -165,7 +188,8 @@ public sealed class App : IExternalApplication
         application.ControlledApplication.DocumentSaved -= DocumentLifecycleEvents.OnSaved;
         application.ControlledApplication.DocumentOpened -= DocumentLifecycleEvents.OnOpened;
         application.ControlledApplication.DocumentClosing -= DocumentLifecycleEvents.OnClosing;
-        application.DialogBoxShowing -= DocumentLifecycleEvents.OnDialog;
+        application.DialogBoxShowing -= ModalDialogPolicyService.HandleDialog;
+        DialogHandlerConnected = false;
         application.ApplicationClosing -= DocumentLifecycleEvents.OnApplicationClosing;
         application.Idling -= Idling;
         DocumentLifecycleService.HasQueuedDocumentCommands = null;

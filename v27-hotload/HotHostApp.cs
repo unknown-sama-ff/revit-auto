@@ -83,13 +83,14 @@ public sealed class App : IExternalApplication
 
     public Result OnStartup(UIControlledApplication application)
     {
+        var target = RevitVersionCompatRules.Build;
+        if (!target.MatchesRuntime(application.ControlledApplication.VersionNumber,
+                typeof(Document).Assembly.GetName().Version?.Major, typeof(UIApplication).Assembly.GetName().Version?.Major))
+            return Result.Failed;
         packageRoot = LocatePackageRoot();
         Environment.SetEnvironmentVariable("REVIT_AUTO_PACKAGE_ROOT", packageRoot);
-        var revitYear = application.ControlledApplication.VersionNumber?.Trim() ?? "2027";
-        var isDefault2027 = string.Equals(revitYear, "2027", StringComparison.Ordinal);
-        var coreFolder = isDefault2027 ? "hot-dev" : $"hot-dev-revit{revitYear}";
-        coreDllPath = Path.Combine(packageRoot, "v27", "bin", "Release", coreFolder, "RevitAutoV27.dll");
-        triggerFilePath = Path.Combine(packageRoot, "runtime", isDefault2027 ? "hot-reload.trigger" : $"hot-reload-{revitYear}.trigger");
+        coreDllPath = Path.Combine(packageRoot, target.HotOutput, "RevitAutoV27.dll");
+        triggerFilePath = Path.Combine(packageRoot, "runtime", target.Trigger);
         if (File.Exists(triggerFilePath))
             lastTriggerWriteUtc = File.GetLastWriteTimeUtc(triggerFilePath);
 
@@ -174,6 +175,7 @@ public sealed class App : IExternalApplication
                 activeSlot ??= LoadCoreSlot();
                 slot = activeSlot;
             }
+            slot.Invoke("HotDialogHandlerConnected");
             slot.Invoke("HotStart");
             WriteHostLog($"HotHost initialized core from {slot.LoadedFromPath} (writeUtc={slot.FileWriteUtc:O})");
         }
@@ -242,6 +244,7 @@ public sealed class App : IExternalApplication
         try
         {
             previous?.Invoke("HotStop");
+            next.Invoke("HotDialogHandlerConnected");
             next.Invoke("HotStart");
             if (next.AppType.GetMethod("HotIsReady")?.Invoke(next.AppInstance, null) is not true)
                 throw new InvalidOperationException("Candidate core did not start its local bridge.");
@@ -286,6 +289,14 @@ public sealed class App : IExternalApplication
             asm = alc.LoadFromStream(dllStream);
         }
 
+        // Validate the exact candidate bytes before stopping the old core.
+        var refs = asm.GetReferencedAssemblies();
+        if (refs.SingleOrDefault(r => r.Name == "RevitAPI")?.Version?.Major != RevitVersionCompatRules.Build.ApiMajor ||
+            refs.SingleOrDefault(r => r.Name == "RevitAPIUI")?.Version?.Major != RevitVersionCompatRules.Build.ApiMajor)
+        {
+            alc.Unload();
+            throw new InvalidOperationException("Hot core was not compiled against this Revit API pair.");
+        }
         var appType = asm.GetType("RevitAutoV27.App", throwOnError: true)!;
         var instance = Activator.CreateInstance(appType)
             ?? throw new InvalidOperationException("Failed to instantiate RevitAutoV27.App in hot context.");
@@ -311,8 +322,13 @@ public sealed class App : IExternalApplication
             activeSlot = null;
         }
         if (old is null) return;
-        try { old.Invoke("HotStop"); }
-        catch (Exception ex) { WriteHostLog("HotStop error: " + ex); }
+        try
+        {
+            var method = old.AppType.GetMethod("HotShutdown", BindingFlags.Public | BindingFlags.Instance, null, Type.EmptyTypes, null);
+            if (method is null) old.Invoke("HotStop"); // older cores
+            else method.Invoke(old.AppInstance, null);
+        }
+        catch (Exception ex) { WriteHostLog("Hot shutdown error: " + ex); }
         try { old.Context.Unload(); }
         catch (Exception ex) { WriteHostLog("ALC Unload error: " + ex); }
     }

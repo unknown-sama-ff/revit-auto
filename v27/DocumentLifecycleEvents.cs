@@ -58,11 +58,16 @@ internal static class DocumentLifecycleEvents
         Record("document_saving", new { documentIdentity = id, path = doc.PathName, cancellable = e.Cancellable });
     });
     public static void OnSaved(object? sender, DocumentSavedEventArgs e)
-        => Capture("document_saved", () => {
+    {
+        // Stage checkpoint acknowledgments share the existing native save observer.
+        try { StageCheckpointSaveService.ObserveSaved(e.Document, e.Status == RevitAPIEventStatus.Succeeded); }
+        catch (Exception) { /* An unavailable observer cannot provide save evidence. */ }
+        Capture("document_saved", () => {
         var doc = e.Document; var id = RevitCommandRouter.Identity(doc);
         policy.Saved(id, e.Status == RevitAPIEventStatus.Succeeded);
         Record("document_saved", new { documentIdentity = id, path = doc.PathName, status = e.Status.ToString() });
     });
+    }
     public static void OnOpened(object? sender, DocumentOpenedEventArgs e)
         => Capture("document_opened", () => {
         if (e.Status != RevitAPIEventStatus.Succeeded) { Record("document_opened", new { status = e.Status.ToString() }, "document_open_failed"); return; }

@@ -10,7 +10,9 @@ internal static class LifecycleQueuePolicy
     public static bool IsLifecycle(string method) => method is
         "revit.lifecycle.prepare" or "revit.lifecycle.get" or "revit.lifecycle.verify_scope" or
         "revit.lifecycle.save_once" or "revit.lifecycle.post_exit_once" or
-        "revit.lifecycle.open_saved_copy_once" or "revit.lifecycle.stop";
+        "revit.lifecycle.open_saved_copy_once" or "revit.lifecycle.stop" or
+        "revit.lifecycle.checkpoint_prepare" or "revit.lifecycle.checkpoint_get" or
+        "revit.lifecycle.checkpoint_save_once" or "revit.lifecycle.checkpoint_preference_set";
 
     public static bool Allowed(string method, bool leaseActive, bool exitPosted, bool shuttingDown)
     {
@@ -18,7 +20,7 @@ internal static class LifecycleQueuePolicy
         if (exitPosted) return IsControlRead(method) || method is "revit.lifecycle.stop" or
             "revit.lifecycle.save_once" or "revit.lifecycle.post_exit_once" or "revit.lifecycle.open_saved_copy_once";
         if (!leaseActive) return true;
-        return IsControlRead(method) || IsLifecycle(method) && method != "revit.lifecycle.prepare";
+        return IsControlRead(method) || IsLifecycle(method) && method != "revit.lifecycle.prepare" && !method.StartsWith("revit.lifecycle.checkpoint_", StringComparison.Ordinal);
     }
 
     public static bool CountsAsPendingDocumentCommand(string method) => !IsControlRead(method);

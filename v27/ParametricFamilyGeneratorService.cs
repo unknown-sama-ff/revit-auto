@@ -135,6 +135,7 @@ internal static class ParametricFamilyGeneratorService
         }
         if (ParametricFamilyGeneratorRules.IsAutonomousDevice(geomKind)) return ExecuteAutonomousDevice(doc, op);
         if (ParametricFamilyGeneratorRules.IsSleeve(geomKind)) return ExecuteSleeve(doc, op, geomKind);
+        if (geomKind == "hosted_specialty_door") return ExecuteSpecialtyDoor(doc, op);
         if (geomKind == MixedTrayTeeFamilyService.Kind) return MixedTrayTeeFamilyService.Execute(doc,op);
         if (geomKind == "mep_duct_terminal_flush") return FlushTerminalFamilyService.Execute(doc, op);
         if (ParametricFamilyGeneratorRules.IsInlineAccessory(geomKind)) return InlineAccessoryFamilyService.Execute(doc, op, geomKind);
@@ -146,7 +147,8 @@ internal static class ParametricFamilyGeneratorService
         var frameWidthFt = op.TryGetProperty("frameWidthMm", out _) ? Mm(PlanRules.Number(op, "frameWidthMm")) : Mm(50.0);
         var leafThicknessFt = op.TryGetProperty("leafThicknessMm", out _) ? Mm(PlanRules.Number(op, "leafThicknessMm")) : Mm(45.0);
         var foundation = ParametricFamilyGeneratorRules.IsFoundation(geomKind);
-        if (geomKind == "mep_support_frame") InlineAccessoryFamilyService.ValidatePaths(op);
+        var window = ParametricFamilyGeneratorRules.IsHostedWindow(geomKind);
+        if (window || geomKind == "mep_support_frame") InlineAccessoryFamilyService.ValidatePaths(op);
         if (foundation) ValidateFoundationPaths(op);
         var loadIntoProject = !op.TryGetProperty("loadIntoProject", out var lip) || lip.GetBoolean();
         var saveRfaPath = JsonDefaults.String(op, "saveRfaPath");
@@ -171,10 +173,18 @@ internal static class ParametricFamilyGeneratorService
                 ?? throw Invalid("Application.NewFamilyDocument returned null.");
 
             int alignedConstraintCount = 0;
+            object? windowNativeEvidence = null;
             using (var tx = new Transaction(famDoc, "Generate Parametric Geometry"))
             {
                 tx.Start();
-                if (geomKind == "double_door")
+                if (window)
+                {
+                    tx.SetFailureHandlingOptions(tx.GetFailureHandlingOptions().SetFailuresPreprocessor(new RejectDoorWarnings())
+                        .SetClearAfterRollback(true).SetForcedModalHandling(true));
+                    windowNativeEvidence = BuildHostedWindow(famDoc, widthFt, heightFt, depthFt, count,
+                        geomKind == "hosted_smoke_awning", ParametricFamilyGeneratorRules.ReadWindowNormalOffsetMm(op));
+                }
+                else if (geomKind == "double_door")
                 {
                     alignedConstraintCount = BuildDoubleDoorFamily(famDoc, op, widthFt, depthFt, heightFt, frameWidthFt, leafThicknessFt);
                 }
@@ -257,12 +267,13 @@ internal static class ParametricFamilyGeneratorService
                 if (tx.Commit() != TransactionStatus.Committed) throw Invalid("Family geometry transaction did not commit.");
             }
 
-            famDoc.SaveAs(rfaPath, new SaveAsOptions { OverwriteExistingFile = !foundation && geomKind != "mep_support_frame" });
+            if (window && famDoc.GetWarnings().Count != 0) throw Invalid("Window transaction left native warnings.");
+            famDoc.SaveAs(rfaPath, new SaveAsOptions { OverwriteExistingFile = !window && !foundation && geomKind != "mep_support_frame" });
             famDoc.Close(false);
             famDoc = null;
 
             string? supportChecksum=null;
-            if(geomKind=="mep_support_frame")
+            if(window || geomKind=="mep_support_frame")
             {
                 using var supportFile=File.OpenRead(rfaPath);
                 supportChecksum=Convert.ToHexString(SHA256.HashData(supportFile));
@@ -298,7 +309,8 @@ internal static class ParametricFamilyGeneratorService
                     seismicBrace = JsonDefaults.String(op,"seismicBrace"),
                     sha256 = supportChecksum,
                     foundationNativeFlexVerified = foundation ? (bool?)true : null,
-                    materialParams = geomKind == "double_door" ? new[] { "门框材质", "门扇材质" } : foundation ? new[] { "FoundationConcrete" } : Array.Empty<string>(),
+                    windowNativeEvidence,
+                    materialParams = window ? new[] { "窗框材质", "玻璃材质" } : geomKind == "double_door" ? new[] { "门框材质", "门扇材质" } : foundation ? new[] { "FoundationConcrete" } : Array.Empty<string>(),
                     loadedIntoProject = loadedFamilyId.HasValue,
                     familyId = loadedFamilyId,
                     loadedTypes
@@ -982,6 +994,748 @@ internal static class ParametricFamilyGeneratorService
         fm.Set(size, heightFt);
         if (diameter is not null) fm.Set(diameter, widthFt);
         Verify("restored", heightFt, widthFt);
+    }
+
+    // Exact-size hosted family. Frame/sash geometry is generated only in a fresh RFA.
+    private static object BuildHostedWindow(Document d, double width, double height, double depth, int bays,
+        bool smoke, double offsetMm)
+    {
+        var owner = d.OwnerFamily;
+        if (owner?.FamilyCategory?.Id.Value != (long)BuiltInCategory.OST_Windows ||
+            owner.FamilyPlacementType != FamilyPlacementType.OneLevelBasedHosted ||
+            new FilteredElementCollector(d).OfClass(typeof(GenericForm)).Any() ||
+            new FilteredElementCollector(d).OfClass(typeof(FamilyInstance)).Any() ||
+            new FilteredElementCollector(d).OfClass(typeof(ImportInstance)).Any() ||
+            new FilteredElementCollector(d).OfClass(typeof(DirectShape)).Any() ||
+            new FilteredElementCollector(d).OfClass(typeof(CurveElement)).Cast<CurveElement>()
+                .Any(c => c.CurveElementType is CurveElementType.SymbolicCurve))
+            throw Invalid("Use an empty wall-hosted window template without sample bodies or plan symbols.");
+        var walls = new FilteredElementCollector(d).OfClass(typeof(Wall)).Cast<Wall>().ToArray();
+        if (walls.Length != 1)
+            throw new BridgeException(walls.Length == 0 ? "window_host_missing" : "window_host_ambiguous",
+                "A window template must contain exactly one prototype wall.");
+        var wall = walls[0];
+        if (wall.Location is not LocationCurve { Curve: Line { IsBound: true } axis } ||
+            Math.Abs(axis.Direction.DotProduct(XYZ.BasisX)) < .999999 ||
+            Math.Abs(wall.Orientation.DotProduct(XYZ.BasisY)) < .999999)
+            throw Invalid("Prototype wall must use family X for longitudinal and Y for normal direction.");
+        var exterior = wall.Orientation.Normalize();
+        var fm = d.FamilyManager;
+        if (fm.CurrentType is null) fm.NewType(smoke ? "联动排烟上悬窗" : "普通窗");
+        void Size(BuiltInParameter id, string zh, string en, double target)
+        {
+            var p = FindDoorDimensionParam(fm, id, zh, en) ?? throw Invalid("Missing window " + en);
+            fm.Set(p, target);
+            if (Math.Abs((fm.CurrentType!.AsDouble(p) ?? -1) - target) > Mm(.1)) throw Invalid("Window size mismatch: " + en);
+        }
+        Size(BuiltInParameter.WINDOW_HEIGHT, "高度", "Height", height);
+        Size(BuiltInParameter.WINDOW_WIDTH, "宽度", "Width", width);
+        d.Regenerate();
+
+        var cut = new FilteredElementCollector(d).OfClass(typeof(Opening)).Cast<Opening>().SingleOrDefault()
+            ?? throw Invalid("The template must supply exactly one native opening.");
+        if (cut.Host?.Id != wall.Id) throw Invalid("The native opening is not bound to the prototype wall.");
+        var bounds = cut.get_BoundingBox(null) ?? throw Invalid("Native window aperture unavailable.");
+        if (Math.Abs(bounds.Max.X - bounds.Min.X - width) > Mm(.5) || Math.Abs(bounds.Max.Z - bounds.Min.Z - height) > Mm(.5))
+            throw Invalid("The native aperture does not match the required width and height.");
+
+        static double ToMm(double ft) => JsonDefaults.InternalToMm(ft);
+        var centers = new FilteredElementCollector(d).OfClass(typeof(ReferencePlane)).Cast<ReferencePlane>()
+            .Where(IsHostedWindowCenter).ToArray();
+        var inside = ReadHostedWindowFaces(wall, ShellLayerType.Interior);
+        var outside = ReadHostedWindowFaces(wall, ShellLayerType.Exterior);
+        var resolution = ParametricFamilyGeneratorRules.ResolveWindowCenter(
+            inside.Select(f => f.StationMm).ToArray(), outside.Select(f => f.StationMm).ToArray(),
+            centers.Select(p => new WindowCenterCandidate(
+                ToMm(p.GetPlane().Origin.DotProduct(exterior)), p.Normal.Normalize().DotProduct(exterior))).ToArray(), offsetMm);
+        if (Math.Abs(outside.Max(f => f.StationMm) - inside.Min(f => f.StationMm) - ToMm(wall.Width)) > .1)
+            throw new BridgeException("window_host_thickness_unverified",
+                "The measured wall shell separation does not equal the native prototype wall thickness.");
+
+        var plan = new FilteredElementCollector(d).OfClass(typeof(ViewPlan)).Cast<ViewPlan>()
+            .Where(v => !v.IsTemplate && v.ViewType == ViewType.FloorPlan && v.GenLevel is not null)
+            .OrderBy(v => v.Id.Value).FirstOrDefault()
+            ?? throw new BridgeException("window_center_view_missing", "A native family plan with a level is required to constrain the window.");
+        var planSketch = SketchPlane.Create(d, plan.GenLevel.Id);
+        var symbolZ = planSketch.GetPlane().Origin.Z;
+        var equalityX = bounds.Max.X + Mm(150);
+        var referenceReach = Math.Max(Math.Abs(bounds.Max.X - bounds.Min.X), Mm(500));
+        double NativeY(double stationMm) => Mm(stationMm) * Math.Sign(exterior.Y);
+
+        ReferencePlane MakePlanReference(string name, double stationMm)
+        {
+            var y = NativeY(stationMm);
+            var datum = d.FamilyCreate.NewReferencePlane(
+                new XYZ(bounds.Min.X - referenceReach, y, symbolZ),
+                new XYZ(bounds.Max.X + referenceReach, y, symbolZ), XYZ.BasisZ, plan);
+            datum.Name = name;
+            // Adding a constraint datum must not rebase the template's existing family insertion origin.
+            var origin = datum.get_Parameter(BuiltInParameter.DATUM_PLANE_DEFINES_ORIGIN);
+            if (origin is { StorageType: StorageType.Integer } && origin.AsInteger() != 0 &&
+                (origin.IsReadOnly || !origin.Set(0)))
+                throw new BridgeException("window_center_origin_conflict", "The generated datum tried to redefine the family insertion origin.");
+            d.Regenerate();
+            return datum;
+        }
+
+        Line PlanDimensionLine(double a, double b, double locationX) =>
+            Line.CreateBound(new XYZ(locationX, Math.Min(NativeY(a), NativeY(b)) - Mm(40), symbolZ),
+                             new XYZ(locationX, Math.Max(NativeY(a), NativeY(b)) + Mm(40), symbolZ));
+
+        ReferencePlane center;
+        Dimension? equality = null;
+        if (!resolution.CreateCenterReference) center = centers.Single();
+        else
+        {
+            // Do not use an origin guess, wall bounding-box center or a static datum. Use the
+            // two actual host face references so wall thickness can drive the midpoint.
+            try
+            {
+                center = MakePlanReference(ParametricFamilyGeneratorRules.WindowEqDatum, resolution.HostCenterMm);
+                // The Is Reference parameter's stored integer is not a documented conversion
+                // from FamilyInstanceReferenceType. Use an identified native datum, not a guessed enum.
+                if (center.GetReference() is null)
+                    throw new BridgeException("window_center_reference_unavailable", "The new wall-center datum has no native geometry reference.");
+                var refs = new ReferenceArray();
+                refs.Append(inside.Single().NativeReference);
+                refs.Append(center.GetReference());
+                refs.Append(outside.Single().NativeReference);
+                equality = d.FamilyCreate.NewDimension(plan,
+                    PlanDimensionLine(inside[0].StationMm, outside[0].StationMm, equalityX), refs);
+                equality.AreSegmentsEqual = true;
+                d.Regenerate();
+                if (!equality.AreSegmentsEqual || equality.References.Size != 3 || equality.Segments.Size != 2)
+                    throw new BridgeException("window_center_eq_unverified", "The native three-reference wall-center EQ did not survive regeneration.");
+            }
+            catch (Exception ex) when (ex is Autodesk.Revit.Exceptions.ApplicationException or System.ArgumentException or System.InvalidOperationException)
+            {
+                throw new BridgeException("window_center_eq_failed", "Cannot constrain the new wall-center datum to the two prototype faces: " + ex.Message);
+            }
+        }
+
+        var frameReference = center;
+        Dimension? offsetDim = null;
+        if (Math.Abs(offsetMm) > 1e-9)
+        {
+            frameReference = MakePlanReference("RA_WindowFrameSetback", resolution.FrameCenterMm);
+            var refs = new ReferenceArray();
+            refs.Append(center.GetReference()); refs.Append(frameReference.GetReference());
+            offsetDim = d.FamilyCreate.NewDimension(plan,
+                PlanDimensionLine(resolution.HostCenterMm, resolution.FrameCenterMm, equalityX + Mm(100)), refs);
+            offsetDim.IsLocked = true;
+            d.Regenerate();
+            if (!offsetDim.IsLocked)
+                throw new BridgeException("window_frame_setback_unverified", "The explicit frame offset is not locked relative to the wall center.");
+        }
+
+        var normalCenterMm = resolution.FrameCenterMm;
+        var framePlane = SketchPlane.Create(d, frameReference.Id);
+        var sketchDot = framePlane.GetPlane().Normal.Normalize().DotProduct(exterior);
+        var planeY = framePlane.GetPlane().Origin.Y;
+        var frameY = planeY;
+        if (Math.Abs(sketchDot) < .999999 || Math.Abs(ToMm(framePlane.GetPlane().Origin.DotProduct(exterior)) - normalCenterMm) > .10)
+            throw new BridgeException("window_frame_plane_unverified", "Native frame sketch plane is not the verified wall midpoint plus the explicit setback.");
+
+        void Marker(string name, ForgeTypeId type, string formula)
+        {
+            var p = fm.AddParameter(name, GroupTypeId.IdentityData, type, false);
+            fm.SetFormula(p, formula);
+        }
+        Marker(ParametricFamilyGeneratorRules.WindowKindParam, SpecTypeId.String.Text,
+            smoke ? "\"hosted_smoke_awning\"" : "\"hosted_window\"");
+        Marker(ParametricFamilyGeneratorRules.WindowOffsetParam, SpecTypeId.Number,
+            offsetMm.ToString("G17", System.Globalization.CultureInfo.InvariantCulture));
+        Marker(ParametricFamilyGeneratorRules.WindowExteriorAxisParam, SpecTypeId.Number, exterior.Y >= 0 ? "1" : "-1");
+        if (equality is not null)
+            Marker(ParametricFamilyGeneratorRules.WindowCenterBindingParam, SpecTypeId.String.Text,
+                "\""+ParametricFamilyGeneratorRules.WindowEqBinding+"\"");
+
+        FamilyParameter Surface(string key, string material, Color color, int transparency)
+        {
+            var p = fm.AddParameter(key, GroupTypeId.Materials, SpecTypeId.Reference.Material, false);
+            var id = Material.Create(d, material);
+            var m = (Material)d.GetElement(id); m.Color = color; m.Transparency = transparency;
+            fm.Set(p, id);
+            return p;
+        }
+        var metal = Surface("窗框材质", "RA_窗框金属", new Color(75, 80, 88), 0);
+        var glass = Surface("玻璃材质", "RA_窗扇玻璃", new Color(145, 186, 203), 65);
+        var frameCategory = d.Settings.Categories.NewSubcategory(owner.FamilyCategory,
+            ParametricFamilyGeneratorRules.WindowFrameEvidence);
+        var planCategory = d.Settings.Categories.NewSubcategory(owner.FamilyCategory,
+            ParametricFamilyGeneratorRules.WindowPlanEvidence);
+        FamilyParameter? open = null, closed = null;
+        if (smoke)
+        {
+            open = fm.AddParameter("开启排烟扇", GroupTypeId.Visibility, SpecTypeId.Boolean.YesNo, true);
+            closed = fm.AddParameter("关闭排烟扇", GroupTypeId.Visibility, SpecTypeId.Boolean.YesNo, true);
+            fm.Set(open, 0); fm.SetFormula(closed, "not(开启排烟扇)");
+            fm.Set(fm.AddParameter("控制方式", GroupTypeId.IdentityData, SpecTypeId.String.Text, false),
+                "消防联动电动及手动，协调示意开启75度，非产品认证");
+        }
+
+        var parts = new List<(GenericForm Form, FamilyParameter? State, bool Frame, double Bottom, XYZ[]? OpenProfile)>();
+        double bottom = bounds.Min.Z, top = bounds.Max.Z, left = bounds.Min.X, right = bounds.Max.X;
+        double frame = Mm(45), pivot = top - frame;
+        CurveArrArray Profile(XYZ[] corners)
+        {
+            var ring = new CurveArray();
+            for (var i = 0; i < corners.Length; i++) ring.Append(Line.CreateBound(corners[i], corners[(i + 1) % corners.Length]));
+            var profile = new CurveArrArray(); profile.Append(ring); return profile;
+        }
+
+        // Revit may use another SketchPlane when constructing a form. Coplanarity
+        // alone is insufficient; the rolled-back movement check below proves the binding.
+        bool OnFramePlane(SketchPlane? actual)
+        {
+            if (actual is null) return false;
+            var p = actual.GetPlane();
+            return Math.Abs(p.Normal.Normalize().DotProduct(exterior)) >= .999999 &&
+                Math.Abs(ToMm(p.Origin.DotProduct(exterior)) - normalCenterMm) <= .10;
+        }
+
+        Sweep SweepAlongFrame(double x, double end, XYZ[] local)
+        {
+            var path = new CurveArray();
+            path.Append(Line.CreateBound(new XYZ(x, frameY, pivot), new XYZ(end, frameY, pivot)));
+            var profile = d.Application.Create.NewCurveLoopsProfile(Profile(local));
+            var sweep = d.FamilyCreate.NewSweep(true, path, framePlane, profile, 0, ProfilePlaneLocation.Start);
+            d.Regenerate();
+            if (!OnFramePlane(sweep.PathSketch?.SketchPlane))
+                throw new BridgeException("window_open_sash_path_unverified", "The native open sash path is not attached to the frame work plane.");
+            return sweep;
+        }
+
+        XYZ[] SolidVertices(GenericForm form)
+        {
+            using var options = new Options { DetailLevel = ViewDetailLevel.Fine, IncludeNonVisibleObjects = true };
+            using var geometry = form.get_Geometry(options);
+            var solid = geometry?.OfType<Solid>().SingleOrDefault(s => s.Volume > 1e-10)
+                ?? throw Invalid("Missing native window solid.");
+            return solid.Edges.Cast<Edge>().SelectMany(e => e.Tessellate()).ToArray();
+        }
+
+        // NewSweep transforms an XY profile into the plane normal to the path. Measure that
+        // transform from an asymmetric witness, instead of guessing Autodesk's local axes.
+        // The witness is always rolled back inside the isolated family document.
+        (XYZ U, XYZ V)? openBasis = null;
+        if (smoke)
+        {
+            using var witness = new SubTransaction(d);
+            if (witness.Start() != TransactionStatus.Started)
+                throw new BridgeException("window_open_sash_basis_unverified", "Cannot start an isolated sweep profile check.");
+            try
+            {
+                var sweep = SweepAlongFrame(left, left + Mm(60),
+                    [XYZ.Zero, new XYZ(Mm(25), 0, 0), new XYZ(0, Mm(40), 0)]);
+                var atStart = SolidVertices(sweep).Where(p => Math.Abs(p.X - left) <= Mm(.1)).ToArray();
+                var pivotPoint = new XYZ(left, frameY, pivot);
+                XYZ Direction(double length)
+                {
+                    var hits = atStart.Select(p => p - pivotPoint)
+                        .Where(p => Math.Abs(p.GetLength() - Mm(length)) <= Mm(.1)).Select(p => p.Normalize()).ToArray();
+                    if (hits.Length == 0 || hits.Any(p => p.DotProduct(hits[0]) < .999999))
+                        throw new BridgeException("window_open_sash_basis_unverified", "Native sweep profile orientation is missing or ambiguous.");
+                    return hits[0];
+                }
+                var u = Direction(25); var v = Direction(40);
+                if (!atStart.Any(p => p.DistanceTo(pivotPoint) <= Mm(.1)) || Math.Abs(u.DotProduct(v)) > 1e-6 ||
+                    Math.Abs(u.X) > 1e-6 || Math.Abs(v.X) > 1e-6)
+                    throw new BridgeException("window_open_sash_basis_unverified", "Native sweep profile axes do not describe the measured hinge plane.");
+                openBasis = (u,v);
+            }
+            finally { witness.RollBack(); }
+            d.Regenerate();
+        }
+
+        void Part(double x, double end, double z, double upper, double thick, FamilyParameter mat,
+            FamilyParameter? state = null, bool isFrame = false)
+        {
+            GenericForm form;
+            XYZ[]? openProfile = null;
+            if (state is not null && state == open)
+            {
+                // Keep open-sash rotation distinct from the fixed jamb and its plan evidence.
+                // The true top pivot is at the verified setback, not at the cut AABB Y.
+                const double angle = Math.PI * 75 / 180;
+                XYZ Vertex(double across, double heightValue) =>
+                    new(x, frameY + exterior.Y * (across * Math.Cos(angle) - (heightValue - pivot) * Math.Sin(angle)),
+                        pivot + (heightValue - pivot) * Math.Cos(angle) + across * Math.Sin(angle));
+                openProfile = [Vertex(-thick/2,z), Vertex(thick/2,z), Vertex(thick/2,upper), Vertex(-thick/2,upper)];
+                var basis = openBasis ?? throw Invalid("Open sash sweep profile basis was not established.");
+                var hinge = new XYZ(x, frameY, pivot);
+                var local = openProfile.Select(p => new XYZ(
+                    (p - hinge).DotProduct(basis.U), (p - hinge).DotProduct(basis.V), 0)).ToArray();
+                form = SweepAlongFrame(x, end, local);
+            }
+            else
+            {
+                XYZ[] pts = [new(x, planeY, z), new(end, planeY, z), new(end, planeY, upper), new(x, planeY, upper)];
+                var extrusion = d.FamilyCreate.NewExtrusion(true, Profile(pts), framePlane, thick);
+                extrusion.StartOffset = -thick / 2;
+                extrusion.EndOffset = thick / 2;
+                form = extrusion;
+            }
+            if (isFrame) form.Subcategory = frameCategory;
+            fm.AssociateElementParameterToFamilyParameter(form.get_Parameter(BuiltInParameter.MATERIAL_ID_PARAM), mat);
+            if (state is not null)
+                fm.AssociateElementParameterToFamilyParameter(form.get_Parameter(BuiltInParameter.IS_VISIBLE_PARAM), state);
+            parts.Add((form, state, isFrame, z, openProfile));
+        }
+        Part(left, right, bottom, bottom + frame, depth, metal, isFrame: true);
+        Part(left, right, top - frame, top, depth, metal, isFrame: true);
+        double bay = (width - frame) / bays;
+        for (var i = 0; i <= bays; i++)
+        {
+            double x = left + i * bay;
+            Part(x, x + frame, bottom + frame, top - frame, depth, metal, isFrame: true);
+            if (i == bays) break;
+            double l = x + frame + Mm(3), r = x + bay - Mm(3), z = bottom + frame + Mm(3),
+                h = top - frame - Mm(18), rim = Mm(25);
+            foreach (var state in smoke ? new[] { closed, open } : new FamilyParameter?[] { null })
+            {
+                Part(l, r, z, z + rim, Mm(30), metal, state);
+                Part(l, r, h - rim, h, Mm(30), metal, state);
+                Part(l, l + rim, z + rim, h - rim, Mm(30), metal, state);
+                Part(r - rim, r, z + rim, h - rim, Mm(30), metal, state);
+                Part(l + rim, r - rim, z + rim, h - rim, Mm(8), glass, state);
+            }
+        }
+
+        var symbols = new[] { (left, left + frame), (right - frame, right) }.Select(pair =>
+        {
+            var line = Line.CreateBound(new XYZ(pair.Item1, frameY, symbolZ), new XYZ(pair.Item2, frameY, symbolZ));
+            var symbol = d.FamilyCreate.NewSymbolicCurve(line, planSketch);
+            symbol.Subcategory = planCategory.GetGraphicsStyle(GraphicsStyleType.Projection);
+            return symbol;
+        }).ToArray();
+        d.Regenerate();
+        var symbolLocks = symbols.Select(symbol =>
+        {
+            // A curve drawn at the current Y is not a host-thickness constraint.
+            var reference = symbol.GeometryCurve.Reference;
+            if (reference is null)
+            {
+                using var options = new Options { ComputeReferences = true, IncludeNonVisibleObjects = true, View = plan };
+                using var geometry = symbol.get_Geometry(options);
+                reference = geometry?.OfType<Line>().Select(c => c.Reference).Where(r => r is not null).SingleOrDefault();
+            }
+            if (reference is null)
+                throw new BridgeException("window_plan_reference_missing", "No native geometric reference for a window jamb plan symbol.");
+            var alignment = d.FamilyCreate.NewAlignment(plan, frameReference.GetReference(), reference);
+            if (!alignment.IsLocked)
+                throw new BridgeException("window_plan_alignment_unverified", "Native plan graphics were not locked to the frame datum.");
+            return alignment;
+        }).ToArray();
+        d.Regenerate();
+        foreach (var symbol in symbols)
+        {
+            if (symbol.GeometryCurve is not Line { IsBound: true } line ||
+                symbol.Subcategory?.Id != planCategory.GetGraphicsStyle(GraphicsStyleType.Projection).Id ||
+                Enumerable.Range(0, 2).Any(i => Math.Abs(ToMm(line.GetEndPoint(i).DotProduct(exterior)) - normalCenterMm)
+                    > ParametricFamilyGeneratorRules.WindowCenterToleranceMm))
+                throw Invalid("Native plan jamb graphics did not read back on the verified normal center.");
+        }
+
+        void ProveSolid((GenericForm Form, FamilyParameter? State, bool Frame, double Bottom, XYZ[]? OpenProfile) part)
+        {
+            var vertices = SolidVertices(part.Form);
+            var coordinates = vertices.Select(p => ToMm(p.DotProduct(exterior))).ToArray();
+            if (coordinates.Length == 0) throw Invalid("Window solid had no measurable edges.");
+            if (part.State is not null &&
+                fm.GetAssociatedFamilyParameter(part.Form.get_Parameter(BuiltInParameter.IS_VISIBLE_PARAM))?.Id != part.State.Id)
+                throw Invalid("Native smoke sash visibility binding did not survive regeneration.");
+            if (part.State != open || !smoke)
+            {
+                var minMm = coordinates.Min();
+                var maxMm = coordinates.Max();
+                if (!ParametricFamilyGeneratorRules.MatchesWindowFrameCenter(normalCenterMm, minMm, maxMm))
+                    throw Invalid(FormattableString.Invariant(
+                        $"Native closed window/frame is off center: expected {normalCenterMm:F3} mm, solid range [{minMm:F3}, {maxMm:F3}] mm."));
+                if (part.Form is not Extrusion extrusion || !OnFramePlane(extrusion.Sketch.SketchPlane))
+                    throw Invalid("Native closed window extrusion is not attached to the verified frame sketch plane.");
+                if (part.Frame && part.Form.Subcategory.Id != frameCategory.Id)
+                    throw Invalid("Native fixed window frame did not retain its dedicated geometry subcategory.");
+            }
+            else if (part.Form is not Sweep sweep || !OnFramePlane(sweep.PathSketch?.SketchPlane) ||
+                part.OpenProfile is not { Length: 4 } profile ||
+                profile.Any(p => !vertices.Any(v => v.DistanceTo(p) <= Mm(.2))) ||
+                (part.Bottom < pivot - Mm(100) && coordinates.Max() <= normalCenterMm + 20))
+                throw new BridgeException("window_open_sash_geometry_unverified",
+                    "The native open sash did not retain the frame-attached hinge and expected 75 degree geometry.");
+        }
+
+        foreach (var part in parts.Where(p => p.State is null || p.State == closed)) ProveSolid(part);
+        if (open is not null && closed is not null)
+        {
+            void VerifyVisibility(int expectedOpen)
+            {
+                if (fm.CurrentType!.AsInteger(open) != expectedOpen || fm.CurrentType.AsInteger(closed) != 1 - expectedOpen)
+                    throw Invalid("The native smoke sash states are not mutually exclusive.");
+            }
+            VerifyVisibility(0);
+            fm.Set(open, 1);
+            d.Regenerate();
+            VerifyVisibility(1);
+            foreach (var part in parts.Where(p => p.State == open)) ProveSolid(part);
+            fm.Set(open, 0);
+            d.Regenerate();
+            VerifyVisibility(0);
+        }
+        // Prove motion rather than trusting the ID of the sketch plane supplied to
+        // NewExtrusion/NewSweep. Restrict the temporary edit to this family document.
+        (double Min, double Max) Extent(GenericForm form)
+        {
+            var projected = SolidVertices(form).Select(p => ToMm(p.DotProduct(exterior))).ToArray();
+            return (projected.Min(), projected.Max());
+        }
+
+        var unshifted = parts.Select(p => Extent(p.Form)).ToArray();
+        var initialSymbolStations = symbols.Select(symbol => ToMm(symbol.GeometryCurve.GetEndPoint(0).DotProduct(exterior))).ToArray();
+        using (var motion = new SubTransaction(d))
+        {
+            if (motion.Start() != TransactionStatus.Started)
+                throw Invalid("Could not start isolated native window binding verification.");
+            try
+            {
+                if (offsetDim is not null) d.Delete(offsetDim.Id);
+                if (equality is not null) d.Delete(equality.Id);
+                d.Regenerate();
+                const double probeMm = 12;
+                ElementTransformUtils.MoveElement(d, frameReference.Id, exterior * Mm(probeMm));
+                d.Regenerate();
+                if (Math.Abs(ToMm(frameReference.GetPlane().Origin.DotProduct(exterior)) - normalCenterMm - probeMm) > .10)
+                    throw Invalid("Native window binding check could not move its isolated reference datum.");
+                for (var i = 0; i < parts.Count; i++)
+                {
+                    var shifted = Extent(parts[i].Form);
+                    if (Math.Abs(shifted.Min - unshifted[i].Min - probeMm) > .10 ||
+                        Math.Abs(shifted.Max - unshifted[i].Max - probeMm) > .10)
+                        throw Invalid("Native window solid did not follow the frame datum in the isolated movement check.");
+                }
+                for (var i = 0; i < symbols.Length; i++)
+                    if (Math.Abs(ToMm(symbols[i].GeometryCurve.GetEndPoint(0).DotProduct(exterior)) -
+                        initialSymbolStations[i] - probeMm) > .10)
+                        throw Invalid("Native window plan graphics did not follow the frame datum in the isolated movement check.");
+            }
+            finally { motion.RollBack(); }
+        }
+        d.Regenerate();
+        for (var i = 0; i < parts.Count; i++)
+        {
+            var restored = Extent(parts[i].Form);
+            if (Math.Abs(restored.Min - unshifted[i].Min) > .10 || Math.Abs(restored.Max - unshifted[i].Max) > .10)
+                throw Invalid("Native window movement check did not restore the original solid geometry.");
+        }
+
+        var after = cut.get_BoundingBox(null) ?? throw Invalid("Native aperture missing after generation.");
+        var finalCenter = ParametricFamilyGeneratorRules.ResolveWindowCenter(
+            HostedWindowFaceStationsMm(wall, ShellLayerType.Interior), HostedWindowFaceStationsMm(wall, ShellLayerType.Exterior),
+            [new WindowCenterCandidate(ToMm(center.GetPlane().Origin.DotProduct(exterior)), center.Normal.Normalize().DotProduct(exterior))],
+            offsetMm);
+        if ((equality is not null && (!equality.AreSegmentsEqual || equality.References.Size != 3 ||
+                equality.Segments.Size != 2 || equality.Segments.Cast<DimensionSegment>().Any(segment =>
+                    Math.Abs(ToMm(segment.Value ?? double.NaN) - Math.Abs(inside[0].StationMm - outside[0].StationMm) / 2) > .10 ||
+                    !segment.Value.HasValue))) ||
+            (offsetDim is not null && (!offsetDim.IsLocked || offsetDim.References.Size != 2)) ||
+            symbolLocks.Any(alignment => !alignment.IsLocked) ||
+            Math.Abs(finalCenter.FrameCenterMm - ToMm(frameReference.GetPlane().Origin.DotProduct(exterior))) > .10)
+            throw new BridgeException("window_center_constraints_lost", "Host midpoint, explicit setback or symbolic curve locks were lost after native regeneration.");
+        if (bounds.Min.DistanceTo(after.Min) > Mm(.10) || bounds.Max.DistanceTo(after.Max) > Mm(.10) ||
+            cut.Host?.Id != wall.Id || d.GetWarnings().Count != 0)
+            throw Invalid("Window generation changed the template aperture or produced native warnings.");
+        return new { frameNormalOffsetMm = offsetMm, projectedCenterMm = normalCenterMm,
+            namedNativeCenterReference = center.GetReference() is not null,
+            centerReferenceSource = equality is null ? "template" : ParametricFamilyGeneratorRules.WindowEqBinding,
+            midpointConstraintNativeVerified = equality?.AreSegmentsEqual == true, nativePlanAlignmentCount = symbolLocks.Length,
+            fixedFrameSolidCount = parts.Count(p => p.Frame), nativePlanSymbolCount = symbols.Length,
+            smokeStatesNativeVerified = smoke, smokeAngleDeg = smoke ? (int?)75 : null,
+            templateGeometryVerified = true, nativeFrameMotionVerified = true, projectPlacementVerified = false };
+    }
+
+    private static bool IsHostedWindowCenter(ReferencePlane plane)
+    {
+        if (plane.get_Parameter(BuiltInParameter.ELEM_REFERENCE_NAME) is not { HasValue: true } role ||
+            role.AsValueString() is not { } value) return false;
+        // Test the displayed native role, not the plane's editable name or an undocumented
+        // parameter ordinal. If the role is unavailable the measured shell/EQ route is safe.
+        var compact = string.Concat(value.Normalize(System.Text.NormalizationForm.FormKC)
+            .Where(c => !char.IsWhiteSpace(c))).ToUpperInvariant();
+        return compact is "CENTER(FRONT/BACK)" or "中心(前/后)" or "中心(前后)" or "中心(前面/后面)" or
+            "中心(正面/背面)" or "中心(前面/背面)";
+    }
+
+    private sealed record HostedWindowFace(Reference NativeReference, double StationMm);
+
+    private static HostedWindowFace[] ReadHostedWindowFaces(Wall wall, ShellLayerType side)
+    {
+        var exterior = wall.Orientation.Normalize();
+        var mustFace = side == ShellLayerType.Exterior ? 1d : -1d;
+        return HostObjectUtils.GetSideFaces(wall, side).Select(reference =>
+        {
+            if (wall.GetGeometryObjectFromReference(reference) is not PlanarFace face ||
+                face.FaceNormal.DotProduct(exterior) * mustFace < .999999)
+                throw new BridgeException("window_host_faces_nonparallel",
+                    "The prototype wall " + side + " reference is nonplanar or not parallel to the opposite shell side.");
+            return new HostedWindowFace(reference, JsonDefaults.InternalToMm(face.Origin.DotProduct(exterior)));
+        }).ToArray();
+    }
+
+    internal static double[] HostedWindowFaceStationsMm(Wall wall, ShellLayerType side) =>
+        ReadHostedWindowFaces(wall, side).Select(f => f.StationMm).ToArray();
+
+    // Exact-size, isolated RFA like a hosted window. The template provides the ONLY native wall cut.
+    // A schedule rating is design intent, never a certified product or editable fire-rating claim.
+    private sealed class RejectDoorWarnings : IFailuresPreprocessor
+    {
+        public FailureProcessingResult PreprocessFailures(FailuresAccessor accessor) =>
+            accessor.GetFailureMessages().Count == 0 ? FailureProcessingResult.Continue : FailureProcessingResult.ProceedWithRollBack;
+    }
+
+    private static OperationReceipt ExecuteSpecialtyDoor(Document project, JsonElement op)
+    {
+        InlineAccessoryFamilyService.ValidatePaths(op);
+        var name = JsonDefaults.String(op, "familyName")!;
+        var template = JsonDefaults.String(op, "templatePath")!;
+        var output = JsonDefaults.String(op, "saveRfaPath")!;
+        var intent = JsonDefaults.String(op, "doorIntent")!;
+        var leaves = op.GetProperty("leafCount").GetInt32();
+        var hinge = JsonDefaults.String(op, "hingeSide") ?? "left";
+        var swing = JsonDefaults.String(op, "swingDirection") ?? "positive";
+        var scheduledFireClass = JsonDefaults.String(op, "fireClass");
+        var description = intent switch
+        {
+            "steel_fire_coordination" => $"钢质防火门（图示{scheduledFireClass}级）",
+            "steel_exterior" => "钢质外门",
+            "frosted_shower" => "磨砂玻璃淋浴间门",
+            "accessible_swing" => "无障碍平开门",
+            _ => throw Invalid("Unsupported door intent.")
+        };
+        double Size(string key) => Mm(PlanRules.Number(op, key));
+        var w = Size("widthMm"); var h = Size("heightMm"); var depth = Size("depthMm");
+        var frame = Size("frameWidthMm"); var thick = Size("leafThicknessMm");
+        var frameOffsetMm = op.TryGetProperty("frameNormalOffsetMm", out _) ? PlanRules.Number(op, "frameNormalOffsetMm") : 0;
+        var dir = Path.Combine(Path.GetDirectoryName(output)!, ".revit-auto-" + Guid.NewGuid().ToString("N"));
+        var staged = Path.Combine(dir, name + ".rfa");
+        Directory.CreateDirectory(dir);
+        Document? family = null;
+        try
+        {
+            var d = family = project.Application.NewFamilyDocument(template) ?? throw Invalid("Cannot open isolated door template.");
+            var owner = d.OwnerFamily ?? throw Invalid("The family document has no owner family.");
+            var startingCategory = owner.FamilyCategory?.Id.Value;
+            var fromEmptyWallTemplate = startingCategory == (long)BuiltInCategory.OST_GenericModel;
+            if (!fromEmptyWallTemplate && startingCategory != (long)BuiltInCategory.OST_Doors)
+                throw Invalid("Expected native Doors or an empty wall-based Generic Model RFT.");
+            if (owner.FamilyPlacementType != FamilyPlacementType.OneLevelBasedHosted)
+                throw Invalid("Door RFT placement mismatch: expected OneLevelBasedHosted, got " + owner.FamilyPlacementType + ".");
+            var prototype = new FilteredElementCollector(d).OfClass(typeof(Wall)).Cast<Wall>().SingleOrDefault()
+                ?? throw Invalid("Door RFT must have one prototype wall.");
+            if (new FilteredElementCollector(d).OfClass(typeof(FamilyInstance)).Any() ||
+                new FilteredElementCollector(d).OfClass(typeof(ImportInstance)).Any() ||
+                new FilteredElementCollector(d).OfClass(typeof(DirectShape)).Any())
+                throw Invalid("Door RFT contains nested or imported geometry; use a native stand-alone template.");
+            // Stock door templates may carry example solids or plan graphics.
+            // These are disposable ONLY in this freshly created family document.
+            var seedForms = new FilteredElementCollector(d).OfClass(typeof(GenericForm)).ToElementIds();
+            var seedCurves = new FilteredElementCollector(d).OfClass(typeof(CurveElement)).Cast<CurveElement>()
+                .Where(c => c.CurveElementType == CurveElementType.SymbolicCurve).Select(c => c.Id).ToArray();
+            var seedIds = seedForms.Concat(seedCurves).ToHashSet();
+            var fm = d.FamilyManager;
+            var forms = new List<(Extrusion Shape, FamilyParameter Binding, ElementId Material)>();
+            var materialNames = new List<string>();
+            var cut = new FilteredElementCollector(d).OfClass(typeof(Opening)).Cast<Opening>().SingleOrDefault();
+            if (fromEmptyWallTemplate && (cut is not null || seedIds.Count != 0 ||
+                new FilteredElementCollector(d).OfClass(typeof(CurveElement)).Cast<CurveElement>()
+                    .Any(c => c.CurveElementType == CurveElementType.ModelCurve)))
+                throw Invalid("The wall-based Generic Model RFT must be genuinely empty; nothing will be removed.");
+            if (!fromEmptyWallTemplate && cut is null) throw Invalid("Missing native door opening.");
+            if (cut?.Host is { } h0 && h0.Id != prototype.Id)
+                throw Invalid("Door RFT opening does not belong to its prototype wall.");
+            var referenceIds = new FilteredElementCollector(d).OfClass(typeof(ReferencePlane)).ToElementIds().ToHashSet();
+            var protectedIds = (cut?.GetDependentElements(null) ?? new List<ElementId>())
+                .Where(id => d.GetElement(id) is not GenericForm && !seedIds.Contains(id)).Append(prototype.Id).Append(cut?.Id ?? ElementId.InvalidElementId)
+                .Concat(referenceIds).ToHashSet();
+            var removableIds = seedIds.ToHashSet();
+            var remainingSeeds = new Queue<ElementId>(seedIds);
+            while (remainingSeeds.TryDequeue(out var seed))
+                foreach (var child in d.GetElement(seed).GetDependentElements(null))
+                    if (!protectedIds.Contains(child) && d.GetElement(child) is (Sketch or SketchPlane or ModelCurve) &&
+                        removableIds.Add(child)) remainingSeeds.Enqueue(child);
+            var sampleDimensionIds = new HashSet<ElementId>();
+            foreach (var dimension in new FilteredElementCollector(d).OfClass(typeof(Dimension)).Cast<Dimension>())
+            {
+                if (protectedIds.Contains(dimension.Id) || !dimension.AreReferencesAvailable) continue;
+                var refs = dimension.References?.Cast<Reference>().Select(r => r.ElementId).Distinct().ToArray() ?? [];
+                // Only an unlabeled dimension tied to disposable sample geometry, with any other
+                // references resolving to surviving template planes. Never relax opening controls.
+                if (!refs.Any(removableIds.Contains) || !refs.All(id => removableIds.Contains(id) || referenceIds.Contains(id))) continue;
+                try { if (dimension.FamilyLabel is null) sampleDimensionIds.Add(dimension.Id); }
+                catch (Autodesk.Revit.Exceptions.InvalidOperationException) { /* Unknown label provenance remains protected. */ }
+            }
+            removableIds.UnionWith(sampleDimensionIds);
+            var removedSampleDimensions = 0;
+            BoundingBoxXYZ Aperture()
+            {
+                var b = cut?.get_BoundingBox(null) ?? throw Invalid("Cannot read native door opening.");
+                if (Math.Abs(b.Max.X-b.Min.X-w) > Mm(.5) || Math.Abs(b.Max.Z-b.Min.Z-h) > Mm(.5) ||
+                    Math.Abs(b.Min.Z) > Mm(.5)) throw Invalid("Door template opening dimensions or sill differ from the schedule.");
+                return b;
+            }
+
+            using (var tx = new Transaction(d, "Build isolated scheduled door"))
+            {
+                tx.Start();
+                tx.SetFailureHandlingOptions(tx.GetFailureHandlingOptions().SetFailuresPreprocessor(new RejectDoorWarnings())
+                    .SetClearAfterRollback(true).SetForcedModalHandling(true));
+                if (seedIds.Count > 0)
+                {
+                    var removed = d.Delete(seedIds.ToList());
+                    var unexpected = removed.Where(id => !removableIds.Contains(id) || protectedIds.Contains(id)).ToArray();
+                    if (unexpected.Length != 0 || cut?.IsValidObject != true || !prototype.IsValidObject ||
+                        referenceIds.Any(id => d.GetElement(id) is not ReferencePlane))
+                    {
+                        // Read classes after rollback in the isolated family, never from a project.
+                        if (tx.RollBack() != TransactionStatus.RolledBack)
+                            throw Invalid("Door RFT sample removal could not be verified as rolled back.");
+                        var evidence = unexpected.Take(12)
+                            .Select(id => $"{id.Value}:{d.GetElement(id)?.GetType().Name ?? "unresolved"}");
+                        throw Invalid($"Door RFT sample removal rolled back to protect its topology; unexpected={unexpected.Length} [{string.Join(", ", evidence)}].");
+                    }
+                    removedSampleDimensions = removed.Count(sampleDimensionIds.Contains);
+                    d.Regenerate();
+                    if (new FilteredElementCollector(d).OfClass(typeof(GenericForm)).Any() ||
+                        new FilteredElementCollector(d).OfClass(typeof(CurveElement)).Cast<CurveElement>()
+                            .Any(c => c.CurveElementType == CurveElementType.SymbolicCurve))
+                        throw Invalid("Door RFT still contains preexisting geometry.");
+                }
+                if (fromEmptyWallTemplate)
+                {
+                    owner.FamilyCategory = Category.GetCategory(d, BuiltInCategory.OST_Doors)
+                        ?? throw Invalid("Native Doors category unavailable in the wall-based RFT.");
+                    if (owner.FamilyCategory?.Id.Value != (long)BuiltInCategory.OST_Doors ||
+                        owner.FamilyPlacementType != FamilyPlacementType.OneLevelBasedHosted)
+                        throw Invalid("Changing category would not preserve the wall-hosted native door contract.");
+                    if (prototype.Location is not LocationCurve { Curve: Line axis } ||
+                        Math.Abs(axis.Direction.DotProduct(XYZ.BasisX)) < 0.99999)
+                        throw Invalid("The empty wall-hosted template requires a straight horizontal prototype along family X.");
+                    double yHost = axis.GetEndPoint(0).Y;
+                    var profile = new CurveArray();
+                    var corners = new[] { new XYZ(-w/2, yHost, 0), new XYZ(w/2, yHost, 0),
+                        new XYZ(w/2, yHost, h), new XYZ(-w/2, yHost, h) };
+                    for (var i = 0; i < corners.Length; i++) profile.Append(Line.CreateBound(corners[i], corners[(i+1)%corners.Length]));
+                    cut = d.FamilyCreate.NewOpening(prototype, profile) ?? throw Invalid("Native template opening creation failed.");
+                    if (cut.Host is { } actual && actual.Id != prototype.Id)
+                        throw Invalid("The new opening belongs to an unexpected host.");
+                }
+                if (fm.CurrentType is null) fm.NewType(name);
+                void SetOpeningDimension(BuiltInParameter bip, string zh, string en, double size)
+                {
+                    var p = FindDoorDimensionParam(fm, bip, zh, en);
+                    if (p is null)
+                    {
+                        if (!fromEmptyWallTemplate) throw Invalid("Door dimension missing: " + en);
+                        p = fm.AddParameter(zh, GroupTypeId.Geometry, SpecTypeId.Length, false);
+                    }
+                    fm.Set(p, size);
+                    if (Math.Abs((fm.CurrentType!.AsDouble(p) ?? -1) - size) > Mm(.01))
+                        throw Invalid("Door dimension did not read back: " + en);
+                }
+                SetOpeningDimension(BuiltInParameter.DOOR_WIDTH, "宽度", "Width", w);
+                SetOpeningDimension(BuiltInParameter.DOOR_HEIGHT, "高度", "Height", h);
+                var thickness = FindDoorDimensionParam(fm, BuiltInParameter.FAMILY_THICKNESS_PARAM, "厚度", "Thickness");
+                if (thickness is not null && !thickness.IsReadOnly) fm.Set(thickness, thick);
+                fm.Set(fm.AddParameter("门型设计意图", GroupTypeId.IdentityData, SpecTypeId.String.Text, false),
+                    description + "；定尺协调示意，非认证产品，须厂家与设计复核");
+                d.Regenerate();
+                var aperture = Aperture();
+                // Shift the frame, panel and swing together; the native cut is unchanged.
+                double x0 = aperture.Min.X, x1 = aperture.Max.X, y = (aperture.Min.Y + aperture.Max.Y) / 2 + Mm(frameOffsetMm);
+
+                (FamilyParameter Binding, ElementId Material) Finish(string parameter, string title, Color color, int opacityLoss)
+                {
+                    var p = fm.AddParameter(parameter, GroupTypeId.Materials, SpecTypeId.Reference.Material, false);
+                    var id = Material.Create(d, title);
+                    var material = (Material)d.GetElement(id);
+                    material.Color = color;
+                    material.Transparency = opacityLoss;
+                    fm.Set(p, id);
+                    materialNames.Add(title);
+                    return (p, id);
+                }
+                var frosted = intent == "frosted_shower";
+                var plain = intent == "accessible_swing";
+                var jamb = Finish("门框材质", frosted ? "RA_淋浴门金属框" : plain ? "RA_无障碍门框示意" : "RA_钢门框", new Color(76,84,94), 0);
+                var panel = Finish("门扇材质", frosted ? "RA_淋浴门磨砂玻璃" : plain ? "RA_无障碍门扇示意" : "RA_钢门扇",
+                    frosted ? new Color(182,204,210) : plain ? new Color(205,188,169) : new Color(148,155,163), frosted ? 28 : 0);
+                var sp = SketchPlane.Create(d, Plane.CreateByNormalAndOrigin(XYZ.BasisZ, XYZ.Zero));
+                void Part(double l, double r, double z, double top, double t, (FamilyParameter Binding, ElementId Material) finish)
+                {
+                    var shape = d.FamilyCreate.NewExtrusion(true, BuildRectCurveArrArray(l, r, y-t/2, y+t/2), sp, top);
+                    if (z > 0) shape.StartOffset = z;
+                    fm.AssociateElementParameterToFamilyParameter(shape.get_Parameter(BuiltInParameter.MATERIAL_ID_PARAM), finish.Binding);
+                    forms.Add((shape, finish.Binding, finish.Material));
+                }
+                Part(x0, x0+frame, 0, h-frame, depth, jamb);
+                Part(x1-frame, x1, 0, h-frame, depth, jamb);
+                Part(x0, x1, h-frame, h, depth, jamb);
+                var leafWidth = (x1 - x0 - 2*frame - (leaves-1)*Mm(4))/leaves;
+                for (int i=0; i<leaves; ++i)
+                {
+                    var left = x0+frame+i*(leafWidth+Mm(4));
+                    Part(left, left+leafWidth, 0, h-frame, thick, panel);
+                    bool right = leaves == 1 ? hinge == "right" : i == 1;
+                    double direction = swing == "negative" ? -1 : 1;
+                    var pivot = new XYZ(right ? left+leafWidth : left, y+direction*depth/2, 0);
+                    var closed = XYZ.BasisX * (right ? -leafWidth : leafWidth);
+                    var opened = XYZ.BasisY * (direction * leafWidth);
+                    d.FamilyCreate.NewSymbolicCurve(Line.CreateBound(pivot, pivot+opened), sp);
+                    d.FamilyCreate.NewSymbolicCurve(Arc.Create(pivot+closed, pivot+opened, pivot+(closed+opened)/Math.Sqrt(2)), sp);
+                }
+                if (tx.Commit() != TransactionStatus.Committed) throw Invalid("Specialty door transaction rolled back.");
+            }
+
+            _ = Aperture();
+            if (owner.FamilyCategory?.Id.Value != (long)BuiltInCategory.OST_Doors ||
+                owner.FamilyPlacementType != FamilyPlacementType.OneLevelBasedHosted ||
+                !new FilteredElementCollector(d).OfClass(typeof(Opening)).ToElementIds().SequenceEqual(new[] { cut!.Id }))
+                throw Invalid("Door category, host placement, or exact opening failed final readback.");
+            if (!new FilteredElementCollector(d).OfClass(typeof(GenericForm)).ToElementIds()
+                .ToHashSet().SetEquals(forms.Select(x => x.Shape.Id)) ||
+                new FilteredElementCollector(d).OfClass(typeof(CurveElement)).Cast<CurveElement>()
+                    .Count(c => c.CurveElementType == CurveElementType.SymbolicCurve) != 2 * leaves)
+                throw Invalid("Door RFA contains geometry other than the generated frame and leaves.");
+            foreach (var (shape, binding, material) in forms)
+            {
+                var p = shape.get_Parameter(BuiltInParameter.MATERIAL_ID_PARAM);
+                if (!shape.IsValidObject || shape.EndOffset <= shape.StartOffset ||
+                    fm.GetAssociatedFamilyParameter(p)?.Id != binding.Id || fm.CurrentType!.AsElementId(binding) != material)
+                    throw Invalid("Door panel or material association did not survive regeneration.");
+            }
+            if (d.GetWarnings().Count != 0) throw Invalid("Door family has native warnings.");
+            d.SaveAs(staged, new SaveAsOptions { OverwriteExistingFile = false });
+            if (!d.Close(false)) throw Invalid("Isolated door family did not close.");
+            family = null;
+            string hash;
+            using (var file = File.OpenRead(staged)) hash = Convert.ToHexString(SHA256.HashData(file));
+            File.Move(staged, output, overwrite:false);
+            return new([],[]) { Evidence = new
+            {
+                geometryKind = "hosted_specialty_door", familyCategory = "OST_Doors", familyName = name,
+                doorIntent = intent, scheduledFireClass, leafCount = leaves, hingeSide = leaves == 1 ? hinge : null, swingDirection = swing,
+                coordinationOnly = true, certificationVerified = false, fixedSize = true,
+                nativeOpeningVerified = true, authoredOpeningFromEmptyTemplate = fromEmptyWallTemplate, frameNormalOffsetMm = frameOffsetMm,
+                nativeFormCount = forms.Count, removedTemplateFormCount = seedForms.Count,
+                removedTemplateSymbolicCurveCount = seedCurves.Length, removedTemplateSampleDimensionCount = removedSampleDimensions,
+                materialParams = new[] { "门框材质", "门扇材质" },
+                materialNames, projectAppearanceSyncRequired = true, savedRfaPath = output, sha256 = hash, loadedIntoProject = false
+            }};
+        }
+        finally
+        {
+            if (family is not null) { try { family.Close(false); } catch { } }
+            try { Directory.Delete(dir, recursive:true); } catch { }
+        }
     }
 
     private static int BuildDoubleDoorFamily(

@@ -111,7 +111,7 @@ internal sealed class RevitCommandHandler : IExternalEventHandler, IDisposable
                 else if (item.Cancellation.IsCancellationRequested || item.Envelope.DeadlineUnixMs < DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())
                     item.Completion.TrySetResult(CommandResult.Failure("request_expired", "Request was cancelled or expired before execution; the model was not changed."));
                 else
-                    item.Completion.TrySetResult(RevitCommandRouter.Dispatch(app, item.Envelope.Method, item.Envelope.Params, item.Cancellation));
+                    RevitCommandRouter.DispatchQueued(app, item);
             }
             catch (Exception ex) { item.Completion.TrySetResult(CommandResult.Failure("host_error", ex.Message)); Log.Write(ex.ToString()); }
             if (DocumentLifecycleService.ExitPosted)
@@ -143,18 +143,77 @@ internal sealed class TcpCommandServer(RevitCommandHandler handler) : IDisposabl
     private readonly CancellationTokenSource stop = new();
     private readonly ConcurrentDictionary<int, TcpClient> clients = new();
     private readonly SemaphoreSlim capacity = new(16);
-    private readonly BridgeSettings settings = RuntimeFiles.ReadSettings();
+    private BridgeSettings settings = RuntimeFiles.ReadSettings();
+    private BridgeInstanceRegistration? registration;
+    internal static BridgeInstanceIdentity Identity { get; } = CurrentIdentity();
+    private static BridgeInstanceIdentity CurrentIdentity()
+    {
+        using var process = Process.GetCurrentProcess();
+        int major = typeof(UIApplication).Assembly.GetName().Version!.Major;
+        return BridgeInstanceRules.Identify(2000 + major, process.Id, process.StartTime.ToUniversalTime());
+    }
     private TcpListener? listener;
     internal static BridgeHealthCounters Health { get; } = new();
     private int connectionId;
     public int Port => settings.Port;
+    private static string RegistrationPath => Path.Combine(RuntimeFiles.DirectoryPath, Identity.FileName);
+    private static BridgeInstanceRegistration? ReadRegistration()
+    {
+        DocumentLifecycleStore.RequireNoAliases(RegistrationPath);
+        return ModelingModePreference.ReadJson(RuntimeFiles.DirectoryPath, Identity.FileName) is { } json
+            ? BridgeInstanceRules.Parse(Identity.FileName, json) : null;
+    }
+    private static TcpListener Bind(int port)
+    {
+        var bound = new TcpListener(IPAddress.Loopback, port);
+        try
+        {
+            bound.Server.ExclusiveAddressUse = true;
+            bound.Start();
+            return bound;
+        }
+        catch { bound.Stop(); throw; }
+    }
     public void Start()
     {
-        listener = new TcpListener(IPAddress.Loopback, settings.Port);
-        listener.Server.ExclusiveAddressUse = true;
-        listener.Start();
-        _ = Task.Run(AcceptLoop);
-        Log.Write($"Bridge listening on 127.0.0.1:{settings.Port}; PID={Environment.ProcessId}.");
+        var previous = ReadRegistration();
+        if (BridgeInstanceRules.ResumeSecondary(previous, Identity, settings.Port, settings.Token))
+            settings = settings with { Port = previous!.Port, Token = previous.Token };
+        try { listener = Bind(settings.Port); }
+        catch (SocketException ex) when (BridgeInstanceRules.TryFallback(settings.Port, ex.SocketErrorCode, out int fallback))
+        {
+            listener = Bind(fallback);
+            settings = settings with
+            {
+                Port = ((IPEndPoint)listener.LocalEndpoint).Port,
+                Token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32))
+            };
+        }
+        try
+        {
+            if (!BridgeInstanceRules.ValidPort(settings.Port) || !BridgeInstanceRules.ValidToken(settings.Token))
+                throw new InvalidOperationException("Invalid local bridge registration.");
+            var record = new BridgeInstanceRegistration(Identity, settings.Port, settings.Token, BridgeInstanceRules.Utc(DateTime.UtcNow));
+            DocumentLifecycleStore.RequireNoAliases(RegistrationPath);
+            if (!ModelingModePreference.Store(RuntimeFiles.DirectoryPath, Identity.FileName, record.ToPrivateFile()))
+                throw new IOException("Local bridge registration failed.");
+            registration = record;
+            _ = Task.Run(AcceptLoop);
+            Log.Write($"Bridge listening on 127.0.0.1:{settings.Port}; PID={Environment.ProcessId}.");
+        }
+        catch { listener.Stop(); throw; }
+    }
+    // Only final shutdown unregisters. HotStop merely disposes the old listener, leaving
+    // its identity in place for HotStart (including a rollback to the previous core).
+    internal void RemoveInstanceRegistration()
+    {
+        if (!stop.IsCancellationRequested || registration is null) return;
+        try
+        {
+            if (ReadRegistration() == registration) File.Delete(RegistrationPath);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or BridgeException)
+        { Log.Write("Bridge registration retained for stale detection during shutdown."); }
     }
     private async Task AcceptLoop()
     {
@@ -201,6 +260,8 @@ internal sealed class TcpCommandServer(RevitCommandHandler handler) : IDisposabl
             var token = JsonDefaults.String(root, "token") ?? "";
             if (!CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(token), Encoding.UTF8.GetBytes(settings.Token)))
             { await writer.WriteLineAsync(CommandResult.Failure("unauthorized", "Local bridge authentication failed.").Serialize()); return; }
+            if (!BridgeInstanceRules.AllowsEnvelope(root, Identity))
+            { await writer.WriteLineAsync(CommandResult.Failure("target_identity_mismatch", "The selected Revit instance changed; no command was queued.").Serialize()); return; }
             var envelope = root.Deserialize<CommandEnvelope>(JsonDefaults.Options);
             if (envelope is null || string.IsNullOrWhiteSpace(envelope.RequestId) || string.IsNullOrWhiteSpace(envelope.Method) || envelope.Params.ValueKind != JsonValueKind.Object)
                 throw new BridgeException("invalid_request", "method, requestId, object params, and deadlineUnixMs are required.");

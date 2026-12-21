@@ -17,6 +17,26 @@ flowchart LR
   E --> F["Readback, audit, images and quantities"]
 ```
 
+## Supported Revit runtimes and offline build checks
+
+Only Revit **2025 / 2026 / 2027** is supported. Revit 2025/2026 target `net8.0-windows` (API assemblies `25`/`26`); Revit 2027 targets `net10.0-windows` (API assembly `27`). Revit 2024 and earlier (`net48`) are not supported. Match the year of the core add-in, optional hot-reload host, and Revit installation; a different year is not a supported substitute.
+
+Use `install-v27.ps1 -RevitYear <year> -DryRun` for read-only install/bridge diagnostics, including matching-year instance registrations. A listening loopback endpoint is not proof of an authenticated live connection. To compile against installed SDKs without installing or loading anything:
+
+```powershell
+.\build-v27.ps1 -RevitYear 2025 -SkipTests -OutputDirectory .tmp\verify-build-2025
+.\build-v27.ps1 -RevitYear 2027 -SkipTests -OutputDirectory .tmp\verify-build-2027
+```
+
+These are build checks, not live validation. Portable CI runs contracts without Autodesk SDKs.
+
+## v0.6.2: zero-omission gate, EQ window centering, BOQ health check, and steel audit precision
+
+- **Zero-omission gate & scoped audits:** Added `revit_cad_completeness_diff`, four-layer CAD-to-model reconciliation (`zero-omission-gate`, `cad-expected-scope`, `cad-completeness-diff`, `cad-scope-matching`, `completeness-review`), native `CompletenessAuditRules/Service`, and `auditScope` (`full` / `overview` / `architecture` / `completeness`).
+- **Window EQ centering & BOQ health check:** Added native EQ wall-face centering (`frameNormalOffsetMm` `-100..+100 mm`) and guarded `<= 2 mm` opening replacement; added GB opening-area calibration (`openingAreaM2` alongside legacy `areaM2`), `healthCheck` summaries, the `BOQ体检` Excel sheet, and optional `revit_delivery_readiness` health gates.
+- **Steel precision, checkpoints & platform upgrades:** Hardened steel solid/splice/datum audits and added `steel-bearing.mjs` and `FamilyDatumService.cs`; fixed stage checkpoint collision/undo tracking; bundled post-`v0.6.1` upgrades including bilingual UI, datum bubble lanes, GB 50500 BOQ templates, pure-Node PDF QA & offline IFC4/IDS validation, multi-instance discovery, modal policy, `$ref` step chaining, and Revit 2025–2027 compatibility hardening.
+- **Note:** GFC export is deferred to `v0.7.0`.
+
 ## v0.6.1: CAD semantic generalization, batch coordination preflight, bridge resilience, and dry-run diagnostics
 
 - **CAD semantic generalization:** Unified parsing across Chinese/English abbreviations, floor prefixes, full-width punctuation, and non-standard separators across four naming conventions while keeping ambiguous or malformed items fail-closed.

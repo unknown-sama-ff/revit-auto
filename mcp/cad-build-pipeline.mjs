@@ -1,7 +1,7 @@
 import { planCadFamilyAutoload } from './cad-family-autoload.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { readCadText, prepareArtifactPath, writeNewArtifact, within } from './local-files.mjs';
+import { readCadText, prepareArtifactPath, writeNewArtifact, within, verifyCadPreflightGeometry } from './local-files.mjs';
 import { runCadPreflight } from './cad-preflight.mjs';
 import { draftCadMappingSpec } from './cad-mapping-spec.mjs';
 import { extractCadSemantics } from './cad-semantic-extractor.mjs';
@@ -1482,18 +1482,27 @@ async function discoverInputFiles(input, allowLocalFs) {
 }
 
 async function readJsonlFileRecords(filePath, allowLocalFs) {
-  const raw = allowLocalFs
-    ? await fs.readFile(filePath, 'utf8')
-    : await readCadText(filePath, '.jsonl');
+  let raw;
+  if (allowLocalFs) {
+    const resolved = await fs.realpath(filePath);
+    const bytes = await fs.readFile(resolved);
+    await verifyCadPreflightGeometry(resolved, bytes);
+    raw = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } else {
+    raw = await readCadText(filePath, '.jsonl');
+  }
   const records = [];
-  for (const line of raw.split(/\r?\n/)) {
+  for (const [index, line] of raw.split(/\r?\n/).entries()) {
     const trimmed = line.trim();
     if (!trimmed) continue;
-    try {
-      const parsed = JSON.parse(trimmed);
-      if (parsed && typeof parsed === 'object') records.push(parsed);
-    } catch { /* skip malformed jsonl line */ }
+    let parsed;
+    try { parsed = JSON.parse(trimmed); } catch { parsed = null; }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw Object.assign(new Error(`Invalid CAD geometry record (line ${index + 1}).`), { code: 'cad_geometry_incomplete' });
+    }
+    records.push(parsed);
   }
+  if (!records.length) throw Object.assign(new Error('Empty CAD geometry file.'), { code: 'cad_geometry_incomplete' });
   return records;
 }
 
@@ -1535,6 +1544,11 @@ export async function runCadBuildPipeline(input = {}, internalOptions = {}) {
         loadedSources.push({ label: f.label, path: f.path, explicitRole: f.explicitRole, records });
       } else if ((f.ext === '.dwg' || f.ext === '.dxf') && input.extractDwg === true) {
         const pf = await runCadPreflight({ filePath: f.path, modelingGoal: 'general' });
+        if (pf.userConfirmationGate?.blockedBy === 'coordinateSafety') {
+          throw Object.assign(new Error(pf.userConfirmationGate.prompt), {
+            code: 'cad_coordinate_shift_required', details: pf.coordinateSafety
+          });
+        }
         const extractedPath = pf?.sourceEvidence?.geometryJsonlPath;
         if (extractedPath) {
           const records = await readJsonlFileRecords(extractedPath, true);
@@ -1591,7 +1605,7 @@ export async function runCadBuildPipeline(input = {}, internalOptions = {}) {
   for (const src of buildingSources) {
     for (const r of src.records) allRecordsFlat.push({ ...r, __src: src.label });
   }
-  const semanticReport = await extractCadSemantics({ primitives: allRecordsFlat });
+  const semanticReport = await extractCadSemantics({ primitives: allRecordsFlat, scopeOptions:input.scopeOptions });
 
   const archPlanRecords = byRole.arch_plan.flatMap(s => s.records);
   const mappingSpec = archPlanRecords.length > 0
@@ -2091,6 +2105,7 @@ export async function runCadBuildPipeline(input = {}, internalOptions = {}) {
       catalogGapCount: catalogBinding.catalogGaps.length,
       catalogGaps: catalogBinding.catalogGaps
     },
+    expectedScopeLedger: semanticReport.expectedScopeLedger,
     semanticHighlights: {
       distinctOpeningCodes: semanticReport.openings?.distinctCodeCount ?? 0,
       openingCategoryTotals: semanticReport.openings?.categoryTotals ?? {},

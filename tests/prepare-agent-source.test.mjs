@@ -9,7 +9,15 @@ import {createHash} from 'node:crypto';
 
 const checkout=path.resolve(import.meta.dirname,'..');
 const run=promisify(execFile);
+
 const required=[
+ 'v27/RevitVersionCompatRules.cs','tests/CoreTests/RevitVersionCompatRulesTests.cs','mcp/tests/revit-multiversion.test.mjs',
+ ...['ifc-step-syntax','ifc-step-reader','ifc-ids-xml','ifc-ids-validator'].map(n=>'mcp/'+n+'.mjs'),
+ ...['ifc-step-syntax','ifc-step-reader','ifc-ids-validator'].map(n=>'mcp/tests/'+n+'.test.mjs'),
+ ...['priority-join-planner','architecture-finish-site-input','sheet-pack','view-region-inspect'].map(n=>'mcp/'+n+'.mjs'),
+ ...['architecture-finish-site','sheet-pack-and-legend','view-region-inspect'].map(n=>'mcp/tests/'+n+'.test.mjs'),
+ ...['ArchitectureFinishAndSite','LegendGeneration','ViewRegionInspect'].flatMap(n=>[
+   'v27/'+n+'Rules.cs','v27/'+n+'Service.cs','tests/CoreTests/'+n+'RulesTests.cs']),
  'mcp/local-family-scan.mjs','mcp/native-model-export.mjs','mcp/native-036-input.mjs','mcp/tests/native-036.test.mjs',
  'v27/FlushTerminalFamilyService.cs',
  ...['MepSystemTypeConfig','MepCurveEndpointNudge','MepSlopedPipe','MepCurveResize','MepRoutingPreferences','MepPenetrationSleeves'].flatMap(n=>['Rules','Service'].map(k=>'v27/'+n+k+'.cs')),

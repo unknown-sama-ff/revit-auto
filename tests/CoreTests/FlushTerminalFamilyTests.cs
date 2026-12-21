@@ -5,6 +5,19 @@ internal static class FlushTerminalFamilyTests
 {
     internal static void Run(Action<string, Action> test)
     {
+        foreach (var windowKind in new[]{"hosted_window","hosted_smoke_awning"})
+            test($"Standalone hosted window validates {windowKind} geometry and refuses inline load",() =>
+            {
+                var op=Input("ExhaustAir");op.Remove("systemType");op["geometryKind"]=windowKind;
+                op["familyName"]="RA_自建_测试窗";op["saveRfaPath"]="RA_自建_测试窗.rfa";
+                op["widthMm"]=3000;op["heightMm"]=600;op["depthMm"]=80;op["count"]=3;
+                Check(op);
+                foreach (var (key,value) in new (string,object)[]{("count",0),("count",1),("depthMm",50),("heightMm",250),("loadIntoProject",true),("saveRfaPath","wrong.rfa")})
+                {
+                    try{Check(new Dictionary<string,object>(op){[key]=value});throw new Exception(key);}
+                    catch(BridgeException){}
+                }
+            });
         test("Seismic support requires lateral side, open rise and explicit coordination artifact", () =>
         {
             var op=Input("ExhaustAir");op.Remove("systemType");

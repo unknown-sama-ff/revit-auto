@@ -3,6 +3,7 @@ import path from 'node:path';
 import { validateOperations } from './workflows.mjs';
 import { newDeliveryDirectory } from './local-files.mjs';
 
+export {inspectVisualQaRegion} from './view-region-inspect.mjs';
 export const VISUAL_QA_CHECKLIST = [
   { id: 'floating_elements', label: '检查是否存在浮空柱、悬空梁、未落底墙或标高错层' },
   { id: 'wall_column_joins', label: '检查柱/梁与填充墙、楼板与非承重墙交接处是否存在几何重叠或未扣减' },
@@ -42,7 +43,7 @@ export async function collectVisualQaBundle({
   const geometryAudit = await callRevit('revit.audit.run', {
     documentIdentity,
     expectedRevision
-  }, signal);
+  }, signal, {preferredAuditScope:'overview'});
 
   const analyticalAudit = includeAnalyticalAudit
     ? await callRevit('revit.structural.analytical_audit', { documentIdentity, expectedRevision }, signal)

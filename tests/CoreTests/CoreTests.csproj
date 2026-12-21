@@ -1,4 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk"><ItemGroup><Compile Include="../../v27/ModelingModePreference.cs" /><Compile Include="../../v27/AutonomousFamilyPreference.cs" /></ItemGroup>
+  <ItemGroup><Compile Include="../../v27/DatumBubbleRules.cs" Link="DatumBubbleRules.cs" /></ItemGroup>
   <ItemGroup><Compile Include="../../v27/BimGovernanceRules.cs" Link="BimGovernanceRules.cs" /><Compile Include="../../v27/BimOperationRules.cs" Link="BimOperationRules.cs" /><Compile Include="../../v27/BimParameterRules.cs" Link="BimParameterRules.cs" /><Compile Include="../../v27/BimVisualRules.cs" Link="BimVisualRules.cs" /><Compile Include="../../v27/BimWorksetsRules.cs" Link="BimWorksetsRules.cs" /></ItemGroup>
   <ItemGroup><Compile Include="..\..\v27\HotReloadPreference.cs" Link="HotReloadPreference.cs" /><Compile Include="..\..\v27\ExecutionAuthorizationPreference.cs" Link="ExecutionAuthorizationPreference.cs" /><Compile Include="..\..\v27\GitHubUpdateRules.cs" Link="GitHubUpdateRules.cs" /></ItemGroup>
   <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable></PropertyGroup>
@@ -70,4 +71,18 @@
     <Compile Include="../../v27/DomesticColdRouteRules.cs" Link="DomesticColdRouteRules.cs" />
   </ItemGroup>
   <ItemGroup><Compile Include="../../v27/BridgeRuntimeHealth.cs" Link="BridgeRuntimeHealth.cs" /><Compile Include="../../v27/CoordinationRoutingRules.cs" Link="CoordinationRoutingRules.cs" /></ItemGroup>
+  <ItemGroup>
+    <Compile Include="../../v27/BridgeInstanceRules.cs" Link="BridgeInstanceRules.cs" />
+    <Compile Include="../../v27/ModalDialogPolicyRules.cs" Link="ModalDialogPolicyRules.cs" />
+    <Compile Include="../../v27/ModalDialogPolicyPreference.cs" Link="ModalDialogPolicyPreference.cs" />
+    <Compile Include="../../v27/ApiHelpRules.cs" Link="ApiHelpRules.cs" />
+    <Compile Include="../../v27/ArchitectureFinishAndSiteRules.cs" Link="ArchitectureFinishAndSiteRules.cs" />
+    <Compile Include="../../v27/LegendGenerationRules.cs" Link="LegendGenerationRules.cs" />
+    <Compile Include="../../v27/ViewRegionInspectRules.cs" Link="ViewRegionInspectRules.cs" />
+    <Compile Include="../../v27/RevitVersionCompatRules.cs" Link="RevitVersionCompatRules.cs" />
+    <Compile Include="../../v27/PlanReferenceRules.cs" Link="PlanReferenceRules.cs" />
+  </ItemGroup>
+  <ItemGroup><Compile Include="../../v27/StageCheckpointSavePreference.cs" Link="StageCheckpointSavePreference.cs" /><Compile Include="../../v27/StageCheckpointFiles.cs" Link="StageCheckpointFiles.cs" /><Compile Include="../../v27/StageCheckpointSaveRules.cs" Link="StageCheckpointSaveRules.cs" /></ItemGroup>
+  <ItemGroup><Compile Include="../../v27/CompletenessAuditRules.cs" Link="CompletenessAuditRules.cs" /></ItemGroup>
+  <ItemGroup><Compile Include="../../v27/ModelAuditScope.cs" Link="ModelAuditScope.cs" /></ItemGroup>
 </Project>

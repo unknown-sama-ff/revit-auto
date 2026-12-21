@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
+import { extractCadSemantics } from '../cad-semantic-extractor.mjs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import {
@@ -19,6 +21,43 @@ import {
 import { parseCliArgs, runCli } from '../cad-build-cli.mjs';
 import { extractStructuralColumns, extractStructuralFoundations } from '../cad-structural-solver.mjs';
 import { validateOperations } from '../workflows.mjs';
+
+test('native CAD sidecars require a completed run and matching bytes even when the last line is valid', async t => {
+  const dir = path.join(import.meta.dirname, '../../exports', 'cad-preflight-' + randomUUID().replaceAll('-', ''));
+  await fs.mkdir(dir, { recursive: true });
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'geometry.jsonl');
+  const text = '{"t":"TEXT","v":"A","p":[0,0]}\r\n';
+  await fs.writeFile(file, text);
+  const read = () => extractCadSemantics({ geometryJsonlPath: file });
+  const writeReceipt = data => fs.writeFile(path.join(dir, 'manifest.json'), '\uFEFF' + JSON.stringify(data));
+  const incomplete = { code: 'cad_geometry_incomplete' };
+  await assert.rejects(read(), incomplete);
+  await writeReceipt({ status: 'failed-unaccepted', stallReason: 'total_timeout' });
+  await assert.rejects(read(), { ...incomplete, message: /total_timeout/ });
+  for (const allowLocalFs of [false, true]) {
+    await assert.rejects(runCadBuildPipeline({ files: [file] }, { allowLocalFs }), incomplete);
+  }
+  const receipt = { status: 'cad-preflight-complete-review-logs', consoleExitCode: 0,
+    artifacts: { 'geometry.jsonl': { bytes: Buffer.byteLength(text), sha256: createHash('sha256').update(text).digest('hex').toUpperCase() } } };
+  await writeReceipt({ ...receipt, status: 'cad-preflight-window-review-logs', modelWindow: {} });
+  await assert.rejects(read(), incomplete);
+  await writeReceipt(receipt);
+  assert.equal((await read()).totalRecordsScanned, 1);
+  await fs.writeFile(file, text.replace('"A"', '"B"'));
+  await assert.rejects(read(), { ...incomplete, message: /SHA-256/ });
+});
+
+test('commercial CAD pipeline rejects malformed rows and empty files before classifying a partial input', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cad-invalid-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'drawing.jsonl');
+  for (const bad of ['{"t":', '[]', 'null', '42', '']) {
+    await fs.writeFile(file, bad ? '{"t":"LINE"}\n' + bad : '\n');
+    await assert.rejects(runCadBuildPipeline({ files: [file] }, { allowLocalFs: true }),
+      { code: 'cad_geometry_incomplete', message: bad ? /line 2/ : /Empty/ });
+  }
+});
 
 function makeGridBubble(label, x, y, layer = 'A-GRID-BUBBLE') {
   return {

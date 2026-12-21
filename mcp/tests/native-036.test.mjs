@@ -1,3 +1,4 @@
+import {native036Features as nativeWindowFeatures} from '../native-036-input.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import os from 'node:os';
@@ -7,6 +8,7 @@ import {validateOperations} from '../workflows.mjs';
 import {mepAuthoringFeatures} from '../mep-authoring-input.mjs';
 import {scanLocalFamilies,parseRevitRegistry} from '../local-family-scan.mjs';
 import {exportNativeModel} from '../native-model-export.mjs';
+
 import {callRevit} from '../bridge.mjs';
 
 const pt=(xMm=0,yMm=0,zMm=0)=>({xMm,yMm,zMm});
@@ -214,6 +216,25 @@ test('isolated lighting retrofit accepts only an exact existing generated-family
  await assert.rejects(callRevit('revit.plan.create',{operations:[op],executionMode:'group_isolated',documentIdentity:'pin',expectedRevision:0}),e=>e.code==='lighting_retrofit_requires_isolation');
 });
 
+test('specialty door: isolated local artifact, distinct schedule intent, no certifying or mixed plans', async () => {
+  const root = 'Q' + ':/synthetic/';
+  const door = {operationType:'generate_parametric_family',geometryKind:'hosted_specialty_door',
+    templatePath:root+'blank.rft',saveRfaPath:root+'RA_自建_协调样门.rfa',familyName:'RA_自建_协调样门',
+    loadIntoProject:false,widthMm:1250,heightMm:2100,depthMm:95,frameWidthMm:32,leafThicknessMm:12,
+    doorIntent:'frosted_shower',leafCount:1};
+  const rated = {...door,doorIntent:'steel_fire_coordination',fireClass:'乙',leafCount:2};
+  for(const op of [door,rated,{...door,doorIntent:'accessible_swing',hingeSide:'right',swingDirection:'negative'},
+    {...door,doorIntent:'steel_exterior',leafCount:2,frameNormalOffsetMm:-75}]) assert.doesNotThrow(()=>validateOperations([op]));
+  assert.deepEqual(mepAuthoringFeatures([door,rated]),['hosted-specialty-door-v1']);
+  for(const diff of [{loadIntoProject:true},{doorIntent:'steel_fire_coordination'},{fireClass:'甲'},{leafCount:2},
+    {widthMm:1900},{leafThicknessMm:96},{frameNormalOffsetMm:201},{frameNormalOffsetMm:"75"},{saveRfaPath:root+'other.rfa'},{templatePath:root+'../unsafe.rft'},
+    {swingDirection:'both'},{productCertified:true},{leafCount:'1'},{familyName:'base'}])rejects({...door,...diff});
+  rejects({...rated,hingeSide:'left'}); rejects({...rated,fireClass:'certified'});
+  assert.throws(()=>validateOperations([door,rated]),/standalone/);
+  await assert.rejects(callRevit('revit.plan.create',{operations:[door],executionMode:'group_isolated',
+    documentIdentity:'pin',expectedRevision:0}), e=>e.code==='operation_requires_atomic');
+});
+
 test('mixed tray tee requires all independently sized ports and isolated geometry generation',async()=>{
  const {validateNative036Operation,native036Features}=await import('../native-036-input.mjs');
  const tee={operationType:'generate_parametric_family',geometryKind:'mep_mixed_tray_tee',familyName:'RA_自建_桥架水平三通',templatePath:'C:/test/blank.rft',saveRfaPath:'C:/test/new.rfa',loadIntoProject:false,westWidthMm:400,westHeightMm:150,eastWidthMm:600,eastHeightMm:200,branchWidthMm:800,branchHeightMm:200,armExtensionMm:100};
@@ -231,4 +252,45 @@ test('port-led tray uses a narrow exact metadata allowlist',()=>{
    knot:[0,0,0],minClearanceMm:2200,legs:[11,12,13].map(anchorElementId=>({anchorElementId,anchorConnectorId:0,waypoints:[]}))};
  assert.doesNotThrow(()=>validateOperations([{...o,expectedMetadataIds:[91,92,93]}]));
  for(const expectedMetadataIds of [[],[91,91],[11],[30],[1,2,3,4,5,6,7],[0],['91'],[91.5]]) rejects({...o,expectedMetadataIds});
+});
+
+test('IFC accepts only the exact native empty export rollback revision',async()=>{
+  const args={documentIdentity:'copy',expectedRevision:7,outputDirectory:'C:/fixtures/exports',fileName:'test.ifc'};
+  const receipt={documentIdentity:'copy',documentRevision:8,documentRequestedRevision:7,emptyExportRollback:true,
+    saved:false,exported:true,documentModifiedBefore:true,documentModifiedAfter:true,outputPath:'C:/fixtures/export.ifc',bytes:45,sha256:'b'.repeat(64)};
+  assert.equal((await exportNativeModel('ifc',args,async()=>receipt)).modelUnchanged,true);
+  for(const bad of [{emptyExportRollback:false},{documentRequestedRevision:6},{documentRevision:9},{documentModifiedAfter:false},{documentIdentity:'other'}])
+    await assert.rejects(exportNativeModel('ifc',args,async()=>({...receipt,...bad})),{code:'native_model_export_unverified'});
+  const {fileName,...pin}=args;
+  await assert.rejects(exportNativeModel('dwg',{...pin,viewId:25},async()=>({...receipt,files:[{outputPath:'C:/fixtures/export.dwg',bytes:45,sha256:receipt.sha256}]})),{code:'native_model_export_unverified'});
+});
+
+test('hosted window protocol gates both geometry variants and bounds explicit normal offsets',()=> {
+  for(const geometryKind of ['hosted_window','hosted_smoke_awning']){
+    const op={operationType:'generate_parametric_family',geometryKind,familyName:'RA_Gen_Synthetic_Window',
+      templatePath:'fixture.rft',saveRfaPath:'RA_Gen_Synthetic_Window.rfa',loadIntoProject:false,
+      widthMm:1200,heightMm:900,depthMm:80,count:2};
+    for(const delta of [{},{frameNormalOffsetMm:0},{frameNormalOffsetMm:-45},{frameNormalOffsetMm:100}]){
+      const candidate={...op,...delta};
+      assert.doesNotThrow(()=>validateOperations([candidate]));
+      assert.ok(nativeWindowFeatures([candidate]).includes('hosted-window-center-v1'));
+    }
+    for(const delta of [{frameNormalOffsetMm:100.001},{frameNormalOffsetMm:'20'},
+      {frameNormalOffsetMm:NaN},{frameNormalOffsetMm:null},{loadIntoProject:true},{unreviewedOffsetMm:1},
+      {saveRfaPath:'different.rfa'}])
+      assert.throws(()=>validateOperations([{...op,...delta}]));
+  }
+});
+
+test('guarded window replacement does not allow aperture resizing or flush-door semantics',()=>{
+  const op={operationType:'change_hosted_opening_type',elementId:18,typeId:42};
+  assert.doesNotThrow(()=>validateOperations([op]));
+  assert.ok(!nativeWindowFeatures([op]).includes('hosted-window-center-v1'));
+  const exact={...op,expectedWindowFrameNormalOffsetMm:0};
+  assert.doesNotThrow(()=>validateOperations([exact]));
+  assert.ok(nativeWindowFeatures([exact]).includes('hosted-window-center-v1'));
+  for(const delta of [{allowSizeChange:true},{requireFlushFrame:true},
+    {expectedWindowFrameNormalOffsetMm:-100.01},{expectedWindowFrameNormalOffsetMm:null},
+    {expectedWindowFrameNormalOffsetMm:'0'}])
+    assert.throws(()=>validateOperations([{...exact,...delta}]));
 });

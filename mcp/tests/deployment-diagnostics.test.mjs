@@ -19,7 +19,8 @@ test('both installation entry points expose read-only diagnostics before any wri
  assert.match(helper,/InstallationLocation/);
  assert.match(helper,/DriveType -ne 'Fixed'/);
  assert.match(helper,/Loopback/);
- assert.match(helper,/\.Wait\(800\)/);
+ assert.match(helper,/GetActiveTcpListeners/);
+ assert.doesNotMatch(helper,/\.Connect(?:Async)?\(/);
 });
 
 test('dry-run reports invalid API, stale manifest, absent core and unreachable listener without installer side effects',t=>{

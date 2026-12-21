@@ -208,6 +208,7 @@ public sealed class ConnectionStatus : IExternalCommand
         }
     }
 
+
     public Result Execute(ExternalCommandData commandData, ref string message, ElementSet elements)
     {
         var uiApp = commandData.Application;
@@ -234,7 +235,8 @@ public sealed class ConnectionStatus : IExternalCommand
             DocumentRevision: revision,
             DocumentSaved: saved,
             RuntimeDirectory: RuntimeFiles.DirectoryPath,
-            ErrorMessage: App.LastError);
+            ErrorMessage: App.LastError,
+            DocumentPath: doc?.PathName);
 
         try
         {

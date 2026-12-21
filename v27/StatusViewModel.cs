@@ -67,7 +67,8 @@ public sealed record PluginStatusSnapshot(
     long? DocumentRevision,
     bool? DocumentSaved,
     string RuntimeDirectory,
-    string? ErrorMessage)
+    string? ErrorMessage,
+    string? DocumentPath = null)
 {
     public string EndpointDisplay => GetEndpointDisplay(UiLanguage.ZhCn);
 
@@ -133,8 +134,8 @@ public static class StatusViewModel
     public static string FormatModelingModeSummary(string mode, UiLanguage language = UiLanguage.ZhCn) =>
         language == UiLanguage.EnUs
             ? (mode == "precision"
-                ? "Confirm drawing conflicts, family deviations, missing parameters, and sample prototypes item by item."
-                : "Follow clear drawing callouts and standard defaults, batching after sample verification with unchanged clash and accuracy gates.")
+                ? "Confirm drawing conflicts, family deviations, and samples item by item; formal issue requires full 5-dimension checks."
+                : "Follow clear callouts and defaults to deliver a continuable base model quickly; defer deep checks and allow stage checkpoints when enabled.")
             : ModelingKickoff.Summary(mode);
 
     public static string FormatBatchChoiceLabel(
@@ -255,6 +256,24 @@ public static class StatusViewModel
             ? (!hostAvailable ? "Not launched by hot-reload host" : (enabled ? "Ready" : "Disabled"))
             : (!hostAvailable ? "未由热重载宿主启动" : (enabled ? "已就绪" : "已关闭"));
 
+    internal static string FormatStageCheckpointSummary(StageCheckpointSaveSettings settings, UiLanguage language = UiLanguage.ZhCn)
+    {
+        var cap = language == UiLanguage.EnUs
+            ? $"Keep up to {settings.MaxBackups}"
+            : $"保留上限 {settings.MaxBackups} 份";
+        if (!string.IsNullOrWhiteSpace(settings.LastBackupPath) && settings.LastSavedUtc is DateTimeOffset savedUtc)
+        {
+            var fileName = Path.GetFileName(settings.LastBackupPath);
+            var localTime = savedUtc.ToLocalTime().ToString("MM-dd HH:mm");
+            return language == UiLanguage.EnUs
+                ? $"{cap} · Last backup: {fileName} ({localTime})"
+                : $"{cap} · 最近备份：{fileName}（{localTime}）";
+        }
+        return language == UiLanguage.EnUs
+            ? $"{cap} · No checkpoint yet for active model"
+            : $"{cap} · 当前模型尚无检查点记录";
+    }
+
     internal static string TranslateUpdateStage(string stage, UiLanguage language)
     {
         if (language != UiLanguage.EnUs)
@@ -287,7 +306,8 @@ public static class StatusViewModel
                   : string.Empty);
         sb.AppendLine(docLine);
         var settings = ModelingModePreference.Read(snapshot.RuntimeDirectory);
-        sb.AppendLine($"Coordination: {settings.Mode} | Min clearance: {settings.MinClearanceMm} mm | Autonomous RA_Gen families: {AutonomousFamilyPreference.Read(snapshot.RuntimeDirectory)}");
+        var checkpoint = StageCheckpointSavePreference.Read(snapshot.RuntimeDirectory, snapshot.DocumentPath);
+        sb.AppendLine($"Coordination: {settings.Mode} | Min clearance: {settings.MinClearanceMm} mm | Autonomous RA_Gen families: {AutonomousFamilyPreference.Read(snapshot.RuntimeDirectory)} | Checkpoint save: {(checkpoint.Enabled ? "on" : "off")} (max {checkpoint.MaxBackups})");
         if (health is not null || hotReloadReady is not null)
         {
             var healthParts = new List<string>();

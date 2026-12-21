@@ -802,12 +802,21 @@ internal sealed class ObsidianPrismStatusWindow : Window
         var (familyRow, saveFamily) = BuildAutonomousFamilyRow(error);
         stack.Children.Add(familyRow);
 
-        // 4. Standing execution authorization toggle row
+        // 4. Stage checkpoint auto-save independent toggle row
+        stack.Children.Add(CreateRowDivider());
+        var (checkpointRow, saveStageCheckpoint) = BuildStageCheckpointSaveRow(error);
+        stack.Children.Add(checkpointRow);
+
+        stack.Children.Add(CreateRowDivider());
+        var (modalDialogRows, saveModalDialogs) = BuildModalDialogPolicyRows(error);
+        stack.Children.Add(modalDialogRows);
+
+        // 5. Standing execution authorization toggle row
         stack.Children.Add(CreateRowDivider());
         var (approvalRow, saveApproval) = BuildExecutionApprovalRow();
         stack.Children.Add(approvalRow);
 
-        // 5. Hot-reload toggle row
+        // 6. Hot-reload toggle row
         stack.Children.Add(CreateRowDivider());
         var (hotReloadRow, saveHotReload) = BuildHotReloadRow();
         stack.Children.Add(hotReloadRow);
@@ -826,6 +835,19 @@ internal sealed class ObsidianPrismStatusWindow : Window
 
             var familyOk = saveFamily();
             if (!familyOk)
+            {
+                selectTab?.Invoke(1);
+                return false;
+            }
+
+            var checkpointOk = saveStageCheckpoint();
+            if (!checkpointOk)
+            {
+                selectTab?.Invoke(1);
+                return false;
+            }
+
+            if (!saveModalDialogs())
             {
                 selectTab?.Invoke(1);
                 return false;
@@ -1038,6 +1060,178 @@ internal sealed class ObsidianPrismStatusWindow : Window
 
         return (row, SaveFamily);
     }
+
+    private (UIElement Row, Func<bool> Save) BuildStageCheckpointSaveRow(TextBlock sharedError)
+    {
+        var runtime = RuntimeFiles.DirectoryPath;
+        var initial = StageCheckpointSavePreference.Read(runtime, snapshot.DocumentPath);
+
+        var wrapper = new StackPanel();
+        var row = new Grid();
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var leftGroup = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        leftGroup.Children.Add(new TextBlock
+        {
+            Text = L("阶段自动检查点保存", "Stage Checkpoint Save"),
+            Foreground = TextPrimary,
+            FontSize = 14,
+            FontWeight = FontWeights.Medium,
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        leftGroup.Children.Add(CreateInfoBadge(
+            L("阶段自动检查点保存", "Stage Checkpoint Auto-Save"),
+            L(
+                "每阶段通过原生健康门禁后，自动执行「先备份再保存（Backup-Before-Save）」：\n· 关闭（默认）：仅在人工按 Ctrl+S 或明确授权时保存。\n· 开启：快速出模阶段通过门禁（0 原生警告、0 未登记硬碰、无异常删除）后，先拷贝旧 .rvt 到同目录 _checkpoints/ 并校验 SHA-256，再原位执行 Document.Save()，滚动保留最近备份；精细建模仍需本次明确授权。",
+                "Automatically runs Backup-Before-Save after a stage passes native health gates:\n· OFF (default): Only save via manual Ctrl+S or explicit per-run authorization.\n· ON: In Fast mode, once a stage passes health gates (0 warnings, 0 unregistered hard clashes, no unexplained deletions), copies the existing .rvt to _checkpoints/ with SHA-256 verification before in-place Document.Save() and prunes old plugin backups; Precision mode still requires explicit authorization.")));
+        Grid.SetColumn(leftGroup, 0);
+
+        var rightGroup = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        var stateText = new TextBlock
+        {
+            FontSize = 12.5,
+            FontWeight = FontWeights.Medium,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 10, 0)
+        };
+        var toggle = new CheckBox
+        {
+            IsChecked = initial.Enabled,
+            Cursor = Cursors.Hand,
+            VerticalAlignment = VerticalAlignment.Center,
+            Template = ToggleSwitchTemplate.Value,
+            ToolTip = CreatePrismToolTip(null, L("开启或关闭阶段门禁通过后的先备份再保存（Backup-Before-Save）", "Toggle Backup-Before-Save automatic stage checkpoints"))
+        };
+        ToolTipService.SetInitialShowDelay(toggle, 0);
+        ToolTipService.SetBetweenShowDelay(toggle, 0);
+
+        void UpdateStateLabel()
+        {
+            var on = toggle.IsChecked == true;
+            stateText.Text = on ? L("已开启", "Enabled") : L("已关闭", "Disabled");
+            stateText.Foreground = on ? EmeraldBrush : TextMuted;
+        }
+        UpdateStateLabel();
+        toggle.Checked += (_, _) => { UpdateStateLabel(); sharedError.Visibility = Visibility.Collapsed; };
+        toggle.Unchecked += (_, _) => { UpdateStateLabel(); sharedError.Visibility = Visibility.Collapsed; };
+
+        rightGroup.Children.Add(stateText);
+        rightGroup.Children.Add(toggle);
+        Grid.SetColumn(rightGroup, 1);
+
+        row.Children.Add(leftGroup);
+        row.Children.Add(rightGroup);
+        wrapper.Children.Add(row);
+
+        wrapper.Children.Add(new TextBlock
+        {
+            Text = StatusViewModel.FormatStageCheckpointSummary(initial, currentLanguage),
+            Foreground = TextMuted,
+            FontSize = 11.5,
+            Margin = new Thickness(0, 6, 0, 0),
+            TextWrapping = TextWrapping.Wrap
+        });
+
+        bool SaveStageCheckpoint()
+        {
+            var enable = toggle.IsChecked == true;
+            if (enable != initial.Enabled && !StageCheckpointSavePreference.Write(runtime, enable, initial.MaxBackups))
+            {
+                sharedError.Text = L("未能保存阶段检查点保存设置。", "Failed to save stage checkpoint setting.");
+                sharedError.Visibility = Visibility.Visible;
+                return false;
+            }
+            initial = initial with { Enabled = enable };
+            return true;
+        }
+
+        return (wrapper, SaveStageCheckpoint);
+    }
+
+
+    private (UIElement Row, Func<bool> Save) BuildModalDialogPolicyRows(TextBlock sharedError)
+    {
+        var runtime = RuntimeFiles.DirectoryPath;
+        var initial = ModalDialogPolicyPreference.Read(runtime);
+        var wrapper = new StackPanel();
+        var reminder = AddToggle(L("自动取消保存提醒（永不保存）", "Cancel Save Reminders (Never Save)"),
+            L("只取消已识别的保存提醒。不会保存模型；测试副本生命周期租约期间不自动关闭任何弹窗。",
+              "Cancels only recognized save reminders. Never saves models or dismisses dialogs during a test-copy lifecycle lease."),
+            initial.ConfiguredAutoCloseSaveReminder, initial.AllDisabledByEnvironment || initial.SaveReminderDisabledByEnvironment);
+        wrapper.Children.Add(CreateRowDivider());
+        var toolFailure = AddToggle(L("自动关闭外部工具失败通知", "Dismiss External Tool Failure Notices"),
+            L("仅关闭已识别的失败通知。不确认未知错误，也不继续失败的操作。",
+              "Dismisses only recognized failure notices. It does not acknowledge unknown errors or continue failed operations."),
+            initial.ConfiguredAutoCloseExternalToolFailure, initial.AllDisabledByEnvironment || initial.ExternalToolFailureDisabledByEnvironment);
+
+        if (initial.ConfigStatus == "invalid_fail_closed")
+            wrapper.Children.Add(new TextBlock
+            {
+                Text = L("本地策略无效，两项自动关闭均已停用。", "Invalid local policy. Both automatic dismissals are disabled."),
+                Foreground = TextMuted, FontSize = 11.5, TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 6, 0, 0)
+            });
+
+        CheckBox AddToggle(string title, string description, bool enabled, bool environmentDisabled)
+        {
+            var row = new Grid();
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var label = new TextBlock { Text = title, Foreground = TextPrimary, FontSize = 14,
+                FontWeight = FontWeights.Medium, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
+            ToolTipService.SetToolTip(label, description);
+            var toggle = new CheckBox
+            {
+                IsChecked = enabled && !environmentDisabled, IsEnabled = !environmentDisabled, Cursor = Cursors.Hand,
+                Template = ToggleSwitchTemplate.Value, VerticalAlignment = VerticalAlignment.Center,
+                ToolTip = CreatePrismToolTip(null, environmentDisabled
+                    ? L("此项被环境变量强制禁用。", "Disabled by the environment.") : description)
+            };
+            System.Windows.Automation.AutomationProperties.SetName(toggle, title);
+            ToolTipService.SetShowOnDisabled(toggle, true);
+            Grid.SetColumn(toggle, 1);
+            row.Children.Add(label);
+            row.Children.Add(toggle);
+            wrapper.Children.Add(row);
+            if (environmentDisabled)
+                wrapper.Children.Add(new TextBlock { Text = L("被环境变量禁用", "Disabled by environment"),
+                    Foreground = TextMuted, FontSize = 11.5 });
+            return toggle;
+        }
+
+        bool Save()
+        {
+            var a = reminder.IsEnabled ? reminder.IsChecked == true : initial.ConfiguredAutoCloseSaveReminder;
+            var b = toolFailure.IsEnabled ? toolFailure.IsChecked == true : initial.ConfiguredAutoCloseExternalToolFailure;
+            var aChanged = a != initial.ConfiguredAutoCloseSaveReminder;
+            var bChanged = b != initial.ConfiguredAutoCloseExternalToolFailure;
+            if (!aChanged && !bChanged) return true;
+            var latest = ModalDialogPolicyPreference.Read(runtime);
+            if (!ModalDialogPolicyPreference.Write(runtime, aChanged ? a : latest.ConfiguredAutoCloseSaveReminder,
+                    bChanged ? b : latest.ConfiguredAutoCloseExternalToolFailure))
+            {
+                sharedError.Text = L("未能保存弹窗策略。", "Failed to save the modal dialog policy.");
+                sharedError.Visibility = Visibility.Visible;
+                return false;
+            }
+            initial = ModalDialogPolicyPreference.Read(runtime);
+            reminder.IsChecked = reminder.IsEnabled && initial.ConfiguredAutoCloseSaveReminder;
+            toolFailure.IsChecked = toolFailure.IsEnabled && initial.ConfiguredAutoCloseExternalToolFailure;
+            return true;
+        }
+
+        return (wrapper, Save);
+    }
+
 
     private static Border CreateRowDivider() => new()
     {
@@ -2111,6 +2305,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
         copyButton.Margin = new Thickness(10, 0, 0, 0);
         copyButton.Click += (_, _) => CopyStatusToClipboard();
         leftActions.Children.Add(copyButton);
+
 
         Grid.SetColumn(leftActions, 0);
 

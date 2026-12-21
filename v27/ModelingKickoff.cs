@@ -7,7 +7,40 @@ public sealed class ModelingKickoff
     public sealed record Request(string Id, string DocumentIdentity, long Revision, string CurrentMode, string RequestedMode, string Scope, DateTime ExpiresAtUtc, string State)
     {
         public string? StrategyPreset { get; init; }
+        public ModePolicy ModelingPolicy => Policy(RequestedMode);
     }
+    public sealed record ModePolicy(
+        string Mode, string Label, string Summary, bool RequiresKickoffConfirmation,
+        string AmbiguityHandling, string SampleApproval, string MepCoordination,
+        string[] ArchitectureStructurePriorities, string DrawingReview, string[] DeferredChecks,
+        string[] StageGates, string[] FormalIssueGates, bool FormalIssueRequiresPrecision,
+        bool AutomaticCheckpointRequiresOptIn, bool AutomaticCheckpointAtHealthyStage,
+        bool RefineInSameDocument, bool RequiresFreshKickoffOnModeChange)
+    {
+        public string StageCompleteness => "always_report_nonblocking";
+        public string PrecisionCompleteness => "same_revision_zero_omission";
+    }
+
+    // A policy describes workflow, never a grant to edit, save, or issue.
+    public static ModePolicy Policy(string mode)
+    {
+        if (!IsMode(mode)) throw new ArgumentException("Invalid modeling mode.", nameof(mode));
+        var fast = mode == "fast";
+        return new(mode, Label(mode), Summary(mode), true,
+            fast ? "recommend_and_log_noncritical" : "confirm_critical_with_evidence",
+            fast ? "validate_first_article_then_batch" : "operator_confirm_each_sample",
+            fast ? "controlled_auto_if_coordination_enabled" : "detailed_if_coordination_enabled",
+            new[] { "primary_structure", "main_envelope", "standard_openings", "room_boundaries" },
+            fast ? "basic_layout" : "all_sheet_visual_declutter",
+            fast ? new[] { "iterative_png_datum_cleanup", "special_family_normal_mm", "deep_endpoint_review" }
+                 : Array.Empty<string>(),
+            new[] { "no_native_warnings", "no_unregistered_hard_clashes", "no_unexplained_deletions" },
+            new[] { "full_clashes_and_warnings", "special_family_fit", "endpoint_construction_audit",
+                    "all_sheet_visual_declutter", "boq_ifc4_one_to_one", "same_revision_zero_omission" },
+            FormalIssueRequiresPrecision: true, AutomaticCheckpointRequiresOptIn: true,
+            AutomaticCheckpointAtHealthyStage: fast, RefineInSameDocument: true, RequiresFreshKickoffOnModeChange: true);
+    }
+
     private readonly Func<string, bool> persist;
     private Request? request;
     public ModelingKickoff(string? mode, Func<string, bool> persist)

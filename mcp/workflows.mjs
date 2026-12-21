@@ -1,6 +1,7 @@
+import {archFinishSiteOperations,validateArchitectureFinishSiteOperation,validateLegendGenerationOperation} from './architecture-finish-site-input.mjs';
 import {validateWave2HeatmapView} from './wave2-compliance.mjs';
 import {validateDrawingProjection,validateDrawingDimension} from './drawing-040-input.mjs';
-import {isFlushTerminal,isMixedTrayTee,isCoordinationExecution,validateNative036Operation} from './native-036-input.mjs';
+import {isSpecialtyDoor,isFlushTerminal,isMixedTrayTee,isCoordinationExecution,validateNative036Operation} from './native-036-input.mjs';
 import {bimOperationNames,validateBimOperation} from './bim-governance.mjs';
 import {isLightingRetrofit,validateLightingRetrofit,isSupportFrame,validateSupportFrame,isAutonomousCoordinationFamily,validateAutonomousCoordinationFamily,isSleeveGeneration,validateSleeveGeneration,isInlineAccessoryGeneration,validateInlineAccessoryGeneration,validateDuctFacePlacement,validatePipeTypeConfiguration} from './mep-authoring-input.mjs';
 import {validateLightingMove} from './lighting-move.mjs';
@@ -10,6 +11,7 @@ import {loadFamilyOperationSchema} from './family-load.mjs';
 import {electricalWireOperations} from './electrical-wire.mjs';
 import {electricalCircuitOperations} from './electrical-circuit.mjs';
 import {electricalSheetOperations} from './electrical-sheet.mjs';
+import {validateDatumBubblePlan} from './datum-bubble-lanes.mjs';
 import {drawingPlacementMoveSchema,viewportLabelMoveSchema,drawingPlacementOperations,parseDrawingPlacementInput} from './drawing-placement.mjs';
 import {validateStructuralColumn,validateGrid} from './architecture-rules.mjs';
 import {validateTitleBlockChange,validateTitleBlockChangePlan,titleBlockChangeOperations} from './titleblock-change.mjs';
@@ -26,6 +28,7 @@ import {validateElectricalRun,validateElectricalRunPlan} from './electrical-runs
 import {connectionPrefixes,validateConnectionTopology} from './mep-connection-contracts.mjs';
 
 export const OPERATIONS = new Set([
+  ...archFinishSiteOperations, 'create_family_legend',
   ...bimOperationNames,
   'move_lighting_fixtures','adjust_structural_endpoints','create_family_instance','duplicate_type','duplicate_architecture_type','set_parameter','delete_element','rollback_ai_batch','refresh_qa_coordination_view','place_qa_issue_markers','clear_qa_issue_markers','load_family',
   'create_level','create_grid','create_structural_column','create_structural_beam','create_isolated_foundation','create_wall_foundation','create_rebar_set','create_rebar_stirrup','create_ceiling','create_wall','create_floor','create_opening','create_room','create_stair','create_railing','configure_curtain_wall_type','configure_railing_type','create_material','duplicate_material','create_footprint_roof','assign_material','set_compound_layer_material','set_compound_layer_width','set_compound_layers','create_fill_pattern','set_material_appearance','paint_face','create_direct_shape','edit_slab_shape','create_toposolid','create_room_separation','create_model_line','create_filled_region','move_elements','rotate_elements','copy_elements','mirror_elements','join_geometry',
@@ -41,7 +44,7 @@ export const OPERATIONS = new Set([
   'configure_wall_cross_section','set_coreless_compound_layers','create_analytical_member','create_analytical_panel',
   'create_mep_space','create_hvac_zone','create_mep_system','set_element_phase','manage_design_option',
   'create_sheet','create_schedule',
-  'create_panel_schedule','configure_view','place_viewport','move_drawing_placement','move_viewport_label','change_titleblock_type','change_hosted_opening_type','create_pipe','create_duct','connect_elements','create_fitting','create_tag','create_dimension','create_text_note','create_detail_line'
+  'create_panel_schedule','configure_view','place_viewport','move_drawing_placement','move_viewport_label','change_titleblock_type','move_datum_bubble','change_hosted_opening_type','create_pipe','create_duct','connect_elements','create_fitting','create_tag','create_dimension','create_text_note','create_detail_line'
 ]);
 
 function requireField(value, field) {
@@ -193,6 +196,7 @@ export function validateSprinklerDeferral(ops, gate) {
 export function validateOperations(operations, {mepRouteGate=false}={}) {
   if (!Array.isArray(operations) || operations.length < 1 || operations.length > 1000) throw new Error('A plan needs 1..1000 operations.');
   const normalized = operations.map(stripGroupKey);
+  validateDatumBubblePlan(normalized);
   validateSprinklerDeferral(normalized,mepRouteGate);
   if(normalized.length!==1&&normalized.some(o=>o&&Object.hasOwn(o,"createCoordinationPanelDistribution")))
     throw new Error("Coordination panel distribution requires one isolated panel replacement.");
@@ -216,6 +220,8 @@ export function validateOperations(operations, {mepRouteGate=false}={}) {
   if(normalized.some(op=>op?.operationType==='move_viewport_label')&&normalized.length!==1)throw new Error('Viewport label changes must be the only operation in a reviewed plan.');
   if(normalized.some(op=>op?.operationType==='move_lighting_fixtures')&&normalized.length!==1)throw new Error('A lighting move must be the only operation in the reviewed plan.');
   if(normalized.some(isFoundationGeneration) && normalized.length!==1) throw new Error("Foundation RFA generation must be the only operation in a reviewed plan.");
+  if (normalized.some(isSpecialtyDoor) && normalized.length !== 1)
+    throw new Error('Hosted specialty door generation must be a standalone atomic plan.');
   if (normalized.some(op=>isSupportFrame(op)||isLightingRetrofit(op)||isInlineAccessoryGeneration(op)||isFlushTerminal(op)||isMixedTrayTee(op)||isSleeveGeneration(op)||isAutonomousCoordinationFamily(op)) && normalized.length !== 1)
     throw new Error('Inline MEP RFA generation must be a standalone atomic plan.');
   const known = new Set(), duplicateTypeAliases = new Set(),movedPlacements=new Set(),gridNames=new Set(),newSheetNumbers=new Set();
@@ -345,9 +351,13 @@ export function validateOperations(operations, {mepRouteGate=false}={}) {
       case 'change_titleblock_type': validateTitleBlockChange(op); break;
       case 'change_hosted_opening_type':
         if (!Number.isSafeInteger(op.elementId) || op.elementId <= 0 || !Number.isSafeInteger(op.typeId) || op.typeId <= 0 ||
-            Object.keys(op).some(key => !['operationType', 'id', 'dependencies', 'elementId', 'typeId', 'allowSizeChange'].includes(key)) ||
-            (Object.hasOwn(op,'allowSizeChange') && typeof op.allowSizeChange !== 'boolean'))
-          throw new Error('change_hosted_opening_type requires explicit existing elementId and typeId and optional boolean allowSizeChange.');
+            Object.keys(op).some(key => !['operationType', 'id', 'dependencies', 'elementId', 'typeId', 'allowSizeChange', 'requireFlushFrame', 'expectedWindowFrameNormalOffsetMm'].includes(key)) ||
+            (Object.hasOwn(op,'allowSizeChange') && typeof op.allowSizeChange !== 'boolean') ||
+            (Object.hasOwn(op,'requireFlushFrame') && typeof op.requireFlushFrame !== 'boolean') ||
+            (Object.hasOwn(op,'expectedWindowFrameNormalOffsetMm') &&
+              (!Number.isFinite(op.expectedWindowFrameNormalOffsetMm) || Math.abs(op.expectedWindowFrameNormalOffsetMm)>100 ||
+               op.allowSizeChange===true || op.requireFlushFrame===true)))
+          throw new Error('change_hosted_opening_type requires explicit existing elementId and typeId and optional boolean allowSizeChange; an expected window-frame offset requires the unchanged aperture and excludes flush-door verification.');
         break;
       case 'create_wall':
         requireField(op,'wallTypeId');
@@ -704,6 +714,8 @@ export function validateOperations(operations, {mepRouteGate=false}={}) {
             typeof op.cadTerminalRef!=='string'||!op.cadTerminalRef.trim()||op.cadTerminalRef.length>128||/[\x00-\x1f\x7f]/.test(op.cadTerminalRef))
           throw new Error('End cap requires an exact native connector and positive CAD terminal reference.');
         break;
+      case 'create_room_finishes': case 'split_multilayer_wall': case 'split_multilayer_floor': case 'excavate_toposolid': validateArchitectureFinishSiteOperation(op); break;
+      case 'create_family_legend': validateLegendGenerationOperation(op); break;
       case 'create_wire': ['firstElementId','secondElementId','viewId','wireTypeId'].forEach(f => requireField(op,f)); break;
       case 'create_view_plan': requireField(op,'viewFamilyTypeId'); break;
       case 'create_sheet':
