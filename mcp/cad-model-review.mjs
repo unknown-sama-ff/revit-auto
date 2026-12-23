@@ -1151,10 +1151,13 @@ export function analyzeCadModelReview({
     }
   }
   if (modelConcrete.truncated) {
+    const returned = modelBoq?.detailsReturnedCount ?? null;
+    const total = modelBoq?.totals?.elementCount ?? null;
+    const countNote = (Number.isFinite(returned) && Number.isFinite(total)) ? `（已返回 ${returned} / ${total} 项）` : '';
     findings.push({
       severity: 'P0',
       code: 'model_boq_truncated',
-      message: 'Revit BOQ 明细发生截断，工程量汇总可能不完整，请按类别或楼层拆分读取'
+      message: `Revit BOQ 明细发生截断${countNote}，工程量汇总可能不完整，请按类别或楼层拆分读取`
     });
   }
   if (openingComparison && openingComparison.mismatchCount > 0) {

@@ -1325,8 +1325,13 @@ export function extractStructuralBeams(frameRecords, options = {}) {
   // when a continuous beam is broken at column supports, its section label is often drawn on only one bay.
   const maxPropagateGapMm = options.maxCollinearPropagateGapMm ?? 12000;
   const maxPropagateCenterOffsetMm = options.maxCollinearCenterOffsetMm ?? 80;
+  const maxPropagateDepthMm = options.maxCollinearPropagateDepthMm ?? 1200;
   const maxWidthMismatchMm = options.maxWidthMismatchMm ?? 30;
-  const directBound = merged.filter(b => b.sectionEvidenceSource === 'direct_callout' && b.widthMm && b.depthMm && b.geometricWidthMm);
+  const directBound = merged.filter(b =>
+    b.sectionEvidenceSource === 'direct_callout' &&
+    b.widthMm && b.depthMm && b.geometricWidthMm &&
+    b.depthMm < maxPropagateDepthMm
+  );
   let propagatedCalloutCount = 0;
   for (const beam of merged) {
     if (beam.callout || !beam.geometricWidthMm || beam.steelLayer) continue;

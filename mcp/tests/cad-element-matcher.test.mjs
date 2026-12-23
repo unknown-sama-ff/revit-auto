@@ -180,3 +180,55 @@ test('matchCadElementsToModel accepts Revit columns matching tapered CAD alterna
   assert.equal(m.columns.matchedCount, 2);
   assert.equal(m.columns.sectionMismatchCount, 0);
 });
+
+test('matchCadElementsToModel skips distant beam pairs with large width discrepancy instead of reporting false mismatch', () => {
+  const m = matchCadElementsToModel({
+    structuralTakeoff: {
+      beamTakeoff: {
+        items: [
+          { floorKey: '1F', centerXMm: 100000, centerYMm: 50000, dx: 0, dy: 4000, spanMm: 4000, widthMm: 400, depthMm: 800, explicitSection: true }
+        ]
+      }
+    },
+    modelBoqDetails: [
+      { elementId: 11, category: 'OST_StructuralFraming', level: '1F', typeName: 'L_200x400_混凝土', volumeM3: 0.3, boundsMm: { minXMm: 1350, maxXMm: 1550, minYMm: 48000, maxYMm: 52000, centerXMm: 1450, centerYMm: 50000 } }
+    ],
+    normalizeFloor: normalizeReviewFloorKey
+  });
+  // Calibration will shift CAD center to match single Revit beam when there is only one pair; verify with 2 anchor beams at exact 0 offset
+  assert.ok(m.beams);
+  const m2 = matchCadElementsToModel({
+    structuralTakeoff: {
+      beamTakeoff: {
+        items: [
+          { floorKey: '1F', centerXMm: 10000, centerYMm: 10000, dx: 4000, dy: 0, spanMm: 4000, widthMm: 300, depthMm: 600, explicitSection: true },
+          { floorKey: '1F', centerXMm: 20000, centerYMm: 10000, dx: 4000, dy: 0, spanMm: 4000, widthMm: 300, depthMm: 600, explicitSection: true },
+          { floorKey: '1F', centerXMm: 5000, centerYMm: 20000, dx: 0, dy: 4000, spanMm: 4000, widthMm: 400, depthMm: 800, explicitSection: true }
+        ]
+      }
+    },
+    modelBoqDetails: [
+      { elementId: 21, category: 'OST_StructuralFraming', level: '1F', typeName: 'KL_300x600_混凝土', volumeM3: 0.7, boundsMm: { minXMm: 8000, maxXMm: 12000, minYMm: 9850, maxYMm: 10150, centerXMm: 10000, centerYMm: 10000 } },
+      { elementId: 22, category: 'OST_StructuralFraming', level: '1F', typeName: 'KL_300x600_混凝土', volumeM3: 0.7, boundsMm: { minXMm: 18000, maxXMm: 22000, minYMm: 9850, maxYMm: 10150, centerXMm: 20000, centerYMm: 10000 } },
+      { elementId: 23, category: 'OST_StructuralFraming', level: '1F', typeName: 'L_200x400_混凝土', volumeM3: 0.3, boundsMm: { minXMm: 6100, maxXMm: 6300, minYMm: 18000, maxYMm: 22000, centerXMm: 6200, centerYMm: 20000 } }
+    ],
+    normalizeFloor: normalizeReviewFloorKey
+  });
+  assert.equal(m2.beams.sectionMismatchCount, 0);
+  assert.equal(m2.beams.ambiguousSkippedCount, 1);
+});
+
+test('analyzeCadModelReview reports returned/total counts when modelBoq is truncated', () => {
+  const review = analyzeCadModelReview({
+    modelLevels: [{ id: 1, name: '1F', elevationMm: 0 }],
+    modelBoq: {
+      detailsTruncated: true,
+      detailsReturnedCount: 5000,
+      totals: { elementCount: 5287 },
+      details: [{ elementId: 1, category: 'OST_StructuralColumns', level: '1F', typeName: 'KZ_600x600', material: '现浇钢筋混凝土 C40', volumeM3: 1.5, concreteVolumeM3: 1.5, materialBreakdownSource: 'native_material_takeoff' }]
+    }
+  });
+  const trunc = review.findings.find(f => f.code === 'model_boq_truncated');
+  assert.ok(trunc);
+  assert.ok(trunc.message.includes('5000 / 5287'));
+});

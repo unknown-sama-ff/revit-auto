@@ -285,3 +285,21 @@ test('extractStructuralBeams propagates direct callouts along collinear continuo
   assert.equal(parallel.depthMm, null);
   assert.equal(res.propagatedCalloutCount, 1);
 });
+
+test('extractStructuralBeams does not propagate deep/transfer beams (h >= 1200mm) across spans', () => {
+  const records = [
+    { t: 'LINE', l: 'BEAM', p1: [0, -250], p2: [5000, -250] },
+    { t: 'LINE', l: 'BEAM', p1: [0, 250], p2: [5000, 250] },
+    { t: 'TEXT', l: '截面', p: [2500, 600], v: '500×1500' },
+    { t: 'LINE', l: 'BEAM', p1: [5700, -250], p2: [10700, -250] },
+    { t: 'LINE', l: 'BEAM', p1: [5700, 250], p2: [10700, 250] },
+  ];
+  const res = extractStructuralBeams(records);
+  assert.equal(res.beams.length, 2);
+  const span1 = res.beams.find(b => b.x1 < 100);
+  const span2 = res.beams.find(b => b.x1 > 5000);
+  assert.equal(span1.sectionEvidenceSource, 'direct_callout');
+  assert.equal(span1.depthMm, 1500);
+  assert.equal(span2.depthMm, null);
+  assert.equal(res.propagatedCalloutCount, 0);
+});

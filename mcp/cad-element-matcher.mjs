@@ -185,6 +185,7 @@ function matchByFloor({ cadItems, revitItems, normalizeFloor, kind, distTolMm, r
   const extraByFloor = {};
   const patternMap = new Map();
   let fallbackSkippedCount = 0;
+  let ambiguousSkippedCount = 0;
   let matchedCount = 0;
   let totalCad = 0;
   let totalRevit = 0;
@@ -248,6 +249,11 @@ function matchByFloor({ cadItems, revitItems, normalizeFloor, kind, distTolMm, r
           return Math.abs(aw - rw) <= 25 && Math.abs(ad - rd) <= 25;
         });
         if (!matchesPrimary && !matchesAlternate) {
+          // Guard against forced pairing of distant parallel beams with starkly different widths (e.g. >800mm offset & >=150mm width diff)
+          if (kind === 'beam' && p.d > 800 && Math.abs(cw - rw) >= 150) {
+            ambiguousSkippedCount++;
+            continue;
+          }
           const cadSection = `${cw}×${cd}`;
           const revitSection = `${rw}×${rd}`;
           const patKey = `${cadSection}→${revitSection}`;
@@ -320,6 +326,7 @@ function matchByFloor({ cadItems, revitItems, normalizeFloor, kind, distTolMm, r
     extraCount: extraInModel.length,
     sectionMismatchCount: sectionMismatches.length,
     fallbackSkippedCount,
+    ambiguousSkippedCount,
     sectionMismatchByFloor,
     missingByFloor,
     extraByFloor,

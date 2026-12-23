@@ -382,8 +382,8 @@
     {
       "path": "mcp/cad-element-matcher.mjs",
       "source": "mcp/cad-element-matcher.mjs",
-      "bytes": 12502,
-      "sha256": "8ec1ec1ed92070b4b1e139c42b8aac8c75e4951b0d52b396ccd3142be3894f18"
+      "bytes": 13214,
+      "sha256": "bd74792e7d1330eef3f63812baeaa2ccd70fa844bacfa054223a30e025c020b2"
     },
     {
       "path": "mcp/cad-endpoint-walk.mjs",
@@ -454,8 +454,8 @@
     {
       "path": "mcp/cad-model-review.mjs",
       "source": "mcp/cad-model-review.mjs",
-      "bytes": 83037,
-      "sha256": "d50d85e28ac6eb686ccc3b93c294b8207e7b8ff09029586187db4a70acd6264f"
+      "bytes": 85073,
+      "sha256": "fffb7b6209f3200d5f97b232adec82636322e4783511707da3e872edef6a5228"
     },
     {
       "path": "mcp/cad-multistory-orchestrator.mjs",
@@ -538,8 +538,8 @@
     {
       "path": "mcp/cad-structural-solver.mjs",
       "source": "mcp/cad-structural-solver.mjs",
-      "bytes": 102797,
-      "sha256": "6e361ee48ab833288b7284bfa8d30ee212563990a3111185fa8b738c8a1b45b6"
+      "bytes": 102928,
+      "sha256": "a0e52c7eda7ed858ffe55ecd2dfb022860bb06b0067d9805dcd7bf2be36f39dc"
     },
     {
       "path": "mcp/cad-topology-solver.mjs",
@@ -1019,14 +1019,14 @@
       "path": "mcp/package-lock.json",
       "source": "mcp/package-lock.json",
       "bytes": 49507,
-      "sha256": "c4e0e3b3a5fa2a81e69c45ce65e6cf2526cf1624cb2b7b36d5bbf5ff4fd59509"
+      "sha256": "906f9a9db3cd2c19b227f839fa1795336d9ee97ef3220c5d5908d67b2f9c766d"
     },
     {
       "path": "mcp/package.json",
       "source": "mcp/package.json",
       "transform": "public-portable-test-selection",
       "bytes": 733,
-      "sha256": "90ef76d31e8e8ee44fa3ecb82bbf67d9c99a0e07ce2095619347df587e9bc969"
+      "sha256": "923a61758bbe0e1f484152b623776f2fd15b3a94c5addd456e9aaf83db987b22"
     },
     {
       "path": "mcp/parameter-import.mjs",
@@ -1122,7 +1122,7 @@
       "path": "mcp/revit-custom.mjs",
       "source": "mcp/revit-custom.mjs",
       "bytes": 139800,
-      "sha256": "7a34db8f35452a70651997bb3ffb113a51095b0e781195416be9d48ddbfe30a5"
+      "sha256": "b124ecdbdb574044e770ce9cf05b318d138657d62e925a179a4850f13eba230d"
     },
     {
       "path": "mcp/roof-creation.mjs",
@@ -1295,8 +1295,8 @@
     {
       "path": "mcp/tests/cad-element-matcher.test.mjs",
       "source": "mcp/tests/cad-element-matcher.test.mjs",
-      "bytes": 8994,
-      "sha256": "40cf13eb16fac0a3b87396b12f6e9eee97c2128b6fd1b8fddc21c2ae4b0029fc"
+      "bytes": 12257,
+      "sha256": "f5132e931f011248db9ee1826ccdb892c530311bd5f7d23bb0595bb40558c2d7"
     },
     {
       "path": "mcp/tests/cad-endpoint-walk.test.mjs",
@@ -1415,8 +1415,8 @@
     {
       "path": "mcp/tests/cad-structural-solver.test.mjs",
       "source": "mcp/tests/cad-structural-solver.test.mjs",
-      "bytes": 14217,
-      "sha256": "8be9a2529f38e1d5e026f4a60e51238322af537e69673f133c9175bacf93c622"
+      "bytes": 15057,
+      "sha256": "85f43eaf6150835edd78c99d51c75c086c9cbf3f6c6ba6754395ec59fa2301c1"
     },
     {
       "path": "mcp/tests/cad-topology-upgrade.test.mjs",
