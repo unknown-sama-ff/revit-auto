@@ -1,15 +1,15 @@
 {
   "schemaVersion": 1,
   "kind": "reusable-agent-source",
-  "generatedAtUtc": "2026-12-23T09:05:09.105Z",
+  "generatedAtUtc": "2026-12-23T09:24:54.112Z",
   "publicationPerformed": false,
   "counts": {
-    "files": 784,
+    "files": 786,
     "productionModules": 165,
     "auxiliaryModules": 6,
-    "includedModules": 284,
+    "includedModules": 285,
     "nativeSources": 423,
-    "portableTestFiles": 123
+    "portableTestFiles": 124
   },
   "externalPackages": [
     "@modelcontextprotocol/sdk",
@@ -186,6 +186,12 @@
       "source": "docs/release-v6.3.4.md",
       "bytes": 2765,
       "sha256": "e2bc210e321066bfd3da8020434fad026ee3d3c45def68e20fc60e3aaf906efc"
+    },
+    {
+      "path": "docs/release-v6.3.5.md",
+      "source": "docs/release-v6.3.5.md",
+      "bytes": 2145,
+      "sha256": "e39e23fa1cdc48f1c8a2190bb50f46fa1000b107e47bddb6e89e145c89368704"
     },
     {
       "path": "docs/roof-creation.md",
@@ -1025,14 +1031,14 @@
       "path": "mcp/package-lock.json",
       "source": "mcp/package-lock.json",
       "bytes": 49507,
-      "sha256": "872bcd54d320f3fe7ec91d43012035b199497b183cc9a20bf43ea14fab210f00"
+      "sha256": "35746ae51ebcef7db9517a411cb1df1605485570ea91dd6b4dbcb8f11fd9b5be"
     },
     {
       "path": "mcp/package.json",
       "source": "mcp/package.json",
       "transform": "public-portable-test-selection",
       "bytes": 733,
-      "sha256": "ee236409c1cb96eae3efe5633a872a434e80cd0e0bd05d2352334369e746b49b"
+      "sha256": "04cba64678b6bf75ffd756ab665435c54a82cec387261170d0eab17d24034caa"
     },
     {
       "path": "mcp/parameter-import.mjs",
@@ -1128,7 +1134,7 @@
       "path": "mcp/revit-custom.mjs",
       "source": "mcp/revit-custom.mjs",
       "bytes": 139800,
-      "sha256": "2e44fcf5d945cd12882033b6f466b14efbc05fe1d1ac1721b7c96254e3b1691e"
+      "sha256": "98a105535609106817a9df8837bfc32e3990ded99a583ccdff85f0d92905e2fc"
     },
     {
       "path": "mcp/roof-creation.mjs",
@@ -1939,6 +1945,12 @@
       "source": "mcp/tests/tool-profiles.test.mjs",
       "bytes": 7017,
       "sha256": "927201c6b47b9dae3de48caf52681da4b83d757dcb58f2eee9325d56981a9a7a"
+    },
+    {
+      "path": "mcp/tests/version-sync.test.mjs",
+      "source": "mcp/tests/version-sync.test.mjs",
+      "bytes": 1902,
+      "sha256": "cd83eb0226461f277e3d3e63c72be8280ff3293db1f6c653e5b6fb4d0bacab88"
     },
     {
       "path": "mcp/tests/view-export.test.mjs",
@@ -4242,13 +4254,13 @@
       "path": "v27/RevitAutoV27.csproj",
       "source": "v27/RevitAutoV27.csproj",
       "bytes": 6661,
-      "sha256": "c36b66cca1aae17c6453afdc379abe7b8e669bb8bc8f3b18b27424c7420e2def"
+      "sha256": "f5f9b894b375f5b2badeb29e6eeb7d484945bb42a885a5a26d7b8a89d48f4b48"
     },
     {
       "path": "v27/RevitCommandRouter.cs",
       "source": "v27/RevitCommandRouter.cs",
-      "bytes": 122008,
-      "sha256": "11dca3f1d108cdd05790220df68fb7a750786e99c2ce18e387aeaa4a88a6d407"
+      "bytes": 122169,
+      "sha256": "354ea4c6b0ffb09b2e14adba1f67bcffbddac48d2b9ec48e32263067b152d36e"
     },
     {
       "path": "v27/RevitQueryService.cs",
