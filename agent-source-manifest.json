@@ -1,15 +1,15 @@
 {
   "schemaVersion": 1,
   "kind": "reusable-agent-source",
-  "generatedAtUtc": "2026-12-23T02:21:41.221Z",
+  "generatedAtUtc": "2026-12-23T02:57:59.961Z",
   "publicationPerformed": false,
   "counts": {
-    "files": 782,
+    "files": 784,
     "productionModules": 165,
     "auxiliaryModules": 6,
     "includedModules": 284,
     "nativeSources": 423,
-    "portableTestFiles": 122
+    "portableTestFiles": 123
   },
   "externalPackages": [
     "@modelcontextprotocol/sdk",
@@ -174,6 +174,12 @@
       "source": "docs/release-v6.3.0.md",
       "bytes": 3790,
       "sha256": "23837663b5513895fd4a72dd3d43272ed8d01d76b01a4b1a8f08983830d4433b"
+    },
+    {
+      "path": "docs/release-v6.3.1.md",
+      "source": "docs/release-v6.3.1.md",
+      "bytes": 2543,
+      "sha256": "095754cefa34bf7716e1cb0c8930a4c3454efc680d7aba3f9890036cca6098ac"
     },
     {
       "path": "docs/roof-creation.md",
@@ -352,8 +358,8 @@
     {
       "path": "mcp/cad-concrete-takeoff.mjs",
       "source": "mcp/cad-concrete-takeoff.mjs",
-      "bytes": 24761,
-      "sha256": "2466644221a389b62b8d14deb65fc648fa1845ea848d692379aee344e05fb4b2"
+      "bytes": 24892,
+      "sha256": "dcfbd5722017683589ba661444837cd4c3407dbbdad0614957c81ae651556a48"
     },
     {
       "path": "mcp/cad-delivery-stage.mjs",
@@ -376,8 +382,8 @@
     {
       "path": "mcp/cad-element-matcher.mjs",
       "source": "mcp/cad-element-matcher.mjs",
-      "bytes": 12138,
-      "sha256": "3400d36090c2d04716a1db396bf2c3ccd35bb30bcad25b531297255db20eef28"
+      "bytes": 12502,
+      "sha256": "8ec1ec1ed92070b4b1e139c42b8aac8c75e4951b0d52b396ccd3142be3894f18"
     },
     {
       "path": "mcp/cad-endpoint-walk.mjs",
@@ -532,8 +538,8 @@
     {
       "path": "mcp/cad-structural-solver.mjs",
       "source": "mcp/cad-structural-solver.mjs",
-      "bytes": 97802,
-      "sha256": "5fd0b1171a6da0527d524f1951cce5b1998605d7bbc0d8b5fbb57bfe8c356932"
+      "bytes": 100410,
+      "sha256": "93b2fe3c49f2cf6aa75d040ab75992687193f2b79014cd42a9880b86c16392cd"
     },
     {
       "path": "mcp/cad-topology-solver.mjs",
@@ -1012,15 +1018,15 @@
     {
       "path": "mcp/package-lock.json",
       "source": "mcp/package-lock.json",
-      "bytes": 48141,
-      "sha256": "653be7bf68f9505a2221b2ffd5679f9b2b262bb2f58e7de9601e956dfb41d683"
+      "bytes": 49507,
+      "sha256": "ffe052d0000238f7305698133ed3cead8943ff8ffd6a824c1e1f7ba05878900e"
     },
     {
       "path": "mcp/package.json",
       "source": "mcp/package.json",
       "transform": "public-portable-test-selection",
-      "bytes": 705,
-      "sha256": "eda9d31203cf522a2492c4841b1b36d94fc8e5c0e2c5018297b820e1e9211d42"
+      "bytes": 733,
+      "sha256": "79f255bc3fbbf167ca6280ccea393c066ea5be51a587db7ce199997a89661b18"
     },
     {
       "path": "mcp/parameter-import.mjs",
@@ -1115,8 +1121,8 @@
     {
       "path": "mcp/revit-custom.mjs",
       "source": "mcp/revit-custom.mjs",
-      "bytes": 139798,
-      "sha256": "4f7547642fb732ac12c1957a8744c2bf0d365f3dc4fe54eff81849704977b4aa"
+      "bytes": 139800,
+      "sha256": "b15b32b956743be5336db3e160acd321a210d1b9a94e06da563bac9ae4408c3b"
     },
     {
       "path": "mcp/roof-creation.mjs",
@@ -1289,8 +1295,8 @@
     {
       "path": "mcp/tests/cad-element-matcher.test.mjs",
       "source": "mcp/tests/cad-element-matcher.test.mjs",
-      "bytes": 7754,
-      "sha256": "13fb5d0bb0f99aba83c8f9649e487bce23bfe879c5aef28bf25159498108f5ad"
+      "bytes": 8994,
+      "sha256": "40cf13eb16fac0a3b87396b12f6e9eee97c2128b6fd1b8fddc21c2ae4b0029fc"
     },
     {
       "path": "mcp/tests/cad-endpoint-walk.test.mjs",
@@ -1405,6 +1411,12 @@
       "source": "mcp/tests/cad-spatial-query.test.mjs",
       "bytes": 10962,
       "sha256": "2cb9a639bf215ee95701b2e809b8173da6ba000fb3b50d48a1d28d6e9ab789c1"
+    },
+    {
+      "path": "mcp/tests/cad-structural-solver.test.mjs",
+      "source": "mcp/tests/cad-structural-solver.test.mjs",
+      "bytes": 12816,
+      "sha256": "efed208dde9615e3c2c4d7dd844fb61e8c5ed5a72603796a22080041dbb1cf50"
     },
     {
       "path": "mcp/tests/cad-topology-upgrade.test.mjs",

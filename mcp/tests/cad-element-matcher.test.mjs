@@ -160,3 +160,23 @@ test('loadCadTakeoffFromPaths forwards preflight sourceEvidence.geometryJsonlPat
   assert.equal(res.readOnly, true);
   assert.ok(res.unverifiedNotes.some(n => n.includes('unsupported_extension')));
 });
+
+test('matchCadElementsToModel accepts Revit columns matching tapered CAD alternateSections', () => {
+  const m = matchCadElementsToModel({
+    structuralTakeoff: {
+      columnTakeoff: {
+        items: [
+          { floorKey: '3F', centerXMm: 100000, centerYMm: 50000, widthMm: 700, depthMm: 1000, alternateSections: [{ widthMm: 700, depthMm: 800 }, { widthMm: 700, depthMm: 700 }] },
+          { floorKey: '5F', centerXMm: 100000, centerYMm: 50000, widthMm: 700, depthMm: 1000, alternateSections: [{ widthMm: 700, depthMm: 800 }, { widthMm: 700, depthMm: 700 }] }
+        ]
+      }
+    },
+    modelBoqDetails: [
+      { elementId: 1, category: 'OST_StructuralColumns', level: '3F (9.900)', typeName: 'KZ_700x1000_混凝土', volumeM3: 2.8, boundsMm: { minXMm: 9650, maxXMm: 10350, minYMm: 4500, maxYMm: 5500, centerXMm: 10000, centerYMm: 5000 } },
+      { elementId: 2, category: 'OST_StructuralColumns', level: '5F (18.000)', typeName: 'KZ_700x700_混凝土', volumeM3: 2.0, boundsMm: { minXMm: 9650, maxXMm: 10350, minYMm: 4650, maxYMm: 5350, centerXMm: 10000, centerYMm: 5000 } }
+    ],
+    normalizeFloor: normalizeReviewFloorKey
+  });
+  assert.equal(m.columns.matchedCount, 2);
+  assert.equal(m.columns.sectionMismatchCount, 0);
+});

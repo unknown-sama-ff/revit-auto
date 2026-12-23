@@ -508,6 +508,7 @@ export function estimateStructuralConcreteFromCad(structRecords = [], options = 
             centerYMm: round2(c.cy ?? 0),
             widthMm: c.widthMm ?? notes.defaultSquareColumnMm?.widthMm ?? null,
             depthMm: c.depthMm ?? notes.defaultSquareColumnMm?.depthMm ?? null,
+            alternateSections: Array.isArray(c.alternateSections) && c.alternateSections.length ? c.alternateSections : undefined,
             code: c.code ?? null
           });
         }

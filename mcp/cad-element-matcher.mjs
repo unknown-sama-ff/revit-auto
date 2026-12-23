@@ -242,7 +242,12 @@ function matchByFloor({ cadItems, revitItems, normalizeFloor, kind, distTolMm, r
       } else if (c.widthMm && c.depthMm && r.section) {
         const cw = Math.min(c.widthMm, c.depthMm), cd = Math.max(c.widthMm, c.depthMm);
         const rw = r.section.widthMm, rd = r.section.depthMm;
-        if (Math.abs(cw - rw) > 25 || Math.abs(cd - rd) > 25) {
+        const matchesPrimary = Math.abs(cw - rw) <= 25 && Math.abs(cd - rd) <= 25;
+        const matchesAlternate = !matchesPrimary && Array.isArray(c.alternateSections) && c.alternateSections.some(s => {
+          const aw = Math.min(s.widthMm, s.depthMm), ad = Math.max(s.widthMm, s.depthMm);
+          return Math.abs(aw - rw) <= 25 && Math.abs(ad - rd) <= 25;
+        });
+        if (!matchesPrimary && !matchesAlternate) {
           const cadSection = `${cw}×${cd}`;
           const revitSection = `${rw}×${rd}`;
           const patKey = `${cadSection}→${revitSection}`;

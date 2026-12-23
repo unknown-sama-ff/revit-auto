@@ -1276,13 +1276,15 @@ export function extractStructuralBeams(frameRecords, options = {}) {
       const distMm = Math.hypot(alongOutMm, perpDistMm);
       if (distMm > maxBindDistMm || alongOutMm > 600) continue;
 
-      // Prefer callouts whose declared width matches the beam's measured double-line width
+      // Reject callouts whose declared width disagrees with the beam's measured double-line width
+      // (prevents mixed-layer column callouts like 700x1000 or neighboring beam labels from contaminating beams).
+      const maxWidthMismatchMm = options.maxWidthMismatchMm ?? 30;
       let widthPenalty = 0;
       if (c.widthMm && beam.geometricWidthMm) {
-        const wDiff = Math.abs(c.widthMm - beam.geometricWidthMm);
-        if (wDiff <= 30) widthPenalty = -250;
-        else if (wDiff <= 80) widthPenalty = 50;
-        else widthPenalty = 500 + wDiff;
+        const declaredWidth = c.depthMm ? Math.min(c.widthMm, c.depthMm) : c.widthMm;
+        const wDiff = Math.abs(declaredWidth - beam.geometricWidthMm);
+        if (wDiff > maxWidthMismatchMm) continue;
+        widthPenalty = wDiff <= 15 ? -250 : 0;
       }
       // Prefer callouts carrying a code + size over plain section-only text
       const richBonus = (c.code ? -120 : 0) + (c.widthMm && c.depthMm ? -100 : 0);
@@ -1390,11 +1392,52 @@ export function extractStructuralColumns(frameRecords, options = {}) {
     }
   }
 
-  // Deduplicate nearly identical column centers (within 100 mm)
+  // Deduplicate concentric or flush-edge tapered column outlines on multi-floor plans
+  // (e.g. 700x1000 / 700x800 / 700x700 sharing an edge, where center shifts up to 150 mm).
+  // Keep the largest outline as primary and preserve distinct nested sizes in alternateSections.
+  const sameColumnOutline = (a, b) => {
+    if (Math.hypot(a.cx - b.cx, a.cy - b.cy) * scale <= 100) return true;
+    const sameSize = Math.abs(Math.min(a.widthMm, a.depthMm) - Math.min(b.widthMm, b.depthMm)) <= 15 &&
+      Math.abs(Math.max(a.widthMm, a.depthMm) - Math.max(b.widthMm, b.depthMm)) <= 15;
+    if (sameSize) return false;
+    const ax1 = a.cx - a.widthMm / (2 * scale), ax2 = a.cx + a.widthMm / (2 * scale);
+    const ay1 = a.cy - a.depthMm / (2 * scale), ay2 = a.cy + a.depthMm / (2 * scale);
+    const bx1 = b.cx - b.widthMm / (2 * scale), bx2 = b.cx + b.widthMm / (2 * scale);
+    const by1 = b.cy - b.depthMm / (2 * scale), by2 = b.cy + b.depthMm / (2 * scale);
+    const ox = Math.max(0, Math.min(ax2, bx2) - Math.max(ax1, bx1));
+    const oy = Math.max(0, Math.min(ay2, by2) - Math.max(ay1, by1));
+    const overlapArea = ox * oy;
+    const minArea = Math.min((ax2 - ax1) * (ay2 - ay1), (bx2 - bx1) * (by2 - by1));
+    return minArea > 0 && overlapArea / minArea >= 0.7;
+  };
+  const addAltSection = (target, widthMm, depthMm) => {
+    const sw = Math.min(widthMm, depthMm), sd = Math.max(widthMm, depthMm);
+    const tw = Math.min(target.widthMm, target.depthMm), td = Math.max(target.widthMm, target.depthMm);
+    if (Math.abs(sw - tw) <= 15 && Math.abs(sd - td) <= 15) return;
+    if (!target.alternateSections) target.alternateSections = [];
+    if (!target.alternateSections.some(s => Math.abs(Math.min(s.widthMm, s.depthMm) - sw) <= 15 && Math.abs(Math.max(s.widthMm, s.depthMm) - sd) <= 15)) {
+      target.alternateSections.push({ widthMm, depthMm });
+    }
+  };
   const deduped = [];
   for (const col of columns) {
-    if (!deduped.some(e => Math.hypot(e.cx - col.cx, e.cy - col.cy) * scale <= 100)) {
+    const existing = deduped.find(e => sameColumnOutline(e, col));
+    if (!existing) {
       deduped.push(col);
+      continue;
+    }
+    const existingArea = existing.widthMm * existing.depthMm;
+    const colArea = col.widthMm * col.depthMm;
+    if (colArea > existingArea) {
+      const prevW = existing.widthMm, prevD = existing.depthMm;
+      existing.cx = col.cx;
+      existing.cy = col.cy;
+      existing.widthMm = col.widthMm;
+      existing.depthMm = col.depthMm;
+      existing.sourceKind = col.sourceKind;
+      addAltSection(existing, prevW, prevD);
+    } else {
+      addAltSection(existing, col.widthMm, col.depthMm);
     }
   }
 

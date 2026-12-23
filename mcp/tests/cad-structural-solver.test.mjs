@@ -1,0 +1,262 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { alignAndSolveStructuralCad, matchStructuralFrameToFloors, classifySteelMemberCode, parseStructuralBeamCallout, parseStructuralColumnCallout, deduplicateBeams, extractStructuralBeams, extractStructuralColumns } from '../cad-structural-solver.mjs';
+import { validateOperations } from '../workflows.mjs';
+
+function beam(start, end, layer = 'BEAM') {
+  const dx = end[0] - start[0], dy = end[1] - start[1];
+  const length = Math.hypot(dx, dy);
+  return [-120, 120].map(offset => {
+    const shift = ([x, y]) => [x - dy / length * offset, y + dx / length * offset];
+    return { t: 'LINE', l: layer, p1: shift(start), p2: shift(end) };
+  });
+}
+
+function column(x, y, size = 600) {
+  const half = size / 2;
+  return {
+    t: 'LWPOLYLINE', l: 'COLU', closed: true,
+    pts: [[x - half, y - half], [x + half, y - half], [x + half, y + half], [x - half, y + half]]
+  };
+}
+
+function framingSheet(title, primitives, offset = 0) {
+  const grids = [];
+  for (let i = 0; i < 8; i++) {
+    const c = i * 1500;
+    grids.push({ t: 'LINE', l: 'AXIS', p1: [c, 0], p2: [c, 10500] });
+    grids.push({ t: 'LINE', l: 'AXIS', p1: [0, c], p2: [10500, c] });
+  }
+  const shift = ([x, y]) => [x + offset, y];
+  return [...grids, ...primitives, { t: 'TEXT', l: 'TEXT', p: [4000, -2000], v: title }]
+    .map(record => {
+      if (record.p1) return { ...record, p1: shift(record.p1), p2: shift(record.p2) };
+      if (record.pts) return { ...record, pts: record.pts.map(shift) };
+      return { ...record, p: shift(record.p) };
+    });
+}
+
+const groundLevel = { floorKey: '1F', levelId: 1, topLevelId: 2, elevationMm: 0 };
+
+async function solve(primitives, overrides = {}) {
+  return alignAndSolveStructuralCad({
+    primitives,
+    referenceGrids: { vertical: { '1': 0 }, horizontal: { A: 0 } },
+    extractFrameGridSystem(records) {
+      const firstGrid = records.find(record => record.l === 'AXIS');
+      return { vertical: { '1': { coord: firstGrid.p1[0] } }, horizontal: { A: { coord: firstGrid.p1[1] } } };
+    },
+    archLevels: [groundLevel],
+    defaultBeamSymbolId: 3,
+    defaultColumnSymbolId: 4,
+    ...overrides
+  });
+}
+
+const beamOps = floor => floor.operations.filter(op => op.operationType === 'create_structural_beam');
+const xy = ({ xMm, yMm }) => [xMm, yMm];
+
+test('extends clear spans to columns and cross-beam axes across registered sheets', async () => {
+  const primitives = [
+    ...framingSheet('一层梁平面图', [
+      ...beam([300, 0], [3700, 0]),
+      ...beam([4300, 5000], [7500, 5000]),
+      ...beam([7750, 5050], [10000, 5050])
+    ]),
+    ...framingSheet('一层梁平面图', beam([4000, 80], [4000, 3500]), 30000),
+    ...framingSheet('一层柱布置图', [column(0, 110)], 60000)
+  ];
+  const result = await solve(primitives);
+  const ops = beamOps(result.floorFusions['1F']);
+  assert.equal(ops.length, 4);
+  assert.deepEqual(xy(ops[0].start), [0, 110]);
+  assert.equal(ops[0].end.xMm, 4000);
+  assert.ok(Math.abs(ops[0].end.yMm) < 11);
+  assert.deepEqual(xy(ops[1].end), [7625, 5025]);
+  assert.deepEqual(ops[1].end, ops[2].start);
+  assert.ok(ops.every(op => op.disallowJoin === true));
+  validateOperations(ops);
+  assert.deepEqual((await solve(primitives)).floorFusions, result.floorFusions);
+
+  const unsnapped = beamOps((await solve(primitives, { beamEndpointSnapMm: 0 })).floorFusions['1F']);
+  assert.deepEqual(xy(unsnapped[0].start), [300, 0]);
+  assert.deepEqual(xy(unsnapped[0].end), [3700, 0]);
+  assert.deepEqual(xy(unsnapped[1].end), [7500, 5000]);
+  const shortReach = beamOps((await solve(primitives, { beamEndpointSnapMm: 100 })).floorFusions['1F']);
+  assert.deepEqual(xy(shortReach[0].start), [300, 0]);
+  assert.deepEqual(xy(shortReach[0].end), [3700, 0]);
+});
+
+test('projects off-axis columns and caps rotation and over-shortening', async () => {
+  const floor = (await solve(framingSheet('一层梁平面图', [
+    ...beam([300, 0], [4300, 0]),
+    ...beam([300, 3000], [650, 3000]),
+    ...beam([300, 6000], [600, 6000]),
+    column(0, 300, 800),
+    column(0, 3110),
+    column(400, 6000),
+    column(550, 6000)
+  ]))).floorFusions['1F'];
+  const [wideSupport, shortSpan, retractingSpan] = [...beamOps(floor)].sort((a, b) => a.start.yMm - b.start.yMm);
+  assert.deepEqual(xy(wideSupport.start), [0, 0]);
+  assert.deepEqual(xy(shortSpan.start), [0, 3000]);
+  assert.deepEqual(xy(retractingSpan.start), [400, 6000]);
+  assert.deepEqual(xy(retractingSpan.end), [600, 6000]);
+});
+
+test('keeps longer overlapping beams and the primary column without collapsing distinct positions or stories', async () => {
+  const primitives = [
+    ...framingSheet('一~二层梁平法施工图', [
+      ...beam([0, 0], [4000, 0]),
+      ...beam([0, 7000], [4000, 7000]),
+      column(800, 3000), column(920, 3000)
+    ]),
+    ...framingSheet('一层梁平面图', [
+      ...beam([400, 60], [4200, 60]),
+      ...beam([1000, 7100], [4100, 7100]),
+      { t: 'TEXT', l: 'BEAM_TEXT', p: [5200, 7100], v: '240x500 (-0.160)' },
+      column(820, 3000)
+    ], 30000),
+    ...framingSheet('一层柱布置图', [column(770, 3000)], 60000)
+  ];
+  const secondLevel = { floorKey: '2F', levelId: 2, topLevelId: 5, elevationMm: 3600 };
+  const result = await solve(primitives, {
+    archLevels: [groundLevel, secondLevel],
+    emitStructuralColumns: true,
+    beamEndpointSnapMm: 0
+  });
+  const first = result.floorFusions['1F'], second = result.floorFusions['2F'];
+  const firstBeams = beamOps(first);
+  assert.equal(firstBeams.length, 3);
+  assert.deepEqual(xy(firstBeams[0].start), [0, 0]);
+  assert.deepEqual(xy(firstBeams[0].end), [4000, 0]);
+  assert.equal(beamOps(second).length, 2);
+  assert.deepEqual(first.operations.filter(op => op.point).map(op => xy(op.point)), [[770, 3000], [920, 3000]]);
+  assert.deepEqual(second.operations.filter(op => op.point).map(op => xy(op.point)), [[800, 3000], [920, 3000]]);
+  assert.equal(result.summary.totalBeamsEmitted, 5);
+  assert.equal(result.summary.totalColumnsEmitted, 4);
+  assert.deepEqual(result.frames.map(frame => frame.emitted.beamOperations), [4, 1, 0]);
+  validateOperations([...first.operations, ...second.operations]);
+});
+
+test('beam dedup checks elevation even when centerlines coincide', async () => {
+  const result = await solve([
+    ...framingSheet('一层梁平面图', beam([0, 0], [4000, 0])),
+    ...framingSheet('一层梁平面图', [
+      ...beam([0, 0], [4000, 0]),
+      { t: 'TEXT', l: 'BEAM_TEXT', p: [2000, 200], v: '240x500 (-0.160)' }
+    ], 30000),
+    ...framingSheet('一层梁平面图', [
+      ...beam([0, 0], [4000, 0]),
+      { t: 'TEXT', l: 'BEAM_TEXT', p: [2000, 200], v: '240x500 (-0.100)' }
+    ], 60000)
+  ]);
+  assert.deepEqual(beamOps(result.floorFusions['1F']).map(op => op.start.zMm), [-50, -160]);
+});
+
+test('beam dedup distinguishes angular overlap and insufficient span overlap', async () => {
+  const result = await solve([
+    ...framingSheet('一层梁平面图', beam([0, 0], [3000, 0])),
+    ...framingSheet('一层梁平面图', beam([400, -40], [2600, 40]), 30000),
+    ...framingSheet('一层梁平面图', beam([1050, -35], [1950, 35]), 60000),
+    ...framingSheet('一层梁平面图', beam([2250, 0], [5250, 0]), 90000)
+  ], { beamEndpointSnapMm: 0 });
+  const beams = beamOps(result.floorFusions['1F']);
+  assert.equal(beams.length, 3);
+  assert.deepEqual(beams.map(op => xy(op.start)), [[0, 0], [1050, -35], [2250, 0]]);
+});
+
+test('basement titles and foundation beam layers reach the basement level in the operation pipeline', async () => {
+  const basement = { floorKey: 'B1', levelId: 2, elevationMm: -3600 };
+  for (const title of ['B1梁平面图', '负一层梁平法施工图', '地下室结构平面图', '基础梁平面图', '地梁布置图']) {
+    const result = await solve(framingSheet(title, [
+      ...beam([0, 0], [3000, 0], '地梁'), ...beam([0, 4000], [3000, 4000], '基础梁')
+    ]), { archLevels: [groundLevel, basement] });
+    const floor = result.floorFusions.B1;
+    assert.ok(floor, title);
+    assert.equal(beamOps(floor).length, 2, title);
+    assert.ok(beamOps(floor).every(op => op.levelId === basement.levelId), title);
+  }
+});
+
+test('resolves basement level aliases, title elevations, and lowest fallback without changing upper-floor matches', () => {
+  const levels = [
+    groundLevel,
+    { floorKey: '2F', elevationMm: 3600 },
+    { floorKey: '负一层', elevationMm: -3600 },
+    { floorKey: 'B2', elevationMm: -7200 }
+  ];
+  const match = frame => matchStructuralFrameToFloors(frame, levels);
+  assert.equal(match({ floors: ['B1'] }).primaryFloorKey, '负一层');
+  assert.equal(match({ rawTitle: '地下室梁平面图 (-3.650)' }).primaryFloorKey, '负一层');
+  assert.equal(match({ rawTitle: '基础梁平面图' }).primaryFloorKey, 'B2');
+  assert.equal(match({ inferredElevationMm: -3650 }).primaryFloorKey, '负一层');
+  assert.deepEqual(match({ floors: ['1F', '2F'] }).floorKeys, ['1F', '2F']);
+  assert.equal(match({ inferredElevationMm: 3550 }).primaryFloorKey, '2F');
+});
+
+test('structural steel roles and tapered H dimensions are preserved', () => {
+  for (const [code, role] of Object.entries({ KFZ:'wind_column', GZ:'column', Z:'column', GL:'beam', GJL:'beam', WJ:'beam', LT:'purlin', QL:'girt', XG:'tie', SC:'brace', YC:'brace', ZC:'brace' })) {
+    assert.equal(classifySteelMemberCode(code+'1').memberRole,role);
+  }
+  assert.equal(classifySteelMemberCode('WJ_HELPER').memberRole,null);
+  const hit = parseStructuralBeamCallout('GJL2 H(410~690)x240x8x12');
+  assert.equal(hit.memberRole,'beam');
+  assert.deepEqual(hit.sectionProfile,{kind:'tapered_h',depthAmm:410,depthBmm:690,widthMm:240,webThicknessMm:8,flangeThicknessMm:12});
+  assert.equal(parseStructuralColumnCallout('KFZ2 H300x240x8x12').memberRole,'wind_column');
+});
+
+test('no default-section beam for steel layers without an exact supported profile', async () => {
+  const input = framingSheet('\u4e00\u5c42\u6881\u5e73\u9762\u56fe', [
+    ...beam([0,0],[5000,0],'STEEL_BEAM'),
+    {t:'TEXT',p:[2400,300],l:'BEAM_TEXT',v:'GJL2 H(410~690)x240x8x12'}
+  ]);
+  const result = await solve(input);
+  assert.equal(beamOps(result.floorFusions['1F']).length,0);
+  assert.ok(result.floorFusions['1F'].unmappedBeamSizes.some(label=>label.includes('410~690')));
+});
+
+test('sloped steel duplicates merge only along the common 3D axis; separate floors survive', () => {
+  const mk=(id,a,b)=>({id,levelId:1,symbolId:10,start:{xMm:a[0],yMm:0,zMm:a[1]},end:{xMm:b[0],yMm:0,zMm:b[1]}});
+  const a=mk('a',[0,0],[3000,300]), b=mk('b',[2500,250],[4500,450]), other=mk('other',[0,10],[3000,310]);
+  const kept=deduplicateBeams([a,b,other]);
+  assert.deepEqual(kept.map(x=>x.id),['a','other']);
+  assert.ok(Math.abs(a.end.xMm-4500)<1e-8);
+  assert.ok(Math.abs(a.end.zMm-450)<1e-8);
+});
+
+test('extractStructuralBeams rejects mismatched-width callouts instead of binding nearby column labels', () => {
+  // Two horizontal BEAM lines spaced 200mm apart (y = -100, +100)
+  const records = [
+    { t: 'LINE', l: 'BEAM', p1: [0, -100], p2: [6000, -100] },
+    { t: 'LINE', l: 'BEAM', p1: [0, 100], p2: [6000, 100] },
+    // Mixed-layer column label 700x1000 sitting only 400mm away must NOT bind to a 200mm beam
+    { t: 'TEXT', l: '截面', p: [2000, -400], v: '700×1000' },
+  ];
+  const res = extractStructuralBeams(records);
+  assert.equal(res.beams.length, 1);
+  assert.equal(res.beams[0].widthMm, 200);
+  assert.equal(res.beams[0].depthMm, null);
+  assert.equal(res.boundCalloutCount, 0);
+
+  // When a matching-width callout exists alongside the column label, only the matching one binds
+  records.push({ t: 'TEXT', l: '截面', p: [3500, 450], v: '200×600' });
+  const res2 = extractStructuralBeams(records);
+  assert.equal(res2.beams[0].widthMm, 200);
+  assert.equal(res2.beams[0].depthMm, 600);
+  assert.equal(res2.boundCalloutCount, 1);
+});
+
+test('extractStructuralColumns merges flush-edge tapered nested COLU outlines and preserves alternateSections', () => {
+  const rect = (x0, y0, w, h) => ({
+    t: 'LWPOLYLINE', l: 'COLU', closed: true,
+    pts: [[x0, y0], [x0 + w, y0], [x0 + w, y0 + h], [x0, y0 + h]]
+  });
+  // Flush at left/bottom edge: 700x700 center is shifted 150mm from 700x1000 center
+  const records = [rect(0, 0, 700, 700), rect(0, 0, 700, 1000), rect(0, 0, 700, 800)];
+  const res = extractStructuralColumns(records);
+  assert.equal(res.columns.length, 1);
+  assert.equal(res.columns[0].widthMm, 700);
+  assert.equal(res.columns[0].depthMm, 1000);
+  assert.equal(res.columns[0].alternateSections.length, 2);
+});
