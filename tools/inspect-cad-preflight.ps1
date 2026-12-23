@@ -4,7 +4,7 @@ param(
     [Parameter(Mandatory=$true)][string]$SourcePath,
     [Parameter(Mandatory=$true)][string]$ConsolePath,
     [Parameter(Mandatory=$true)][string]$OutputDirectory,
-    [ValidateRange(1,300)][int]$TimeoutSeconds=180,
+    [ValidateRange(1,900)][int]$TimeoutSeconds=180,
     [ValidateRange(5,300)][int]$StallTimeoutSeconds=30,
     [ValidateRange(0,10000)][int]$ModelWindowLimit=0,
     [string]$ResumeManifestPath,

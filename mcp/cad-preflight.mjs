@@ -265,7 +265,7 @@ export const cadPreflightRequestSchema = {
   modelingGoal: z.enum(['general', 'architecture', 'structure', 'mep', 'pump_room', 'electrical']).optional(),
   availableSkills: z.array(z.string().trim().min(1).max(120)).max(100).optional(),
   requiredSkills: z.array(z.string().trim().min(1).max(120)).max(50).optional(),
-  timeoutSeconds: z.number().int().min(1).max(300).optional(),
+  timeoutSeconds: z.number().int().min(1).max(900).optional(),
   stallTimeoutSeconds: z.number().int().min(5).max(300).optional(),
   coordinateUnits: z.enum(['mm', 'm']).optional(),
   coordinateWarningM: z.number().finite().positive().optional(),

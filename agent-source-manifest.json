@@ -1,15 +1,15 @@
 {
   "schemaVersion": 1,
   "kind": "reusable-agent-source",
-  "generatedAtUtc": "2026-12-21T06:58:22.485Z",
+  "generatedAtUtc": "2026-12-23T02:21:41.221Z",
   "publicationPerformed": false,
   "counts": {
-    "files": 776,
-    "productionModules": 157,
+    "files": 782,
+    "productionModules": 165,
     "auxiliaryModules": 6,
     "includedModules": 284,
     "nativeSources": 423,
-    "portableTestFiles": 121
+    "portableTestFiles": 122
   },
   "externalPackages": [
     "@modelcontextprotocol/sdk",
@@ -168,6 +168,12 @@
       "source": "public-docs/release-v0.6.2.md",
       "bytes": 4302,
       "sha256": "01a86ff4f110a4d87932a1f59f7e2855e50896ba7ed0fa9886cbd66ac16988a6"
+    },
+    {
+      "path": "docs/release-v6.3.0.md",
+      "source": "docs/release-v6.3.0.md",
+      "bytes": 3790,
+      "sha256": "23837663b5513895fd4a72dd3d43272ed8d01d76b01a4b1a8f08983830d4433b"
     },
     {
       "path": "docs/roof-creation.md",
@@ -344,6 +350,12 @@
       "sha256": "fe2b83dfbac96dc479ee756acb0cba1dcce8d2f763d4757b09eb112b6e293d22"
     },
     {
+      "path": "mcp/cad-concrete-takeoff.mjs",
+      "source": "mcp/cad-concrete-takeoff.mjs",
+      "bytes": 24761,
+      "sha256": "2466644221a389b62b8d14deb65fc648fa1845ea848d692379aee344e05fb4b2"
+    },
+    {
       "path": "mcp/cad-delivery-stage.mjs",
       "source": "mcp/cad-delivery-stage.mjs",
       "bytes": 11859,
@@ -360,6 +372,12 @@
       "source": "mcp/cad-dxf-evidence.mjs",
       "bytes": 5500,
       "sha256": "df880b90a97b6d3a8353a905fa61d3d1993f388a8e9d844b1e726dbd4a060dc0"
+    },
+    {
+      "path": "mcp/cad-element-matcher.mjs",
+      "source": "mcp/cad-element-matcher.mjs",
+      "bytes": 12138,
+      "sha256": "3400d36090c2d04716a1db396bf2c3ccd35bb30bcad25b531297255db20eef28"
     },
     {
       "path": "mcp/cad-endpoint-walk.mjs",
@@ -428,6 +446,12 @@
       "sha256": "5e31634ee79a95f77d133abad9090dbc66481ee02694df13578e338175a167b4"
     },
     {
+      "path": "mcp/cad-model-review.mjs",
+      "source": "mcp/cad-model-review.mjs",
+      "bytes": 83037,
+      "sha256": "d50d85e28ac6eb686ccc3b93c294b8207e7b8ff09029586187db4a70acd6264f"
+    },
+    {
       "path": "mcp/cad-multistory-orchestrator.mjs",
       "source": "mcp/cad-multistory-orchestrator.mjs",
       "bytes": 68267,
@@ -448,8 +472,8 @@
     {
       "path": "mcp/cad-preflight.mjs",
       "source": "mcp/cad-preflight.mjs",
-      "bytes": 76450,
-      "sha256": "3ffd2706f640f7bb8cdf8e5f19d271bbfe85597f713eff8ae805de2f86707833"
+      "bytes": 77948,
+      "sha256": "8bb48a996e5a33d6a4bd32f0280b46f5bbcf1a63bfa3c95e7abb4219d1ef5ebe"
     },
     {
       "path": "mcp/cad-r19-extensions.mjs",
@@ -484,8 +508,8 @@
     {
       "path": "mcp/cad-semantic-extractor.mjs",
       "source": "mcp/cad-semantic-extractor.mjs",
-      "bytes": 37253,
-      "sha256": "516ea970561ce1a7845d58b0da2c51033ba1ff0eedf454819cf566816d26f3bd"
+      "bytes": 38012,
+      "sha256": "d8670d949bdac71adea022334093fd734fed7922a2213243ed00979adbb64b57"
     },
     {
       "path": "mcp/cad-slab-roof-closure.mjs",
@@ -988,15 +1012,15 @@
     {
       "path": "mcp/package-lock.json",
       "source": "mcp/package-lock.json",
-      "bytes": 49507,
-      "sha256": "91648d8dd70478ba65fdec94973a3eed2575cb00d371847519774b180e5685fb"
+      "bytes": 48141,
+      "sha256": "653be7bf68f9505a2221b2ffd5679f9b2b262bb2f58e7de9601e956dfb41d683"
     },
     {
       "path": "mcp/package.json",
       "source": "mcp/package.json",
       "transform": "public-portable-test-selection",
       "bytes": 705,
-      "sha256": "ebe5dd0b7abce30ea3bb97448ead30693312e9af0d05e30bf39b76d409e37509"
+      "sha256": "eda9d31203cf522a2492c4841b1b36d94fc8e5c0e2c5018297b820e1e9211d42"
     },
     {
       "path": "mcp/parameter-import.mjs",
@@ -1091,8 +1115,8 @@
     {
       "path": "mcp/revit-custom.mjs",
       "source": "mcp/revit-custom.mjs",
-      "bytes": 139124,
-      "sha256": "734fa26354ae7cfc44e4a09e55724d6ff7d302a747f78673a715aae260521428"
+      "bytes": 139798,
+      "sha256": "4f7547642fb732ac12c1957a8744c2bf0d365f3dc4fe54eff81849704977b4aa"
     },
     {
       "path": "mcp/roof-creation.mjs",
@@ -1263,6 +1287,12 @@
       "sha256": "9e9cb30520b4287fbd990301771fb76d060724c8c5119d544caf693eced98826"
     },
     {
+      "path": "mcp/tests/cad-element-matcher.test.mjs",
+      "source": "mcp/tests/cad-element-matcher.test.mjs",
+      "bytes": 7754,
+      "sha256": "13fb5d0bb0f99aba83c8f9649e487bce23bfe879c5aef28bf25159498108f5ad"
+    },
+    {
       "path": "mcp/tests/cad-endpoint-walk.test.mjs",
       "source": "mcp/tests/cad-endpoint-walk.test.mjs",
       "bytes": 4412,
@@ -1315,6 +1345,12 @@
       "source": "mcp/tests/cad-mep-stage.test.mjs",
       "bytes": 13391,
       "sha256": "f1b727c005dd214f2f7f1490eb1066581ac35c4f420ef63131d7bf77973f8146"
+    },
+    {
+      "path": "mcp/tests/cad-model-review.test.mjs",
+      "source": "mcp/tests/cad-model-review.test.mjs",
+      "bytes": 13008,
+      "sha256": "4682d990fe75e04716872f4404139c2f45999bd5fa2c851465ab1eaaa2e9952a"
     },
     {
       "path": "mcp/tests/cad-opening-types.test.mjs",
@@ -1925,8 +1961,8 @@
     {
       "path": "mcp/tool-profiles.mjs",
       "source": "mcp/tool-profiles.mjs",
-      "bytes": 10736,
-      "sha256": "a9261c46a1cfdde03456580fb5c4ae6b05cf6e23f62e8b7a55c91b6b7787f7df"
+      "bytes": 10911,
+      "sha256": "9dcd8d0a48c147774d9f2e439b5a4b43ca9eb674b538f3618783670f2e7b7b93"
     },
     {
       "path": "mcp/view-export.mjs",
@@ -2741,8 +2777,8 @@
     {
       "path": "tools/inspect-cad-preflight.ps1",
       "source": "tools/inspect-cad-preflight.ps1",
-      "bytes": 24525,
-      "sha256": "bb33bf921f39072d9da790ec846fc43bf9537be12458a9407701cd8bf7da0a49"
+      "bytes": 24878,
+      "sha256": "29e0b8e9d3f32eabd1577c5d713935a3edd1be1c6d90239bf3526b9dde5d7e30"
     },
     {
       "path": "tools/native-dwg-readonly.lsp",
@@ -2963,8 +2999,8 @@
     {
       "path": "v27/BoqExtractService.cs",
       "source": "v27/BoqExtractService.cs",
-      "bytes": 21830,
-      "sha256": "166c1a2df294ad0ae81511c86e7fade394037df66440de62f129692d9ea08361"
+      "bytes": 29900,
+      "sha256": "2fc19c89d0309c13ce56f5512cca1eae31c4858c14f9f3f27c8c9555fcb8fa22"
     },
     {
       "path": "v27/BridgeInstanceRules.cs",

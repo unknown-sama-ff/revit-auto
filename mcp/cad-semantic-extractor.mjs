@@ -381,7 +381,7 @@ export async function extractCadSemantics(input) {
   const allRecords = [];
   const sourceStats = [];
   if (Array.isArray(input.primitives)) {
-    allRecords.push(...input.primitives.map(p => ({ ...p, __src: p.__src ?? 'inline' })));
+    for (const p of input.primitives) allRecords.push({ ...p, __src: p.__src ?? 'inline' });
     sourceStats.push({ label: 'inline', recordCount: input.primitives.length });
   }
   for (const src of sources) {

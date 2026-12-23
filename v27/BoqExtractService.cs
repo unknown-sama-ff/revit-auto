@@ -62,10 +62,31 @@ internal static class BoqExtractService
         public double LengthM;
         public double AreaM2;
         public double VolumeM3;
+        public double ConcreteVolumeM3;
         public double OpeningAreaM2;
         public int OpeningAreaUncalibratedCount;
         public int OpeningAreaParameterCount;
         public int OpeningAreaCodeFallbackCount;
+    }
+
+    private sealed record MaterialVolumeRow(long MaterialId, string Name, double VolumeM3, double AreaM2);
+
+    private static readonly HashSet<string> SolidTakeoffCategories = new(StringComparer.Ordinal)
+    {
+        "OST_Walls", "OST_Floors", "OST_Roofs", "OST_StructuralFoundation",
+        "OST_StructuralColumns", "OST_StructuralFraming", "OST_Stairs", "OST_Columns", "OST_Ramps"
+    };
+
+    private static bool IsCastInPlaceConcreteMaterial(string name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return false;
+        if (System.Text.RegularExpressions.Regex.IsMatch(name,
+                @"砌块|加气|AAC|砖|砂浆|找平|垫层|保温|隔热|防潮|防水|陶板|铝单板|铝板|涂料|石材|花岗岩|大理石|瓷砖|地砖|玻璃|石膏",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+            return false;
+        return System.Text.RegularExpressions.Regex.IsMatch(name,
+            @"混凝土|concrete|\bC(?:15|20|25|30|35|40|45|50|55|60|65|70|75|80)\b",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
     }
 
     public static object Extract(Document doc, JsonElement parameters)
@@ -127,6 +148,7 @@ internal static class BoqExtractService
         double grandLengthM = 0;
         double grandAreaM2 = 0;
         double grandVolumeM3 = 0;
+        double grandConcreteVolumeM3 = 0;
 
         foreach (var el in collector)
         {
@@ -142,12 +164,26 @@ internal static class BoqExtractService
             var lengthM = ReadLengthMeters(el);
             var areaM2 = ReadAreaSquareMeters(el);
             var volumeM3 = ReadVolumeCubicMeters(el);
-            var materialName = ResolvePrimaryMaterialName(doc, el);
-
+            var volumeSource = volumeM3 > 0 ? "host_volume_computed" : "none";
+            if (volumeM3 <= 0 && SolidTakeoffCategories.Contains(bic))
+            {
+                var solidVol = ReadSolidGeometryVolumeCubicMeters(doc, el);
+                if (solidVol > 0)
+                {
+                    volumeM3 = solidVol;
+                    volumeSource = "solid_geometry_fallback";
+                }
+            }
+            var (materialName, materialVolumes, concreteVolFromLayers, materialBreakdownSource) =
+                ReadMaterialInfo(doc, el, SolidTakeoffCategories.Contains(bic));
             var elemType = el.GetTypeId() != ElementId.InvalidElementId ? doc.GetElement(el.GetTypeId()) as ElementType : null;
             var familyName = elemType?.FamilyName ?? string.Empty;
             var typeName = elemType?.Name ?? el.Name ?? string.Empty;
             var categoryName = el.Category?.Name ?? bic;
+            var concreteVolumeM3 = materialBreakdownSource == "native_material_takeoff"
+                ? concreteVolFromLayers
+                : (IsCastInPlaceConcreteMaterial(materialName) || (bic == "OST_Stairs" && volumeM3 > 0 && IsCastInPlaceConcreteMaterial($"{familyName} {typeName}")) ? volumeM3 : 0);
+
             var isOpening = BoqExtractRules.IsOpening(bic);
             var opening = BoqExtractRules.CalibrateOpening(bic,
                 isOpening ? ReadOpeningDimensionPairs(el, elemType, bic) : [], familyName, typeName);
@@ -160,9 +196,10 @@ internal static class BoqExtractService
             grandLengthM += lengthM;
             grandAreaM2 += areaM2;
             grandVolumeM3 += volumeM3;
+            grandConcreteVolumeM3 += concreteVolumeM3;
 
-            AddBucket(byDiscipline, discipline, lengthM, areaM2, volumeM3);
-            AddBucket(byLevel, levelName, lengthM, areaM2, volumeM3);
+            AddBucket(byDiscipline, discipline, lengthM, areaM2, volumeM3, concreteVolumeM3);
+            AddBucket(byLevel, levelName, lengthM, areaM2, volumeM3, concreteVolumeM3);
 
             var groupKey = $"{discipline}|{levelName}|{bic}|{familyName}|{typeName}|{materialName}";
             if (!byGroup.TryGetValue(groupKey, out var entry))
@@ -174,6 +211,7 @@ internal static class BoqExtractService
             entry.Totals.LengthM += lengthM;
             entry.Totals.AreaM2 += areaM2;
             entry.Totals.VolumeM3 += volumeM3;
+            entry.Totals.ConcreteVolumeM3 += concreteVolumeM3;
             entry.Totals.OpeningAreaM2 += opening.AreaM2;
             if (isOpening)
             {
@@ -186,6 +224,7 @@ internal static class BoqExtractService
             {
                 if (details.Count < req.MaxDetailRows)
                 {
+                    var boundsMm = SolidTakeoffCategories.Contains(bic) ? ReadElementBoundsMm(el) : null;
                     details.Add(new
                     {
                         elementId = el.Id.Value,
@@ -201,15 +240,29 @@ internal static class BoqExtractService
                         familyName,
                         typeName,
                         material = materialName,
+                        materialVolumes = materialVolumes.Length > 0
+                            ? materialVolumes.Select(mv => new
+                            {
+                                materialId = mv.MaterialId,
+                                name = mv.Name,
+                                volumeM3 = BoqExtractRules.RoundMetric(mv.VolumeM3),
+                                areaM2 = BoqExtractRules.RoundMetric(mv.AreaM2),
+                                isConcrete = IsCastInPlaceConcreteMaterial(mv.Name)
+                            }).ToArray()
+                            : null,
+                        materialBreakdownSource,
                         lengthM = BoqExtractRules.RoundMetric(lengthM),
                         areaM2 = BoqExtractRules.RoundMetric(areaM2),
                         volumeM3 = BoqExtractRules.RoundMetric(volumeM3),
+                        concreteVolumeM3 = BoqExtractRules.RoundMetric(concreteVolumeM3),
+                        volumeSource,
+                        boundsMm,
                         openingWidthM = opening.WidthM.HasValue ? BoqExtractRules.RoundMetric(opening.WidthM.Value) : (double?)null,
                         openingHeightM = opening.HeightM.HasValue ? BoqExtractRules.RoundMetric(opening.HeightM.Value) : (double?)null,
                         openingAreaM2 = BoqExtractRules.RoundMetric(opening.AreaM2),
                         openingAreaSource = opening.Source,
-                        mark = isOpening ? el.get_Parameter(BuiltInParameter.ALL_MODEL_MARK)?.AsString() : null,
-                        typeMark = isOpening ? elemType?.get_Parameter(BuiltInParameter.ALL_MODEL_TYPE_MARK)?.AsString() : null
+                        mark = el.get_Parameter(BuiltInParameter.ALL_MODEL_MARK)?.AsString(),
+                        typeMark = elemType?.get_Parameter(BuiltInParameter.ALL_MODEL_TYPE_MARK)?.AsString()
                     });
                 }
                 else
@@ -241,7 +294,8 @@ internal static class BoqExtractService
                 elementCount = totalElements,
                 lengthM = BoqExtractRules.RoundMetric(grandLengthM),
                 areaM2 = BoqExtractRules.RoundMetric(grandAreaM2),
-                volumeM3 = BoqExtractRules.RoundMetric(grandVolumeM3)
+                volumeM3 = BoqExtractRules.RoundMetric(grandVolumeM3),
+                concreteVolumeM3 = BoqExtractRules.RoundMetric(grandConcreteVolumeM3)
             },
             byDiscipline = byDiscipline
                 .OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase)
@@ -251,7 +305,8 @@ internal static class BoqExtractService
                     count = kv.Value.Count,
                     lengthM = BoqExtractRules.RoundMetric(kv.Value.LengthM),
                     areaM2 = BoqExtractRules.RoundMetric(kv.Value.AreaM2),
-                    volumeM3 = BoqExtractRules.RoundMetric(kv.Value.VolumeM3)
+                    volumeM3 = BoqExtractRules.RoundMetric(kv.Value.VolumeM3),
+                    concreteVolumeM3 = BoqExtractRules.RoundMetric(kv.Value.ConcreteVolumeM3)
                 }).ToArray(),
             byLevel = byLevel
                 .OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase)
@@ -261,7 +316,8 @@ internal static class BoqExtractService
                     count = kv.Value.Count,
                     lengthM = BoqExtractRules.RoundMetric(kv.Value.LengthM),
                     areaM2 = BoqExtractRules.RoundMetric(kv.Value.AreaM2),
-                    volumeM3 = BoqExtractRules.RoundMetric(kv.Value.VolumeM3)
+                    volumeM3 = BoqExtractRules.RoundMetric(kv.Value.VolumeM3),
+                    concreteVolumeM3 = BoqExtractRules.RoundMetric(kv.Value.ConcreteVolumeM3)
                 }).ToArray(),
             summaryRows = byGroup.Values
                 .OrderBy(v => v.Discipline, StringComparer.OrdinalIgnoreCase)
@@ -281,6 +337,7 @@ internal static class BoqExtractService
                     lengthM = BoqExtractRules.RoundMetric(v.Totals.LengthM),
                     areaM2 = BoqExtractRules.RoundMetric(v.Totals.AreaM2),
                     volumeM3 = BoqExtractRules.RoundMetric(v.Totals.VolumeM3),
+                    concreteVolumeM3 = BoqExtractRules.RoundMetric(v.Totals.ConcreteVolumeM3),
                     openingAreaM2 = BoqExtractRules.RoundMetric(v.Totals.OpeningAreaM2),
                     openingAreaUncalibratedCount = v.Totals.OpeningAreaUncalibratedCount,
                     openingAreaParameterCount = v.Totals.OpeningAreaParameterCount,
@@ -324,7 +381,7 @@ internal static class BoqExtractService
             max.Z * toMeters, (max.Z - min.Z) * toMeters);
     }
 
-    private static void AddBucket(Dictionary<string, Bucket> map, string key, double lengthM, double areaM2, double volumeM3)
+    private static void AddBucket(Dictionary<string, Bucket> map, string key, double lengthM, double areaM2, double volumeM3, double concreteVolumeM3)
     {
         if (!map.TryGetValue(key, out var b))
         {
@@ -335,6 +392,7 @@ internal static class BoqExtractService
         b.LengthM += lengthM;
         b.AreaM2 += areaM2;
         b.VolumeM3 += volumeM3;
+        b.ConcreteVolumeM3 += concreteVolumeM3;
     }
 
     private static (string Level, object? Evidence) ResolveRailingLevel(Document doc, Railing railing,
@@ -437,8 +495,86 @@ internal static class BoqExtractService
         return 0;
     }
 
-    private static string ResolvePrimaryMaterialName(Document doc, Element el)
+    private static double ReadSolidGeometryVolumeCubicMeters(Document doc, Element el)
     {
+        try
+        {
+            var opts = new Options { DetailLevel = ViewDetailLevel.Fine, ComputeReferences = false, IncludeNonVisibleObjects = false };
+            var sumCubicFeet = SumElementSolidVolume(el, opts);
+            if (sumCubicFeet <= 0 && el is Stairs stair)
+            {
+                foreach (var runId in stair.GetStairsRuns())
+                {
+                    if (doc.GetElement(runId) is { } run) sumCubicFeet += SumElementSolidVolume(run, opts);
+                }
+                foreach (var landingId in stair.GetStairsLandings())
+                {
+                    if (doc.GetElement(landingId) is { } landing) sumCubicFeet += SumElementSolidVolume(landing, opts);
+                }
+            }
+            if (double.IsFinite(sumCubicFeet) && sumCubicFeet > 0)
+                return sumCubicFeet * BoqExtractRules.CubicFeetToCubicMeters;
+        }
+        catch { /* ignore elements with invalid/unreadable solids */ }
+        return 0;
+    }
+
+    private static double SumElementSolidVolume(Element el, Options opts)
+    {
+        using var geom = el.get_Geometry(opts);
+        return geom is null ? 0 : SumGeometryVolume(geom);
+    }
+
+    private static double SumGeometryVolume(GeometryElement geom)
+    {
+        double total = 0;
+        foreach (var obj in geom)
+        {
+            if (obj is Solid solid && solid.Volume > 1e-6)
+                total += solid.Volume;
+            else if (obj is GeometryInstance inst)
+            {
+                var instGeom = inst.GetInstanceGeometry();
+                if (instGeom is not null) total += SumGeometryVolume(instGeom);
+            }
+        }
+        return total;
+    }
+
+    private static object? ReadElementBoundsMm(Element el)
+    {
+        try
+        {
+            using var bb = el.get_BoundingBox(null);
+            if (bb is null) return null;
+            var min = bb.Min;
+            var max = bb.Max;
+            var cx = (min.X + max.X) * 0.5;
+            var cy = (min.Y + max.Y) * 0.5;
+            var cz = (min.Z + max.Z) * 0.5;
+            return new
+            {
+                minXMm = BoqExtractRules.RoundMetric(JsonDefaults.InternalToMm(min.X)),
+                minYMm = BoqExtractRules.RoundMetric(JsonDefaults.InternalToMm(min.Y)),
+                minZMm = BoqExtractRules.RoundMetric(JsonDefaults.InternalToMm(min.Z)),
+                maxXMm = BoqExtractRules.RoundMetric(JsonDefaults.InternalToMm(max.X)),
+                maxYMm = BoqExtractRules.RoundMetric(JsonDefaults.InternalToMm(max.Y)),
+                maxZMm = BoqExtractRules.RoundMetric(JsonDefaults.InternalToMm(max.Z)),
+                centerXMm = BoqExtractRules.RoundMetric(JsonDefaults.InternalToMm(cx)),
+                centerYMm = BoqExtractRules.RoundMetric(JsonDefaults.InternalToMm(cy)),
+                centerZMm = BoqExtractRules.RoundMetric(JsonDefaults.InternalToMm(cz))
+            };
+        }
+        catch { return null; }
+    }
+
+    private static (string PrimaryName, MaterialVolumeRow[] Rows, double ConcreteVolumeM3, string Source) ReadMaterialInfo(
+        Document doc, Element el, bool readTakeoff)
+    {
+        var rows = new List<MaterialVolumeRow>();
+        var concreteVolumeM3 = 0d;
+        var primaryName = string.Empty;
+        var hasTakeoff = false;
         try
         {
             var matIds = el.GetMaterialIds(false);
@@ -446,20 +582,44 @@ internal static class BoqExtractService
             {
                 foreach (var mid in matIds)
                 {
-                    if (doc.GetElement(mid) is Material m && !string.IsNullOrWhiteSpace(m.Name))
-                        return m.Name;
+                    if (doc.GetElement(mid) is not Material m || string.IsNullOrWhiteSpace(m.Name)) continue;
+                    if (primaryName.Length == 0) primaryName = m.Name;
+                    if (!readTakeoff) break;
+                    double volM3 = 0;
+                    double areaM2 = 0;
+                    try
+                    {
+                        var v = el.GetMaterialVolume(mid);
+                        if (double.IsFinite(v) && v > 0) volM3 = v * BoqExtractRules.CubicFeetToCubicMeters;
+                    }
+                    catch { /* ignore unreadable material volume */ }
+                    try
+                    {
+                        var a = el.GetMaterialArea(mid, false);
+                        if (double.IsFinite(a) && a > 0) areaM2 = a * BoqExtractRules.SquareFeetToSquareMeters;
+                    }
+                    catch { /* ignore unreadable material area */ }
+                    if (volM3 > 0 || areaM2 > 0)
+                    {
+                        hasTakeoff = true;
+                        rows.Add(new MaterialVolumeRow(mid.Value, m.Name, volM3, areaM2));
+                        if (IsCastInPlaceConcreteMaterial(m.Name)) concreteVolumeM3 += volM3;
+                    }
                 }
             }
         }
         catch { /* ignore geometry-less elements */ }
 
-        var sp = el.get_Parameter(BuiltInParameter.STRUCTURAL_MATERIAL_PARAM);
-        if (sp is not null && sp.StorageType == StorageType.ElementId)
+        if (primaryName.Length == 0)
         {
-            var mid = sp.AsElementId();
-            if (mid != ElementId.InvalidElementId && doc.GetElement(mid) is Material m && !string.IsNullOrWhiteSpace(m.Name))
-                return m.Name;
+            var sp = el.get_Parameter(BuiltInParameter.STRUCTURAL_MATERIAL_PARAM);
+            if (sp is not null && sp.StorageType == StorageType.ElementId)
+            {
+                var mid = sp.AsElementId();
+                if (mid != ElementId.InvalidElementId && doc.GetElement(mid) is Material m && !string.IsNullOrWhiteSpace(m.Name))
+                    primaryName = m.Name;
+            }
         }
-        return string.Empty;
+        return (primaryName, rows.ToArray(), concreteVolumeM3, hasTakeoff ? "native_material_takeoff" : "none");
     }
 }
