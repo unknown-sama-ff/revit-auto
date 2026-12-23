@@ -538,8 +538,8 @@
     {
       "path": "mcp/cad-structural-solver.mjs",
       "source": "mcp/cad-structural-solver.mjs",
-      "bytes": 100410,
-      "sha256": "93b2fe3c49f2cf6aa75d040ab75992687193f2b79014cd42a9880b86c16392cd"
+      "bytes": 102797,
+      "sha256": "6e361ee48ab833288b7284bfa8d30ee212563990a3111185fa8b738c8a1b45b6"
     },
     {
       "path": "mcp/cad-topology-solver.mjs",
@@ -1019,14 +1019,14 @@
       "path": "mcp/package-lock.json",
       "source": "mcp/package-lock.json",
       "bytes": 49507,
-      "sha256": "ffe052d0000238f7305698133ed3cead8943ff8ffd6a824c1e1f7ba05878900e"
+      "sha256": "c4e0e3b3a5fa2a81e69c45ce65e6cf2526cf1624cb2b7b36d5bbf5ff4fd59509"
     },
     {
       "path": "mcp/package.json",
       "source": "mcp/package.json",
       "transform": "public-portable-test-selection",
       "bytes": 733,
-      "sha256": "79f255bc3fbbf167ca6280ccea393c066ea5be51a587db7ce199997a89661b18"
+      "sha256": "90ef76d31e8e8ee44fa3ecb82bbf67d9c99a0e07ce2095619347df587e9bc969"
     },
     {
       "path": "mcp/parameter-import.mjs",
@@ -1122,7 +1122,7 @@
       "path": "mcp/revit-custom.mjs",
       "source": "mcp/revit-custom.mjs",
       "bytes": 139800,
-      "sha256": "b15b32b956743be5336db3e160acd321a210d1b9a94e06da563bac9ae4408c3b"
+      "sha256": "7a34db8f35452a70651997bb3ffb113a51095b0e781195416be9d48ddbfe30a5"
     },
     {
       "path": "mcp/roof-creation.mjs",
@@ -1415,8 +1415,8 @@
     {
       "path": "mcp/tests/cad-structural-solver.test.mjs",
       "source": "mcp/tests/cad-structural-solver.test.mjs",
-      "bytes": 12816,
-      "sha256": "efed208dde9615e3c2c4d7dd844fb61e8c5ed5a72603796a22080041dbb1cf50"
+      "bytes": 14217,
+      "sha256": "8be9a2529f38e1d5e026f4a60e51238322af537e69673f133c9175bacf93c622"
     },
     {
       "path": "mcp/tests/cad-topology-upgrade.test.mjs",

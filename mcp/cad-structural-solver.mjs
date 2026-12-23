@@ -1307,6 +1307,7 @@ export function extractStructuralBeams(frameRecords, options = {}) {
       beam.memberRole = bestCallout.memberRole;
       beam.sectionProfile = bestCallout.sectionProfile;
       beam.sectionEvidence = bestCallout.rawText;
+      beam.sectionEvidenceSource = 'direct_callout';
       boundCalloutCount++;
     } else {
       beam.callout = null;
@@ -1320,10 +1321,57 @@ export function extractStructuralBeams(frameRecords, options = {}) {
     }
   }
 
+  // 4B. Propagate direct callouts along collinear continuous multi-span beams (22G101 / PKPM convention):
+  // when a continuous beam is broken at column supports, its section label is often drawn on only one bay.
+  const maxPropagateGapMm = options.maxCollinearPropagateGapMm ?? 12000;
+  const maxPropagateCenterOffsetMm = options.maxCollinearCenterOffsetMm ?? 80;
+  const maxWidthMismatchMm = options.maxWidthMismatchMm ?? 30;
+  const directBound = merged.filter(b => b.sectionEvidenceSource === 'direct_callout' && b.widthMm && b.depthMm && b.geometricWidthMm);
+  let propagatedCalloutCount = 0;
+  for (const beam of merged) {
+    if (beam.callout || !beam.geometricWidthMm || beam.steelLayer) continue;
+    let bestSrc = null;
+    let bestGap = Infinity;
+    for (const src of directBound) {
+      if (Math.abs(beam.ux * src.ux + beam.uy * src.uy) < 0.996) continue;
+      // Align normal orientation before comparing centerline pCoord
+      const sameDir = (beam.ux * src.ux + beam.uy * src.uy) >= 0;
+      const srcP = sameDir ? src.pCoord : -src.pCoord;
+      const pDiffMm = Math.abs(beam.pCoord - srcP) * scale;
+      if (pDiffMm > maxPropagateCenterOffsetMm) continue;
+      if (Math.abs(beam.geometricWidthMm - src.geometricWidthMm) > maxWidthMismatchMm) continue;
+      const srcTMin = sameDir ? src.tMin : -src.tMax;
+      const srcTMax = sameDir ? src.tMax : -src.tMin;
+      const gapMm = Math.max(0, beam.tMin - srcTMax, srcTMin - beam.tMax) * scale;
+      if (gapMm > maxPropagateGapMm) continue;
+      if (gapMm < bestGap) {
+        bestGap = gapMm;
+        bestSrc = src;
+      }
+    }
+    if (bestSrc) {
+      beam.callout = bestSrc.callout;
+      beam.code = bestSrc.code;
+      beam.widthMm = bestSrc.widthMm;
+      beam.depthMm = bestSrc.depthMm;
+      beam.topOffsetMm = bestSrc.topOffsetMm;
+      beam.absoluteTopElevationMm = bestSrc.absoluteTopElevationMm;
+      beam.materialHint = bestSrc.materialHint;
+      beam.isSloped = bestSrc.isSloped;
+      beam.memberRole = bestSrc.memberRole;
+      beam.sectionProfile = bestSrc.sectionProfile;
+      beam.sectionEvidence = bestSrc.sectionEvidence;
+      beam.sectionEvidenceSource = 'collinear_span_propagation';
+      propagatedCalloutCount++;
+      boundCalloutCount++;
+    }
+  }
+
   return {
     beams: merged,
     calloutCount: callouts.length,
-    boundCalloutCount
+    boundCalloutCount,
+    propagatedCalloutCount
   };
 }
 

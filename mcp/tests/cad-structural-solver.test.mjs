@@ -260,3 +260,28 @@ test('extractStructuralColumns merges flush-edge tapered nested COLU outlines an
   assert.equal(res.columns[0].depthMm, 1000);
   assert.equal(res.columns[0].alternateSections.length, 2);
 });
+
+test('extractStructuralBeams propagates direct callouts along collinear continuous multi-span beams of matching width', () => {
+  // Span 1 (0..5000) has a direct callout 400x750; Span 2 (5700..10700) is collinear across a 700mm column with same 400mm width
+  // A parallel 200mm beam at y=2000 must NOT inherit 400x750
+  const records = [
+    { t: 'LINE', l: 'BEAM', p1: [0, -200], p2: [5000, -200] },
+    { t: 'LINE', l: 'BEAM', p1: [0, 200], p2: [5000, 200] },
+    { t: 'TEXT', l: '截面', p: [2500, 500], v: '400×750' },
+    { t: 'LINE', l: 'BEAM', p1: [5700, -200], p2: [10700, -200] },
+    { t: 'LINE', l: 'BEAM', p1: [5700, 200], p2: [10700, 200] },
+    { t: 'LINE', l: 'BEAM', p1: [5700, 1900], p2: [10700, 1900] },
+    { t: 'LINE', l: 'BEAM', p1: [5700, 2100], p2: [10700, 2100] },
+  ];
+  const res = extractStructuralBeams(records);
+  assert.equal(res.beams.length, 3);
+  const span1 = res.beams.find(b => b.x1 < 100);
+  const span2 = res.beams.find(b => b.x1 > 5000 && Math.abs(b.y1) < 100);
+  const parallel = res.beams.find(b => Math.abs(b.y1 - 2000) < 100);
+  assert.equal(span1.sectionEvidenceSource, 'direct_callout');
+  assert.equal(span2.sectionEvidenceSource, 'collinear_span_propagation');
+  assert.equal(span2.widthMm, 400);
+  assert.equal(span2.depthMm, 750);
+  assert.equal(parallel.depthMm, null);
+  assert.equal(res.propagatedCalloutCount, 1);
+});
