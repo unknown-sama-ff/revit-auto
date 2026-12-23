@@ -2006,7 +2006,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
         AddMetricCell(grid, 0, 1, L("构建版本", "Build"), snapshot.VersionDisplay, TextSecondary, isMono: true);
         AddMetricCell(grid, 1, 0, L("通信协议", "Protocol"), snapshot.Protocol, TextSecondary, isMono: true, topMargin: 12);
         AddMetricCell(grid, 1, 1, L("宿主进程", "Host Process"), $"PID {snapshot.ProcessId}", TextMuted, isMono: true, topMargin: 12);
-        bridgeHealthValueText = AddMetricCell(grid, 2, 0, L("运行统计", "Runtime Stats"), L("暂无请求", "No requests yet"), TextMuted, isMono: true, topMargin: 12);
+        bridgeHealthValueText = AddMetricCell(grid, 2, 0, L("运行统计", "Runtime Stats"), L("暂无请求", "No requests yet"), TextMuted, isMono: true, topMargin: 12, wrap: true);
         hotReloadReadyValueText = AddMetricCell(grid, 2, 1, L("热重载", "Hot Reload"), L("未由热重载宿主启动", "Not launched by hot-reload host"), TextMuted, isMono: false, topMargin: 12);
 
         RefreshBridgeHealth();
@@ -2388,7 +2388,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
         };
     }
 
-    private static TextBlock AddMetricCell(Grid grid, int row, int col, string label, string value, Brush valueBrush, bool isMono, double topMargin = 0)
+    private static TextBlock AddMetricCell(Grid grid, int row, int col, string label, string value, Brush valueBrush, bool isMono, double topMargin = 0, bool wrap = false)
     {
         var panel = new StackPanel { Margin = new Thickness(col == 1 ? 14 : 0, topMargin, 0, 0) };
         panel.Children.Add(new TextBlock
@@ -2401,10 +2401,11 @@ internal sealed class ObsidianPrismStatusWindow : Window
         {
             Text = value,
             FontFamily = isMono ? MonoFont : SansFont,
-            FontSize = 15.5,
+            FontSize = wrap ? 13.5 : 15.5,
             FontWeight = FontWeights.Medium,
             Foreground = valueBrush,
-            TextTrimming = TextTrimming.CharacterEllipsis,
+            TextTrimming = wrap ? TextTrimming.None : TextTrimming.CharacterEllipsis,
+            TextWrapping = wrap ? TextWrapping.Wrap : TextWrapping.NoWrap,
             Margin = new Thickness(0, 3, 0, 0)
         };
         panel.Children.Add(valueBlock);

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -11,12 +12,14 @@ import {
   compareLevels,
   analyzeCadModelReview,
   buildCadModelReviewXlsxBuffer,
+  findCachedCadGeometryBySha256,
   loadCadTakeoffFromPaths,
   runCadModelReview
 } from '../cad-model-review.mjs';
 import {
   parseStructuralDesignNotes,
-  extractStandaloneAxisGrid
+  extractStandaloneAxisGrid,
+  estimateStructuralConcreteFromCad
 } from '../cad-concrete-takeoff.mjs';
 
 test('normalizeReviewFloorKey handles Chinese, Revit default, and suspicious levels', () => {
@@ -194,6 +197,104 @@ test('loadCadTakeoffFromPaths safely skips raw DWG when extractDwg is false', as
   const res = await loadCadTakeoffFromPaths({ cadFiles: ['fake.dwg'], extractDwg: false });
   assert.equal(res.skippedFiles.length, 1);
   assert.equal(res.skippedFiles[0].reason, 'raw_dwg_requires_extractDwg_true');
+  assert.equal(res.cacheHits.length, 0);
+});
+
+test('findCachedCadGeometryBySha256 and loadCadTakeoffFromPaths reuse matching manifest cache even when extractDwg is false', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cad-sha-cache-'));
+  try {
+    const dwgPath = path.join(tmpDir, 'sample.dwg');
+    const dwgBytes = Buffer.from('AC1018-mock-dwg-bytes-v1');
+    await fs.writeFile(dwgPath, dwgBytes);
+    const sha = crypto.createHash('sha256').update(dwgBytes).digest('hex');
+
+    const runDir = path.join(tmpDir, 'cache', 'run-01');
+    await fs.mkdir(runDir, { recursive: true });
+    const geoPath = path.join(runDir, 'geometry.jsonl');
+    await fs.writeFile(geoPath, JSON.stringify({ t: 'MTEXT', l: 'TEXT', v: '一层结构平面图' }) + '\n', 'utf8');
+    await fs.writeFile(path.join(runDir, 'manifest.json'), JSON.stringify({
+      sourceSha256After: sha.toUpperCase(),
+      geometryPath: geoPath,
+      skipGeometryJsonl: false
+    }), 'utf8');
+
+    const hit = await findCachedCadGeometryBySha256({ dwgPath, cacheRoots: [path.join(tmpDir, 'cache')] });
+    assert.ok(hit);
+    assert.equal(hit.geometryJsonlPath, path.resolve(geoPath));
+    assert.equal(hit.sourceSha256, sha);
+
+    const loaded = await loadCadTakeoffFromPaths({
+      cadFiles: [dwgPath],
+      extractDwg: false,
+      cacheRoots: [path.join(tmpDir, 'cache')],
+      allowLocalFs: true
+    });
+    assert.equal(loaded.skippedFiles.length, 0);
+    assert.equal(loaded.cacheHits.length, 1);
+
+    // Changing DWG bytes must miss cache and safely skip when extractDwg is false
+    await fs.writeFile(dwgPath, Buffer.from('AC1018-mock-dwg-bytes-v2-changed'));
+    const miss = await loadCadTakeoffFromPaths({
+      cadFiles: [dwgPath],
+      extractDwg: false,
+      cacheRoots: [path.join(tmpDir, 'cache')],
+      allowLocalFs: true
+    });
+    assert.equal(miss.cacheHits.length, 0);
+    assert.equal(miss.skippedFiles.length, 1);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('estimateStructuralConcreteFromCad filters unannotated wide/oversized artifacts while keeping explicit beams', () => {
+  const recs = [
+    // Frame title
+    { t: 'TEXT', l: 'TEXT', v: '二层梁平法施工图', p: [0, 30000] },
+    // 10 realistic beams (200mm wide, 6m long) + 2 unannotated artifacts (1000mm wide, 40m span)
+    ...Array.from({ length: 10 }, (_, i) => [
+      { t: 'LINE', l: 'BEAM', p1: [0, i * 2000], p2: [6000, i * 2000] },
+      { t: 'LINE', l: 'BEAM', p1: [0, i * 2000 + 200], p2: [6000, i * 2000 + 200] }
+    ]).flat(),
+    // Wide unannotated parallel artifact (1000mm gap, 8m span)
+    { t: 'LINE', l: 'BEAM', p1: [10000, 0], p2: [18000, 0] },
+    { t: 'LINE', l: 'BEAM', p1: [10000, 1000], p2: [18000, 1000] },
+    // Oversized unannotated border line (300mm gap, 40m span)
+    { t: 'LINE', l: 'BEAM', p1: [0, 24000], p2: [40000, 24000] },
+    { t: 'LINE', l: 'BEAM', p1: [0, 24300], p2: [40000, 24300] },
+    // Explicit labeled large transfer beam (700x1200, 6m span) - MUST be kept!
+    { t: 'LINE', l: 'BEAM', p1: [25000, 0], p2: [31000, 0] },
+    { t: 'LINE', l: 'BEAM', p1: [25000, 700], p2: [31000, 700] },
+    { t: 'TEXT', l: 'TEXT', v: 'KL1(1) 700x1200', p: [27500, 350] }
+  ];
+  const filtered = estimateStructuralConcreteFromCad(recs);
+  const unfiltered = estimateStructuralConcreteFromCad(recs, { filterUnannotatedArtifacts: false });
+  assert.ok(filtered.beamTakeoff.artifactFilter.skippedCount >= 1);
+  assert.ok(filtered.beamTakeoff.grossVolumeM3 < unfiltered.beamTakeoff.grossVolumeM3);
+  assert.ok(filtered.beamTakeoff.items.some(b => b.explicitSection && b.widthMm === 700 && b.depthMm === 1200));
+  assert.ok(filtered.beamTakeoff.deductionFactor >= 0.76 && filtered.beamTakeoff.deductionFactor <= 0.92);
+});
+
+test('analyzeCadModelReview reports dual-basis gross (b*h*L) and net volumes for structural beams', () => {
+  const review = analyzeCadModelReview({
+    modelBoq: {
+      detailsTruncated: false,
+      details: [
+        { elementId: 21, category: 'OST_StructuralFraming', level: '2F (5.100)', familyName: '混凝土-矩形梁', typeName: 'KL_300x600_混凝土', material: '现浇钢筋混凝土 C35', lengthM: 10, volumeM3: 1.41 }
+      ]
+    },
+    cadExpectations: {
+      concreteByCategory: {
+        beam: { volumeM3: 1.80, netRefVolumeM3: 1.41, count: 1 }
+      }
+    }
+  });
+  const beamRow = review.quantityRows.find(r => r.category === 'beam');
+  assert.equal(beamRow.modelGrossVolumeM3, 1.8);
+  assert.equal(beamRow.grossDiffPct, 0);
+  assert.equal(beamRow.netRefDiffPct, 0);
+  assert.equal(beamRow.status, 'match');
+  assert.match(review.markdown, /模型毛量/);
 });
 
 test('runCadModelReview collects per-category BOQ without writes and writes MD + JSON + XLSX', async () => {

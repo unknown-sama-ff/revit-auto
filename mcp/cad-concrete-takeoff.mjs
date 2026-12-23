@@ -319,6 +319,10 @@ export function estimateStructuralConcreteFromCad(structRecords = [], options = 
     slabThicknessOverrideMm = null,
     roofThicknessOverrideMm = null,
     includeUnannotatedBeams = true,
+    filterUnannotatedArtifacts = true,
+    maxUnannotatedBeamWidthMm = 600,
+    minUnannotatedBeamSpanMm = 1000,
+    maxUnannotatedBeamSpanMm = 15000,
     maxSaneBeamSpanMm = 24000,
     pileLengthOverrideMm = null,
     capHeightOverrideMm = null
@@ -347,6 +351,12 @@ export function estimateStructuralConcreteFromCad(structRecords = [], options = 
   let beamExplicitVolumeM3 = 0;
   let beamFallbackVolumeM3 = 0;
   let beamTotalLengthM = 0;
+  let beamExplicitDepthLenMm = 0;
+  let beamExplicitLenMm = 0;
+  let beamArtifactSkipped = 0;
+  let beamArtifactWideSkipped = 0;
+  let beamArtifactSpanSkipped = 0;
+  let beamArtifactSkippedVolM3 = 0;
   const oversizedSpans = [];
   const beamByFloor = {};
 
@@ -382,23 +392,32 @@ export function estimateStructuralConcreteFromCad(structRecords = [], options = 
           xMm: Math.round(b.x1 ?? 0), yMm: Math.round(b.y1 ?? 0)
         });
       }
-      const lenM = spanMm / 1000;
-      fLenM += lenM;
-      beamTotalLengthM += lenM;
-      beamCount++;
-
       let w, d, explicit;
       if (Number.isFinite(b.widthMm) && b.widthMm > 0 && Number.isFinite(b.depthMm) && b.depthMm > 0) {
         w = b.widthMm; d = b.depthMm; explicit = true;
         const v = (spanMm * w * d) / 1e9;
         fExpCnt++; fExpVol += v; beamExplicitCount++; beamExplicitVolumeM3 += v;
+        beamExplicitDepthLenMm += d * spanMm; beamExplicitLenMm += spanMm;
       } else if (includeUnannotatedBeams) {
         w = (Number.isFinite(b.geometricWidthMm) && b.geometricWidthMm >= 120 && b.geometricWidthMm <= 1200)
           ? b.geometricWidthMm : defaultSecBeam.widthMm;
         d = defaultSecBeam.depthMm; explicit = false;
+        const isWideArtifact = filterUnannotatedArtifacts && w > maxUnannotatedBeamWidthMm;
+        const isSpanArtifact = filterUnannotatedArtifacts && (spanMm > maxUnannotatedBeamSpanMm || spanMm < minUnannotatedBeamSpanMm);
+        if (isWideArtifact || isSpanArtifact) {
+          beamArtifactSkipped++;
+          if (isWideArtifact) beamArtifactWideSkipped++;
+          else beamArtifactSpanSkipped++;
+          beamArtifactSkippedVolM3 += (spanMm * w * d) / 1e9;
+          continue;
+        }
         const v = (spanMm * w * d) / 1e9;
         fFbCnt++; fFbVol += v; beamFallbackCount++; beamFallbackVolumeM3 += v;
       } else continue;
+      const lenM = spanMm / 1000;
+      fLenM += lenM;
+      beamTotalLengthM += lenM;
+      beamCount++;
 
       if (beamItems.length < 3000) {
         beamItems.push({
@@ -552,7 +571,15 @@ export function estimateStructuralConcreteFromCad(structRecords = [], options = 
   }
 
   const beamGrossTotal = beamExplicitVolumeM3 + beamFallbackVolumeM3;
-  const beamNetRef = beamGrossTotal * 0.92;
+  const avgExplicitBeamDepthMm = beamExplicitLenMm > 0 ? beamExplicitDepthLenMm / beamExplicitLenMm : null;
+  const hasPhysicsSlabOverlap = Number.isFinite(slabThkMm) && slabThkMm > 0 && Number.isFinite(avgExplicitBeamDepthMm) && avgExplicitBeamDepthMm > 0;
+  const beamDeductionFactor = hasPhysicsSlabOverlap
+    ? Number((1 - Math.min(0.24, Math.max(0.08, slabThkMm / avgExplicitBeamDepthMm))).toFixed(3))
+    : 0.92;
+  const beamDeductionNote = hasPhysicsSlabOverlap
+    ? `毛体积 = Σ(b×h×L)；物理参考净量按 1 - 板厚(${slabThkMm}mm)/明标梁均高(${round2(avgExplicitBeamDepthMm)}mm) = ${beamDeductionFactor} 扣减梁板重叠（范围 0.76~0.92）`
+    : '毛体积 = Σ(b×h×L)；国标参考净量按 0.92 折减估算梁柱节点重叠';
+  const beamNetRef = beamGrossTotal * beamDeductionFactor;
   const colNetRef = columnGrossVolumeM3 * 1.0;
   const slabNetRef = slabEnvelopeVolumeM3 * 0.90;
   const roofNetRef = roofEnvelopeVolumeM3 * 0.95;
@@ -569,12 +596,24 @@ export function estimateStructuralConcreteFromCad(structRecords = [], options = 
       explicitCount: beamExplicitCount,
       fallbackCount: beamFallbackCount,
       steelSkippedCount: beamSteelSkipped,
+      artifactFilter: {
+        enabled: filterUnannotatedArtifacts,
+        maxWidthMm: maxUnannotatedBeamWidthMm,
+        minSpanMm: minUnannotatedBeamSpanMm,
+        maxSpanMm: maxUnannotatedBeamSpanMm,
+        skippedCount: beamArtifactSkipped,
+        skippedWideCount: beamArtifactWideSkipped,
+        skippedSpanCount: beamArtifactSpanSkipped,
+        skippedVolumeM3: round2(beamArtifactSkippedVolM3)
+      },
       totalLengthM: round2(beamTotalLengthM),
       explicitGrossVolumeM3: round2(beamExplicitVolumeM3),
       fallbackGrossVolumeM3: round2(beamFallbackVolumeM3),
       grossVolumeM3: round2(beamGrossTotal),
+      deductionFactor: beamDeductionFactor,
+      avgExplicitDepthMm: avgExplicitBeamDepthMm !== null ? round2(avgExplicitBeamDepthMm) : null,
       netDeductedReferenceM3: round2(beamNetRef),
-      deductionNote: '毛体积 = Σ(b×h×L)；国标参考净量按 0.92 折减估算梁柱节点重叠',
+      deductionNote: beamDeductionNote,
       oversizedSpans,
       frames: beamFrames,
       byFloor: beamByFloor,

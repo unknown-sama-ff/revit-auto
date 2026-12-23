@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "kind": "reusable-agent-source",
-  "generatedAtUtc": "2026-12-23T02:57:59.961Z",
+  "generatedAtUtc": "2026-12-23T09:05:09.105Z",
   "publicationPerformed": false,
   "counts": {
     "files": 784,
@@ -182,6 +182,12 @@
       "sha256": "095754cefa34bf7716e1cb0c8930a4c3454efc680d7aba3f9890036cca6098ac"
     },
     {
+      "path": "docs/release-v6.3.4.md",
+      "source": "docs/release-v6.3.4.md",
+      "bytes": 2765,
+      "sha256": "e2bc210e321066bfd3da8020434fad026ee3d3c45def68e20fc60e3aaf906efc"
+    },
+    {
       "path": "docs/roof-creation.md",
       "source": "public-docs/roof-creation.md",
       "bytes": 1367,
@@ -358,8 +364,8 @@
     {
       "path": "mcp/cad-concrete-takeoff.mjs",
       "source": "mcp/cad-concrete-takeoff.mjs",
-      "bytes": 24892,
-      "sha256": "dcfbd5722017683589ba661444837cd4c3407dbbdad0614957c81ae651556a48"
+      "bytes": 27089,
+      "sha256": "4c06d2ad77d768023e8a11f8dc95d36dd9a99839c9d6ac695bcbb3e4bf3bb354"
     },
     {
       "path": "mcp/cad-delivery-stage.mjs",
@@ -454,8 +460,8 @@
     {
       "path": "mcp/cad-model-review.mjs",
       "source": "mcp/cad-model-review.mjs",
-      "bytes": 85073,
-      "sha256": "fffb7b6209f3200d5f97b232adec82636322e4783511707da3e872edef6a5228"
+      "bytes": 88522,
+      "sha256": "a144925e2d1595372f427bec26f371cc445a50751f4dacf16c8f02c107316f78"
     },
     {
       "path": "mcp/cad-multistory-orchestrator.mjs",
@@ -1019,14 +1025,14 @@
       "path": "mcp/package-lock.json",
       "source": "mcp/package-lock.json",
       "bytes": 49507,
-      "sha256": "906f9a9db3cd2c19b227f839fa1795336d9ee97ef3220c5d5908d67b2f9c766d"
+      "sha256": "872bcd54d320f3fe7ec91d43012035b199497b183cc9a20bf43ea14fab210f00"
     },
     {
       "path": "mcp/package.json",
       "source": "mcp/package.json",
       "transform": "public-portable-test-selection",
       "bytes": 733,
-      "sha256": "923a61758bbe0e1f484152b623776f2fd15b3a94c5addd456e9aaf83db987b22"
+      "sha256": "ee236409c1cb96eae3efe5633a872a434e80cd0e0bd05d2352334369e746b49b"
     },
     {
       "path": "mcp/parameter-import.mjs",
@@ -1122,7 +1128,7 @@
       "path": "mcp/revit-custom.mjs",
       "source": "mcp/revit-custom.mjs",
       "bytes": 139800,
-      "sha256": "b124ecdbdb574044e770ce9cf05b318d138657d62e925a179a4850f13eba230d"
+      "sha256": "2e44fcf5d945cd12882033b6f466b14efbc05fe1d1ac1721b7c96254e3b1691e"
     },
     {
       "path": "mcp/roof-creation.mjs",
@@ -1355,8 +1361,8 @@
     {
       "path": "mcp/tests/cad-model-review.test.mjs",
       "source": "mcp/tests/cad-model-review.test.mjs",
-      "bytes": 13008,
-      "sha256": "4682d990fe75e04716872f4404139c2f45999bd5fa2c851465ab1eaaa2e9952a"
+      "bytes": 17773,
+      "sha256": "da0551a93dd7bb0cfdfa89c8ab070c99db462f3cc4815dcd917bcd910bcdc094"
     },
     {
       "path": "mcp/tests/cad-opening-types.test.mjs",
@@ -4055,8 +4061,8 @@
     {
       "path": "v27/ObsidianPrismStatusWindow.cs",
       "source": "v27/ObsidianPrismStatusWindow.cs",
-      "bytes": 125494,
-      "sha256": "96a8ed6ef39e00a8b0079373ae81bc11c21792e9235b3840efcc6b3961e6e2ca"
+      "bytes": 128478,
+      "sha256": "a6ef9400fc94ec30b48f4b73a039e2b65c92a8d2901f7a01956fc639a6f0bc1d"
     },
     {
       "path": "v27/OpeningHostSurfaceReadbackService.cs",

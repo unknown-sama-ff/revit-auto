@@ -1,5 +1,7 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { buildBoqScopeComparison } from './boq-export.mjs';
 import { writeNewArtifact, readCadText, verifyCadPreflightGeometry } from './local-files.mjs';
@@ -11,6 +13,8 @@ import {
 import { estimateStructuralConcreteFromCad } from './cad-concrete-takeoff.mjs';
 import { matchCadElementsToModel } from './cad-element-matcher.mjs';
 import { runCadPreflight } from './cad-preflight.mjs';
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 const CONCRETE_CATEGORIES = Object.freeze([
   'OST_StructuralFoundation',
@@ -216,6 +220,7 @@ export function summarizeModelConcrete(boqData) {
       label: CATEGORY_LABELS[key],
       count: 0,
       volumeM3: 0,
+      grossVolumeM3: 0,
       areaM2: 0,
       lengthM: 0,
       zeroVolumeCount: 0,
@@ -288,6 +293,18 @@ export function summarizeModelConcrete(boqData) {
     const bucket = byCategory[row.bucket];
     bucket.count++;
     bucket.volumeM3 += row.volumeM3;
+    let elemGrossVol = row.volumeM3;
+    if (row.bucket === 'beam' && row.lengthM > 0) {
+      const secMatch = String(row.typeName ?? '').match(/(\d+(?:\.\d+)?)\s*[x×]\s*(\d+(?:\.\d+)?)/i);
+      if (secMatch) {
+        const bw = Number(secMatch[1]);
+        const bh = Number(secMatch[2]);
+        if (Number.isFinite(bw) && bw >= 100 && bw <= 2000 && Number.isFinite(bh) && bh >= 100 && bh <= 3000) {
+          elemGrossVol = (bw * bh * row.lengthM) / 1e6;
+        }
+      }
+    }
+    bucket.grossVolumeM3 += elemGrossVol;
     bucket.areaM2 += row.areaM2;
     bucket.lengthM += row.lengthM;
     bucket.levelVolumes[fk] = (bucket.levelVolumes[fk] || 0) + row.volumeM3;
@@ -333,6 +350,7 @@ export function summarizeModelConcrete(boqData) {
 
   for (const bucket of Object.values(byCategory)) {
     bucket.volumeM3 = round2(bucket.volumeM3);
+    bucket.grossVolumeM3 = round2(bucket.grossVolumeM3);
     bucket.areaM2 = round2(bucket.areaM2);
     bucket.lengthM = round2(bucket.lengthM);
     bucket.finishMaskedVolumeM3 = round2(bucket.finishMaskedVolumeM3);
@@ -470,6 +488,12 @@ export function extractCadConcreteExpectations({
       categories.beam.basis = 'standalone_structural_cad';
       categories.beam.levelVolumes = { ...(bt.byFloor ?? {}) };
       categories.beam.notes.push(`明确标注 ${bt.explicitCount} 根(${bt.explicitGrossVolumeM3} m³) + 未注次梁补算 ${bt.fallbackCount} 根(${bt.fallbackGrossVolumeM3} m³)`);
+      if (bt.deductionNote && bt.deductionFactor && bt.deductionFactor !== 0.92) {
+        categories.beam.notes.push(bt.deductionNote);
+      }
+      if (bt.artifactFilter?.skippedCount > 0) {
+        categories.beam.notes.push(`已过滤未注 CAD 伪影 ${bt.artifactFilter.skippedCount} 条(${bt.artifactFilter.skippedVolumeM3} m³：宽>${bt.artifactFilter.maxWidthMm}mm ${bt.artifactFilter.skippedWideCount} 条，跨度异常 ${bt.artifactFilter.skippedSpanCount} 条)`);
+      }
       if (bt.oversizedSpans?.length) categories.beam.notes.push(`发现 ${bt.oversizedSpans.length} 条 >24m 疑似合并超长梁线，建议复核`);
     }
 
@@ -1048,6 +1072,13 @@ export function analyzeCadModelReview({
     const netRefDiffPct = (refBasisVol !== null && refBasisVol > 0)
       ? round2(((compareModelVol - refBasisVol) / refBasisVol) * 100)
       : null;
+    const compareModelGrossVol = (key === 'slab' && siteSlabVolumeM3 > 0 && c.basis === 'slab_envelope_estimate')
+      ? round2(m.grossVolumeM3 - siteSlabVolumeM3)
+      : m.grossVolumeM3;
+    const grossDiffM3 = c.volumeM3 !== null ? round2(compareModelGrossVol - c.volumeM3) : null;
+    const grossDiffPct = (c.volumeM3 !== null && c.volumeM3 > 0)
+      ? round2(((compareModelGrossVol - c.volumeM3) / c.volumeM3) * 100)
+      : null;
     const extraSiteNote = (key === 'slab' && siteSlabVolumeM3 > 0 && c.basis === 'slab_envelope_estimate')
       ? [`主体板 ${compareModelVol} m³ 参与对比（另含室外地坪 ${siteSlabVolumeM3} m³）`]
       : [];
@@ -1073,6 +1104,9 @@ export function analyzeCadModelReview({
       countDiff: c.count !== null ? m.count - c.count : null,
       cadVolumeM3: c.volumeM3,
       cadNetRefVolumeM3: c.netRefVolumeM3,
+      modelGrossVolumeM3: m.grossVolumeM3,
+      grossDiffM3,
+      grossDiffPct,
       modelVolumeM3: m.volumeM3,
       compareModelVolumeM3: compareModelVol,
       diffM3,
@@ -1293,14 +1327,14 @@ export function renderCadModelReviewMarkdown(review) {
     ``,
     `## 一、混凝土工程量总对比`,
     ``,
-    `| 构件类别 | CAD 数量 | 模型数量 | CAD 毛量 (m³) | CAD 净参 (m³) | 模型实建 (m³) | 净参差值 | 净参偏差率 | 状态 | 原因/说明 |`,
-    `|---|---:|---:|---:|---:|---:|---:|---:|---|---|`
+    `| 构件类别 | CAD 数量 | 模型数量 | CAD 毛量 (m³) | 模型毛量 (m³) | 毛差% | CAD 净参 (m³) | 模型实建 (m³) | 净参差值 | 净参偏差率 | 状态 | 原因/说明 |`,
+    `|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|`
   ];
 
   for (const r of review.quantityRows ?? []) {
     const extras = [...(r.notes ?? []), ...(r.missingBasis?.length ? [`缺：${r.missingBasis.join('、')}`] : [])];
     const suffix = extras.length ? `；${extras.join('；')}` : '';
-    lines.push(`| ${r.label} | ${r.cadCount ?? '—'} | ${r.modelCount} | ${fmtNum(r.cadVolumeM3)} | ${fmtNum(r.cadNetRefVolumeM3)} | ${fmtNum(r.modelVolumeM3)} | ${fmtNum(r.netRefDiffM3)} | ${fmtPct(r.netRefDiffPct)} | ${STATUS_ZH[r.status] ?? r.status} | ${r.causeLabel}${suffix} |`);
+    lines.push(`| ${r.label} | ${r.cadCount ?? '—'} | ${r.modelCount} | ${fmtNum(r.cadVolumeM3)} | ${fmtNum(r.modelGrossVolumeM3)} | ${fmtPct(r.grossDiffPct)} | ${fmtNum(r.cadNetRefVolumeM3)} | ${fmtNum(r.modelVolumeM3)} | ${fmtNum(r.netRefDiffM3)} | ${fmtPct(r.netRefDiffPct)} | ${STATUS_ZH[r.status] ?? r.status} | ${r.causeLabel}${suffix} |`);
   }
 
   if (review.cadStructuralNotes?.rawHits?.length) {
@@ -1410,13 +1444,15 @@ export function renderCadModelReviewMarkdown(review) {
 }
 
 export function buildCadModelReviewXlsxBuffer(review) {
-  const qRows = [['构件类别', 'CAD数量', '模型数量', 'CAD毛量(m3)', 'CAD净参(m3)', '模型实建(m3)', '净参差值(m3)', '净参偏差率(%)', '状态', '原因/说明']];
-  let sumCadGross = 0, sumCadNet = 0, sumModel = 0;
+  const qRows = [['构件类别', 'CAD数量', '模型数量', 'CAD毛量(m3)', '模型毛量(m3)', '毛差(%)', 'CAD净参(m3)', '模型实建(m3)', '净参差值(m3)', '净参偏差率(%)', '状态', '原因/说明']];
+  let sumCadGross = 0, sumModelGross = 0, sumCadNet = 0, sumModel = 0;
   for (let i = 0; i < (review.quantityRows ?? []).length; i++) {
     const r = review.quantityRows[i];
     const excelRow = i + 2;
     const hasNet = Number.isFinite(r.cadNetRefVolumeM3);
+    const hasGross = Number.isFinite(r.cadVolumeM3) && Number.isFinite(r.modelGrossVolumeM3);
     if (Number.isFinite(r.cadVolumeM3)) sumCadGross += r.cadVolumeM3;
+    if (Number.isFinite(r.modelGrossVolumeM3)) sumModelGross += r.modelGrossVolumeM3;
     if (hasNet) sumCadNet += r.cadNetRefVolumeM3;
     if (Number.isFinite(r.modelVolumeM3)) sumModel += r.modelVolumeM3;
     qRows.push([
@@ -1424,11 +1460,15 @@ export function buildCadModelReviewXlsxBuffer(review) {
       r.cadCount ?? '',
       r.modelCount,
       r.cadVolumeM3 ?? '',
+      r.modelGrossVolumeM3 ?? '',
+      (hasGross && r.cadVolumeM3 > 0)
+        ? { formula: `ROUND((E${excelRow}-D${excelRow})/D${excelRow}*100,2)`, cached: r.grossDiffPct }
+        : '',
       r.cadNetRefVolumeM3 ?? '',
       r.modelVolumeM3,
-      hasNet ? { formula: `F${excelRow}-E${excelRow}`, cached: round2(r.modelVolumeM3 - r.cadNetRefVolumeM3) } : '',
+      hasNet ? { formula: `H${excelRow}-G${excelRow}`, cached: round2(r.modelVolumeM3 - r.cadNetRefVolumeM3) } : '',
       (hasNet && r.cadNetRefVolumeM3 > 0)
-        ? { formula: `ROUND((F${excelRow}-E${excelRow})/E${excelRow}*100,2)`, cached: r.netRefDiffPct }
+        ? { formula: `ROUND((H${excelRow}-G${excelRow})/G${excelRow}*100,2)`, cached: r.netRefDiffPct }
         : '',
       STATUS_ZH[r.status] ?? r.status,
       [r.causeLabel, ...(r.notes ?? []), ...(r.missingBasis ?? [])].join('；')
@@ -1440,8 +1480,10 @@ export function buildCadModelReviewXlsxBuffer(review) {
     { formula: `SUM(B2:B${qEnd})`, cached: (review.quantityRows ?? []).reduce((s, r) => s + (r.cadCount ?? 0), 0) },
     { formula: `SUM(C2:C${qEnd})`, cached: (review.quantityRows ?? []).reduce((s, r) => s + (r.modelCount ?? 0), 0) },
     { formula: `SUM(D2:D${qEnd})`, cached: round2(sumCadGross) },
-    { formula: `SUM(E2:E${qEnd})`, cached: round2(sumCadNet) },
-    { formula: `SUM(F2:F${qEnd})`, cached: round2(sumModel) },
+    { formula: `SUM(E2:E${qEnd})`, cached: round2(sumModelGross) },
+    '',
+    { formula: `SUM(G2:G${qEnd})`, cached: round2(sumCadNet) },
+    { formula: `SUM(H2:H${qEnd})`, cached: round2(sumModel) },
     '', '', '', '含未闭合依据类别时合计仅供参考'
   ]);
 
@@ -1544,10 +1586,73 @@ async function readJsonlRecordsSafe(filePath, { allowLocalFs = false } = {}) {
   return records;
 }
 
+async function sha256FileHex(filePath) {
+  const bytes = await fs.readFile(filePath);
+  return crypto.createHash('sha256').update(bytes).digest('hex');
+}
+
+async function scanManifestsForSha(dir, targetSha, maxDepth, found = []) {
+  if (maxDepth < 0) return found;
+  let entries;
+  try {
+    entries = await fs.readdir(dir, { withFileTypes: true });
+  } catch {
+    return found;
+  }
+  for (const e of entries) {
+    const full = path.join(dir, e.name);
+    if (e.isFile() && e.name.toLowerCase() === 'manifest.json') {
+      try {
+        const raw = await fs.readFile(full, 'utf8');
+        const m = JSON.parse(raw.replace(/^\uFEFF/, ''));
+        const mSha = String(m?.sourceSha256After ?? m?.sourceSha256Before ?? '').trim().toLowerCase();
+        if (mSha !== targetSha || m?.skipGeometryJsonl === true) continue;
+        const candidates = [m?.geometryPath, path.join(dir, 'geometry.jsonl')].filter(Boolean);
+        for (const c of candidates) {
+          try {
+            const st = await fs.stat(c);
+            if (st.isFile() && st.size > 0) {
+              found.push({ geometryJsonlPath: path.resolve(c), manifestPath: path.resolve(full), sourceSha256: targetSha });
+              return found;
+            }
+          } catch {}
+        }
+      } catch {}
+    } else if (e.isDirectory() && maxDepth > 0) {
+      await scanManifestsForSha(full, targetSha, maxDepth - 1, found);
+      if (found.length > 0) return found;
+    }
+  }
+  return found;
+}
+
+export async function findCachedCadGeometryBySha256({ dwgPath, cacheRoots = null } = {}) {
+  const resolved = path.resolve(dwgPath);
+  let targetSha;
+  try {
+    targetSha = await sha256FileHex(resolved);
+  } catch {
+    return null;
+  }
+  const roots = Array.isArray(cacheRoots) && cacheRoots.length > 0
+    ? cacheRoots.map(r => path.resolve(r))
+    : [path.dirname(resolved), path.join(REPO_ROOT, 'imports', 'cad-preflight')];
+  const seen = new Set();
+  for (const root of roots) {
+    const key = root.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const matches = await scanManifestsForSha(root, targetSha, 3);
+    if (matches.length > 0) return matches[0];
+  }
+  return null;
+}
+
 export async function loadCadTakeoffFromPaths({
   cadFiles = [],
   cadInputDir = null,
   extractDwg = false,
+  cacheRoots = null,
   dwgTimeoutSeconds = 360,
   slabThicknessOverrideMm = null,
   pileLengthOverrideMm = null,
@@ -1561,31 +1666,38 @@ export async function loadCadTakeoffFromPaths({
       if (e.isFile() && /\.(?:jsonl|dwg|dxf)$/i.test(e.name)) discovered.push(path.join(path.resolve(cadInputDir), e.name));
     }
   }
-  if (!discovered.length) return { cadLevelTable: null, structuralTakeoff: null, skippedFiles: [] };
+  if (!discovered.length) return { cadLevelTable: null, structuralTakeoff: null, skippedFiles: [], cacheHits: [] };
 
   const elevRecords = [];
   const structRecords = [];
   const skippedFiles = [];
+  const cacheHits = [];
 
   for (const file of discovered) {
     const ext = path.extname(file).toLowerCase();
     let jsonlPath = file;
     if (ext === '.dwg' || ext === '.dxf') {
-      if (!extractDwg) {
-        skippedFiles.push({ file, reason: 'raw_dwg_requires_extractDwg_true' });
-        continue;
+      const cached = await findCachedCadGeometryBySha256({ dwgPath: file, cacheRoots });
+      if (cached) {
+        jsonlPath = cached.geometryJsonlPath;
+        cacheHits.push({ file, ...cached });
+      } else {
+        if (!extractDwg) {
+          skippedFiles.push({ file, reason: 'raw_dwg_requires_extractDwg_true' });
+          continue;
+        }
+        const preflight = await runCadPreflight({
+          filePath: file,
+          timeoutSeconds: dwgTimeoutSeconds,
+          stallTimeoutSeconds: Math.min(90, Math.max(30, Math.floor(dwgTimeoutSeconds / 6)))
+        });
+        const geoPath = preflight?.sourceEvidence?.geometryJsonlPath ?? preflight?.geometryJsonlPath ?? null;
+        if (!geoPath) {
+          skippedFiles.push({ file, reason: preflight?.stallRecovery?.stallReason ?? preflight?.status ?? 'preflight_no_geometry' });
+          continue;
+        }
+        jsonlPath = geoPath;
       }
-      const preflight = await runCadPreflight({
-        filePath: file,
-        timeoutSeconds: dwgTimeoutSeconds,
-        stallTimeoutSeconds: Math.min(90, Math.max(30, Math.floor(dwgTimeoutSeconds / 6)))
-      });
-      const geoPath = preflight?.sourceEvidence?.geometryJsonlPath ?? preflight?.geometryJsonlPath ?? null;
-      if (!geoPath) {
-        skippedFiles.push({ file, reason: preflight?.stallRecovery?.stallReason ?? preflight?.status ?? 'preflight_no_geometry' });
-        continue;
-      }
-      jsonlPath = geoPath;
     } else if (ext !== '.jsonl') {
       skippedFiles.push({ file, reason: 'unsupported_extension' });
       continue;
@@ -1616,7 +1728,7 @@ export async function loadCadTakeoffFromPaths({
       })
     : null;
 
-  return { cadLevelTable, structuralTakeoff, skippedFiles };
+  return { cadLevelTable, structuralTakeoff, skippedFiles, cacheHits };
 }
 
 export async function collectFullModelBoq(callRevit, documentPin = {}, signal, categories = CONCRETE_CATEGORIES) {
@@ -1695,6 +1807,13 @@ export async function runCadModelReview(args, callRevit = null, signal = undefin
     });
     if (!cadLevelTable) cadLevelTable = loaded.cadLevelTable;
     if (!structuralTakeoff) structuralTakeoff = loaded.structuralTakeoff;
+    if (loaded.cacheHits?.length > 0) {
+      const notes = loaded.cacheHits.map(ch => `命中 SHA-256 缓存复用「${path.basename(ch.file)}」→ ${path.basename(ch.geometryJsonlPath)}`);
+      cadExpectations = {
+        ...(cadExpectations ?? {}),
+        unverifiedNotes: [...(cadExpectations?.unverifiedNotes ?? []), ...notes]
+      };
+    }
     if (loaded.skippedFiles.length > 0) {
       const notes = loaded.skippedFiles.map(sf => `跳过 CAD 文件「${path.basename(sf.file)}」：${sf.reason}`);
       cadExpectations = {
