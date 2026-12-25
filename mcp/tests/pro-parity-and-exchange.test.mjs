@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -102,7 +102,7 @@ test('BCF 2.1 and 3.0 write, read, and from_clashes round-trip cleanly', async (
 });
 
 test('IFC delivery closure and IFC-to-BIM extractor parse geometry and georeference accurately', async () => {
-  const dir = await mkdtemp(path.join(tmpdir(), 'revit-ifc-bim-'));
+  const dir = await mkdtemp(path.join(await realpath(tmpdir()), 'revit-ifc-bim-'));
   const prevRoots = process.env.REVIT_AI_IMPORT_ROOTS;
   process.env.REVIT_AI_IMPORT_ROOTS = dir;
   try {

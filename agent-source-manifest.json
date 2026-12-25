@@ -1979,8 +1979,8 @@
     {
       "path": "mcp/tests/pro-parity-and-exchange.test.mjs",
       "source": "mcp/tests/pro-parity-and-exchange.test.mjs",
-      "bytes": 14616,
-      "sha256": "ab926f96ee2658a5c9953b78e14a26da34992d4595665b4cf69fb933938b0897"
+      "bytes": 14642,
+      "sha256": "330f488211cb22585e59bb979209e0e49c54fb47040b747d2c1056dc5c0846e3"
     },
     {
       "path": "mcp/tests/protocol.test.mjs",
@@ -3479,8 +3479,8 @@
     {
       "path": "v27/DocumentBatchRules.cs",
       "source": "v27/DocumentBatchRules.cs",
-      "bytes": 7145,
-      "sha256": "00fafb37d8a605215ac0949bd9e8328cb43aea11ca52b9bb41c9fc0e384d9fe5"
+      "bytes": 8280,
+      "sha256": "117b284960129080ba901180d9e30a207cf32b1f45af8fb18b075eec0d26954a"
     },
     {
       "path": "v27/DocumentBatchService.cs",

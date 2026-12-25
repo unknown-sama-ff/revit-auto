@@ -30,9 +30,35 @@ internal static class DocumentBatchRules
         bool DryRun,
         int? UiBudgetMs);
 
+    private static bool IsWindowsDriveAbsolutePath(string path) =>
+        path.Length >= 3
+        && char.IsAsciiLetter(path[0])
+        && path[1] == ':'
+        && (path[2] == '\\' || path[2] == '/');
+
+    private static bool IsAbsoluteLocalPath(string path) =>
+        IsWindowsDriveAbsolutePath(path) || (!OperatingSystem.IsWindows() && Path.IsPathFullyQualified(path));
+
     public static string NormalizePathKey(string filePath)
     {
         var trimmed = filePath.Trim();
+        if (!OperatingSystem.IsWindows() && IsWindowsDriveAbsolutePath(trimmed))
+        {
+            var drive = char.ToLowerInvariant(trimmed[0]);
+            var rest = trimmed[2..].Replace('\\', '/');
+            var segments = new Stack<string>();
+            foreach (var seg in rest.Split('/', StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (seg == ".") continue;
+                if (seg == "..") { if (segments.Count > 0) segments.Pop(); continue; }
+                segments.Push(seg);
+            }
+            var parts = segments.Reverse().ToArray();
+            return parts.Length == 0
+                ? $"{drive}:\\"
+                : $"{drive}:\\{string.Join('\\', parts).ToLowerInvariant()}";
+        }
+
         var full = Path.GetFullPath(trimmed);
         return full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).ToLowerInvariant();
     }
@@ -61,14 +87,14 @@ internal static class DocumentBatchRules
             if (item.ValueKind != JsonValueKind.Object)
                 throw new BridgeException("invalid_document_batch", "Each model entry must be an object.");
 
-            var filePath = JsonDefaults.String(item, "filePath");
+            var filePath = JsonDefaults.String(item, "filePath")?.Trim();
             if (string.IsNullOrWhiteSpace(filePath))
                 throw new BridgeException("invalid_document_batch", "Each model entry requires a non-empty local filePath.");
 
             if (filePath.StartsWith(@"\\", StringComparison.Ordinal) || filePath.StartsWith("//", StringComparison.Ordinal))
                 throw new BridgeException("invalid_document_batch", $"Network/UNC paths are not allowed in document batch: '{filePath}'.");
 
-            if (!Path.IsPathRooted(filePath))
+            if (!IsAbsoluteLocalPath(filePath))
                 throw new BridgeException("invalid_document_batch", $"filePath must be an absolute local path: '{filePath}'.");
 
             if (!filePath.EndsWith(".rvt", StringComparison.OrdinalIgnoreCase))
