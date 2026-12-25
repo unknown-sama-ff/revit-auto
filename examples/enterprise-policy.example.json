@@ -1,0 +1,13 @@
+{
+  "schema": "revit-auto.enterprise-policy/1",
+  "policyId": "company-bim-standard-v1",
+  "version": "1.0.0",
+  "settings": {
+    "permissionProfile": "safe_write",
+    "mcpPaused": false,
+    "forceReadOnlyOnWorkshared": true,
+    "requireUniqueIdOnDelete": true,
+    "toolProfile": "cad_modeling",
+    "deniedTools": []
+  }
+}

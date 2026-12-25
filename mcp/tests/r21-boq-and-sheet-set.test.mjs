@@ -435,3 +435,53 @@ test('sheet-set rejects unsupported native DWG units before starting PDF or DWG 
     dwgUnit: 'Foot'
   }), /requires R2013\/R2018 and Millimeter\/Meter/);
 });
+
+test('buildXlsxWorkbookBuffer strips XML control chars, handles non-finite numbers, preserves whitespace and guards reserved sheet names', () => {
+  const buf = buildXlsxWorkbookBuffer([
+    {
+      name: "'History'",
+      rows: [
+        ['标题', '数值', '公式'],
+        ['  含首尾空格\x00\x0B与控制符\n第二行  ', Number.NaN, { formula: '=SUM(B2:B2)', cached: Number.POSITIVE_INFINITY }]
+      ]
+    }
+  ]);
+  const entries = unzipEntries(buf);
+  const wb = entries.get('xl/workbook.xml');
+  const s1 = entries.get('xl/worksheets/sheet1.xml');
+  assert.doesNotMatch(wb, /name="History"/i);
+  assert.doesNotMatch(wb, /name="'/);
+  assert.match(wb, /name="Sheet1"/);
+  assert.doesNotMatch(s1, /[\x00-\x08\x0B\x0C\x0E-\x1F]/);
+  assert.doesNotMatch(s1, />NaN</);
+  assert.doesNotMatch(s1, />Infinity</);
+  assert.match(s1, /<f>SUM\(B2:B2\)<\/f>/);
+  assert.match(s1, /xml:space="preserve">  含首尾空格与控制符\n第二行  <\/t>/);
+});
+
+test('parsePricingCsv parses RFC-4180 quoted multiline GB feature descriptions and still rejects unclosed quotes', () => {
+  const multilineCsv = '\uFEFF类别,计价基准,项目名称,项目编码,项目特征描述,综合单价\r\n' +
+    'OST_StructuralFraming,volumeM3,矩形梁,010503002001,"1.混凝土种类:商品混凝土\r\n2.混凝土强度等级:C35\r\n3.备注:""pump""",685.5\r\n';
+  const rules = parsePricingCsv(multilineCsv);
+  assert.equal(rules.length, 1);
+  assert.equal(rules[0].boqCode, '010503002001');
+  assert.equal(rules[0].unitPrice, 685.5);
+  assert.match(rules[0].featureDesc, /商品混凝土\r\n2\.混凝土强度等级:C35\r\n3\.备注:"pump"/);
+  assert.throws(() => parsePricingCsv('类别,综合单价\n"未闭合,100'), { code: 'invalid_pricing_csv' });
+});
+
+test('buildBoqCostEstimate distinguishes ambiguous pricing rules and zero quantities in notes', () => {
+  const est = buildBoqCostEstimate({
+    summaryRows: [
+      { category: 'OST_Walls', categoryName: '墙', material: 'C30', volumeM3: 10 },
+      { category: 'OST_Floors', categoryName: '板', material: 'C30', volumeM3: 0 }
+    ]
+  }, [
+    { category: 'OST_Walls', unitPrice: 100, basis: 'volumeM3' },
+    { category: 'OST_Walls', unitPrice: 120, basis: 'volumeM3' },
+    { category: 'OST_Floors', unitPrice: 200, basis: 'volumeM3' }
+  ]);
+  assert.equal(est.items[0].unpricedReason, 'ambiguous_pricing_rules');
+  assert.match(est.items[0].notes, /冲突单价规则/);
+  assert.match(est.items[1].notes, /工程量为 0/);
+});

@@ -1213,6 +1213,7 @@ ViewRegionInspectRulesTests.Run(Test);
 RevitVersionCompatRulesTests.Run(Test);
 PlanReferenceRulesTests.Run(Test);
 CompletenessAuditRulesTests.Run(Test);
+HorizunAbsorptionRulesTests.Run(Test);
 Console.WriteLine($"{tests} core validation/lifecycle tests passed.");
 
 sealed class NativeTestDocument { public bool Open { get; set; } = true; }

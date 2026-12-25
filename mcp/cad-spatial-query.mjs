@@ -190,7 +190,7 @@ const canonical = values => values && [...new Set(values.map(fold))].sort();
 function matchesText(row, needle) {
   if (fold(valueOf(row)).includes(needle)) return true;
   const attributes = row.a ?? row.attributes;
-  return Array.isArray(attributes) && attributes.some(a => fold(a?.value).includes(needle));
+  return Array.isArray(attributes) && attributes.some(a => fold(a?.value ?? a?.val ?? a?.v).includes(needle));
 }
 function inBand(box, grid, {axis,index,total}) {
   if (!box || !grid) return false;
@@ -204,6 +204,9 @@ export async function queryCadSpatial(args, signal) {
   const {geometryJsonlPath,bbox,band,limit,cursor,...filters} = cadQuerySchema.parse(args);
   const resume = cursor === undefined ? null : decodeCursor(cursor);
   const types = canonical(filters.types), layers = canonical(filters.layers), blockNames = canonical(filters.blockNames);
+  const typeSet = types ? new Set(types) : null;
+  const layerSet = layers ? new Set(layers) : null;
+  const blockSet = blockNames ? new Set(blockNames) : null;
   const textQuery = fold(filters.textQuery);
   const queryHash = createHash('sha256').update(JSON.stringify({ file:path.resolve(geometryJsonlPath),
     bbox,band,types,layers,blockNames,textQuery,limit })).digest('hex');
@@ -213,9 +216,9 @@ export async function queryCadSpatial(args, signal) {
   let totalMatched = 0, pageBytes = 0, full = false, grid = null;
   const offset = resume?.nextOffset ?? 0;
   const visit = (row,line,length) => {
-    if (types && !types.includes(typeOf(row)) && !types.includes(effectiveType(row))) return;
-    if (layers && !layers.includes(fold(layerOf(row)))) return;
-    if (blockNames && ![row.effectiveBlockName,row.blockName,row.b].some(n => blockNames.includes(fold(n)))) return;
+    if (typeSet && !typeSet.has(typeOf(row)) && !typeSet.has(effectiveType(row))) return;
+    if (layerSet && !layerSet.has(fold(layerOf(row)))) return;
+    if (blockSet && ![row.effectiveBlockName,row.blockName,row.b].some(n => blockSet.has(fold(n)))) return;
     if (textQuery && !matchesText(row, textQuery)) return;
     if (bbox && !intersects(bounds(row),bbox)) return;
     if (band && !inBand(bounds(row),grid,band)) return;
@@ -317,6 +320,7 @@ function summarize(group) {
 export async function clusterCadText(args,signal) {
   const {geometryJsonlPath,mode,bbox,layers,fallbackTextHeight,limit,offset} = cadClusterTextSchema.parse(args);
   const selected = canonical(layers);
+  const selectedSet = selected ? new Set(selected) : null;
   const entries = [], heights = [];
   const snapshotDigest = await scan(geometryJsonlPath,signal,(row,line) => {
     const type = effectiveType(row);
@@ -329,7 +333,7 @@ export async function clusterCadText(args,signal) {
     if (!loc) return;
     const [x,y] = loc.min, layer = layerOf(row), height = heightOf(row);
     if (height) heights.push(height);
-    if (selected && !selected.includes(fold(layer))) return;
+    if (selectedSet && !selectedSet.has(fold(layer))) return;
     if (bbox && (x < bbox.minX || x > bbox.maxX || y < bbox.minY || y > bbox.maxY)) return;
     entries.push({x,y,text,layer,height,line,handle:handleOf(row)});
   });

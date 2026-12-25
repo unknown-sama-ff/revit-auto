@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { extractRcWallsFromLayer } from '../cad-concrete-takeoff.mjs';
-import { matchCadElementsToModel } from '../cad-element-matcher.mjs';
+import { matchCadElementsToModel, reviewMemberEndpoints } from '../cad-element-matcher.mjs';
 import { normalizeReviewFloorKey, analyzeCadModelReview } from '../cad-model-review.mjs';
 
 test('extractRcWallsFromLayer pairs parallel horizontal and vertical WALL lines', () => {
@@ -216,6 +216,31 @@ test('matchCadElementsToModel skips distant beam pairs with large width discrepa
   });
   assert.equal(m2.beams.sectionMismatchCount, 0);
   assert.equal(m2.beams.ambiguousSkippedCount, 1);
+  assert.equal(m2.beams.matchedCount, 2);
+  assert.equal(m2.beams.matchRatePct, 66.7);
+  assert.equal(m2.beams.registrations[0].matchedCount, 2);
+  assert.equal(m2.beams.ambiguousPairs[0].elementId, 23);
+  assert.equal(m2.beams.missingCount + m2.beams.extraCount, 0);
+});
+
+test('a rejected parallel beam leaves the CAD slot available for a compatible candidate', () => {
+  const items = [0, 10000, 20000].map(x => ({
+    floorKey: '1F', centerXMm: x, centerYMm: 0, dx: 0, dy: 4000,
+    widthMm: 400, depthMm: 800, explicitSection: true
+  }));
+  const beam = (x, typeName = '400x800', level = '1F') => ({
+    elementId: x + 1, category: 'OST_StructuralFraming', level, typeName,
+    boundsMm: { centerXMm: x, centerYMm: 0, minYMm: -2000, maxYMm: 2000 }
+  });
+  const { beams } = matchCadElementsToModel({
+    structuralTakeoff: { beamTakeoff: { items } },
+    modelBoqDetails: [beam(0), beam(10000), beam(21000, '200x400'), beam(21300), beam(30000, '400x800', '2F')],
+    normalizeFloor: normalizeReviewFloorKey
+  });
+  assert.equal(beams.matchedCount, 3);
+  assert.equal(beams.ambiguousSkippedCount, 0);
+  assert.deepEqual(beams.extraInModel.map(x => x.elementId), [21001]);
+  assert.deepEqual(beams.unregisteredFloors, [{ floorKey: '2F', cadCount: 0, revitCount: 1 }]);
 });
 
 test('analyzeCadModelReview reports returned/total counts when modelBoq is truncated', () => {
@@ -231,4 +256,141 @@ test('analyzeCadModelReview reports returned/total counts when modelBoq is trunc
   const trunc = review.findings.find(f => f.code === 'model_boq_truncated');
   assert.ok(trunc);
   assert.ok(trunc.message.includes('5000 / 5287'));
+});
+
+function cadSpan(x, y = 0, more = {}) {
+  return { floorKey: '1F', centerXMm: x, centerYMm: y, dx: 4000, dy: 0, spanMm: 4000,
+    widthMm: 200, depthMm: 600, explicitSection: true, sectionEvidenceSource: 'direct_callout', ...more };
+}
+function modelSpan(id, x, y = 0, dx = 4000, dy = 200, typeName = 'L_200x600') {
+  return { elementId: id, category: 'OST_StructuralFraming', level: '1F', typeName, material: '混凝土 C30',
+    boundsMm: { centerXMm: x, centerYMm: y, minXMm: x - dx / 2, maxXMm: x + dx / 2, minYMm: y - dy / 2, maxYMm: y + dy / 2 } };
+}
+function anchoredPairs(cad, model) {
+  const anchors = [0, 9900, 23100, 50700];
+  return matchCadElementsToModel({
+    structuralTakeoff: { beamTakeoff: { items: [...anchors.map(x => cadSpan(x)), ...cad] } },
+    modelBoqDetails: [...anchors.map((x, i) => modelSpan(i + 1, x)), ...model],
+    normalizeFloor: normalizeReviewFloorKey, fullDetails: true
+  }).beams;
+}
+
+test('diagonal CAD beam and axis framing cannot silently pair even with equal width', () => {
+  const diag = cadSpan(3000, 8000, { dx: 1850, dy: 1850, spanMm: 2616 });
+  const vertical = modelSpan(7, 4100, 7930, 200, 1440, 'L_200x400');
+  const m = anchoredPairs([diag], [vertical]);
+  assert.equal(m.matchedCount, 4);
+  assert.equal(m.sectionMismatchCount, 0);
+  assert.equal(m.ambiguousPairs[0].reason, 'direction_conflict');
+  assert.equal(m.extraCount + m.missingCount, 0);
+  const better = anchoredPairs([diag], [vertical, modelSpan(8, 4200, 8000, 2000, 2000)]);
+  assert.equal(better.matchedCount, 5);
+  assert.equal(better.ambiguousSkippedCount, 0);
+  assert.equal(better.extraInModel[0].elementId, 7);
+});
+
+test('transverse edge contact and disjoint short spans are pending; near-diagonal angles can cross the 2:1 cutoff', () => {
+  const m = anchoredPairs([
+    cadSpan(3000, 8000), cadSpan(13000, 8000, { dx: 800, spanMm: 800 }),
+    cadSpan(23000, 8000, { dx: 3000, dy: 1501 })
+  ], [
+    modelSpan(10, 3000, 8200), modelSpan(11, 14000, 8000, 800), modelSpan(12, 23000, 8000, 3000, 1499)
+  ]);
+  assert.equal(m.matchedCount, 5);
+  assert.deepEqual(m.ambiguousPairs.map(p => p.reason), ['transverse_separation', 'disjoint_spans']);
+  assert.equal(m.ambiguousPairs[0].transverseMm, 200);
+});
+
+test('inferred differences, conflict, defaults and unparseable model sections have separate counts', () => {
+  const attrs = ['collinear_span_propagation', 'shared_callout', 'conflicting_span_callouts', 'default_section', 'direct_callout'];
+  const m = anchoredPairs(attrs.map((src,i) => cadSpan(i*10000, 8000, { explicitSection: i === 4, sectionEvidenceSource: src })),
+    attrs.map((_,i) => modelSpan(i+6, i*10000, 8000, 4000, 200, i === 4 ? 'custom' : 'L_200x400')));
+  assert.deepEqual(m.sectionCounts, { match: 4, mismatch: 0, inferred_match: 0, inferred_mismatch: 2, conflict: 1, fallback: 1, unknown: 1 });
+  assert.equal(m.inferredMismatchCount, 2);
+  assert.equal(m.sectionMismatches.length, 0);
+  assert.equal(m.topSectionMismatchPatterns.length, 0);
+  assert.equal(Object.values(m.sectionCounts).reduce((a,b)=>a+b,0), m.matchedCount);
+});
+
+test('projection evidence unions overlapping pieces without counting gaps or reusing matches', () => {
+  const cad = cadSpan(18000, 8000, { dx: 10000, spanMm: 10000 });
+  const m = anchoredPairs([cad], [
+    modelSpan(31, 14500, 8000, 3000), modelSpan(32, 15500, 8000, 3000),
+    modelSpan(33, 21500, 8000, 3000), modelSpan(34, 20000, 8800, 7000)
+  ]);
+  assert.equal(m.matchedCount, 4);
+  assert.equal(m.missingCount, 1);
+  assert.equal(m.extraCount, 4);
+  assert.deepEqual(m.missingInModel[0].projection, { status: 'partial', coveragePct: 70, elementIds: [31,32,33] });
+});
+
+test('unreadable CAD or model geometry and CAD clipping stay visible', () => {
+  const result = analyzeCadModelReview({
+    structuralTakeoff: { beamTakeoff: { count: 5, items: [cadSpan(1000), { floorKey: '1F' }] } },
+    modelBoq: { details: [modelSpan(1,1000), { elementId: 2, category: 'OST_StructuralFraming', level: '1F' }] }
+  });
+  assert.deepEqual(result.elementMatching.beams.inputCoverage, { expectedCad: 5, returnedCad: 2, truncated: true, invalidCad: 1, invalidModel: 1 });
+  assert.ok(result.findings.some(f => f.code === 'matching_input_incomplete'));
+  assert.notEqual(result.overallStatus, 'pass');
+});
+
+test('native signed axes distinguish opposing diagonals but accept reversed ends', () => {
+  const cad = cadSpan(5000, 5000, {dx:3000,dy:3000,spanMm:Math.hypot(3000,3000),axisMm:[3500,3500,6500,6500]});
+  const model = modelSpan(1,5000,5000,3200,3200);
+  for (const opposite of [false,true]) {
+    const m = matchCadElementsToModel({
+      structuralTakeoff:{beamTakeoff:{items:[cad]}},modelBoqDetails:[model],normalizeFloor:normalizeReviewFloorKey,
+      nativeMembers:[{category:'Framing',elementId:1,startMm:{x:6500,y:opposite?3500:6500},endMm:{x:3500,y:opposite?6500:3500}}]
+    }).beams;
+    assert.equal(m.matchedCount,opposite?0:1);
+    assert.equal(m.ambiguousSkippedCount,opposite?1:0);
+    if(opposite)assert.equal(m.ambiguousPairs[0].angleDiffDeg,90);
+  }
+});
+
+test('a nearby short fragment cannot consume a full bay or bias registration', () => {
+  const drawn = cadSpan(8000, 5000, { dx: 10600, spanMm: 10600, explicitSection: false,sectionEvidenceSource:'default_section' });
+  const fragment = modelSpan(45, 8125, 4700, 3050, 500, 'JL_500x1050');
+  const single = anchoredPairs([drawn],[fragment]);
+  assert.equal(single.matchedCount,4);
+  assert.equal(single.ambiguousPairs[0].reason,'span_conflict');
+  assert.equal(single.ambiguousPairs[0].modelSpanMm,3050);
+  assert.equal(single.registrations[0].offsetXMm,0);
+  const better = anchoredPairs([drawn],[fragment,modelSpan(46,8430,5000,10400,200)]);
+  assert.equal(better.matchedCount,5);
+  assert.equal(better.extraInModel[0].elementId,45);
+  assert.equal(better.ambiguousSkippedCount,0);
+});
+
+test('CAD beams with tiny sub-millimeter drafting jitter still enforce position separation, projection coverage, and end insets', () => {
+  const jitterBeam = cadSpan(3000, 8000, { dx: 4000, dy: 0.02, axisMm: [1000, 8000, 5000, 8000.02] });
+  const shiftedParallel = modelSpan(51, 3000, 8250, 4000, 200);
+  const sep = anchoredPairs([jitterBeam], [shiftedParallel]);
+  assert.equal(sep.matchedCount, 4);
+  assert.equal(sep.ambiguousPairs[0].reason, 'transverse_separation');
+
+  const jitterLong = cadSpan(18000, 8000, { dx: 10000, dy: 0.05, spanMm: 10000, axisMm: [13000, 8000, 23000, 8000.05] });
+  const proj = anchoredPairs([jitterLong], [modelSpan(52, 15500, 8000, 5000)]);
+  assert.equal(proj.missingInModel[0].projection?.status, 'partial');
+  assert.equal(proj.missingInModel[0].projection?.coveragePct, 50);
+
+  const matched = anchoredPairs([jitterBeam], [modelSpan(53, 3000, 8000, 3600, 200)]);
+  const ep = reviewMemberEndpoints({
+    matching: { beams: matched, columns: { matchedPairs: [], ambiguousPairs: [{ elementId: 99 }] } },
+    nativeMembers: [{
+      elementId: 53, category: 'Framing', fineSolidCount: 1,
+      startMm: { x: 1200, y: 8000, z: 5000 }, endMm: { x: 4800, y: 8000, z: 5000 },
+      minXMm: 1200, maxXMm: 4800, minYMm: 7900, maxYMm: 8100, bottomZMm: 4400, topZMm: 5000
+    }],
+    geometry: { truncated: false, unknown: [], coverage: { structuralMemberCount: 1, examinedEndpointCount: 2 } },
+    samples: undefined,
+    modelBoqDetails: [
+      modelSpan(53, 3000, 8000, 3600, 200),
+      { elementId: 99, category: 'OST_StructuralColumns', level: '1F', typeName: 'KZ_600x600' }
+    ],
+    cadLevels: [{ floorKey: '1F', elevationMm: 0 }],
+    normalizeFloor: normalizeReviewFloorKey
+  });
+  assert.deepEqual(ep.rows.find(r => r.elementId === 53).ends.map(e => e.insetMm), [200, 200]);
+  assert.equal(ep.rows.find(r => r.elementId === 99).sectionStatus, 'ambiguous');
 });

@@ -14,7 +14,10 @@ const limits = z.object({
   maxBoqHealthBlockers:z.literal(0).optional(), maxBoqMissingHost:z.literal(0).optional(),
   maxBridgeRecentFailures:count.max(64).optional()
 }).strict();
-const envelope = {sha256:hash, revision:count, scopeDigest:pin, complete:z.boolean()};
+const envelope = {
+  sha256:hash, revision:count, scopeDigest:pin, complete:z.boolean(),
+  partial:z.boolean().optional(), coverageComplete:z.boolean().optional()
+};
 const receipt = metrics=>z.object({...envelope, ...metrics}).strict().optional();
 const covered = {checked:count, expected:count};
 const boqHealthFields = {
@@ -110,9 +113,9 @@ function assess(key,e,scopeDigest,revision,thresholds,precision) {
     if((key==='ifc'&&e.schema!=='IFC4') || (['ifc','boq'].includes(key)&&e.inventoryScope!=='allDisciplines'))
       return unknown('insufficient_discipline_or_ifc_scope');
   }
-  // Missing export coverage is only proven by a complete reconciliation; known
-  // duplicate identities can still block a partial audit.
-  const complete = e.complete && (key==='bridge'||(e.expected>0&&e.checked===e.expected)) &&
+  // Missing export coverage or cooperative partial scans can never pass as complete.
+  const complete = e.complete && e.partial !== true && e.coverageComplete !== false &&
+    (key==='bridge'||(e.expected>0&&e.checked===e.expected)) &&
     (key!=='clearance'||e.lowestMm!==undefined);
   const checks=tests(key,e,thresholds,precision).filter(([name])=>complete || name!=='missing_identity').map(([metric,value,op,limit,onFailure])=>({
     metric,value,op,limit,status:(op==='>='?value>=limit:value<=limit)?'Pass':onFailure

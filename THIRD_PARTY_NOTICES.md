@@ -142,3 +142,16 @@ These adaptations are offline-tested and compiled for Revit 2027.3; native Revit
 ## Coplanar contour Boolean operations
 
 The CAD slab and roof planner uses `union` and `intersection` from `polygon-clipping` 0.15.7 (MIT). The npm dependency is pinned in `mcp/package-lock.json` and carries its full license. The local planner selects merge candidates, bounds seam repairs, and validates profiles and area before replacing any originals. [Pinned upstream source](https://github.com/mfogel/polygon-clipping/tree/25f2a460ca7bd750d958d3d83b0037a32fcf75f6)
+
+
+## Architectural design review references from HorizunGroup/horizun-revit-mcp
+
+The 2026-12-25 reliability, closed-document batch, anti-swap ID validation, LandXML/4D/budget/BCF, and geometry/drawing enhancements in `v27/` and `mcp/` were designed after reviewing public documentation and Apache-2.0 source patterns in [HorizunGroup/horizun-revit-mcp](https://github.com/HorizunGroup/horizun-revit-mcp) (Community 6.0.0, Apache License 2.0):
+
+- Reviewed design concepts (no upstream binaries or direct code copies imported; all C# and JavaScript implementations in `revit-auto` are original code tailored to `revit-auto`'s native transaction, preview-approval, and readback boundaries):
+  - Element identity guard (`ElementIdentityGuardRules.cs` / `ElementIdentityGuardService.cs`) and anti-swap `holderUniqueId` revalidation (`WorksharedAndValidateRules.cs`);
+  - Cooperative read budget and honest partial reporting (`CooperativeBudgetRules.cs`);
+  - Queue-lock never-started proof (`NeverStartedProofRules.cs`);
+  - Host-resident repair memory, quarantine gate, partial write gate, MCP Apps impact preview, parent lifetime guard, stale server detection, WER crash dump inspection, template kits, and local enterprise policy (`mcp/repair-memory.mjs`, `mcp/impact-preview-app.mjs`, `mcp/parent-lifetime.mjs`, `mcp/template-kit.mjs`, `mcp/enterprise-policy.mjs`);
+  - Closed-document detach-safe batch inspection (`DocumentBatchRules.cs` / `DocumentBatchService.cs`) and LandXML/4D/budget/geometry helpers (`HorizunInspiredOpsRules.cs`, `mcp/landxml-and-schedule.mjs`).
+- Upstream license: Apache License, Version 2.0. Upstream tests and binaries were not executed here; local CoreTests, MCP tests, and Revit 2025/2027 SDK builds verify our independent implementation separately from live Revit acceptance.

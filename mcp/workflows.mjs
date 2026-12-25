@@ -44,7 +44,9 @@ export const OPERATIONS = new Set([
   'configure_wall_cross_section','set_coreless_compound_layers','create_analytical_member','create_analytical_panel',
   'create_mep_space','create_hvac_zone','create_mep_system','set_element_phase','manage_design_option',
   'create_sheet','create_schedule',
-  'create_panel_schedule','configure_view','place_viewport','move_drawing_placement','move_viewport_label','change_titleblock_type','move_datum_bubble','change_hosted_opening_type','create_pipe','create_duct','connect_elements','create_fitting','create_tag','create_dimension','create_text_note','create_detail_line'
+  'create_panel_schedule','configure_view','place_viewport','move_drawing_placement','move_viewport_label','change_titleblock_type','move_datum_bubble','change_hosted_opening_type','create_pipe','create_duct','connect_elements','create_fitting','create_tag','create_dimension','create_text_note','create_detail_line',
+  'set_wall_curve','repair_sheet_viewports_outside','copy_view_graphics','rectangularize_walls','split_by_level','split_floor_loops','embed_floors_in_toposolid',
+  'edit_family_and_reload','copy_elements_from_link','grade_toposolid_around_floors','copy_slab_elevations','ungroup_and_mark','regroup_by_param'
 ]);
 
 function requireField(value, field) {
@@ -193,9 +195,41 @@ export function validateSprinklerDeferral(ops, gate) {
   return true;
 }
 
+const IDENTITY_GUARD_KEYS = new Set(['identity', 'expectedUniqueId', 'expectedUniqueIds', 'expectedCategory', 'expectedType']);
+const IDENTITY_GUARD_TYPOS = new Set(['unique_id', 'unique_ids', 'expected_unique_id', 'expected_unique_ids', 'expected_category', 'expected_type', 'elementidentities', 'element_identities']);
+
+function stripIdentityGuard(op) {
+  if (!op || typeof op !== 'object' || Array.isArray(op)) return op;
+  for (const key of Object.keys(op)) {
+    if (!IDENTITY_GUARD_KEYS.has(key) && IDENTITY_GUARD_TYPOS.has(key.toLowerCase())) {
+      throw Object.assign(
+        new Error(`Unknown identity guard field '${key}'. Use 'identity', 'expectedUniqueId', 'expectedUniqueIds', 'expectedCategory', or 'expectedType'.`),
+        { code: 'invalid_identity_guard' }
+      );
+    }
+  }
+  if (![...IDENTITY_GUARD_KEYS].some(k => Object.hasOwn(op, k))) return op;
+  if (Object.hasOwn(op, 'expectedUniqueId') && Object.hasOwn(op, 'expectedUniqueIds'))
+    throw Object.assign(new Error("Supply either 'expectedUniqueId' or 'expectedUniqueIds', not both."), { code: 'invalid_identity_guard' });
+  const rest = {};
+  for (const [k, v] of Object.entries(op)) {
+    if (!IDENTITY_GUARD_KEYS.has(k)) { rest[k] = v; continue; }
+    if (k === 'identity') {
+      if (!v || typeof v !== 'object' || Array.isArray(v))
+        throw Object.assign(new Error("'identity' must be a plain object mapping id fields to uniqueId expectations."), { code: 'invalid_identity_guard' });
+    } else if (k === 'expectedUniqueIds') {
+      if (!Array.isArray(v) || v.some(s => typeof s !== 'string' || !s.trim()))
+        throw Object.assign(new Error("'expectedUniqueIds' must be an array of non-empty strings."), { code: 'invalid_identity_guard' });
+    } else if (typeof v !== 'string' || !v.trim()) {
+      throw Object.assign(new Error(`'${k}' must be a non-empty string.`), { code: 'invalid_identity_guard' });
+    }
+  }
+  return rest;
+}
+
 export function validateOperations(operations, {mepRouteGate=false}={}) {
   if (!Array.isArray(operations) || operations.length < 1 || operations.length > 1000) throw new Error('A plan needs 1..1000 operations.');
-  const normalized = operations.map(stripGroupKey);
+  const normalized = operations.map(stripGroupKey).map(stripIdentityGuard);
   validateDatumBubblePlan(normalized);
   validateSprinklerDeferral(normalized,mepRouteGate);
   if(normalized.length!==1&&normalized.some(o=>o&&Object.hasOwn(o,"createCoordinationPanelDistribution")))
@@ -251,6 +285,59 @@ export function validateOperations(operations, {mepRouteGate=false}={}) {
     if(op.operationType==='configure_mep_system_type'&&typeof op.systemTypeId==='string'&&!duplicateTypeAliases.has(op.systemTypeId.slice(1)))throw new Error('A deferred systemTypeId must name an earlier duplicate_type.');
     switch (op.operationType) {
       case 'move_lighting_fixtures': validateLightingMove(op); break;
+      case 'set_wall_curve':
+        commercialId(op, 'wallId'); point(op.start); point(op.end);
+        if (op.releaseEndJoins !== undefined && typeof op.releaseEndJoins !== 'boolean') throw new Error('set_wall_curve.releaseEndJoins must be boolean.');
+        break;
+      case 'repair_sheet_viewports_outside':
+        commercialId(op, 'sheetId');
+        if (op.marginMm !== undefined && (typeof op.marginMm !== 'number' || op.marginMm < 0 || op.marginMm > 200)) throw new Error('marginMm must be in [0, 200].');
+        if (op.notesWidthMm !== undefined && (typeof op.notesWidthMm !== 'number' || op.notesWidthMm < 0 || op.notesWidthMm > 500)) throw new Error('notesWidthMm must be in [0, 500].');
+        break;
+      case 'copy_view_graphics':
+        commercialId(op, 'sourceViewId');
+        if (!Array.isArray(op.targetViewIds) || op.targetViewIds.length < 1 || op.targetViewIds.length > 50) throw new Error('copy_view_graphics requires 1..50 targetViewIds.');
+        if (op.include !== undefined && (!Array.isArray(op.include) || op.include.length === 0 || op.include.some(x => !['filters','categories','elements'].includes(x)))) throw new Error('copy_view_graphics.include only allows filters, categories, elements.');
+        break;
+      case 'rectangularize_walls':
+        if (!Array.isArray(op.wallIds) || op.wallIds.length < 1 || op.wallIds.length > 200) throw new Error('rectangularize_walls requires 1..200 wallIds.');
+        if (op.maxAngleDeviationDeg !== undefined && (typeof op.maxAngleDeviationDeg !== 'number' || op.maxAngleDeviationDeg <= 0 || op.maxAngleDeviationDeg > 15)) throw new Error('maxAngleDeviationDeg must be in (0, 15].');
+        break;
+      case 'split_by_level':
+        if (!Array.isArray(op.elementIds) || op.elementIds.length < 1 || op.elementIds.length > 100) throw new Error('split_by_level requires 1..100 elementIds.');
+        if (!Array.isArray(op.levelIds) || op.levelIds.length < 2 || op.levelIds.length > 50) throw new Error('split_by_level requires 2..50 levelIds.');
+        break;
+      case 'split_floor_loops':
+        commercialId(op, 'floorId'); break;
+      case 'embed_floors_in_toposolid':
+        commercialId(op, 'toposolidId');
+        if (!Array.isArray(op.floorIds) || op.floorIds.length < 1 || op.floorIds.length > 50) throw new Error('embed_floors_in_toposolid requires 1..50 floorIds.');
+        break;
+      case 'edit_family_and_reload':
+        commercialId(op, 'familyId');
+        if ((!Array.isArray(op.newTypeNames) || op.newTypeNames.length === 0) && (!Array.isArray(op.parameterEdits) || op.parameterEdits.length === 0))
+          throw new Error('edit_family_and_reload requires newTypeNames or parameterEdits.');
+        break;
+      case 'copy_elements_from_link':
+        commercialId(op, 'linkInstanceId');
+        if (!Array.isArray(op.sourceElementIds) || op.sourceElementIds.length < 1 || op.sourceElementIds.length > 200)
+          throw new Error('copy_elements_from_link requires 1..200 sourceElementIds.');
+        break;
+      case 'grade_toposolid_around_floors':
+        commercialId(op, 'toposolidId');
+        if (!Array.isArray(op.floorIds) || op.floorIds.length < 1 || op.floorIds.length > 50)
+          throw new Error('grade_toposolid_around_floors requires 1..50 floorIds.');
+        break;
+      case 'copy_slab_elevations':
+        commercialId(op, 'sourceFloorId'); commercialId(op, 'targetFloorId'); break;
+      case 'ungroup_and_mark':
+        if (!Array.isArray(op.groupIds) || op.groupIds.length < 1 || op.groupIds.length > 100)
+          throw new Error('ungroup_and_mark requires 1..100 groupIds.');
+        break;
+      case 'regroup_by_param':
+        if (!Array.isArray(op.elementIds) || op.elementIds.length < 1 || op.elementIds.length > 500)
+          throw new Error('regroup_by_param requires 1..500 elementIds.');
+        requireField(op, 'parameter'); break;
       case 'generate_parametric_family':
         if(Object.hasOwn(op,'sourceFamilyId')&&!isLightingRetrofit(op))throw Error('sourceFamilyId belongs only to a lighting retrofit.');
         if(isLightingRetrofit(op)){validateLightingRetrofit(op);break;}

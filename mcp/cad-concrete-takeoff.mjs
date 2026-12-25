@@ -77,11 +77,35 @@ export function parseStructuralDesignNotes(records = []) {
         notes.rawHits.push(`梁板=${m[1].toUpperCase()}`);
       }
     }
+    if (!notes.defaultConcreteGrades.column) {
+      const m = /(?:框架)?柱[、,和与]?(?:剪力墙|墙)?混凝土强度等级(?:均?为)?\s*(C\d{2})/i.exec(text);
+      if (m) {
+        notes.defaultConcreteGrades.column = m[1].toUpperCase();
+        notes.rawHits.push(`柱墙=${m[1].toUpperCase()}`);
+      }
+    }
+    if (!notes.defaultConcreteGrades.foundation) {
+      const m = /(?:基础|承台|桩基?|筏板)(?:[(（][^）)]*[）)])?混凝土强度等级(?:均?为)?\s*(C\d{2})/i.exec(text);
+      if (m) {
+        notes.defaultConcreteGrades.foundation = m[1].toUpperCase();
+        notes.rawHits.push(`基础=${m[1].toUpperCase()}`);
+      }
+    }
     if (!notes.defaultConcreteGrades.stair) {
       const m = /梯板混凝土强度等级(?:均?为)?\s*(C\d{2})/i.exec(text);
       if (m) {
         notes.defaultConcreteGrades.stair = m[1].toUpperCase();
         notes.rawHits.push(`梯板=${m[1].toUpperCase()}`);
+      }
+    }
+    if (notes.pileDiameterMm === null) {
+      const m = /(?:有效)?桩径\s*[:：=为]?\s*[ΦφФD∅]?\s*(\d{3,4})\s*(?:mm)?/i.exec(text);
+      if (m) {
+        const d = Number(m[1]);
+        if (d >= 200 && d <= 3000) {
+          notes.pileDiameterMm = d;
+          notes.rawHits.push(`桩径=${d}mm`);
+        }
       }
     }
     if (notes.pileLengthMm === null) {
@@ -142,19 +166,33 @@ export function extractStandaloneAxisGrid(records = [], { tolMm = 50, minLenMm =
 /**
  * Pair parallel LINE segments on the WALL layer into RC wall segments with thickness and length.
  */
-export function extractRcWallsFromLayer(records = [], { minThicknessMm = 150, maxThicknessMm = 650, minOverlapMm = 300 } = {}) {
+export function extractRcWallsFromLayer(records = [], {
+  minThicknessMm = 150,
+  maxThicknessMm = 650,
+  minOverlapMm = 300,
+  wallLayerRegex = /^(?:WALL|S[-_]?WALL|Q[-_]?WALL|CONC[-_]?WALL|RC[-_]?WALL|剪力墙|砼墙|混凝土墙)$/i
+} = {}) {
   const hLines = [];
   const vLines = [];
-  for (const r of records) {
-    if (r?.t !== 'LINE' || String(r.l ?? '').toUpperCase() !== 'WALL') continue;
-    const p1 = r.p1, p2 = r.p2;
-    if (!Array.isArray(p1) || !Array.isArray(p2)) continue;
+  const pushSeg = (p1, p2) => {
+    if (!Array.isArray(p1) || !Array.isArray(p2)) return;
+    if (!Number.isFinite(p1[0]) || !Number.isFinite(p1[1]) || !Number.isFinite(p2[0]) || !Number.isFinite(p2[1])) return;
     const dx = Math.abs(p2[0] - p1[0]);
     const dy = Math.abs(p2[1] - p1[1]);
     const len = Math.hypot(dx, dy);
-    if (len < minOverlapMm) continue;
+    if (len < minOverlapMm) return;
     if (dy <= 5) hLines.push({ y: (p1[1] + p2[1]) / 2, a: Math.min(p1[0], p2[0]), b: Math.max(p1[0], p2[0]) });
     else if (dx <= 5) vLines.push({ x: (p1[0] + p2[0]) / 2, a: Math.min(p1[1], p2[1]), b: Math.max(p1[1], p2[1]) });
+  };
+  for (const r of records) {
+    const layer = String(r?.l ?? r?.layer ?? '').trim();
+    if (!wallLayerRegex.test(layer)) continue;
+    if (r?.t === 'LINE') {
+      pushSeg(r.p1, r.p2);
+    } else if ((r?.t === 'LWPOLYLINE' || r?.t === 'POLYLINE') && Array.isArray(r.pts) && r.pts.length >= 2) {
+      const n = r.closed ? r.pts.length : r.pts.length - 1;
+      for (let i = 0; i < n; i++) pushSeg(r.pts[i], r.pts[(i + 1) % r.pts.length]);
+    }
   }
 
   const pairLines = (lines, isHorizontal) => {
@@ -247,31 +285,43 @@ function inferFrameFloorFromElevation(records, levelMap) {
 
 function matchColumnPlanToFloors(frame, levelMap) {
   const title = cleanStructCadText(String(frame.rawTitle ?? '')).normalize('NFKC');
-  const { levels } = levelMap;
+  const { levels, byKey } = levelMap;
   if (!levels.length) return [];
 
   if (/地下室|负一|B1/i.test(title)) {
     const b1 = levels.find(l => l.floorKey === 'B1');
     return b1 ? [b1.floorKey] : ['B1'];
   }
-  const elevRange = /([+-]?\d+\.\d{2,3})\s*[~～-]\s*([+-]?\d+\.\d{2,3})/.exec(title);
-  if (elevRange) {
-    const lowMm = Number(elevRange[1]) * 1000 - 200;
-    const highMm = Number(elevRange[2]) * 1000 - 200;
+  const elevRange = /([+-]?\d+\.\d{2,3})\s*(?:m|米)?\s*[~～\-至到]\s*([+-]?\d+\.\d{2,3})/.exec(title);
+  const lowElevMm = Array.isArray(frame.elevRangeMm) && frame.elevRangeMm.length === 2
+    ? frame.elevRangeMm[0] : (elevRange ? Number(elevRange[1]) * 1000 : null);
+  const highElevMm = Array.isArray(frame.elevRangeMm) && frame.elevRangeMm.length === 2
+    ? frame.elevRangeMm[1] : (elevRange ? Number(elevRange[2]) * 1000 : null);
+  if (Number.isFinite(lowElevMm) && Number.isFinite(highElevMm) && highElevMm > lowElevMm) {
+    const lowMm = lowElevMm - 200;
+    const highMm = highElevMm - 200;
     const matched = levels
-      .filter(l => l.floorKey !== 'RF' && l.floorKey !== 'MRF' && l.elevationMm >= lowMm && l.elevationMm < highMm)
+      .filter(l => l.floorKey !== 'RF' && l.floorKey !== 'MRF' && l.floorKey !== 'ROOF_MR' && l.elevationMm >= lowMm && l.elevationMm < highMm)
       .map(l => l.floorKey);
     if (matched.length) return matched;
   }
   const aboveMatch = /([+-]?\d+\.\d{2,3})\s*(?:m|米)?\s*标高以上/i.exec(title);
-  if (aboveMatch) {
-    const minMm = Number(aboveMatch[1]) * 1000 - 200;
+  const minAboveMm = Number.isFinite(frame.minElevationMm)
+    ? frame.minElevationMm : (aboveMatch ? Number(aboveMatch[1]) * 1000 : null);
+  if (Number.isFinite(minAboveMm)) {
+    const minMm = minAboveMm - 200;
     const matched = levels
-      .filter(l => l.floorKey !== 'RF' && l.floorKey !== 'MRF' && l.elevationMm >= minMm)
+      .filter(l => l.floorKey !== 'RF' && l.floorKey !== 'MRF' && l.floorKey !== 'ROOF_MR' && l.elevationMm >= minMm)
       .map(l => l.floorKey);
     if (matched.length) return matched;
   }
-  if (frame.floorKey) return [frame.floorKey];
+  if (Array.isArray(frame.floors) && frame.floors.length > 0) {
+    const matched = frame.floors
+      .map(fk => (fk === 'ROOF_MR' ? 'MRF' : fk))
+      .filter(fk => byKey.has(fk) && fk !== 'RF' && fk !== 'MRF');
+    if (matched.length) return [...new Set(matched)];
+  }
+  if (frame.floorKey) return [frame.floorKey === 'ROOF_MR' ? 'MRF' : frame.floorKey];
   return [];
 }
 
@@ -324,6 +374,8 @@ export function estimateStructuralConcreteFromCad(structRecords = [], options = 
     minUnannotatedBeamSpanMm = 1000,
     maxUnannotatedBeamSpanMm = 15000,
     maxSaneBeamSpanMm = 24000,
+    maxBeamItems = 25000,
+    maxColumnItems = 10000,
     pileLengthOverrideMm = null,
     capHeightOverrideMm = null
   } = options;
@@ -346,9 +398,13 @@ export function estimateStructuralConcreteFromCad(structRecords = [], options = 
   const beamItems = [];
   let beamCount = 0;
   let beamExplicitCount = 0;
+  let beamInferredCount = 0;
+  let beamConflictCount = 0;
+  let beamSharedCount = 0;
   let beamFallbackCount = 0;
   let beamSteelSkipped = 0;
   let beamExplicitVolumeM3 = 0;
+  let beamInferredVolumeM3 = 0;
   let beamFallbackVolumeM3 = 0;
   let beamTotalLengthM = 0;
   let beamExplicitDepthLenMm = 0;
@@ -374,11 +430,13 @@ export function estimateStructuralConcreteFromCad(structRecords = [], options = 
     const list = Array.isArray(rawBeams) ? rawBeams : (rawBeams?.beams ?? []);
     if (list.length < 10) continue;
 
-    const fk = frame.floorKey ?? inferFrameFloorFromElevation(frame.records, levelMap);
-    const isRoof = fk === 'RF' || fk === 'MRF' || /屋面|屋顶/.test(String(frame.rawTitle ?? ''));
+    const rawFk = frame.floorKey ?? inferFrameFloorFromElevation(frame.records, levelMap);
+    const fk = rawFk === 'ROOF_MR' ? 'MRF' : rawFk;
+    const isRoof = fk === 'RF' || fk === 'MRF' || /屋面|屋顶|机房顶/.test(String(frame.rawTitle ?? ''));
     const bounds = computeFrameBounds(frame.records);
 
     let fExpCnt = 0, fFbCnt = 0, fExpVol = 0, fFbVol = 0, fLenM = 0;
+    let fInferredCnt = 0, fInferredVol = 0, fConflictCnt = 0;
     for (const b of list) {
       if (b.materialHint === 'steel') { beamSteelSkipped++; continue; }
       const spanMm = Number.isFinite(b.spanMm) && b.spanMm > 0
@@ -392,13 +450,27 @@ export function estimateStructuralConcreteFromCad(structRecords = [], options = 
           xMm: Math.round(b.x1 ?? 0), yMm: Math.round(b.y1 ?? 0)
         });
       }
-      let w, d, explicit;
-      if (Number.isFinite(b.widthMm) && b.widthMm > 0 && Number.isFinite(b.depthMm) && b.depthMm > 0) {
-        w = b.widthMm; d = b.depthMm; explicit = true;
+      let w, d, explicit = false;
+      let evidence = b.sectionEvidenceSource;
+      if (evidence === 'conflicting_span_callouts') {
+        // Keep the geometry for reconciliation. An unresolved depth has no
+        // known volume and must not silently become a default secondary beam.
+        w = b.geometricWidthMm;
+        d = null;
+        beamConflictCount++;
+        fConflictCnt++;
+      } else if (Number.isFinite(b.widthMm) && b.widthMm > 0 && Number.isFinite(b.depthMm) && b.depthMm > 0) {
+        w = b.widthMm; d = b.depthMm; explicit = evidence === 'direct_callout';
         const v = (spanMm * w * d) / 1e9;
-        fExpCnt++; fExpVol += v; beamExplicitCount++; beamExplicitVolumeM3 += v;
-        beamExplicitDepthLenMm += d * spanMm; beamExplicitLenMm += spanMm;
+        if (explicit) {
+          fExpCnt++; fExpVol += v; beamExplicitCount++; beamExplicitVolumeM3 += v;
+          beamExplicitDepthLenMm += d * spanMm; beamExplicitLenMm += spanMm;
+        } else {
+          fInferredCnt++; fInferredVol += v; beamInferredCount++; beamInferredVolumeM3 += v;
+          if (evidence === 'shared_callout') beamSharedCount++;
+        }
       } else if (includeUnannotatedBeams) {
+        evidence = 'default_section';
         w = (Number.isFinite(b.geometricWidthMm) && b.geometricWidthMm >= 120 && b.geometricWidthMm <= 1200)
           ? b.geometricWidthMm : defaultSecBeam.widthMm;
         d = defaultSecBeam.depthMm; explicit = false;
@@ -419,7 +491,7 @@ export function estimateStructuralConcreteFromCad(structRecords = [], options = 
       beamTotalLengthM += lenM;
       beamCount++;
 
-      if (beamItems.length < 3000) {
+      if (beamItems.length < maxBeamItems) {
         beamItems.push({
           floorKey: fk,
           frameMinXMm: bounds?.minXMm ?? null,
@@ -431,7 +503,18 @@ export function estimateStructuralConcreteFromCad(structRecords = [], options = 
           spanMm: round2(spanMm),
           widthMm: w,
           depthMm: d,
-          explicitSection: explicit
+          axisMm: [b.x1, b.y1, b.x2, b.y2].map(round2),
+          topOffsetMm: explicit ? b.topOffsetMm ?? undefined : undefined,
+          absoluteTopElevationMm: explicit ? b.absoluteTopElevationMm ?? undefined : undefined,
+          explicitSection: explicit,
+          sectionEvidenceSource: evidence,
+          edgeHandles: b.edgeHandles,
+          calloutHandle: evidence !== 'default_section' ? b.callout?.handle : undefined,
+          calloutRotationDeg: b.callout?.rotationRad != null && evidence !== 'default_section' ? b.callout.rotationDeg : undefined,
+          sectionCandidates: b.sectionCandidates,
+          propagationGapMm: b.propagationGapMm,
+          calloutPointMm: b.callout && evidence !== 'default_section'
+            ? [round2(b.callout.x), round2(b.callout.y)] : undefined
         });
       }
     }
@@ -439,11 +522,12 @@ export function estimateStructuralConcreteFromCad(structRecords = [], options = 
     beamFrames.push({
       floorKey: fk, title: frame.rawTitle, isRoof,
       bounds,
-      beamCount: fExpCnt + fFbCnt, explicitCount: fExpCnt, fallbackCount: fFbCnt,
+      beamCount: fExpCnt + fInferredCnt + fConflictCnt + fFbCnt, explicitCount: fExpCnt, fallbackCount: fFbCnt,
+      inferredCount: fInferredCnt, inferredVolumeM3: round2(fInferredVol), conflictCount: fConflictCnt,
       lengthM: round2(fLenM), explicitVolumeM3: round2(fExpVol), fallbackVolumeM3: round2(fFbVol),
-      grossVolumeM3: round2(fExpVol + fFbVol)
+      grossVolumeM3: round2(fExpVol + fInferredVol + fFbVol)
     });
-    if (fk) beamByFloor[fk] = round2((beamByFloor[fk] ?? 0) + fExpVol + fFbVol);
+    if (fk) beamByFloor[fk] = round2((beamByFloor[fk] ?? 0) + fExpVol + fInferredVol + fFbVol);
 
     if (bounds && bounds.areaM2 > 10 && bounds.areaM2 < 20000) {
       if (isRoof && roofThkMm) {
@@ -465,6 +549,7 @@ export function estimateStructuralConcreteFromCad(structRecords = [], options = 
   const columnFrames = [];
   const columnItems = [];
   let columnTotalInstances = 0;
+  let columnSteelSkipped = 0;
   let columnGrossVolumeM3 = 0;
   let columnUnboundFrames = 0;
   const columnByFloor = {};
@@ -477,7 +562,11 @@ export function estimateStructuralConcreteFromCad(structRecords = [], options = 
   for (const frame of frames) {
     if (frame.planKind !== 'column_plan') continue;
     const rawCols = extractStructuralColumns(frame.records);
-    const cols = Array.isArray(rawCols) ? rawCols : (rawCols?.columns ?? []);
+    const allCols = Array.isArray(rawCols) ? rawCols : (rawCols?.columns ?? []);
+    // A measured outline around an explicit steel H profile is not a solid
+    // rectangular concrete column. A code alone (e.g. GZ) is insufficient.
+    const cols = allCols.filter(c => !c.sectionProfile);
+    columnSteelSkipped += allCols.length - cols.length;
     const bounds = computeFrameBounds(frame.records);
     const floorKeys = matchColumnPlanToFloors(frame, levelMap);
 
@@ -518,7 +607,7 @@ export function estimateStructuralConcreteFromCad(structRecords = [], options = 
       columnTotalInstances += cols.length;
       columnByFloor[fk] = round2((columnByFloor[fk] ?? 0) + vol);
       for (const c of cols) {
-        if (columnItems.length < 1500) {
+        if (columnItems.length < maxColumnItems) {
           columnItems.push({
             floorKey: fk,
             frameMinXMm: bounds?.minXMm ?? null,
@@ -556,21 +645,24 @@ export function estimateStructuralConcreteFromCad(structRecords = [], options = 
   }
   if (foundationMissing.length === 0 && ((fInv?.pileCount ?? 0) > 0 || (fInv?.capCount ?? 0) > 0)) {
     let fVol = 0;
-    if (fInv.pileCount > 0 && fInv.pileDiametersMm?.[0] && pileLenMm) {
-      const rM = fInv.pileDiametersMm[0] / 2000;
+    const pileDiaMm = fInv.pileDiametersMm?.[0] ?? notes.pileDiameterMm;
+    if (fInv.pileCount > 0 && Number.isFinite(pileDiaMm) && pileDiaMm > 0 && pileLenMm) {
+      const rM = pileDiaMm / 2000;
       fVol += Math.PI * rM * rM * (pileLenMm / 1000) * fInv.pileCount;
     }
     if (fInv.capCount > 0 && capHMm && Array.isArray(fInv.caps)) {
       for (const cap of fInv.caps) {
-        if (cap.rectangle?.widthMm && cap.rectangle?.depthMm) {
-          fVol += (cap.rectangle.widthMm * cap.rectangle.depthMm * capHMm) / 1e9;
+        const cw = cap.rectangle?.widthMm ?? cap.widthMm;
+        const cd = cap.rectangle?.depthMm ?? cap.depthMm;
+        if (Number.isFinite(cw) && cw > 0 && Number.isFinite(cd) && cd > 0) {
+          fVol += (cw * cd * capHMm) / 1e9;
         }
       }
     }
     if (fVol > 0) foundationVolumeM3 = round2(fVol);
   }
 
-  const beamGrossTotal = beamExplicitVolumeM3 + beamFallbackVolumeM3;
+  const beamGrossTotal = beamExplicitVolumeM3 + beamInferredVolumeM3 + beamFallbackVolumeM3;
   const avgExplicitBeamDepthMm = beamExplicitLenMm > 0 ? beamExplicitDepthLenMm / beamExplicitLenMm : null;
   const hasPhysicsSlabOverlap = Number.isFinite(slabThkMm) && slabThkMm > 0 && Number.isFinite(avgExplicitBeamDepthMm) && avgExplicitBeamDepthMm > 0;
   const beamDeductionFactor = hasPhysicsSlabOverlap
@@ -594,6 +686,11 @@ export function estimateStructuralConcreteFromCad(structRecords = [], options = 
       frameCount: beamFrames.length,
       count: beamCount,
       explicitCount: beamExplicitCount,
+      inferredCount: beamInferredCount,
+      sharedCalloutCount: beamSharedCount,
+      propagatedCount: beamInferredCount - beamSharedCount,
+      conflictCount: beamConflictCount,
+      itemsTruncated: beamItems.length < beamCount,
       fallbackCount: beamFallbackCount,
       steelSkippedCount: beamSteelSkipped,
       artifactFilter: {
@@ -608,6 +705,7 @@ export function estimateStructuralConcreteFromCad(structRecords = [], options = 
       },
       totalLengthM: round2(beamTotalLengthM),
       explicitGrossVolumeM3: round2(beamExplicitVolumeM3),
+      inferredGrossVolumeM3: round2(beamInferredVolumeM3),
       fallbackGrossVolumeM3: round2(beamFallbackVolumeM3),
       grossVolumeM3: round2(beamGrossTotal),
       deductionFactor: beamDeductionFactor,
@@ -623,6 +721,8 @@ export function estimateStructuralConcreteFromCad(structRecords = [], options = 
       frameCount: columnFrames.length,
       unboundFrameCount: columnUnboundFrames,
       instanceCount: columnTotalInstances,
+      steelSkippedCount: columnSteelSkipped,
+      itemsTruncated: columnItems.length < columnTotalInstances,
       grossVolumeM3: round2(columnGrossVolumeM3),
       netDeductedReferenceM3: round2(colNetRef),
       deductionNote: '柱通高按各层层高×柱截面面积计算，节点区归柱计（系数 1.00）',

@@ -145,7 +145,10 @@ internal readonly record struct SteelPoint(double X, double Y, double Z)
 internal readonly record struct SteelDuplicateFinding(long ElementId, long OtherElementId,
     double? AxisOffsetMm, double? OverlapMm, string Evidence, double? AxisOverlapFraction = null);
 internal readonly record struct SteelFragmentFinding(long ElementId, string Reason, double LengthMm);
-internal readonly record struct SteelAuditUnknown(long ElementId, string Check, string Reason);
+internal readonly record struct SteelAuditUnknown(long ElementId, string Check, string Reason,
+    string? Endpoint = null, long? TargetId = null, string? TargetKind = null,
+    double? SampledMinimumMm = null, double? SampledMaximumMm = null,
+    int? ProjectedPointCount = null, int? TipPointCount = null, string? ReasonCode = null);
 internal readonly record struct SteelMemberProfile(long ElementId, long TypeId, string Category,
     string Role, string Material, string Family, string TypeName, double? BottomZMm, double? TopZMm,
     SteelPoint? LocalX, SteelPoint? LocalY, SteelPoint? LocalZ,
@@ -161,6 +164,10 @@ internal readonly record struct SteelFrameDatumStepCandidate(long FirstId, long 
     string FirstFamily, string SecondFamily, string Category,
     double TopElevationStepMm, double TransverseSpanOverlapFraction, double AxisSeparationMm,
     string Evidence = "parallel_frame_top_extent_step_verify_matched_station");
+internal sealed record SteelGeometryCoverage(
+    int CandidateMemberCount, int CollectedMemberCount, int MemberLimit,
+    int StructuralMemberCount, int ExaminedEndpointCount, int PairChecks,
+    int BooleanChecks, int FaceProjections, string[] StopReasons);
 internal sealed record SteelGeometryAudit(
     SteelDuplicateFinding[] DuplicateOrOverlappingBeams,
     SteelDuplicateFinding[] DuplicateOrOverlappingColumns,
@@ -170,7 +177,8 @@ internal sealed record SteelGeometryAudit(
     SteelMemberProfile[] Members,
     bool Truncated, SteelDuplicateFinding[]? DuplicateEnvelopeCandidates = null,
     SteelSpliceCandidate[]? SpliceAlignmentCandidates = null,
-    SteelFrameDatumStepCandidate[]? FrameDatumStepCandidates = null);
+    SteelFrameDatumStepCandidate[]? FrameDatumStepCandidates = null,
+    SteelGeometryCoverage? Coverage = null, BeamEndpointGapFinding[]? UnevenFaceContacts = null);
 
 internal sealed record ArchitecturalGeometryAuditReport(
     int ScannedWallCount,
@@ -243,6 +251,17 @@ internal sealed record ArchitecturalGeometryAuditReport(
 // Pure geometric self-audit rules (zero Revit API dependencies; unit-tested in CoreTests).
 internal static class ArchitecturalGeometryAuditRules
 {
+    // Necessary condition only. Coincident projected stations within the
+    // axis tolerance cannot be separated by more than that on any one axis.
+    internal static bool CanHaveCoincidentAxes(in SteelMemberProfile a, in SteelMemberProfile b)
+    {
+        if (a.StartMm is not {} p || a.EndMm is not {} q || b.StartMm is not {} r || b.EndMm is not {} s)
+            return false;
+        static bool Near(double x, double y, double z, double w) =>
+            Math.Min(x, y) <= Math.Max(z, w) + 1 && Math.Min(z, w) <= Math.Max(x, y) + 1;
+        return Near(p.X, q.X, r.X, s.X) && Near(p.Y, q.Y, r.Y, s.Y) && Near(p.Z, q.Z, r.Z, s.Z);
+    }
+
     internal static (double OffsetMm, double OverlapMm) SteelAxisOverlap(
         SteelPoint a0, SteelPoint a1, SteelPoint b0, SteelPoint b1)
     {
@@ -265,7 +284,7 @@ internal static class ArchitecturalGeometryAuditRules
 
     // Screening only. LocationCurve Z may be a justification datum rather than the bearing face.
     // Compare adjacent ends, not overlapping parallel runs. Use projected stations in either direction.
-    // Supports horizontal members (fine extents) and gently sloped members (facing endpoint Z, <= ~2.86 deg).
+    // Supports horizontal members (fine extents) and gently sloped members (facing endpoint Z, <= ~0.286 deg).
     internal static SteelSpliceCandidate? ScreenSteelSplice(in SteelMemberProfile a, in SteelMemberProfile b)
     {
         if (a.Category != "Framing" || b.Category != "Framing" || a.Material != "Steel" || b.Material != "Steel" ||
@@ -372,6 +391,26 @@ internal static class ArchitecturalGeometryAuditRules
     }
 
     internal static bool IsSteelEndpointGap(double mm) => double.IsFinite(mm) && mm > 2.0 && mm <= 100;
+
+    // A beam may touch a floor along its entire length. This alone cannot
+    // confirm its end support. A column may bear directly on that floor.
+    internal static bool IsEndpointReferenceOnly(string member, string target, bool nonBearingWall) =>
+        (target == "Wall" && nonBearingWall) || (member == "Framing" && target is "Floor" or "Roof");
+
+    // A corner touching one target must not mask a later, fully supported face.
+    // All inputs are distances in the same units.
+    internal static bool PreferEndpointProjection(double min, double? max,
+        double currentMin, double? currentMax, double contactTolerance)
+    {
+        if (!double.IsFinite(min) || min < 0) return false;
+        if (min == currentMin || (min <= contactTolerance && currentMin <= contactTolerance))
+        {
+            var spread = max ?? double.PositiveInfinity;
+            var currentSpread = currentMax ?? double.PositiveInfinity;
+            if (spread != currentSpread) return spread < currentSpread;
+        }
+        return min < currentMin;
+    }
 
     // Deterministically deduplicates (0.1 mm grid) and bounds tip-section vertices to at most maxSamples
     // points while preserving extreme/perimeter coverage on filleted C-channels, H-sections, and round rods.
@@ -746,6 +785,7 @@ internal static class ArchitecturalGeometryAuditRules
             Add("duplicate_or_overlapping_columns", steelGeometry.DuplicateOrOverlappingColumns.Length);
             Add("orphan_or_fragment_structural_members", steelGeometry.OrphanOrFragmentStructuralMembers.Length);
             Add("steel_geometry_unknown", steelGeometry.Unknown.Length);
+            Add("uneven_structural_endpoint_contact", steelGeometry.UnevenFaceContacts?.Length ?? 0);
             if (steelGeometry.FrameDatumStepCandidates is { Length: > 0 } datumSteps)
                 Add("steel_frame_datum_step", datumSteps.Length);
             if (steelGeometry.Truncated) envelopeAndSiteWarnings.Add("steel_geometry_truncated");

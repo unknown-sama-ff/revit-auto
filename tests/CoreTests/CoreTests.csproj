@@ -85,4 +85,15 @@
   <ItemGroup><Compile Include="../../v27/StageCheckpointSavePreference.cs" Link="StageCheckpointSavePreference.cs" /><Compile Include="../../v27/StageCheckpointFiles.cs" Link="StageCheckpointFiles.cs" /><Compile Include="../../v27/StageCheckpointSaveRules.cs" Link="StageCheckpointSaveRules.cs" /></ItemGroup>
   <ItemGroup><Compile Include="../../v27/CompletenessAuditRules.cs" Link="CompletenessAuditRules.cs" /></ItemGroup>
   <ItemGroup><Compile Include="../../v27/ModelAuditScope.cs" Link="ModelAuditScope.cs" /></ItemGroup>
+  <ItemGroup>
+    <Compile Include="../../v27/ElementIdentityGuardRules.cs" Link="ElementIdentityGuardRules.cs" />
+    <Compile Include="../../v27/UnitSanityRules.cs" Link="UnitSanityRules.cs" />
+    <Compile Include="../../v27/CooperativeBudgetRules.cs" Link="CooperativeBudgetRules.cs" />
+    <Compile Include="../../v27/NeverStartedProofRules.cs" Link="NeverStartedProofRules.cs" />
+    <Compile Include="../../v27/DocumentBatchRules.cs" Link="DocumentBatchRules.cs" />
+    <Compile Include="../../v27/HorizunInspiredOpsRules.cs" Link="HorizunInspiredOpsRules.cs" />
+    <Compile Include="../../v27/FamilyEditRules.cs" Link="FamilyEditRules.cs" />
+    <Compile Include="../../v27/FederationAndCoordRules.cs" Link="FederationAndCoordRules.cs" />
+    <Compile Include="../../v27/WorksharedAndValidateRules.cs" Link="WorksharedAndValidateRules.cs" />
+  </ItemGroup>
 </Project>

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { alignAndSolveStructuralCad, matchStructuralFrameToFloors, classifySteelMemberCode, parseStructuralBeamCallout, parseStructuralColumnCallout, deduplicateBeams, extractStructuralBeams, extractStructuralColumns } from '../cad-structural-solver.mjs';
+import { alignAndSolveStructuralCad, matchStructuralFrameToFloors, classifySteelMemberCode, parseStructuralBeamCallout, parseStructuralColumnCallout, deduplicateBeams, extractStructuralBeams, extractStructuralColumns, snapBeamEndpoints } from '../cad-structural-solver.mjs';
 import { validateOperations } from '../workflows.mjs';
 
 function beam(start, end, layer = 'BEAM') {
@@ -302,4 +302,148 @@ test('extractStructuralBeams does not propagate deep/transfer beams (h >= 1200mm
   assert.equal(span1.depthMm, 1500);
   assert.equal(span2.depthMm, null);
   assert.equal(res.propagatedCalloutCount, 0);
+});
+
+test('conflicting neighboring callouts leave the intermediate bay unresolved and out of creation plans', async () => {
+  const rows = [
+    ...beam([0, 1000], [3000, 1000]), ...beam([3500, 1000], [6500, 1000]), ...beam([7000, 1000], [10000, 1000]),
+    { t: 'TEXT', l: '截面', p: [1000, 1300], v: '240×500' },
+    { t: 'TEXT', l: '截面', p: [9000, 1300], v: '240×700' }
+  ];
+  for (const records of [rows, [...rows].reverse()]) {
+    const result = extractStructuralBeams(records);
+    const middle = result.beams.find(b => b.x1 === 3500);
+    assert.equal(result.conflictingCalloutCount, 1);
+    assert.equal(middle.depthMm, null);
+    assert.equal(middle.sectionEvidenceSource, 'conflicting_span_callouts');
+    assert.deepEqual(middle.sectionCandidates.map(c => c.depthMm), [500, 700]);
+    assert.equal(result.propagatedCalloutCount, 0);
+  }
+  const result = await solve(framingSheet('一层梁平面图', rows));
+  assert.equal(beamOps(result.floorFusions['1F']).length, 2);
+  assert.ok(result.floorFusions['1F'].unmappedBeamSizes.some(s => s.includes('240x500/240x700')));
+});
+
+test('a section inherited across a support never carries a local beam elevation or code', () => {
+  for (const [label, field, expected] of [
+    ['KL3(2) 240x500 (-0.050)', 'topOffsetMm', -50],
+    ['KL3(2) 240x500 梁顶标高4.500', 'absoluteTopElevationMm', 4500]
+  ]) {
+    const { beams } = extractStructuralBeams([
+      ...beam([0, 0], [4000, 0]), ...beam([4500, 0], [8500, 0]),
+      { t: 'TEXT', l: '截面', p: [2000, 350], v: label }
+    ]);
+    const [source, target] = beams.sort((a,b) => a.x1 - b.x1);
+    assert.equal(source[field], expected);
+    assert.equal(target.depthMm, 500);
+    assert.equal(target.propagationGapMm, 500);
+    assert.equal(target.topOffsetMm, null);
+    assert.equal(target.absoluteTopElevationMm, null);
+    assert.equal(target.code, null);
+  }
+});
+
+test('single-span, sloped and steel sources cannot size the next concrete bay', () => {
+  for (const label of ['KL3(1) 240x500', '240×500(斜梁)', 'H 500X240X8X12']) {
+    const result = extractStructuralBeams([
+      ...beam([0, 0], [4000, 0]), ...beam([4500, 0], [8500, 0]),
+      { t: 'TEXT', l: '截面', p: [2000, 350], v: label }
+    ]);
+    assert.equal(result.beams.find(b => b.x1 === 0).depthMm, 500, label);
+    assert.equal(result.beams.find(b => b.x1 === 4500).depthMm, null, label);
+  }
+});
+
+test('a marked change blocks a farther eligible donor, and propagation is invariant to a translated origin', () => {
+  const result = extractStructuralBeams([
+    ...beam([0, 0], [3000, 0]), ...beam([3600, 0], [6600, 0]), ...beam([7200, 0], [10200, 0]),
+    { t: 'TEXT', l: '截面', p: [1200, 300], v: '240x600' },
+    { t: 'TEXT', l: '截面', p: [5100, 300], v: '240x1300' }
+  ]);
+  assert.equal(result.beams.find(b => b.x1 === 7200).depthMm, null);
+  for (const x of [0, 1000000]) {
+    const set = extractStructuralBeams([
+      ...beam([x, 0], [x + 4000, 20]), ...beam([x + 4500, 0], [x + 8500, 0]),
+      { t: 'TEXT', l: '截面', p: [x + 2000, 350], v: '240x500' }
+    ]);
+    assert.equal(set.propagatedCalloutCount, 1);
+    assert.equal(set.beams.find(b => b.x1 === x + 4500).depthMm, 500);
+  }
+});
+
+test('mixed CAD text bearings keep a nearer vertical section off the horizontal beam, preserving handles', () => {
+  const lines = beam([1000, 2000], [6000, 2000]).map((line, i) => ({ ...line, h: 'E' + i }));
+  const horizontal = { t: 'TEXT', h: 'AB', p: [1400,1450], l: '截面', r: 0, v: '240×600' };
+  const vertical = { t: 'TEXT', h: 'CD', p: [710,1840], l: '截面', r: Math.PI / 2, v: '240×700' };
+  const other = beam([900, 0], [900, 5600]);
+  for (const records of [[...lines,...other,horizontal,vertical],[vertical,horizontal,...other,...lines]]) {
+    const result = extractStructuralBeams(records);
+    const x=result.beams.find(b => b.ux===1);
+    const y=result.beams.find(b => b.uy===1);
+    assert.equal(x.depthMm,600);
+    assert.equal(x.callout.handle,'AB');
+    assert.deepEqual(x.edgeHandles,['E0','E1']);
+    assert.equal(y.depthMm,700);
+    assert.equal(y.callout.handle,'CD');
+    assert.equal(y.callout.rotationDeg,90);
+    assert.equal(y.sectionEvidenceSource,'direct_callout');
+  }
+  const uniform = extractStructuralBeams([...other, { ...vertical, r:0 }]);
+  assert.equal(uniform.beams[0].depthMm,700,'all-horizontal annotation convention');
+});
+
+test('scaled column INSERT converts CAD radians to Revit operation degrees once', async () => {
+  const block = {t:'INSERT',h:'C1',l:'COLU',s:[500,650],r:Math.PI/2,p:[3200,3200]};
+  const {columns}=extractStructuralColumns([block]);
+  assert.equal(columns[0].rotationDegrees,90);
+  const result=await solve(framingSheet('一层柱布置图',[block]), { emitStructuralColumns: true });
+  const op=result.floorFusions['1F'].operations.find(op=>op.operationType==='create_structural_column');
+  assert.equal(op.rotationDegrees,90);
+});
+
+test('a label shared by parallel beams never becomes the only donor to another bay', () => {
+  const {beams}=extractStructuralBeams([
+    ...beam([0,0],[3000,0]), ...beam([0,1000],[3000,1000]), ...beam([3500,0],[6500,0]),
+    {t:'TEXT',p:[1500,300],v:'240x600',l:'截面'}
+  ]);
+  assert.equal(beams.filter(b=>b.sectionEvidenceSource==='shared_callout').length,2);
+  assert.equal(beams.find(b=>b.x1===3500).depthMm,null);
+});
+
+test('snapping both ends of a sloped member preserves grade in either drawing direction', () => {
+  const columns = [0,4000].map(xMm => ({
+    xMm,yMm:0,topElevationMm:1000 + xMm/10,widthMm:800,depthMm:800,rotationDegrees:0
+  }));
+  const pt = xMm => ({xMm,yMm:0,zMm:1000 + xMm/10});
+  for (const reversed of [false,true]) {
+    const b = { start:pt(reversed?3600:400), end:pt(reversed?400:3600) };
+    snapBeamEndpoints([b],columns,450);
+    assert.deepEqual(b.start,pt(reversed?4000:0));
+    assert.deepEqual(b.end,pt(reversed?0:4000));
+    const again=structuredClone(b);
+    snapBeamEndpoints([b],columns,450);
+    assert.deepEqual(b,again);
+  }
+  const wrong = { start:pt(400),end:pt(3600) };
+  snapBeamEndpoints([wrong],[columns[0],{...columns[1],topElevationMm:1405}],450);
+  assert.deepEqual(wrong.start,pt(0));
+  assert.deepEqual(wrong.end,pt(3600));
+});
+
+test('cross-beam and splice snapping use the original sloped datum and never a different elevation', () => {
+  const pt=(xMm,yMm=0,offset=0)=>({xMm,yMm,zMm:1000+xMm/10+offset});
+  const c={xMm:0,yMm:0,widthMm:800,depthMm:800,rotationDegrees:0,topElevationMm:1000};
+  for (const offset of [0,10]) {
+    const left={start:pt(400),end:pt(3600)};
+    const trans={start:pt(4000,-1500,offset),end:pt(4000,1500,offset)};
+    snapBeamEndpoints([left,trans],[c],450);
+    assert.deepEqual(left.end,pt(offset?3600:4000));
+    const a={start:pt(400),end:pt(3600)},b={start:pt(3800,0,offset),end:pt(7400,0,offset)};
+    snapBeamEndpoints([a,b],[c],450);
+    assert.deepEqual(a.end,pt(offset?3600:3700));
+    assert.deepEqual(b.start,pt(offset?3800:3700,0,offset));
+  }
+  const zero={start:pt(400),end:pt(400)};
+  snapBeamEndpoints([zero],[c],450);
+  assert.deepEqual(zero.start,pt(400));
 });

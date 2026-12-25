@@ -89,6 +89,7 @@ function buildZip(entries) {
 
 function escapeXml(value) {
   return String(value ?? '')
+    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]/g, '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
@@ -108,20 +109,28 @@ export function columnIndexToLetter(index) {
 }
 
 function displayWidth(value) {
-  const s = String(value ?? '');
-  let w = 0;
-  for (const ch of s) {
-    w += ch.charCodeAt(0) > 127 ? 2.1 : 1.05;
+  const lines = String(value ?? '').split(/\r?\n/);
+  let maxW = 0;
+  for (const line of lines) {
+    let w = 0;
+    for (const ch of line) {
+      w += ch.charCodeAt(0) > 127 ? 2.1 : 1.05;
+    }
+    if (w > maxW) maxW = w;
   }
-  return w;
+  return maxW;
 }
 
 function sanitizeSheetName(name, fallbackIndex) {
   const cleaned = String(name ?? `Sheet${fallbackIndex}`)
+    .replace(/[\x00-\x1F\uFFFE\uFFFF]/g, '')
     .replace(/[\\/?*[\]:]/g, '_')
     .trim()
+    .replace(/^'+|'+$/g, '')
+    .trim()
     .slice(0, 31);
-  return cleaned || `Sheet${fallbackIndex}`;
+  if (!cleaned || cleaned.toLowerCase() === 'history') return `Sheet${fallbackIndex}`;
+  return cleaned;
 }
 
 function buildWorksheetXml(sheet) {
@@ -159,7 +168,7 @@ function buildWorksheetXml(sheet) {
       const ref = `${columnIndexToLetter(c)}${rowNum}`;
       const val = row[c];
 
-      if (val === null || val === undefined || val === '') {
+      if (val === null || val === undefined || val === '' || (typeof val === 'number' && !Number.isFinite(val))) {
         if (isHeader || isTotal) {
           cellXmls.push(`<c r="${ref}" s="${isHeader ? 1 : 3}"/>`);
         }
@@ -169,29 +178,36 @@ function buildWorksheetXml(sheet) {
       if (typeof val === 'object' && typeof val.formula === 'string') {
         const styleId = isTotal ? 4 : 2;
         const cachedXml = Number.isFinite(val.cached) ? `<v>${val.cached}</v>` : '';
-        cellXmls.push(`<c r="${ref}" s="${styleId}"><f>${escapeXml(val.formula)}</f>${cachedXml}</c>`);
-      } else if (typeof val === 'number' && Number.isFinite(val)) {
+        const formulaExpr = val.formula.trim().replace(/^=+/, '');
+        cellXmls.push(`<c r="${ref}" s="${styleId}"><f>${escapeXml(formulaExpr)}</f>${cachedXml}</c>`);
+      } else if (typeof val === 'number') {
         const isInteger = Number.isInteger(val);
         const styleId = isHeader ? 1 : (isTotal ? (isInteger ? 3 : 4) : (isInteger ? 0 : 2));
         cellXmls.push(`<c r="${ref}" s="${styleId}"><v>${val}</v></c>`);
       } else {
         const styleId = isHeader ? 1 : (isTotal ? 3 : 0);
-        cellXmls.push(`<c r="${ref}" t="inlineStr" s="${styleId}"><is><t>${escapeXml(val)}</t></is></c>`);
+        const escaped = escapeXml(val);
+        const spaceAttr = /^\s|\s$|[\r\n]/.test(String(val)) ? ' xml:space="preserve"' : '';
+        cellXmls.push(`<c r="${ref}" t="inlineStr" s="${styleId}"><is><t${spaceAttr}>${escaped}</t></is></c>`);
       }
     }
     rowXmls.push(`<row r="${rowNum}">${cellXmls.join('')}</row>`);
   }
 
+  const filterEndRow = sheet.totalRowIndex === rows.length - 1 ? rows.length - 1 : rows.length;
+  const filterXml = sheet.autoFilter === true && sheet.headerRow !== false && rows[0]?.length && filterEndRow > 1
+    ? `<autoFilter ref="A1:${columnIndexToLetter(rows[0].length - 1)}${filterEndRow}"/>` : '';
   return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
     '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
     sheetViewsXml +
     colsXml +
     `<sheetData>${rowXmls.join('')}</sheetData>` +
+    filterXml +
     '</worksheet>';
 }
 
 /**
- * Build an `.xlsx` Buffer from an array of `{ name, rows, headerRow?, freezeHeader?, totalRowIndex? }`.
+ * Build an `.xlsx` Buffer from an array of `{ name, rows, headerRow?, freezeHeader?, autoFilter?, totalRowIndex? }`.
  */
 export function buildXlsxWorkbookBuffer(sheets) {
   if (!Array.isArray(sheets) || sheets.length === 0) {

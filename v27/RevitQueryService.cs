@@ -78,9 +78,14 @@ internal static class RevitQueryService
         catch (InvalidOperationException) { /* No usable application content configuration. */ }
         return result.ToArray();
     }
-    public static object Search(UIApplication app, JsonElement p)
+    public static object Search(UIApplication app, JsonElement p, CancellationToken cancellation = default)
     {
         var doc = app.ActiveUIDocument?.Document ?? throw new BridgeException("no_active_document", "Open a project first.");
+        var documentIdentity = RevitCommandRouter.Identity(doc);
+        var documentRevision = RevitCommandRouter.Revision(doc);
+        var coopOptions = CooperativeBudgetRules.TryParse(p);
+        if (coopOptions is not null)
+            CooperativeBudgetRules.ValidateCursorPin(coopOptions, documentIdentity, documentRevision);
         var limit = (int)Math.Clamp(JsonDefaults.Int64(p, "limit") ?? 100, 1, 500);
         var offset = (int)Math.Clamp(JsonDefaults.Int64(p, "offset") ?? 0, 0, 100000);
         var collector = new FilteredElementCollector(doc);
@@ -94,7 +99,8 @@ internal static class RevitQueryService
             }
         }
         if (JsonDefaults.Bool(p, "types")) collector.WhereElementIsElementType(); else collector.WhereElementIsNotElementType();
-        var matched = collector.Where(e =>
+
+        bool MatchesFilter(Element e)
         {
             if (JsonDefaults.Int64(p, "levelId") is long levelId && e.LevelId.Value != levelId) return false;
             if (JsonDefaults.String(p, "query") is { } query && !($"{e.Id.Value} {Name(e)} {e.Category?.Name} {e.get_Parameter(BuiltInParameter.ALL_MODEL_MARK)?.AsString()} {(e is Autodesk.Revit.DB.Architecture.Room room ? room.Number : "")} {(e is FamilyInstance f ? f.Symbol.FamilyName : e is FamilySymbol s ? s.FamilyName : "")}").Contains(query, StringComparison.OrdinalIgnoreCase)) return false;
@@ -103,8 +109,45 @@ internal static class RevitQueryService
             if (JsonDefaults.String(p, "family") is { } family && (e is FamilyInstance fi ? fi.Symbol.FamilyName : e is FamilySymbol fs ? fs.FamilyName : "") != family) return false;
             if (JsonDefaults.String(p, "type") is { } type && (e is FamilyInstance instance ? instance.Symbol.Name : Name(e)) != type) return false;
             return true;
-        }).Skip(offset).Take(limit + 1).ToList();
-        return new { items = matched.Take(limit).Select(Summary), offset, limit, hasMore = matched.Count > limit, documentIdentity = RevitCommandRouter.Identity(doc) };
+        }
+
+        if (coopOptions is null)
+        {
+            var matched = collector.Where(MatchesFilter).Skip(offset).Take(limit + 1).ToList();
+            return new { items = matched.Take(limit).Select(Summary), offset, limit, hasMore = matched.Count > limit, documentIdentity };
+        }
+
+        var ordered = collector.OrderBy(e => e.Id.Value).ToList();
+        var scope = new CooperativeBudgetRules.Scope(coopOptions, cancellation);
+        var startIdx = Math.Min(coopOptions.StartOffset, ordered.Count);
+        var items = new List<object>();
+        var scannedEnd = startIdx;
+        for (var i = startIdx; i < ordered.Count; i++)
+        {
+            if (!scope.CanContinue()) break;
+            scope.RecordUnit();
+            scannedEnd = i + 1;
+            if (MatchesFilter(ordered[i]) && items.Count < limit)
+                items.Add(Summary(ordered[i]));
+        }
+        var measured = scannedEnd > startIdx ? new[] { $"elements[{startIdx}..{scannedEnd - 1}]" } : Array.Empty<string>();
+        var notMeasured = new List<string>();
+        if (startIdx > 0) notMeasured.Add($"elements[0..{startIdx - 1}]");
+        if (scannedEnd < ordered.Count) notMeasured.Add($"elements[{scannedEnd}..{ordered.Count - 1}]");
+        int? nextCursor = scannedEnd < ordered.Count ? scannedEnd : null;
+        var summary = scope.Finish(measured, notMeasured, nextCursor);
+        return new
+        {
+            items,
+            offset = startIdx,
+            limit,
+            hasMore = nextCursor.HasValue,
+            documentIdentity,
+            documentRevision,
+            partial = summary.Partial,
+            coverageComplete = summary.CoverageComplete,
+            cooperative = summary
+        };
     }
     public static object Inspect(UIApplication app, JsonElement p)
     {

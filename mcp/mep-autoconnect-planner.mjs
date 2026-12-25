@@ -29,16 +29,38 @@ function dot3(a, b) {
   return a.x * b.x + a.y * b.y + a.z * b.z;
 }
 
-function matchLayer(layer, layerList) {
-  if (!layerList || layerList.length === 0) return true;
-  const lower = String(layer || '').toLowerCase();
-  return layerList.some(item => {
-    if (typeof item !== 'string') return false;
+function compileLayerMatcher(layerList) {
+  if (!layerList || layerList.length === 0) return () => true;
+  const exact = new Set();
+  const regexes = [];
+  for (const item of layerList) {
+    if (typeof item !== 'string') continue;
     if (item.startsWith('/') && item.endsWith('/') && item.length > 2) {
-      return new RegExp(item.slice(1, -1), 'i').test(layer || '');
+      try {
+        regexes.push(new RegExp(item.slice(1, -1), 'i'));
+        continue;
+      } catch {
+        // Invalid regex pattern falls back safely to literal case-insensitive match.
+      }
     }
-    return lower === item.toLowerCase();
-  });
+    exact.add(item.toLowerCase());
+  }
+  return layer => {
+    const raw = String(layer || '');
+    if (exact.has(raw.toLowerCase())) return true;
+    for (let i = 0; i < regexes.length; i++) {
+      if (regexes[i].test(raw)) return true;
+    }
+    return false;
+  };
+}
+
+function escapeSvgText(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
 }
 
 function makeTransform(calibration) {
@@ -135,6 +157,7 @@ export async function extractMepRunsFromCad(input, kind) {
   const xform = makeTransform(input.calibration);
   const crop = input.cropBounds || null;
   const layers = input.layers || [];
+  const layerMatches = compileLayerMatcher(layers);
   const elevationMm = input.elevationMm ?? 3000;
   const extractionMode = input.extractionMode ?? 'auto';
   const widthRules = Array.isArray(input.widthRules) ? input.widthRules : [];
@@ -157,7 +180,7 @@ export async function extractMepRunsFromCad(input, kind) {
   for (const prim of primitives) {
     const t = prim.t || prim.type;
     const layer = String(prim.l || prim.layer || '0');
-    if (!matchLayer(layer, layers)) continue;
+    if (!layerMatches(layer)) continue;
     if (t === 'LINE' && Array.isArray(prim.p1) && Array.isArray(prim.p2)) {
       push(prim.p1, prim.p2, layer);
     } else if ((t === 'LWPOLYLINE' || t === 'POLYLINE') && Array.isArray(prim.pts) && prim.pts.length >= 2) {
@@ -375,7 +398,7 @@ function renderMepSvg({ runs, fittingPoints, riserPoints, skippedJunctions, doma
 
   const lines = [
     `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" style="background:#0f172a;font-family:system-ui,sans-serif">`,
-    `<text x="20" y="24" fill="#e2e8f0" font-size="14" font-weight="600">RevitAuto MEP Auto-Connect (${domain}) | Runs: ${runs.length} | Fittings: ${fittingPoints.length} | Risers: ${riserPoints.length} | Skipped: ${skippedJunctions.length}</text>`,
+    `<text x="20" y="24" fill="#e2e8f0" font-size="14" font-weight="600">RevitAuto MEP Auto-Connect (${escapeSvgText(domain)}) | Runs: ${runs.length} | Fittings: ${fittingPoints.length} | Risers: ${riserPoints.length} | Skipped: ${skippedJunctions.length}</text>`,
     '<g>'
   ];
   for (const r of runs) {
@@ -391,7 +414,7 @@ function renderMepSvg({ runs, fittingPoints, riserPoints, skippedJunctions, doma
   }
   for (const sj of skippedJunctions) {
     lines.push(`<circle cx="${sx(sj.point.xMm)}" cy="${sy(sj.point.yMm)}" r="7" fill="none" stroke="#ef4444" stroke-width="2.2"/>`);
-    lines.push(`<text x="${sx(sj.point.xMm) + 9}" y="${sy(sj.point.yMm) + 4}" fill="#fca5a5" font-size="11">${sj.reason}</text>`);
+    lines.push(`<text x="${sx(sj.point.xMm) + 9}" y="${sy(sj.point.yMm) + 4}" fill="#fca5a5" font-size="11">${escapeSvgText(sj.reason)}</text>`);
   }
   lines.push('</g></svg>');
   return lines.join('\n');
@@ -547,6 +570,23 @@ export async function planMepAutoConnect(input) {
 
   const skippedShortSegments = [];
   const validRuns = [];
+  const reservedExplicitIds = new Set(segments.map(s => s.id).filter(Boolean));
+  const usedOpIds = new Set();
+  const allocateOpId = requested => {
+    if (requested && !usedOpIds.has(requested)) {
+      usedOpIds.add(requested);
+      return requested;
+    }
+    const base = requested || kind;
+    let seq = requested ? 2 : validRuns.length + 1;
+    let candidate = `${base}_${seq}`;
+    while (usedOpIds.has(candidate) || (!requested && reservedExplicitIds.has(candidate))) {
+      seq++;
+      candidate = `${base}_${seq}`;
+    }
+    usedOpIds.add(candidate);
+    return candidate;
+  };
 
   for (const seg of segments) {
     const nodeA = findOrCreateNode(seg.start, seg.networkKey);
@@ -558,7 +598,7 @@ export async function planMepAutoConnect(input) {
       skippedShortSegments.push({ sourceIndex: seg.sourceIndex, lengthMm: round2(len), reason: 'degenerate_zero_length_after_snap' });
       continue;
     }
-    const opId = seg.id || `${kind}_${validRuns.length + 1}`;
+    const opId = allocateOpId(seg.id);
     const runRec = { ...seg, opId, start: snappedStart, end: snappedEnd, lengthMm: round2(len), nodeA, nodeB };
     validRuns.push(runRec);
     const dirFromA = norm3(sub3(snappedEnd, snappedStart));
@@ -630,8 +670,17 @@ export async function planMepAutoConnect(input) {
     const nodeToleranceMm = node.point.strictRiserJunction ? Math.min(1, connectorToleranceMm) : connectorToleranceMm;
     if (eps.length === 1 && existingTargets.length > 0) {
       const ep = eps[0];
-      const hit = existingTargets.find(t => t?.point && dist3(t.point, node.point) <= nodeToleranceMm);
-      if (hit && Number.isSafeInteger(hit.elementId) && hit.elementId > 0) {
+      let hit = null;
+      let bestDist = Infinity;
+      for (const t of existingTargets) {
+        if (!t?.point || !Number.isSafeInteger(t.elementId) || t.elementId <= 0) continue;
+        const d = dist3(t.point, node.point);
+        if (d <= nodeToleranceMm && d < bestDist) {
+          bestDist = d;
+          hit = t;
+        }
+      }
+      if (hit) {
         const mode = hit.connectionMode === 'elbow' || hit.connectionMode === 'union' || hit.connectionMode === 'transition'
           ? 'create_fitting'
           : 'connect_elements';
@@ -710,7 +759,7 @@ export async function planMepAutoConnect(input) {
       let branch = null;
       const pairs = [[0, 1, 2], [0, 2, 1], [1, 2, 0]];
       for (const [a, b, c] of pairs) {
-        if (dot3(eps[a].dir, eps[b].dir) <= -0.96) {
+        if (dot3(eps[a].dir, eps[b].dir) <= -0.96 && Math.abs(dot3(eps[a].dir, eps[c].dir)) < 0.96) {
           mainPair = [eps[a], eps[b]];
           branch = eps[c];
           break;
@@ -722,7 +771,7 @@ export async function planMepAutoConnect(input) {
           degree: 3,
           connectedIds: eps.map(e => e.run.opId),
           reason: 'non_collinear_3way_junction',
-          details: 'Revit NewTeeFitting requires two collinear main runs plus one branch run.'
+          details: 'Revit NewTeeFitting requires two collinear main runs plus one non-collinear branch run.'
         });
         continue;
       }
@@ -743,7 +792,9 @@ export async function planMepAutoConnect(input) {
       let pairB = null;
       const combos = [[[0, 1], [2, 3]], [[0, 2], [1, 3]], [[0, 3], [1, 2]]];
       for (const [[a1, a2], [b1, b2]] of combos) {
-        if (dot3(eps[a1].dir, eps[a2].dir) <= -0.96 && dot3(eps[b1].dir, eps[b2].dir) <= -0.96) {
+        if (dot3(eps[a1].dir, eps[a2].dir) <= -0.96 &&
+            dot3(eps[b1].dir, eps[b2].dir) <= -0.96 &&
+            Math.abs(dot3(eps[a1].dir, eps[b1].dir)) < 0.96) {
           pairA = [eps[a1], eps[a2]];
           pairB = [eps[b1], eps[b2]];
           break;
@@ -755,7 +806,7 @@ export async function planMepAutoConnect(input) {
           degree: 4,
           connectedIds: eps.map(e => e.run.opId),
           reason: 'non_orthogonal_4way_junction',
-          details: 'Revit NewCrossFitting requires two collinear opposing main/branch pairs.'
+          details: 'Revit NewCrossFitting requires two non-collinear opposing main/branch pairs.'
         });
         continue;
       }

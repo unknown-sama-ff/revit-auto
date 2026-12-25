@@ -7,6 +7,28 @@ internal static class CadAndJoinUpgradeTests
 
     public static void Run(Action<string, Action> test)
     {
+        test("Coincident-axis broad phase preserves reversed axes and excludes disjoint storeys", () =>
+        {
+            var a = new SteelMemberProfile(1,7,"Framing","Beam","Steel","beam","T",100,180,
+                null,null,null,null,null,null,null,new(0,0,115),new(1000,0,115),FineSolidCount:1);
+            var near = a with { ElementId=2, StartMm=new(900,1,115), EndMm=new(100,1,115) };
+            var high = near with { StartMm=new(900,0,4115), EndMm=new(100,0,4115) };
+            if (!ArchitecturalGeometryAuditRules.CanHaveCoincidentAxes(a,near) ||
+                !ArchitecturalGeometryAuditRules.CanHaveCoincidentAxes(near,a) ||
+                ArchitecturalGeometryAuditRules.CanHaveCoincidentAxes(a,high) ||
+                ArchitecturalGeometryAuditRules.CanHaveCoincidentAxes(a,near with { StartMm = null }))
+                throw new Exception("Axis range prefilter lost a valid pair or retained a disjoint pair.");
+        });
+        test("Complete endpoint contact outranks an earlier corner hit within tolerance", () =>
+        {
+            if (!ArchitecturalGeometryAuditRules.PreferEndpointProjection(0.01,0.02,0,null,0.05) ||
+                !ArchitecturalGeometryAuditRules.PreferEndpointProjection(0,0,0,12,0.05) ||
+                ArchitecturalGeometryAuditRules.PreferEndpointProjection(0,null,0.01,0.02,0.05) ||
+                ArchitecturalGeometryAuditRules.PreferEndpointProjection(0,12,0,0,0.05) ||
+                ArchitecturalGeometryAuditRules.PreferEndpointProjection(3,3,0,null,0.05) ||
+                ArchitecturalGeometryAuditRules.PreferEndpointProjection(double.NaN,null,0,null,0.05))
+                throw new Exception("Contact selection depends on enumeration order or invalid distance.");
+        });
         test("Steel splice uses fine underside and reversed adjacent axes without treating overlapping runs as joints", () =>
         {
             var a = new SteelMemberProfile(1,7,"Framing","Beam","Steel","channel","C",100,180,
@@ -119,6 +141,22 @@ internal static class CadAndJoinUpgradeTests
                 !report.EnvelopeAndSiteWarnings.Contains("steel_geometry_unknown (count=1)") ||
                 !report.EnvelopeAndSiteWarnings.Contains("steel_geometry_truncated"))
                 throw new Exception("Native unresolved evidence was silently replaced or treated as a pass.");
+        });
+        test("Surrounding surfaces and uneven tip projections are not counted as open beam ends", () =>
+        {
+            if (!ArchitecturalGeometryAuditRules.IsEndpointReferenceOnly("Framing","Floor",false) ||
+                !ArchitecturalGeometryAuditRules.IsEndpointReferenceOnly("Framing","Roof",false) ||
+                !ArchitecturalGeometryAuditRules.IsEndpointReferenceOnly("Column","Wall",true) ||
+                ArchitecturalGeometryAuditRules.IsEndpointReferenceOnly("Column","Floor",false) ||
+                ArchitecturalGeometryAuditRules.IsEndpointReferenceOnly("Framing","Wall",false) ||
+                ArchitecturalGeometryAuditRules.IsEndpointReferenceOnly("Framing","Connection",false))
+                throw new Exception("Endpoint reference roles are inconsistent.");
+            var steel = new SteelGeometryAudit([], [], [], [], [], [], false,
+                UnevenFaceContacts: [new(1, "start", "Column", 2, 0, "UnevenFaceContactCandidate", 35)]);
+            var report = ArchitecturalGeometryAuditRules.Analyze([], [], [], [], 0, 0, steelGeometry: steel);
+            if (!report.HasIssues || report.BeamEndpointGapTotalCount != 0 ||
+                !report.EnvelopeAndSiteWarnings.Contains("uneven_structural_endpoint_contact (count=1)"))
+                throw new Exception("Local contact was hidden or treated as a complete separation.");
         });
 
         test("GeometryJoinRules validates join/unjoin/switch_order and rejects same or unknown targets", () =>

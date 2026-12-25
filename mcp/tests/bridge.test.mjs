@@ -95,6 +95,7 @@ test('read-only runtime health performs only an authenticated bridge-info query'
   assert.equal(f.bridgeInfoCalls,1);
 });
 
+
 test('quantity tool requires document pins and distinguishes unavailable quantities from zero',async t=>{
   const requests=[];
   const f=await fixture((request,socket)=>{

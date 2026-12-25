@@ -30,6 +30,12 @@ flowchart LR
 
 隔离编译不等于实机验收。公开 CI 在没有 Autodesk SDK 的环境中执行便携契约测试。
 
+## v6.4.0：全量 Pro 级能力闭环、安全守卫底座与 CAD/MEP/BOQ 深度优化
+
+- **安全守卫与现代 MCP 协议**：新增元素级 `UniqueId` 身份守卫、`UnitSanityRules` 单位防呆、`revit_search` 协作式预算与部分账本（`revit_delivery_readiness` 拒收 partial 回执）、宿主常驻 `revit_repair_memory` / `revit_template_kit`、本地企业策略、5 个标准 MCP Prompts、`ui://revit-auto/impact-preview` 交互式影响预览及 `staleServer` / WER 崩溃转储自检。
+- **全量 Pro 级原生能力扩展**：公开工具扩展至 **163 个**，新增闭档批量巡检（`revit_document_batch`）、已有 `.rfa` 族无损检查与编辑重载（`revit_family_inspect` / `edit_family_and_reload`）、BCF 2.1/3.0 读写与碰撞导出（`revit_bcf_exchange`）、联邦合模与结构支撑/无障碍审计（`revit_federation_audit` / `revit_audit_support_access`）、IFC 交付闭环与转 BIM 规划、点云原生采样与 RANSAC 拟合、配筋规划与审计、LandXML/4D 进度/预算对账、`revit_selection_validate_ids` 防调包铁律，以及 13 项新增几何/视图/分组原生写操作。
+- **CAD / MEP / BOQ 引擎提速与加固**：修复 CAD 微小抖动导致位置检查失效、基础承台方量归零、属性块 `a[].val` 搜索盲区、MEP 共线退化三通/四通与平行墙不对称断连，升级 RFC-4180 多行计价 CSV 解析与防损坏 XLSX 写入器；详见 [docs/release-v6.4.0.md](docs/release-v6.4.0.md)。
+
 ## v0.6.2：防漏建四层门禁、窗族 EQ 居中、BOQ 工程量体检与钢结构精度审计
 
 - **防漏建四层门禁与按需审计**：新增 `revit_cad_completeness_diff`、图模差量对照（`zero-omission-gate` / `cad-expected-scope` / `cad-completeness-diff` / `cad-scope-matching` / `completeness-review`）、原生 `CompletenessAuditRules/Service` 与 `auditScope`（`full` / `overview` / `architecture` / `completeness`）按需审计。

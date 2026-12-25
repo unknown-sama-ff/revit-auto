@@ -192,6 +192,12 @@ internal static class PlanRules
         "create_circuit", "create_wire", "create_cable_tray", "create_conduit", "create_view_plan", "create_view_3d", Wave2HeatmapViewRules.Operation, "create_drawing_projection", "create_drawing_dimension", "create_view_section", "set_view_display", "create_elevation_views", "create_callout_view", "apply_view_template", "set_view_filter_override", "edit_curtain_grid", "create_wall_sweep", "switch_join_order", "unjoin_geometry", "cut_geometry_void", "create_toposolid_subdivision", "set_toposolid_stability", "bind_shared_parameter", "write_element_storage_metadata", "place_duct_end_cap", ColdWaterRiserTerminalRules.Operation, "break_mep_curve", "insert_inline_accessory", "duplicate_mep_insulation_type", "add_mep_insulation", "create_flex_mep", "create_extrusion_roof", "create_roof_edge_element", "create_shaft_opening", "create_ramp", "create_spot_annotation", "configure_color_fill_scheme", "create_revision_cloud", "configure_schedule_formatting", "configure_project_coordinates", "create_model_group", "place_model_group", "purge_unused_elements", "create_area_reinforcement", "create_path_reinforcement", "create_beam_system", "create_structural_truss", "create_structural_brace", "generate_parametric_family", "configure_pipe_type", "configure_mep_system_type", "adjust_mep_curve_endpoint", "reshape_tray_route_stock", "connect_mixed_tray_tee_outward", RefinedCoordinationRfi.AdaptiveJunction, MepCoordinationExecutionRules.Bridge, MepCoordinationExecutionRules.Offset, MepCoordinationExecutionRules.Branch, MepCoordinationExecutionRules.Reduce, "configure_duct_type", "configure_cable_tray_type", "resize_mep_run", "place_penetration_sleeves", "activate_coordination_sleeve_symbol", "configure_wall_cross_section", "set_coreless_compound_layers", "create_analytical_member", "create_analytical_panel", "create_mep_space", "create_hvac_zone", "create_mep_system", "set_element_phase", "manage_design_option", "create_sheet", "create_schedule",
         "create_panel_schedule", "configure_view", "place_viewport", "move_drawing_placement", "move_viewport_label", "change_titleblock_type", "move_datum_bubble", "change_hosted_opening_type", "create_pipe", "create_duct", "connect_elements", "create_fitting", "create_tag", "create_dimension", "create_text_note", "create_detail_line"
     };
+    private static bool IsExtendedSupportedOperation(string type) =>
+        HorizunInspiredOpsRules.IsWriteOperation(type)
+        || type == FamilyEditRules.EditOperation
+        || type == FederationAndCoordRules.CopyFromLinkOperation
+        || WorksharedAndValidateRules.IsExtendedOp(type);
+
     public static List<JsonElement> Validate(JsonElement input, string executionMode = PlanExecutionRules.Atomic)
     {
         if (input.ValueKind != JsonValueKind.Array) throw new BridgeException("invalid_plan", "operations must be an array.");
@@ -200,12 +206,18 @@ internal static class PlanRules
             throw BimOperationRules.Invalid("set_active_workset must be a standalone plan because it changes session state.");
         if (operations.Count is < 1 or > MaxOperations) throw new BridgeException("invalid_plan", $"A plan needs 1..{MaxOperations} operations.");
         var strippedOperations = PlanReferenceRules.ValidateOrder(operations, executionMode)
-            .Select(PlanExecutionRules.StripMetadata).ToList();
+            .Select(PlanExecutionRules.StripMetadata)
+            .Select(rawOp =>
+            {
+                _ = ElementIdentityGuardRules.Parse(rawOp);
+                return ElementIdentityGuardRules.StripGuardFields(rawOp);
+            })
+            .ToList();
         var known = new HashSet<string>(StringComparer.Ordinal);
         foreach (var op in strippedOperations)
         {
             var type = JsonDefaults.String(op, "operationType");
-            if (type is null || (!Supported.Contains(type) && !BimOperationRules.IsOperation(type))) throw new BridgeException("unsupported_operation", $"Unsupported operation '{type}'.");
+            if (type is null || (!Supported.Contains(type) && !BimOperationRules.IsOperation(type) && !IsExtendedSupportedOperation(type))) throw new BridgeException("unsupported_operation", $"Unsupported operation '{type}'.");
             if (JsonDefaults.Has(op, "createCoordinationPanelDistribution") && (type != "create_family_instance" || operations.Count != 1))
                 throw new BridgeException("invalid_coordination_panel_distribution", "Creating a coordination panel distribution requires one exact panel replacement.");
             CheckReferences(op, known);
@@ -215,6 +227,10 @@ internal static class PlanRules
             if (key is not null && (key.Length > 80 || !known.Add(key) || string.IsNullOrWhiteSpace(key)))
                 throw new BridgeException("invalid_operation_id", $"Duplicate or invalid operation id '{key}'.");
             if (BimOperationRules.IsOperation(type)) { BimOperationRules.Validate(op, type); continue; }
+            if (HorizunInspiredOpsRules.IsWriteOperation(type)) { HorizunInspiredOpsRules.ValidateOperationJson(type, op); continue; }
+            if (type == FamilyEditRules.EditOperation) { _ = FamilyEditRules.Parse(op); continue; }
+            if (type == FederationAndCoordRules.CopyFromLinkOperation) { _ = FederationAndCoordRules.ParseCopyFromLink(op); continue; }
+            if (WorksharedAndValidateRules.IsExtendedOp(type)) { WorksharedAndValidateRules.ValidateExtendedOp(type, op); continue; }
             switch (type)
             {
                 case "move_lighting_fixtures": LightingMoveRules.Parse(op); break;
@@ -409,6 +425,7 @@ internal static class PlanRules
     {
         foreach (var property in op.EnumerateObject())
         {
+            if (property.Name is "expectedUniqueId" or "expectedUniqueIds") continue;
             if (property.Name=="batchId" && JsonDefaults.String(op,"operationType") is ("rollback_ai_batch" or "place_qa_issue_markers" or "clear_qa_issue_markers")) continue;
             if (property.Name == "worksetId" && BimOperationRules.IsWorkset(JsonDefaults.String(op, "operationType") ?? "")) continue;
             // Built-in category IDs are negative constants, not element references. The load schema validates them.

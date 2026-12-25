@@ -208,16 +208,48 @@ function subtractIntervals(intervals, cutStart, cutEnd) {
   return out;
 }
 
+const layerMatcherCache = new WeakMap();
+
+function getLayerMatcher(layerList) {
+  let entry = layerMatcherCache.get(layerList);
+  const sig = layerList.length + '\0' + layerList.join('\0');
+  if (entry && entry.sig === sig) return entry;
+  const exact = new Set();
+  const regexes = [];
+  for (const item of layerList) {
+    if (typeof item !== 'string') continue;
+    if (item.startsWith('/') && item.endsWith('/') && item.length > 2) {
+      try {
+        regexes.push(new RegExp(item.slice(1, -1), 'i'));
+        continue;
+      } catch {
+        // Malformed regex token falls back safely to literal case-insensitive match.
+      }
+    }
+    exact.add(item.toLowerCase());
+  }
+  entry = { sig, exact, regexes };
+  layerMatcherCache.set(layerList, entry);
+  return entry;
+}
+
 function matchLayer(layer, layerList) {
   if (!layerList || layerList.length === 0) return false;
-  const lower = String(layer || '').toLowerCase();
-  return layerList.some(item => {
-    if (typeof item !== 'string') return false;
-    if (item.startsWith('/') && item.endsWith('/') && item.length > 2) {
-      return new RegExp(item.slice(1, -1), 'i').test(layer || '');
-    }
-    return lower === item.toLowerCase();
-  });
+  const { exact, regexes } = getLayerMatcher(layerList);
+  const raw = String(layer || '');
+  if (exact.has(raw.toLowerCase())) return true;
+  for (let i = 0; i < regexes.length; i++) {
+    if (regexes[i].test(raw)) return true;
+  }
+  return false;
+}
+
+function escapeSvgText(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
 }
 
 export function extractClosedRects(primitives, layerList, xform, crop, {
@@ -1009,9 +1041,17 @@ function solveCornerGraph(walls, columns, { cornerExtendMaxMm = 450, columnSnapM
     end: null
   }));
 
+  const wallBounds = walls.map(w => ({
+    minX: Math.min(w.x1, w.x2),
+    maxX: Math.max(w.x1, w.x2),
+    minY: Math.min(w.y1, w.y2),
+    maxY: Math.max(w.y1, w.y2),
+    maxExtBase: Math.max(cornerExtendMaxMm, w.thicknessMm * 1.5)
+  }));
+
   for (let i = 0; i < walls.length; i++) {
     const wi = walls[i];
-    const maxExtI = Math.max(cornerExtendMaxMm, wi.thicknessMm * 1.5);
+    const maxExtI = wallBounds[i].maxExtBase;
     for (const endKey of ['start', 'end']) {
       const ex = endKey === 'start' ? wi.x1 : wi.x2;
       const ey = endKey === 'start' ? wi.y1 : wi.y2;
@@ -1022,6 +1062,10 @@ function solveCornerGraph(walls, columns, { cornerExtendMaxMm = 450, columnSnapM
       for (let j = 0; j < walls.length; j++) {
         if (i === j) continue;
         const wj = walls[j];
+        const wb = wallBounds[j];
+        const maxExtJ = Math.max(wb.maxExtBase, wi.thicknessMm * 1.2);
+        const reach = Math.max(maxExtI, wj.thicknessMm, 250) + maxExtJ;
+        if (ex < wb.minX - reach || ex > wb.maxX + reach || ey < wb.minY - reach || ey > wb.maxY + reach) continue;
         // Non-parallel wall intersection check (sin >= 0.25 => angle >= ~14.5 deg).
         const sinAng = Math.abs(wi.ux * wj.uy - wi.uy * wj.ux);
         if (sinAng < 0.25) continue;
@@ -1033,7 +1077,6 @@ function solveCornerGraph(walls, columns, { cornerExtendMaxMm = 450, columnSnapM
         const maxTrim = Math.min(wi.len * 0.35, Math.max(wj.thicknessMm, 250));
         if (alongOut < -maxTrim || alongOut > maxExtI) continue;
 
-        const maxExtJ = Math.max(cornerExtendMaxMm, wj.thicknessMm * 1.5, wi.thicknessMm * 1.2);
         const uOnJ = hit.u * wj.len;
         if (uOnJ < -maxExtJ || uOnJ > wj.len + maxExtJ) continue;
 
@@ -1133,7 +1176,7 @@ function solveCornerGraph(walls, columns, { cornerExtendMaxMm = 450, columnSnapM
     });
   }
 
-  // Detect close parallel walls where auto-join would pull endpoints laterally and mark ONLY the affected end.
+  // Detect close parallel walls where auto-join would pull endpoints laterally and mark ONLY the affected ends symmetrically.
   for (let i = 0; i < solved.length; i++) {
     const a = solved[i];
     for (let j = i + 1; j < solved.length; j++) {
@@ -1141,8 +1184,14 @@ function solveCornerGraph(walls, columns, { cornerExtendMaxMm = 450, columnSnapM
       if (angleDiffRad(a.angle, b.angle) > 2 * DEG) continue;
       const perp = Math.abs((b.x1 - a.x1) * (-a.uy) + (b.y1 - a.y1) * a.ux);
       if (perp > 5 && perp < (a.thicknessMm + b.thicknessMm) * 0.5 + 80) {
-        if (hypot(a.x1 - b.x1, a.y1 - b.y1) < 220 || hypot(a.x1 - b.x2, a.y1 - b.y2) < 220) a.disallowJoinStart = true;
-        if (hypot(a.x2 - b.x1, a.y2 - b.y1) < 220 || hypot(a.x2 - b.x2, a.y2 - b.y2) < 220) a.disallowJoinEnd = true;
+        const d11 = hypot(a.x1 - b.x1, a.y1 - b.y1);
+        const d12 = hypot(a.x1 - b.x2, a.y1 - b.y2);
+        const d21 = hypot(a.x2 - b.x1, a.y2 - b.y1);
+        const d22 = hypot(a.x2 - b.x2, a.y2 - b.y2);
+        if (d11 < 220 || d12 < 220) a.disallowJoinStart = true;
+        if (d21 < 220 || d22 < 220) a.disallowJoinEnd = true;
+        if (d11 < 220 || d21 < 220) b.disallowJoinStart = true;
+        if (d12 < 220 || d22 < 220) b.disallowJoinEnd = true;
       }
     }
   }
@@ -1150,12 +1199,20 @@ function solveCornerGraph(walls, columns, { cornerExtendMaxMm = 450, columnSnapM
   // Re-index originalIdx -> solvedIdx for column & dissimilar-wall JoinGeometryUtils pairs.
   const origToSolved = new Map(solved.map((w, idx) => [w.originalIdx, idx]));
   const seenWallJoin = new Set();
+  const seenColJoin = new Set();
+  const addColJoin = (wallIdx, columnIdx) => {
+    const key = `${wallIdx}:${columnIdx}`;
+    if (!seenColJoin.has(key)) {
+      seenColJoin.add(key);
+      columnJoins.push({ wallIdx, columnIdx });
+    }
+  };
   for (let idx = 0; idx < solved.length; idx++) {
     const w = solved[idx];
     for (const snap of [w.startSnap, w.endSnap]) {
       if (!snap) continue;
       if (snap.kind === 'COLUMN_SNAP') {
-        columnJoins.push({ wallIdx: idx, columnIdx: snap.columnIdx });
+        addColJoin(idx, snap.columnIdx);
       } else if (snap.targetWallIdx !== undefined && origToSolved.has(snap.targetWallIdx)) {
         const otherIdx = origToSolved.get(snap.targetWallIdx);
         const key = idx < otherIdx ? `${idx}:${otherIdx}` : `${otherIdx}:${idx}`;
@@ -1169,9 +1226,7 @@ function solveCornerGraph(walls, columns, { cornerExtendMaxMm = 450, columnSnapM
     for (let cIdx = 0; cIdx < columns.length; cIdx++) {
       const c = columns[cIdx];
       if (pointToSegDist(c.cx, c.cy, w.x1, w.y1, w.x2, w.y2) <= Math.max(c.halfX, c.halfY) + w.thicknessMm * 0.5) {
-        if (!columnJoins.some(j => j.wallIdx === idx && j.columnIdx === cIdx)) {
-          columnJoins.push({ wallIdx: idx, columnIdx: cIdx });
-        }
+        addColJoin(idx, cIdx);
       }
     }
   }
@@ -1744,7 +1799,7 @@ export function renderTopologySvg({ rawSegments = [], walls = [], columns = [], 
   }
   for (const g of [...(connectivity?.suspiciousGaps || []), ...(beamConnectivity?.suspiciousGaps || [])]) {
     lines.push(`<circle cx="${sx(g.xMm)}" cy="${sy(g.yMm)}" r="7" fill="none" stroke="#ef4444" stroke-width="2.2"/>`);
-    lines.push(`<text x="${sx(g.xMm) + 9}" y="${sy(g.yMm) + 4}" fill="#fca5a5" font-size="11">${g.wallId || g.beamId}:${g.clearGapMm}mm</text>`);
+    lines.push(`<text x="${sx(g.xMm) + 9}" y="${sy(g.yMm) + 4}" fill="#fca5a5" font-size="11">${escapeSvgText(g.wallId || g.beamId)}:${g.clearGapMm}mm</text>`);
   }
   lines.push('</g>');
   lines.push(`<text x="20" y="${H - 14}" fill="#94a3b8" font-size="12">Legend: Blue=Walls | Purple=Beams (dashed=Secondary) | Amber=Columns | Orange=Foundations | Slate=Slabs | Green=Sealed | Red=Gap</text>`);

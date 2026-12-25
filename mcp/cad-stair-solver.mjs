@@ -316,8 +316,8 @@ export function parseStairCallout(rawText) {
 
   // Extract floor key (四层平面详图 / 地下一层 / 2F / 屋面)
   let floorKey = null;
-  const bm = /(?:地下|负)([一二三四五六七八九\d]+)层|\bB([1-9])F?\b/iu.exec(text);
-  if (bm) floorKey = `B${parseCnNum(bm[1] || bm[2]) || 1}`;
+  const bm = /(?:地下|负)([一二三四五六七八九十\d]+)层|\bB(\d{1,2})F?\b|(?<![A-Z0-9])-(\d{1,2})F\b/iu.exec(text);
+  if (bm) floorKey = `B${parseCnNum(bm[1] || bm[2] || bm[3]) || 1}`;
   else if (/屋面|ROOF|\bRF\b/iu.test(text)) floorKey = 'RF';
   else {
     const fm = /([一二三四五六七八九十首底\d]+)\s*层|\b(\d{1,2})\s*F\b/iu.exec(text);
@@ -579,6 +579,9 @@ export function extractStairFlightsFromLines(frameRecords, options = {}) {
         // Only `下` is near startPt (top of descending flight) -> ascend toward startPt
         flipFlight(f);
         f.directionSource = 'down_marker';
+      } else if (nearDown) {
+        // `下` is near endPt -> flight already ascends toward the descending top marker
+        f.directionSource = 'down_marker';
       }
     }
 
@@ -734,9 +737,7 @@ export function detectStairFrames(records, options = {}) {
   // (captions normally sit directly below their stair plan, ~1..12 m below the plan centroid).
   const frames = [];
   const allAnchors = [...dedupCaptions, ...sectionCaptions];
-
-  for (let i = 0; i < dedupCaptions.length; i++) {
-    const cap = dedupCaptions[i];
+  const windows = dedupCaptions.map((cap, i) => {
     // Default local stair detail window: centered around caption X (±14 m), extending up 16 m and down 2.5 m
     let minX = cap.x - 16000;
     let maxX = cap.x + 16000;
@@ -762,21 +763,30 @@ export function detectStairFrames(records, options = {}) {
         minX = Math.max(minX, cap.x + dx * 0.5);
       }
     }
+    return { i, cap, minX, maxX, minY, maxY, frameRecords: [], stairLineCount: 0 };
+  });
 
-    const frameRecords = [];
-    let stairLineCount = 0;
+  if (windows.length > 0) {
     for (const r of records) {
       const bb = getBBox(r);
       if (!bb) continue;
       const cx = (bb[0] + bb[2]) * 0.5;
       const cy = (bb[1] + bb[3]) * 0.5;
-      if (cx < minX || cx > maxX || cy < minY || cy > maxY) continue;
-      frameRecords.push(r);
-      if ((getType(r) === 'LINE' || getType(r) === 'LWPOLYLINE') && stairLayerRe.test(getLayer(r))) {
-        stairLineCount++;
+      let isStairLine = null;
+      for (let wIdx = 0; wIdx < windows.length; wIdx++) {
+        const w = windows[wIdx];
+        if (cx < w.minX || cx > w.maxX || cy < w.minY || cy > w.maxY) continue;
+        w.frameRecords.push(r);
+        if (isStairLine === null) {
+          const t = getType(r);
+          isStairLine = (t === 'LINE' || t === 'LWPOLYLINE') && stairLayerRe.test(getLayer(r));
+        }
+        if (isStairLine) w.stairLineCount++;
       }
     }
+  }
 
+  for (const { i, cap, minX, maxX, minY, maxY, frameRecords, stairLineCount } of windows) {
     if (stairLineCount < 3) continue;
 
     frames.push({
@@ -840,7 +850,7 @@ function defaultExtractStairGrids(frameRecords) {
       const pt = getPoint(r);
       if (!pt) continue;
       for (const a of r.a) {
-        const lbl = normalizeGridName(a?.val);
+        const lbl = normalizeGridName(a?.val ?? a?.value);
         if (!lbl) continue;
         const axis = classifyGridAxis(lbl);
         if (axis === 'vertical') { if (!vRaw.has(lbl)) vRaw.set(lbl, []); vRaw.get(lbl).push(pt[0]); }

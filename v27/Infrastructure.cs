@@ -77,10 +77,10 @@ internal sealed class RevitCommandHandler : IExternalEventHandler, IDisposable
         // enqueue cannot slip a write between the last queue check and the lease.
         lock (queueGate)
         {
-            if (disposed) return Task.FromResult(CommandResult.Failure("host_stopped", "Revit is shutting down."));
+            if (disposed) return Task.FromResult(CommandResult.Failure("host_stopped", "Revit is shutting down.", NeverStartedProofRules.FailureDetails("host_stopped", true)));
             if (!DocumentLifecycleService.Allows(envelope.Method))
-                return Task.FromResult(CommandResult.Failure("lifecycle_busy", "The local test-copy lifecycle holds the command queue. No document command was queued."));
-            if (queue.Count >= 50) return Task.FromResult(CommandResult.Failure("host_busy", "Revit command queue is full."));
+                return Task.FromResult(CommandResult.Failure("lifecycle_busy", "The local test-copy lifecycle holds the command queue. No document command was queued.", NeverStartedProofRules.FailureDetails("lifecycle_busy", true)));
+            if (queue.Count >= 50) return Task.FromResult(CommandResult.Failure("host_busy", "Revit command queue is full.", NeverStartedProofRules.FailureDetails("host_busy", true)));
             item = new QueuedCommand(envelope, cancellation);
             queue.Enqueue(item);
         }
@@ -107,19 +107,19 @@ internal sealed class RevitCommandHandler : IExternalEventHandler, IDisposable
             try
             {
                 if (!DocumentLifecycleService.Allows(item.Envelope.Method))
-                    item.Completion.TrySetResult(CommandResult.Failure("lifecycle_busy", "The lifecycle lease rejects this queued document command. No action was dispatched."));
+                    item.Completion.TrySetResult(CommandResult.Failure("lifecycle_busy", "The lifecycle lease rejects this queued document command. No action was dispatched.", NeverStartedProofRules.FailureDetails("lifecycle_busy", true)));
                 else if (item.Cancellation.IsCancellationRequested || item.Envelope.DeadlineUnixMs < DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())
-                    item.Completion.TrySetResult(CommandResult.Failure("request_expired", "Request was cancelled or expired before execution; the model was not changed."));
+                    item.Completion.TrySetResult(CommandResult.Failure("request_expired", "Request was cancelled or expired before execution; the model was not changed.", NeverStartedProofRules.FailureDetails("request_expired", true)));
                 else
                     RevitCommandRouter.DispatchQueued(app, item);
             }
-            catch (Exception ex) { item.Completion.TrySetResult(CommandResult.Failure("host_error", ex.Message)); Log.Write(ex.ToString()); }
+            catch (Exception ex) { item.Completion.TrySetResult(CommandResult.Failure("host_error", ex.Message, NeverStartedProofRules.FailureDetails("host_error", false))); Log.Write(ex.ToString()); }
             if (DocumentLifecycleService.ExitPosted)
             {
                 // Return the API context immediately after PostCommand. Never
                 // dispatch another command in this ExternalEvent batch.
                 while (queue.TryDequeue(out var remaining))
-                    remaining.Completion.TrySetResult(CommandResult.Failure("lifecycle_exit_posted", "Normal Revit exit has been posted. Read the durable lifecycle evidence; no queued command was dispatched."));
+                    remaining.Completion.TrySetResult(CommandResult.Failure("lifecycle_exit_posted", "Normal Revit exit has been posted. Read the durable lifecycle evidence; no queued command was dispatched.", NeverStartedProofRules.FailureDetails("lifecycle_exit_posted", true)));
                 break;
             }
             }
@@ -134,7 +134,7 @@ internal sealed class RevitCommandHandler : IExternalEventHandler, IDisposable
         lock (queueGate)
         {
         disposed = true;
-        while (queue.TryDequeue(out var q)) q.Completion.TrySetResult(CommandResult.Failure("host_stopped", "Revit is shutting down."));
+        while (queue.TryDequeue(out var q)) q.Completion.TrySetResult(CommandResult.Failure("host_stopped", "Revit is shutting down.", NeverStartedProofRules.FailureDetails("host_stopped", true)));
         }
     }
 }

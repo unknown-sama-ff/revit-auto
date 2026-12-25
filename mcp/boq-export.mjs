@@ -37,14 +37,15 @@ function parseRate(raw, fallback = 0) {
   return Number.isFinite(v) ? v : fallback;
 }
 
-function parseCsvLine(line) {
-  const cells = [];
+function parseCsvRows(csvText) {
+  const rows = [];
+  let row = [];
   let cur = '';
   let inQuotes = false;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
+  for (let i = 0; i < csvText.length; i++) {
+    const ch = csvText[i];
     if (inQuotes) {
-      if (ch === '"' && line[i + 1] === '"') {
+      if (ch === '"' && csvText[i + 1] === '"') {
         cur += '"';
         i++;
       } else if (ch === '"') {
@@ -55,15 +56,22 @@ function parseCsvLine(line) {
     } else if (ch === '"') {
       inQuotes = true;
     } else if (ch === ',') {
-      cells.push(cur.trim());
+      row.push(cur.trim());
+      cur = '';
+    } else if (ch === '\r' || ch === '\n') {
+      if (ch === '\r' && csvText[i + 1] === '\n') i++;
+      row.push(cur.trim());
+      if (row.some(cell => cell.length > 0)) rows.push(row);
+      row = [];
       cur = '';
     } else {
       cur += ch;
     }
   }
   if (inQuotes) throw Object.assign(new Error("Unclosed pricing CSV quote."), { code: "invalid_pricing_csv" });
-  cells.push(cur.trim());
-  return cells;
+  row.push(cur.trim());
+  if (row.some(cell => cell.length > 0)) rows.push(row);
+  return rows;
 }
 
 const PRICING_HEADER_MAP = {
@@ -97,13 +105,13 @@ const BASIS_UNIT_LABELS = {
  */
 export function parsePricingCsv(csvText) {
   const clean = String(csvText ?? '').replace(/^\uFEFF/, '');
-  const lines = clean.split(/\r?\n/).filter(l => l.trim().length > 0);
-  if (lines.length < 2) return [];
-  const rawHeaders = parseCsvLine(lines[0]);
+  const parsedRows = parseCsvRows(clean);
+  if (parsedRows.length < 2) return [];
+  const rawHeaders = parsedRows[0];
   const keys = rawHeaders.map(h => PRICING_HEADER_MAP[h.replace(/\s+/g, '').toLowerCase()] ?? PRICING_HEADER_MAP[h.trim()] ?? null);
   const rules = [];
-  for (let i = 1; i < lines.length; i++) {
-    const cells = parseCsvLine(lines[i]);
+  for (let i = 1; i < parsedRows.length; i++) {
+    const cells = parsedRows[i];
     const rule = {};
     for (let c = 0; c < keys.length; c++) {
       const k = keys[c];
@@ -424,9 +432,15 @@ export function buildBoqCostEstimate(boqData, pricingRules = [], pricingOptions 
     if (ambiguous) bestRule = null;
     const basis = pickBasis(row, bestRule?.basis);
     const quantity = pricedQuantity(row, basis);
+    const matchedBeforeQtyCheck = bestRule !== null;
     if (bestRule && (!validNonnegative(quantity.value) || Number(quantity.value) === 0)) bestRule = null;
     const baseQty = round4(quantity.value ?? 0);
     if (!bestRule) {
+      const reasonNote = ambiguous
+        ? '未匹配单价（存在多条冲突单价规则，需人工消除歧义）'
+        : matchedBeforeQtyCheck
+          ? '未匹配单价（计价基准工程量为 0，未计入造价）'
+          : '未匹配单价（需人工补充定额或单价）';
       const entry = {
         matched: false,
         unpricedReason: ambiguous ? "ambiguous_pricing_rules" : "no_applicable_price_or_quantity",
@@ -445,7 +459,7 @@ export function buildBoqCostEstimate(boqData, pricingRules = [], pricingOptions 
         lineTotal: 0,
         quotaCode: '',
         ...quantity.metadata,
-        notes: ['未匹配单价（需人工补充定额或单价）', quantity.note].filter(Boolean).join('；')
+        notes: [reasonNote, quantity.note].filter(Boolean).join('；')
       };
       items.push(entry);
       unpricedItems.push(entry);
@@ -505,7 +519,10 @@ export function buildBoqCostEstimate(boqData, pricingRules = [], pricingOptions 
   };
 }
 
-function csvCell(value) { return spreadsheetCsvCell(value); }
+function csvCell(value) {
+  const unwrapped = value && typeof value === 'object' && 'formula' in value ? value.cached : value;
+  return spreadsheetCsvCell(unwrapped);
+}
 
 function toCsv(rows) {
   return '\uFEFF' + rows.map(row => row.map(csvCell).join(',')).join('\r\n') + '\r\n';

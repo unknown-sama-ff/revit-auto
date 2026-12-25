@@ -37,6 +37,10 @@ function lineIntersection(a, b, c, d) {
 }
 
 function intersects(a, b, c, d) {
+  if (Math.max(a.xMm, b.xMm) + EPS < Math.min(c.xMm, d.xMm) ||
+      Math.max(c.xMm, d.xMm) + EPS < Math.min(a.xMm, b.xMm) ||
+      Math.max(a.yMm, b.yMm) + EPS < Math.min(c.yMm, d.yMm) ||
+      Math.max(c.yMm, d.yMm) + EPS < Math.min(a.yMm, b.yMm)) return false;
   const hit = lineIntersection(a, b, c, d);
   return Boolean(hit?.every(t => t >= 0 && t <= 1)) ||
     onSegment(a, c, d) || onSegment(b, c, d) || onSegment(c, a, b) || onSegment(d, a, b);
@@ -481,12 +485,16 @@ function outerFace(blockEdges) {
   }
   const first = ordered.get(start).at(-1);
   const walk = [];
+  const maxSteps = blockEdges.length * 2 + 4;
   let from = start;
   let to = first;
   do {
     walk.push([from, to]);
+    if (walk.length > maxSteps) return null;
     const next = ordered.get(to);
-    [from, to] = [to, next[(next.indexOf(from) + next.length - 1) % next.length]];
+    const prevIdx = next.indexOf(from);
+    if (prevIdx < 0) return null;
+    [from, to] = [to, next[(prevIdx + next.length - 1) % next.length]];
   } while (from !== start || to !== first);
 
   if (walk.length < 3 || new Set(walk.map(([a]) => a)).size !== walk.length) return null;

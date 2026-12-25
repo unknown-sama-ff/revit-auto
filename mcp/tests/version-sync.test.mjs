@@ -24,6 +24,11 @@ test('plugin csproj, MCP package/lock/server, and bridge.info versions stay in s
   assert.ok(serverMatch, 'mcp/revit-custom.mjs must declare McpServer version');
   assert.equal(serverMatch[1].trim(), pkg.version, 'mcp/revit-custom.mjs McpServer version must match mcp/package.json version');
 
+  const serverConstMatch = serverEntry.match(/const\s+SERVER_VERSION\s*=\s*['"]([^'"]+)['"]/);
+  if (serverConstMatch) {
+    assert.equal(serverConstMatch[1].trim(), pkg.version, 'mcp/revit-custom.mjs SERVER_VERSION must match mcp/package.json version');
+  }
+
   assert.doesNotMatch(
     router,
     /"revit\.bridge\.info"\s*=>[\s\S]{0,220}?\bversion\s*=\s*"[^"]+"/,

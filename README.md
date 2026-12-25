@@ -30,6 +30,12 @@ Use `install-v27.ps1 -RevitYear <year> -DryRun` for read-only install/bridge dia
 
 These are build checks, not live validation. Portable CI runs contracts without Autodesk SDKs.
 
+## v6.4.0: Pro-parity BIM capabilities, safety guards, and CAD/MEP/BOQ engine upgrades
+
+- **Safety guards & modern MCP protocol:** Added element-level `UniqueId` identity guards, `UnitSanityRules` magnitude checks, cooperative budget & partial-coverage accounting in `revit_search` (enforced fail-closed by `revit_delivery_readiness`), host-resident `revit_repair_memory` / `revit_template_kit`, local enterprise policy, 5 standard MCP Prompts, `ui://revit-auto/impact-preview` MCP App, and `staleServer` / WER crash dump diagnostics.
+- **Full Pro-parity native & exchange toolkit:** Expanded to **163 public tools**, adding closed-document batch audits (`revit_document_batch`), lossless `.rfa` family inspection/edit/reload, BCF 2.1/3.0 issue exchange (`revit_bcf_exchange`), federation & support/accessibility audits, IFC delivery & IFC-to-BIM planning, native point-cloud sampling + RANSAC fitting, rebar planning/audit, LandXML/4D schedule/budget compare, anti-swap `revit_selection_validate_ids`, and 13 new geometry/view/grouping native write operations.
+- **CAD / MEP / BOQ engine hardening:** Fixed CAD near-axis alignment jitter, foundation cap zero-volume edge case, `INSERT` attribute `a[].val` search blind spot, collinear MEP tee/cross degeneracy, asymmetric parallel-wall join release, RFC-4180 multiline pricing CSV parsing, and XML-safe XLSX generation; see [docs/release-v6.4.0.md](docs/release-v6.4.0.md).
+
 ## v0.6.2: zero-omission gate, EQ window centering, BOQ health check, and steel audit precision
 
 - **Zero-omission gate & scoped audits:** Added `revit_cad_completeness_diff`, four-layer CAD-to-model reconciliation (`zero-omission-gate`, `cad-expected-scope`, `cad-completeness-diff`, `cad-scope-matching`, `completeness-review`), native `CompletenessAuditRules/Service`, and `auditScope` (`full` / `overview` / `architecture` / `completeness`).

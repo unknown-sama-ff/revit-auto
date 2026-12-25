@@ -666,16 +666,15 @@ export function detectStructuralFrames(records, options = {}) {
   const frames = [];
   const usedSheetIdx = new Set();
 
-  for (let idx = 0; idx < planClusters.length; idx++) {
-    const cl = planClusters[idx];
+  // Precompute clipped bounds per cluster and compute each record's bbox center ONCE
+  // instead of rescanning all records × planClusters times.
+  const clusterMeta = planClusters.map((cl, idx) => {
     const bounds = {
       minX: round2(cl.minX - pad),
       minY: round2(cl.minY - pad),
       maxX: round2(cl.maxX + pad),
       maxY: round2(cl.maxY + pad)
     };
-
-    // Assign records within cluster bounds (clipped cleanly against neighboring clusters)
     let clipMinX = bounds.minX, clipMaxX = bounds.maxX, clipMinY = bounds.minY, clipMaxY = bounds.maxY;
     for (let j = 0; j < planClusters.length; j++) {
       if (j === idx) continue;
@@ -687,33 +686,45 @@ export function detectStructuralFrames(records, options = {}) {
       if (xOverlap && o.minY > cl.maxY) clipMaxY = Math.min(clipMaxY, (cl.maxY + o.minY) * 0.5);
       if (xOverlap && o.maxY < cl.minY) clipMinY = Math.max(clipMinY, (o.maxY + cl.minY) * 0.5);
     }
+    return {
+      cl, bounds, clipMinX, clipMaxX, clipMinY, clipMaxY,
+      frameRecords: [], beamLineCount: 0, colPolyCount: 0, sectionTextCount: 0, slabCalloutCount: 0,
+      spotElevationsMm: []
+    };
+  });
 
-    const frameRecords = [];
-    let beamLineCount = 0, colPolyCount = 0, sectionTextCount = 0, slabCalloutCount = 0;
-    const spotElevationsMm = [];
-
+  if (clusterMeta.length > 0) {
     for (const r of records) {
       const bb = getRecordBBox(r);
       if (!bb) continue;
       const cx = (bb[0] + bb[2]) * 0.5;
       const cy = (bb[1] + bb[3]) * 0.5;
-      if (cx < clipMinX || cx > clipMaxX || cy < clipMinY || cy > clipMaxY) continue;
-      frameRecords.push(r);
-
-      const t = getType(r);
-      const l = normalizeLayer(r);
-      if (t === 'LINE' && beamLayerRe.test(l) && !nonMemberLayer.test(l)) beamLineCount++;
-      if ((t === 'LWPOLYLINE' || t === 'POLYLINE') && colLayerRe.test(l)) colPolyCount++;
-      if (t === 'TEXT' || t === 'MTEXT') {
-        const txt = cleanStructCadText(r.v ?? r.text);
-        if (sectionLayerRe.test(l) && parseStructuralBeamCallout(txt)) sectionTextCount++;
-        const sc = parseSlabCallout(txt);
-        if (sc) {
-          if (sc.thicknessMm !== null) slabCalloutCount++;
-          if (sc.spotElevationMm !== null) spotElevationsMm.push(sc.spotElevationMm);
+      let t = null, l = null, txt = null, parsedSlab = undefined;
+      for (let idx = 0; idx < clusterMeta.length; idx++) {
+        const cm = clusterMeta[idx];
+        if (cx < cm.clipMinX || cx > cm.clipMaxX || cy < cm.clipMinY || cy > cm.clipMaxY) continue;
+        cm.frameRecords.push(r);
+        if (t === null) {
+          t = getType(r);
+          l = normalizeLayer(r);
+        }
+        if (t === 'LINE' && beamLayerRe.test(l) && !nonMemberLayer.test(l)) cm.beamLineCount++;
+        if ((t === 'LWPOLYLINE' || t === 'POLYLINE') && colLayerRe.test(l)) cm.colPolyCount++;
+        if (t === 'TEXT' || t === 'MTEXT') {
+          if (txt === null) txt = cleanStructCadText(r.v ?? r.text);
+          if (sectionLayerRe.test(l) && parseStructuralBeamCallout(txt)) cm.sectionTextCount++;
+          if (parsedSlab === undefined) parsedSlab = parseSlabCallout(txt);
+          if (parsedSlab) {
+            if (parsedSlab.thicknessMm !== null) cm.slabCalloutCount++;
+            if (parsedSlab.spotElevationMm !== null) cm.spotElevationsMm.push(parsedSlab.spotElevationMm);
+          }
         }
       }
     }
+  }
+
+  for (let idx = 0; idx < clusterMeta.length; idx++) {
+    const { cl, bounds, clipMinX, clipMaxX, clipMinY, clipMaxY, frameRecords, beamLineCount, colPolyCount, sectionTextCount, slabCalloutCount, spotElevationsMm } = clusterMeta[idx];
 
     // Infer intrinsic structural kind from geometry/layer composition first (used to disambiguate sheet titleblocks)
     let intrinsicKind = 'unknown';
@@ -1092,7 +1103,10 @@ export function extractStructuralBeams(frameRecords, options = {}) {
           ...parsed,
           x: pt[0],
           y: pt[1],
-          rotationDeg: Number.isFinite(r.r) ? r.r : 0,
+          // Native CAD preflight emits DXF group 50 in radians.
+          rotationRad: Number.isFinite(r.r) ? r.r : null,
+          rotationDeg: Number.isFinite(r.r) ? round2(r.r * 180 / Math.PI) : 0,
+          handle: r.h ?? r.handle ?? undefined,
           layer: l
         });
       }
@@ -1109,7 +1123,7 @@ export function extractStructuralBeams(frameRecords, options = {}) {
       if (!ep) continue;
       const len = Math.hypot(ep[2] - ep[0], ep[3] - ep[1]) * scale;
       if (len >= minSpanMm) {
-        rawSegs.push({ x1: ep[0], y1: ep[1], x2: ep[2], y2: ep[3], len, steelLayer });
+        rawSegs.push({ x1: ep[0], y1: ep[1], x2: ep[2], y2: ep[3], len, steelLayer, handle: r.h ?? r.handle });
       }
     } else if (t === 'LWPOLYLINE' || t === 'POLYLINE') {
       const pts = getPolylinePoints(r);
@@ -1119,7 +1133,7 @@ export function extractStructuralBeams(frameRecords, options = {}) {
         const a = pts[i], b = pts[(i + 1) % pts.length];
         const len = Math.hypot(b[0] - a[0], b[1] - a[1]) * scale;
         if (len >= minSpanMm) {
-          rawSegs.push({ x1: a[0], y1: a[1], x2: b[0], y2: b[1], len, steelLayer });
+          rawSegs.push({ x1: a[0], y1: a[1], x2: b[0], y2: b[1], len, steelLayer, handle: r.h ?? r.handle });
         }
       }
     }
@@ -1152,30 +1166,54 @@ export function extractStructuralBeams(frameRecords, options = {}) {
   const used = new Set();
   const centerlines = [];
 
-  // Sort longest first so primary girder edges pair first cleanly
+  // Sort longest first so primary girder edges pair first cleanly.
+  // Bucket by 10-degree direction bin (mod 180 deg) so nearly-parallel (dot >= 0.996, ~5.1 deg)
+  // candidates are guaranteed to lie in the same or immediate neighbor bin with identical tie-breaking.
   const order = segs.map((_, i) => i).sort((a, b) => segs[b].len - segs[a].len);
+  const rankOf = new Int32Array(segs.length);
+  const numAngleBins = 18;
+  const binOf = new Int32Array(segs.length);
+  const angleBins = Array.from({ length: numAngleBins }, () => []);
+  for (let rank = 0; rank < order.length; rank++) {
+    const idx = order[rank];
+    rankOf[idx] = rank;
+    let ang = Math.atan2(segs[idx].uy, segs[idx].ux);
+    if (ang < 0) ang += Math.PI;
+    const bin = Math.min(numAngleBins - 1, Math.floor((ang / Math.PI) * numAngleBins));
+    binOf[idx] = bin;
+    angleBins[bin].push(idx);
+  }
+
   for (const i of order) {
     if (used.has(i)) continue;
     const a = segs[i];
     let bestJ = -1;
     let bestScore = Infinity;
+    let bestRank = Infinity;
+    const baseBin = binOf[i];
 
-    for (const j of order) {
-      if (j === i || used.has(j)) continue;
-      const b = segs[j];
-      if (a.steelLayer !== b.steelLayer) continue;
-      const dot = Math.abs(a.ux * b.ux + a.uy * b.uy);
-      if (dot < 0.996) continue; // within ~5 degrees
-      const gapMm = Math.abs(a.pCoord - b.pCoord) * scale;
-      if (gapMm < minWidthMm || gapMm > maxWidthMm) continue;
-      const overlap = (Math.min(a.tMax, b.tMax) - Math.max(a.tMin, b.tMin)) * scale;
-      if (overlap < Math.min(200, Math.min(a.len, b.len) * 0.5)) continue;
-      // Prefer tight width and high longitudinal overlap ratio
-      const overlapRatio = overlap / Math.max(a.len, b.len);
-      const score = gapMm - overlapRatio * 400;
-      if (score < bestScore) {
-        bestScore = score;
-        bestJ = j;
+    for (let db = -1; db <= 1; db++) {
+      const bucket = angleBins[(baseBin + db + numAngleBins) % numAngleBins];
+      for (let k = 0; k < bucket.length; k++) {
+        const j = bucket[k];
+        if (j === i || used.has(j)) continue;
+        const b = segs[j];
+        if (a.steelLayer !== b.steelLayer) continue;
+        const dot = Math.abs(a.ux * b.ux + a.uy * b.uy);
+        if (dot < 0.996) continue; // within ~5 degrees
+        const gapMm = Math.abs(a.pCoord - b.pCoord) * scale;
+        if (gapMm < minWidthMm || gapMm > maxWidthMm) continue;
+        const overlap = (Math.min(a.tMax, b.tMax) - Math.max(a.tMin, b.tMin)) * scale;
+        if (overlap < Math.min(200, Math.min(a.len, b.len) * 0.5)) continue;
+        // Prefer tight width and high longitudinal overlap ratio
+        const overlapRatio = overlap / Math.max(a.len, b.len);
+        const score = gapMm - overlapRatio * 400;
+        const r = rankOf[j];
+        if (score < bestScore || (score === bestScore && r < bestRank)) {
+          bestScore = score;
+          bestJ = j;
+          bestRank = r;
+        }
       }
     }
 
@@ -1199,6 +1237,7 @@ export function extractStructuralBeams(frameRecords, options = {}) {
           geometricWidthMm: widthMm,
           spanMm: round2(spanMm),
           steelLayer: a.steelLayer,
+          edgeHandles: [...new Set([rawSegs[a.idx].handle, rawSegs[b.idx].handle].filter(Boolean))],
           sourceKind: 'double_line'
         });
       }
@@ -1218,6 +1257,7 @@ export function extractStructuralBeams(frameRecords, options = {}) {
         tMin: s.tMin, tMax: s.tMax, pCoord: s.pCoord,
         geometricWidthMm: null,
         spanMm: round2(s.len),
+        edgeHandles: [rawSegs[s.idx].handle].filter(Boolean),
         sourceKind: 'single_line'
       });
     }
@@ -1236,6 +1276,7 @@ export function extractStructuralBeams(frameRecords, options = {}) {
       for (let j = 0; j < centerlines.length; j++) {
         if (consumed.has(j)) continue;
         const o = centerlines[j];
+        if (cur.steelLayer !== o.steelLayer) continue;
         if (Math.abs(cur.ux * o.ux + cur.uy * o.uy) < 0.996) continue;
         const pDiffMm = Math.abs(cur.pCoord - o.pCoord) * scale;
         if (pDiffMm > 50) continue;
@@ -1252,6 +1293,7 @@ export function extractStructuralBeams(frameRecords, options = {}) {
           cur.x2 = cur.ux * cur.tMax + cur.nx * cur.pCoord;
           cur.y2 = cur.uy * cur.tMax + cur.ny * cur.pCoord;
           cur.spanMm = round2((cur.tMax - cur.tMin) * scale);
+          cur.edgeHandles = [...new Set([...cur.edgeHandles, ...o.edgeHandles])];
           consumed.add(j);
           grew = true;
         }
@@ -1263,6 +1305,15 @@ export function extractStructuralBeams(frameRecords, options = {}) {
   // 4. Bind beam callouts (code + WxD + topOffsetMm) to nearest matching beam centerline
   const maxBindDistMm = options.maxCalloutDistMm ?? 1800;
   let boundCalloutCount = 0;
+  // A drawing can use horizontal lettering for every member. Trust direction
+  // only for plain section layers that actually use both axial orientations.
+  const horizontalLabels = new Set();
+  const verticalLabels = new Set();
+  for (const c of callouts) {
+    if (c.prefix !== 'SEC' || c.rotationRad === null) continue;
+    if (Math.abs(Math.cos(c.rotationRad)) >= 0.996) horizontalLabels.add(c.layer);
+    if (Math.abs(Math.sin(c.rotationRad)) >= 0.996) verticalLabels.add(c.layer);
+  }
 
   for (const beam of merged) {
     let bestCallout = null;
@@ -1275,6 +1326,8 @@ export function extractStructuralBeams(frameRecords, options = {}) {
       const perpDistMm = Math.abs(pProj - beam.pCoord) * scale;
       const distMm = Math.hypot(alongOutMm, perpDistMm);
       if (distMm > maxBindDistMm || alongOutMm > 600) continue;
+      if (c.prefix === 'SEC' && c.rotationRad !== null && horizontalLabels.has(c.layer) && verticalLabels.has(c.layer) &&
+          Math.abs(beam.ux * Math.sin(c.rotationRad) - beam.uy * Math.cos(c.rotationRad)) >= 0.996) continue;
 
       // Reject callouts whose declared width disagrees with the beam's measured double-line width
       // (prevents mixed-layer column callouts like 700x1000 or neighboring beam labels from contaminating beams).
@@ -1327,56 +1380,75 @@ export function extractStructuralBeams(frameRecords, options = {}) {
   const maxPropagateCenterOffsetMm = options.maxCollinearCenterOffsetMm ?? 80;
   const maxPropagateDepthMm = options.maxCollinearPropagateDepthMm ?? 1200;
   const maxWidthMismatchMm = options.maxWidthMismatchMm ?? 30;
-  const directBound = merged.filter(b =>
-    b.sectionEvidenceSource === 'direct_callout' &&
-    b.widthMm && b.depthMm && b.geometricWidthMm &&
-    b.depthMm < maxPropagateDepthMm
-  );
+  const directBound = merged.filter(b => b.callout && b.widthMm && b.depthMm && b.geometricWidthMm);
+  const calloutUses = new Map();
+  for (const b of directBound) calloutUses.set(b.callout, (calloutUses.get(b.callout) ?? 0) + 1);
+  for (const b of directBound) {
+    if (calloutUses.get(b.callout) > 1) b.sectionEvidenceSource = 'shared_callout';
+  }
   let propagatedCalloutCount = 0;
+  let conflictingCalloutCount = 0;
   for (const beam of merged) {
     if (beam.callout || !beam.geometricWidthMm || beam.steelLayer) continue;
-    let bestSrc = null;
-    let bestGap = Infinity;
+    const neighbors = [];
     for (const src of directBound) {
       if (Math.abs(beam.ux * src.ux + beam.uy * src.uy) < 0.996) continue;
-      // Align normal orientation before comparing centerline pCoord
-      const sameDir = (beam.ux * src.ux + beam.uy * src.uy) >= 0;
-      const srcP = sameDir ? src.pCoord : -src.pCoord;
-      const pDiffMm = Math.abs(beam.pCoord - srcP) * scale;
-      if (pDiffMm > maxPropagateCenterOffsetMm) continue;
-      if (Math.abs(beam.geometricWidthMm - src.geometricWidthMm) > maxWidthMismatchMm) continue;
-      const srcTMin = sameDir ? src.tMin : -src.tMax;
-      const srcTMax = sameDir ? src.tMax : -src.tMin;
-      const gapMm = Math.max(0, beam.tMin - srcTMax, srcTMin - beam.tMax) * scale;
+      // Project both ends into the same local frame. Comparing coordinates
+      // along slightly different normals depends on the drawing origin.
+      const x1 = src.x1 - beam.x1, y1 = src.y1 - beam.y1;
+      const x2 = src.x2 - beam.x1, y2 = src.y2 - beam.y1;
+      if (Math.max(Math.abs(x1 * beam.nx + y1 * beam.ny), Math.abs(x2 * beam.nx + y2 * beam.ny)) * scale > maxPropagateCenterOffsetMm) continue;
+      const t1 = x1 * beam.ux + y1 * beam.uy, t2 = x2 * beam.ux + y2 * beam.uy;
+      const left = -Math.max(t1, t2), right = Math.min(t1, t2) - (beam.tMax - beam.tMin);
+      const gapMm = Math.max(left, right) * scale;
+      if (gapMm < -0.01) continue;
       if (gapMm > maxPropagateGapMm) continue;
-      if (gapMm < bestGap) {
-        bestGap = gapMm;
-        bestSrc = src;
-      }
+      neighbors.push({ src, gapMm: round2(Math.max(0, gapMm)), side: left > right ? -1 : 1 });
     }
-    if (bestSrc) {
-      beam.callout = bestSrc.callout;
-      beam.code = bestSrc.code;
-      beam.widthMm = bestSrc.widthMm;
-      beam.depthMm = bestSrc.depthMm;
-      beam.topOffsetMm = bestSrc.topOffsetMm;
-      beam.absoluteTopElevationMm = bestSrc.absoluteTopElevationMm;
-      beam.materialHint = bestSrc.materialHint;
-      beam.isSloped = bestSrc.isSloped;
-      beam.memberRole = bestSrc.memberRole;
-      beam.sectionProfile = bestSrc.sectionProfile;
-      beam.sectionEvidence = bestSrc.sectionEvidence;
-      beam.sectionEvidenceSource = 'collinear_span_propagation';
-      propagatedCalloutCount++;
-      boundCalloutCount++;
+    // Do not jump over an intervening marked change in section or material.
+    neighbors.sort((a, b) => a.gapMm - b.gapMm || a.side - b.side);
+    const nearest = new Map();
+    const available = neighbors.filter(({ src, gapMm, side }) => {
+      if (!nearest.has(side)) nearest.set(side, gapMm);
+      return nearest.get(side) === gapMm &&
+        !src.steelLayer && src.materialHint === 'concrete' && !src.isSloped &&
+        src.callout.spanCount !== 1 && src.depthMm < maxPropagateDepthMm &&
+        Math.abs(beam.geometricWidthMm - src.geometricWidthMm) <= maxWidthMismatchMm &&
+        Math.abs(beam.geometricWidthMm - src.widthMm) <= maxWidthMismatchMm;
+    });
+    // A shared label can contradict another donor, but cannot independently
+    // establish a section for a third member.
+    const donor = available.find(n => n.src.sectionEvidenceSource === 'direct_callout');
+    if (!donor && available.length < 2) continue;
+    const bestSrc = (donor ?? available[0]).src;
+    if (available.some(({ src }) => src.widthMm !== bestSrc.widthMm || src.depthMm !== bestSrc.depthMm)) {
+      beam.sectionEvidenceSource = 'conflicting_span_callouts';
+      beam.sectionCandidates = available.map(({ src, gapMm }) => ({
+        widthMm: src.widthMm, depthMm: src.depthMm, gapMm,
+        x: src.callout.x, y: src.callout.y, handle: src.callout.handle
+      }));
+      conflictingCalloutCount++;
+      continue;
     }
+    // Only the section is inferred. Local elevations, slopes and member
+    // identifiers are not evidence for the adjacent bay.
+    if (!donor) continue;
+    beam.callout = bestSrc.callout;
+    beam.widthMm = bestSrc.widthMm;
+    beam.depthMm = bestSrc.depthMm;
+    beam.sectionEvidence = bestSrc.sectionEvidence;
+    beam.sectionEvidenceSource = 'collinear_span_propagation';
+    beam.propagationGapMm = donor.gapMm;
+    propagatedCalloutCount++;
+    boundCalloutCount++;
   }
 
   return {
     beams: merged,
     calloutCount: callouts.length,
     boundCalloutCount,
-    propagatedCalloutCount
+    propagatedCalloutCount,
+    conflictingCalloutCount
   };
 }
 
@@ -1438,7 +1510,7 @@ export function extractStructuralColumns(frameRecords, options = {}) {
           cy: pt[1],
           widthMm: wMm,
           depthMm: dMm,
-          rotationDegrees: Number.isFinite(r.r) ? round2(r.r) : 0,
+          rotationDegrees: Number.isFinite(r.r) ? round2(r.r * 180 / Math.PI) : 0,
           sourceKind: 'insert'
         });
       }
@@ -1798,7 +1870,19 @@ export function deduplicateBeams(beams) {
 }
 
 export function snapBeamEndpoints(beams, columns, maxSnapMm) {
-  const entries = beams.map(beam => ({ beam, originalAxis: beamAxis(beam), supported: new Set() }));
+  if (!(maxSnapMm > 0)) return;
+  // Both ends must use the same original grade. Recomputing the rise after
+  // the first end moves, while retaining the old run, shifts the second end.
+  const entries = [];
+  for (const beam of beams) {
+    const originalAxis = beamAxis(beam);
+    const start = beam.start;
+    if (!Number.isFinite(originalAxis.length) || originalAxis.length <= 0 ||
+        !Number.isFinite(start.zMm) || !Number.isFinite(beam.end.zMm)) continue;
+    const slope = (beam.end.zMm - start.zMm) / originalAxis.length;
+    const zAt = point => start.zMm + slope * dotXY(xyDelta(point, start), originalAxis);
+    entries.push({ beam, originalAxis, zAt, supported: new Set() });
+  }
   const ray = (axis, key) => key === 'end' ? axis : { x: -axis.x, y: -axis.y };
   const canMove = (entry, key, point) => {
     const delta = key === 'end' ? xyDelta(point, entry.beam.start) : xyDelta(entry.beam.end, point);
@@ -1829,8 +1913,7 @@ export function snapBeamEndpoints(beams, columns, maxSnapMm) {
       for (const { column, along, lateral } of candidates) {
         const center = { ...point, xMm: column.xMm, yMm: column.yMm };
         const target = lateral <= 120 && canMove(entry, key, center) ? center : moveXY(point, outward, along);
-        const slope = (beam.end.zMm-beam.start.zMm)/originalAxis.length;
-        target.zMm = point.zMm+slope*dotXY(xyDelta(target,point),originalAxis);
+        target.zMm = entry.zAt(target);
         if (Number.isFinite(column.topElevationMm) && Math.abs(column.topElevationMm-target.zMm)>1) continue;
         if (!canMove(entry, key, target)) continue;
         beam[key] = target;
@@ -1840,12 +1923,12 @@ export function snapBeamEndpoints(beams, columns, maxSnapMm) {
     }
   }
 
-  const supports = () => entries.map(({ beam }) => ({ beam, start: beam.start, axis: beamAxis(beam) }));
+  const supports = () => entries.map(({ beam, zAt }) => ({ beam, start: beam.start, axis: beamAxis(beam), zAt }));
   function crossBeamTarget(entry, key, axes) {
     const point = entry.beam[key];
     const outward = ray(beamAxis(entry.beam), key);
     let best = null, distance = Infinity;
-    for (const { beam, axis, start } of axes) {
+    for (const { beam, axis, start, zAt } of axes) {
       if (beam === entry.beam) continue;
       const crossing = crossXY(outward, axis);
       if (Math.abs(crossing) <= beamParallelSin) continue;
@@ -1854,10 +1937,8 @@ export function snapBeamEndpoints(beams, columns, maxSnapMm) {
       const onSupport = crossXY(delta, outward) / crossing;
       if (along < 0 || along > maxSnapMm || along >= distance || onSupport < -100 || onSupport > axis.length + 100) continue;
       const target = moveXY(point, outward, along);
-      const ownAxis = beamAxis(entry.beam);
-      const slope = (entry.beam.end.zMm - entry.beam.start.zMm) / ownAxis.length;
-      target.zMm = point.zMm + slope * along * (key === 'end' ? 1 : -1);
-      const supportZ = start.zMm + (beam.end.zMm - start.zMm) * onSupport / axis.length;
+      target.zMm = entry.zAt(target);
+      const supportZ = zAt(target);
       if (Math.abs(target.zMm - supportZ) > 1 || !canMove(entry, key, target)) continue;
       best = target;
       distance = along;
@@ -1884,11 +1965,7 @@ export function snapBeamEndpoints(beams, columns, maxSnapMm) {
       const distance = Math.hypot(delta.x, delta.y);
       if (distance > 2 * maxSnapMm) continue;
       const midpoint = moveXY(p, delta, 0.5);
-      const extrapolateZ = ({entry,key}) => {
-        const member = entry.beam, axis = beamAxis(member), endpoint = member[key];
-        return endpoint.zMm + (member.end.zMm-member.start.zMm) / axis.length * dotXY(xyDelta(midpoint,endpoint),axis);
-      };
-      const za = extrapolateZ(a), zb = extrapolateZ(b);
+      const za = a.entry.zAt(midpoint), zb = b.entry.zAt(midpoint);
       if (Math.abs(za-zb) > 1) continue;
       midpoint.zMm = (za+zb)/2;
       joints.push({ a, b, midpoint, distance });
@@ -2070,11 +2147,20 @@ export async function alignAndSolveStructuralCad(input = {}) {
               isSloped: b.isSloped,
               memberRole: b.memberRole ?? null,
               sectionProfile: b.sectionProfile ?? null,
-              sectionEvidence: b.sectionEvidence ?? null
+              sectionEvidence: b.sectionEvidence ?? null,
+              sectionEvidenceSource: b.sectionEvidenceSource ?? null,
+              edgeHandles: b.edgeHandles,
+              calloutHandle: b.callout?.handle,
+              propagationGapMm: b.propagationGapMm,
+              sectionCandidates: b.sectionCandidates
             };
             bucket.beams.push(beamRecord);
 
             if (levelInfo && Number.isSafeInteger(levelInfo.levelId) && levelInfo.levelId > 0) {
+              if (b.sectionEvidenceSource === 'conflicting_span_callouts') {
+                bucket.unmappedBeamSizes.add(`conflicting sections: ${b.sectionCandidates.map(s => `${s.widthMm}x${s.depthMm}`).join('/')}`);
+                continue;
+              }
               if (b.sectionProfile?.kind === 'tapered_h' || (b.memberRole && b.memberRole !== 'beam') || (b.isSloped && b.materialHint === 'steel')) {
                 bucket.unmappedBeamSizes.add(b.sectionEvidence ?? b.code ?? 'unresolved steel member');
                 continue;

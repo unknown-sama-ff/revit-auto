@@ -18,6 +18,20 @@ export const ifcRequest=z.object({...pin,outputDirectory:dir,fileName:z.string()
 export const dwgRequest=z.object({...pin,outputDirectory:dir,viewId:safeId.optional(),fileNamePrefix:z.string().regex(/^[\p{L}\p{N}_ -]{1,80}$/u).optional(),acadVersion:z.enum(['Default','R2013','R2018']).optional()}).strict();
 
 const failure=(code,message)=>Object.assign(new Error(message),{code});
+export const gfcRequest=z.object({
+  ...pin, outputPath:dir.refine(s=>/[\\/][^\\/]+\.gfc2?$/i.test(s),'Supply a .gfc or .gfc2 filename.'),
+  format:z.enum(['gfc31','gfc20']).optional(),
+  scopeMode:z.enum(['all','selectedFloors','selectedElements']).optional(),
+  selectedElementIds:z.array(safeId).min(1).max(20000).refine(ids=>new Set(ids).size===ids.length).optional(),
+  mappingPath:z.union([z.literal(''),dir.refine(s=>/\.json$/i.test(s))]).optional(),
+  checkTopology:z.boolean().optional()
+}).strict().superRefine(({scopeMode='all',selectedElementIds,format,outputPath},ctx)=>{
+  if(/\.gfc2$/i.test(outputPath)&&format!=='gfc20')
+    ctx.addIssue({code:'custom',path:['outputPath'],message:'.gfc2 requires gfc20.'});
+  if((scopeMode==='all'&&selectedElementIds)||(scopeMode==='selectedFloors'&&!selectedElementIds))
+    ctx.addIssue({code:'custom',message:'Use native Level IDs for selectedFloors and no IDs for all.'});
+});
+
 const feature={requiredFeatures:['native-model-export-v1']};
 export async function exportNativeModel(format,args,call,signal){
   const ifc=format==='ifc';

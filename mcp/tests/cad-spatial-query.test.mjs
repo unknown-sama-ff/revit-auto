@@ -71,6 +71,11 @@ test('bbox intersects rather than contains, X/Y bands partition records once, ra
   assert.equal((await query({blockNames:['*u8'],textQuery:'NoTe'})).totalMatched,1);
   assert.equal((await query({blockNames:['pUMP']})).totalMatched,1);
   assert.equal((await query({types:['XREF']})).totalMatched,1);
+  // Real cad-preflight INSERT attributes use { tag, val } in addition to { value }
+  const {source: valSource} = await fixture(t, [
+    {t:'INSERT',h:'T1',b:'TITLEBLOCK',p:[0,0],l:'TITLE',a:[{tag:'图名',val:'三层梁平法施工图'}]}
+  ]);
+  assert.equal((await queryCadSpatial({...valSource, textQuery:'三层梁平法'})).totalMatched, 1);
 });
 
 test('signed pagination returns every matching record; bit flips, stale files, foreign sessions and query edits fail closed',async t=>{

@@ -680,12 +680,21 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
         // Never execute projected aliases: both transaction loops resolve the reviewed
         // selectors first and run this native validation again against the actual IDs.
         op = PlanReferenceRules.Preview(op);
+        op = ElementIdentityGuardService.VerifyAndStrip(Doc, op);
         var kind = JsonDefaults.String(op, "operationType")!;
         switch (kind)
         {
             case "move_lighting_fixtures": LightingMoveService.Validate(Doc, op); break;
             case string bimKind when BimOperationRules.IsOperation(bimKind):
                 _ = PreviewBimOperation(op, bimKind); break;
+            case string hKind when HorizunInspiredOpsRules.IsWriteOperation(hKind):
+                HorizunInspiredOpsService.Validate(Doc, op, hKind); break;
+            case FamilyEditRules.EditOperation:
+                FamilyEditService.Validate(Doc, op); break;
+            case FederationAndCoordRules.CopyFromLinkOperation:
+                FederationAndCoordService.ValidateCopyFromLink(Doc, op); break;
+            case string wKind when WorksharedAndValidateRules.IsExtendedOp(wKind):
+                WorksharedAndValidateService.ValidateExtended(Doc, op, wKind); break;
             case "adjust_structural_endpoints": StructuralEndpointService.Preview(Doc, op); break;
             case "create_structural_beam": case "create_isolated_foundation": StructuralElementService.Validate(Doc, op); break;
             case "create_wall_foundation": WallFoundationService.Validate(Doc, op); break;
@@ -1112,6 +1121,7 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
     }
     public OperationReceipt Execute(JsonElement op)
     {
+        op = ElementIdentityGuardService.VerifyAndStrip(Doc, op);
         var kind = JsonDefaults.String(op, "operationType")!;
         Element? created = null;
         OpeningHostSurfaceBinding? openingHostSurface = null;
@@ -1133,6 +1143,14 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
             case "move_lighting_fixtures": return lightingMoves.Apply(Doc, op);
             case string bimKind when BimOperationRules.IsOperation(bimKind):
                 return ExecuteBimOperation(op, bimKind);
+            case string hKind when HorizunInspiredOpsRules.IsWriteOperation(hKind):
+                return HorizunInspiredOpsService.Execute(Doc, op, hKind);
+            case FamilyEditRules.EditOperation:
+                return FamilyEditService.Execute(Doc, op);
+            case FederationAndCoordRules.CopyFromLinkOperation:
+                return FederationAndCoordService.ExecuteCopyFromLink(Doc, op);
+            case string wKind when WorksharedAndValidateRules.IsExtendedOp(wKind):
+                return WorksharedAndValidateService.ExecuteExtended(Doc, op, wKind);
             case "adjust_structural_endpoints": return endpointAdjuster.Apply(Doc, op);
             case "create_structural_beam": case "create_isolated_foundation": return structuralElements.Create(Doc, op);
             case "create_wall_foundation": return wallFoundations.Create(Doc, op);
@@ -2089,13 +2107,14 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
         if (p.StorageType == StorageType.Integer && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var n)) return n;
         if (p.StorageType == StorageType.Double && value.ValueKind == JsonValueKind.Object)
         {
-            var unit = JsonDefaults.String(value, "unit") switch
+            var sanity = UnitSanityRules.Validate(p.Definition.Name, value);
+            var unit = sanity.Unit switch
             {
                 "mm" => UnitTypeId.Millimeters, "m" => UnitTypeId.Meters, "V" => UnitTypeId.Volts, "A" => UnitTypeId.Amperes,
                 "W" => UnitTypeId.Watts, "m2" => UnitTypeId.SquareMeters, "deg" => UnitTypeId.Degrees, _ => throw Invalid("Double parameters require {value:number,unit:mm|m|V|A|W|m2|deg}; raw internal units are not accepted.")
             };
             if (!UnitUtils.IsValidUnit(p.Definition.GetDataType(), unit)) throw Invalid($"Unit does not match parameter {p.Definition.Name}.");
-            return UnitUtils.ConvertToInternalUnits(PlanRules.Number(value, "value"), unit);
+            return UnitUtils.ConvertToInternalUnits(sanity.Value, unit);
         }
         throw Invalid($"Value has wrong type for {p.Definition.Name} ({p.StorageType}).");
     }

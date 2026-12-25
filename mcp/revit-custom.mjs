@@ -96,9 +96,31 @@ import {cadProfileSchema,cadQuerySchema,cadClusterTextSchema,buildDrawingProfile
 import {ifcInspectSchema,inspectIfc} from './ifc-step-reader.mjs';
 import {ifcIdsInputSchema,validateIfcIds} from './ifc-ids-validator.mjs';
 import {pdfQaSchema,pdfScheduleSchema,inspectPdfQa,readPdfSchedule} from './pdf-qa.mjs';
+import {repairMemoryInputShape,createRepairMemoryStore,createPartialWriteGate} from './repair-memory.mjs';
+import {registerMcpPrompts} from './mcp-prompts.mjs';
+import {registerImpactPreviewApp,buildImpactPreviewPayload} from './impact-preview-app.mjs';
+import {detectStaleServerVersion,installParentLifetimeGuard,inspectWerCrashDumps} from './parent-lifetime.mjs';
+import {templateKitInputShape,handleTemplateKit} from './template-kit.mjs';
+import {loadEnterprisePolicy,evaluateEnterprisePolicy} from './enterprise-policy.mjs';
+import {bcfExchangeInputShape,handleBcfExchange} from './bcf-exchange.mjs';
+import {deliverIfcInputShape,runDeliverIfc,ifcToBimInputShape,buildIfcToBimPlan} from './ifc-delivery-and-bim.mjs';
+import {mepFixtureConnectInputShape,planMepFixtureConnections} from './mep-fixture-connect.mjs';
+import {rebarPlanInputShape,planStructuralRebar} from './rebar-planner.mjs';
+import {pointCloudPlanInputShape,planPointCloudToBim} from './point-cloud-bim.mjs';
+import {landXmlToposolidInputShape,planLandXmlToposolid,schedule4dLinkInputShape,planSchedule4dLink,budgetCompareInputShape,compareBudgetAgainstBoq} from './landxml-and-schedule.mjs';
+import {isCompactResponseEnabled,compactReadOnlyPayload} from './compact-response.mjs';
+const SERVER_VERSION='6.4.0';
+const repoRootDir=path.resolve(import.meta.dirname,'..');
+const repairMemoryStore=createRepairMemoryStore(process.env.REVIT_AUTO_REPAIR_MEMORY || path.join(repoRootDir,'runtime','repair-memory.json'));
+const partialWriteGate=createPartialWriteGate();
+function readActiveEnterprisePolicy(){
+  const policyPath=process.env.REVIT_AUTO_ENTERPRISE_POLICY || path.join(repoRootDir,'runtime','enterprise-policy.json');
+  try { return loadEnterprisePolicy(policyPath); }
+  catch (err) { throw Object.assign(new Error('Invalid enterprise policy file: '+err.message),{code:'invalid_enterprise_policy'}); }
+}
 const toolProfileConfig=parseToolProfileConfig(process.argv.slice(2),process.env);
 const executionAuthorization = await createExecutionAuthorization({repoRoot:path.resolve(import.meta.dirname,'..'),call:callRevit});
-const server = new McpServer({name:'revit-custom',version:'6.3.5'},{instructions:executionAuthorization.instructions('Generate hollow sleeves via standalone atomic generate_parametric_family: mep_penetration_sleeve_round (innerDiameterMm) or mep_penetration_sleeve_rectangular (innerWidthMm, innerHeightMm), lengthMm, optional wallThicknessMm (default 3 mm), optional templatePath, new saveRfaPath and explicit loadIntoProject:false. Load separately. Read context and operation guide first. Coordinates are millimeters at Revit internal origin with absolute Z. All writes require plan preview and explicit user approval of that exact plan in chat. After chat approval, invoke the commit tool once; Revit executes without another confirmation dialog. Do not ask again for the same unchanged approved plan. The trusted MCP client is responsible for verifying the chat approval; Revit cannot read the conversation. For missing families, search in order: project-loaded family, local disk libraries, public RFA, then a parametric coordination family. In fast modeling, coordinated reroutes require at least 2.20 m headroom, zero hard clashes, no new openings, and an entry in the final review register. Missing families/types/hosts cause errors; do not guess or bypass validation. After a timeout, query the same plan id, never automatically recreate the plan. Primary createdElementIds/changedElementIds describe operation results only, not complete native model changes. Review nativeChanges when present: extra ids, unknown/unreported modifications, deletions and truncation. Absent nativeChanges means unknown evidence, not no side effects; captureComplete does not certify net model differences or harmlessness. Failed stair execution may report rollbackStatus and cleanupEvidence instead of rolledBack. Cancel returning is not verified model restoration. A scope-commit-returned-unverified result requires native inspection; never automatically retry or recreate it. Ordinary model plans never save RVT files automatically. The separate local-test-copy lifecycle exception requires explicit chat approval of one fixed preview, verified backup and an external supervisor; it is not permission to save or restart other projects. Official Autodesk MCP must be configured Read-only; this custom add-in is the sole writer.')});
+const server = new McpServer({name:'revit-custom',version:'6.4.0'},{instructions:executionAuthorization.instructions('Generate hollow sleeves via standalone atomic generate_parametric_family: mep_penetration_sleeve_round (innerDiameterMm) or mep_penetration_sleeve_rectangular (innerWidthMm, innerHeightMm), lengthMm, optional wallThicknessMm (default 3 mm), optional templatePath, new saveRfaPath and explicit loadIntoProject:false. Load separately. Read context and operation guide first. Coordinates are millimeters at Revit internal origin with absolute Z. All writes require plan preview and explicit user approval of that exact plan in chat. After chat approval, invoke the commit tool once; Revit executes without another confirmation dialog. Do not ask again for the same unchanged approved plan. The trusted MCP client is responsible for verifying the chat approval; Revit cannot read the conversation. For missing families, search in order: project-loaded family, local disk libraries, public RFA, then a parametric coordination family. In fast modeling, coordinated reroutes require at least 2.20 m headroom, zero hard clashes, no new openings, and an entry in the final review register. Missing families/types/hosts cause errors; do not guess or bypass validation. After a timeout, query the same plan id, never automatically recreate the plan. Primary createdElementIds/changedElementIds describe operation results only, not complete native model changes. Review nativeChanges when present: extra ids, unknown/unreported modifications, deletions and truncation. Absent nativeChanges means unknown evidence, not no side effects; captureComplete does not certify net model differences or harmlessness. Failed stair execution may report rollbackStatus and cleanupEvidence instead of rolledBack. Cancel returning is not verified model restoration. A scope-commit-returned-unverified result requires native inspection; never automatically retry or recreate it. Ordinary model plans never save RVT files automatically. The separate local-test-copy lifecycle exception requires explicit chat approval of one fixed preview, verified backup and an external supervisor; it is not permission to save or restart other projects. Official Autodesk MCP must be configured Read-only; this custom add-in is the sole writer.')});
 const toolProfiles=createToolProfileRegistry(toolProfileConfig,()=>server.sendToolListChanged());
 const obj = z.record(z.string(),z.unknown());
 register('revit.structural.roof_framing_plan','Read-only single/double-slope roof layout from reviewed bearing points, with ridge and seating checks. Candidate geometry, not native solid verification.',{layout:obj},({layout})=>planRoofFraming(layout));
@@ -154,16 +176,47 @@ function register(name,description,inputSchema,handler,{readOnly=true,idempotent
   const config={description:executionAuthorization.describe(description) + ` [Logical API: ${name}]`,
     inputSchema,...(outputSchema?{outputSchema}:{}),annotations:{readOnlyHint:readOnly,destructiveHint:destructive,idempotentHint:idempotent,openWorldHint:false}};
   const callback=async(args,extra) => {
+    const exposedName=name.replaceAll('.','_');
+    let progressTimer=null;
+    let progressTick=0;
+    const progressToken=extra?._meta?.progressToken;
+    const startProgress=()=>{
+      if(progressToken===undefined || typeof extra?.sendNotification!=='function') return;
+      progressTimer=setInterval(()=>{
+        progressTick+=1;
+        extra.sendNotification({
+          method:'notifications/progress',
+          params:{progressToken,progress:progressTick,message:`Running ${exposedName} (${progressTick * 2}s elapsed)`}
+        }).catch(()=>{});
+      },2000);
+      if(typeof progressTimer.unref==='function') progressTimer.unref();
+    };
+    const stopProgress=()=>{ if(progressTimer){ clearInterval(progressTimer); progressTimer=null; } };
     try {
       extra.signal?.throwIfAborted();
+      const policyDecision=evaluateEnterprisePolicy(readActiveEnterprisePolicy(),exposedName);
+      if(!policyDecision.allowed) return {...result(policyDecision),isError:true};
+      const quarantined=repairMemoryStore.checkQuarantine(exposedName,args);
+      if(quarantined) return {...result(quarantined),isError:true};
+      const partialBlocked=partialWriteGate.checkBeforeCall(exposedName);
+      if(partialBlocked) return {...result(partialBlocked),isError:true};
       if(forward) return await handler(args,extra);
+      startProgress();
       const execute=()=>handler(args,extra.signal);
       const raw=await (name==='revit.target.switch'||name==='revit.target.list'
         ? execute() : withRevitTargetScope(execute));
       const data=await executionAuthorization.present(raw,extra.signal);
-      return outputSchema?{...result(data),structuredContent:data}:result(data);
+      const finalData=(readOnly && isCompactResponseEnabled() && !outputSchema) ? compactReadOnlyPayload(data) : data;
+      partialWriteGate.observeOutcome(exposedName,{isError:false,payload:data});
+      return outputSchema?{...result(finalData),structuredContent:finalData}:result(finalData);
     }
-    catch(error) {const stallReceipt=error.details?.stallReceipt;return {...result({code:error.code || 'tool_failed',message:error.message,details:error.details,...(stallReceipt?{stallReceipt}:{})}),isError:true};}
+    catch(error) {
+      const stallReceipt=error.details?.stallReceipt;
+      const errPayload={code:error.code || 'tool_failed',message:error.message,details:error.details,...(stallReceipt?{stallReceipt}:{})};
+      partialWriteGate.observeOutcome(exposedName,{isError:true,payload:errPayload});
+      return {...result(errPayload),isError:true};
+    }
+    finally { stopProgress(); }
   };
   const registration=server.registerTool(name.replaceAll('.','_'),config,callback);
   toolProfiles.add(name,{...config,callback,registration});
@@ -216,9 +269,22 @@ register('revit.cad.completeness_diff','Read-only CAD expected scope and native 
 register('revit.cad.revision_diff','Compare two offline semantic snapshots in a common surveyed frame; ambiguous evidence remains review-only. No Revit or filesystem calls.',CAD_REVISION_ARGS,compareCadRevisions);
 register('revit.cad.vertical_alignment','Audit adjacent floors using offline semantic snapshots with surveyed coordinates, including missing and offset vertical runs. No Revit or filesystem calls.',CAD_ALIGNMENT_ARGS,checkCadAlignment);
 register('revit.coordination.route_preflight','Propose conservative cross-discipline reroutes from an explicit local-mm evidence snapshot under the existing coordination preference. Does not access the current model, create a plan or grant permission to write.',routingSchema,(args,signal)=>preflightRouting(args,params=>callRevit('revit.coordination.route_preflight',params,signal,{requiredFeatures:['coordination-route-preflight-v1']})));
-register('revit.bridge.health','Read the authenticated bridge runtime health summary without a document query, model write, or hot reload.',{},async(_,signal)=>{
+register('revit.bridge.health','Read the authenticated bridge runtime health summary without a document query, model write, or hot reload. Surfaces staleServer/partialWriteGate automatically on drift or when includeDiagnostics=true.',{includeDiagnostics:z.boolean().optional()},async(args,signal)=>{
   const info=await callRevit('revit.bridge.info',{},signal,{requiredFeatures:['bridge-runtime-health-v1']});
-  return info.runtimeHealth;
+  const staleServer=detectStaleServerVersion({
+    runningVersion:SERVER_VERSION,
+    packageJsonPath:path.join(import.meta.dirname,'package.json'),
+    bridgeInfo:info
+  });
+  const gateStatus=partialWriteGate.status();
+  const includeDiag=args?.includeDiagnostics===true;
+  const werCrashDumps=includeDiag ? inspectWerCrashDumps() : null;
+  return {
+    ...info.runtimeHealth,
+    ...(includeDiag || staleServer.stale ? {staleServer} : {}),
+    ...(includeDiag || gateStatus.armed ? {partialWriteGate:gateStatus} : {}),
+    ...(werCrashDumps ? {werCrashDumps} : {})
+  };
 });
 
 register('revit.modeling.kickoff.request','Only after explicit user confirmation in chat, synchronize the requested mode and obtain a task-scoped kickoff receipt. This does not independently verify the chat or approve a model plan.',{documentIdentity:z.string().min(1),expectedRevision:z.number().int().nonnegative(),expectedMode:z.enum(['fast','precision']),requestedMode:z.enum(['fast','precision']),confirmationSource:z.literal('user_chat'),scope:z.string().trim().min(1).max(120),strategyPreset:kickoffStrategyPreset.optional()},(args,signal)=>callRevit('revit.modeling.kickoff.request',args,signal,{requiredFeatures:['modeling-kickoff-chat-v2', ...(args.strategyPreset ? ['modeling-kickoff-strategy-v1'] : [])]}),{readOnly:false,idempotent:false});
@@ -278,7 +344,14 @@ register('revit.room.lighting.preview','Generate a reviewed lighting scene: room
   if(plan.documentIdentity!==args.documentIdentity||plan.documentRevision!==room.documentRevision){await callRevit('revit.plan.cancel',{planId:plan.planId},signal);throw new Error('The project changed while creating this preview. No model write was requested.');}
   return {plan,layout:proposal.layout,expected:proposal.expected,warnings:proposal.warnings,notes:proposal.notes};
 });
-register('revit.search','Search current model or types. category accepts OST_... or an exact localized name. family/type require exact names; query is substring. Supports pagination; query includes mark/room number, and mark/number filters are exact.',{query:z.string().optional(),mark:z.string().optional(),number:z.string().optional(),category:z.string().optional(),family:z.string().optional(),type:z.string().optional(),types:z.boolean().optional(),levelId:z.number().int().positive().optional(),limit:z.number().int().min(1).max(500).optional(),offset:z.number().int().min(0).optional(),...documentPinFields},(args,signal)=>callRevit('revit.search',args,signal));
+const cooperativeBudgetSchema=z.object({
+  uiBudgetMs:z.number().int().min(1000).max(600000).optional(),
+  maxUnits:z.number().int().min(1).max(500000).optional(),
+  cursor:z.union([z.number().int().min(0),z.string().regex(/^\d+$/)]).optional(),
+  documentIdentity:z.string().min(1).max(200).optional(),
+  expectedRevision:z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional()
+}).strict();
+register('revit.search','Search current model or types. category accepts OST_... or an exact localized name. family/type require exact names; query is substring. Supports pagination and optional cooperative UI budget; query includes mark/room number, and mark/number filters are exact.',{query:z.string().optional(),mark:z.string().optional(),number:z.string().optional(),category:z.string().optional(),family:z.string().optional(),type:z.string().optional(),types:z.boolean().optional(),levelId:z.number().int().positive().optional(),limit:z.number().int().min(1).max(500).optional(),offset:z.number().int().min(0).optional(),cooperative:cooperativeBudgetSchema.optional(),...documentPinFields},(args,signal)=>callRevit('revit.search',args,signal));
 register('revit.families.audit','Read-only current-project exact family/type catalog. Reports found, missing, partial and not-scanned families; no family files are loaded and no model changes occur.',familyAuditSchema,(args,signal)=>auditFamilies(args,callRevit,signal));
 register('revit.changes.get','Read document transaction names and added/modified/deleted element ids since a revision. Explain stale plans; never bypass revision validation.',{documentIdentity:z.string().optional(),sinceRevision:z.number().int().min(0).optional(),limit:z.number().int().min(1).max(100).optional()},(args,signal)=>callRevit('revit.changes.get',args,signal));
 register('revit.saved.verify','Read current saved/unsaved state and bounded document change history. Never saves, opens another RVT or creates a plan.',savedVerificationSchema,(args,signal)=>verifySaved(args,callRevit,signal));
@@ -533,7 +606,7 @@ const domesticRouteGate=z.object({minClearanceMm:z.number().min(2200),domesticCo
    direction:trayProofPoint,cadReference:z.string().trim().min(1).max(120)}).strict().nullable()
 }).strict()}).strict();
 const planInput = {...modeKickoffFields,coordinationFirstArticleProbe:z.boolean().optional(),rfiChanges:z.array(z.object({reference:z.string().min(1).max(1000),original:z.string().min(1).max(1000),adjusted:z.string().min(1).max(1000),basis:z.string().min(1).max(1000)}).strict()).min(1).max(100).optional(),mepRouteGate:z.object({minClearanceMm:z.number().min(2200),anchorElementIds:z.array(z.number().int().positive()).min(2).max(16),closePorts:z.array(z.object({elementId:z.number().int().positive(),connectorId:z.number().int().nonnegative()}).strict()).min(1).max(32),watchTrayFittingTypeIds:z.array(z.number().int().positive().max(Number.MAX_SAFE_INTEGER)).min(1).max(8).refine(validWatchedTrayFittingTypeIds).optional(),registeredTrayPartitions:z.array(z.object({trayAlias:z.string().trim().min(1).max(80),registrationId:z.string().trim().min(1).max(100),linkInstanceId:z.number().int().positive(),linkedHostId:z.number().int().positive()}).strict()).min(1).max(8).optional(),adjacentTrayFittingIds:z.array(z.number().int().positive()).min(2).max(12).optional(),followAnchorTagIds:z.array(z.number().int().positive().max(Number.MAX_SAFE_INTEGER)).min(1).max(16).refine(ids=>new Set(ids).size===ids.length).optional(),pipeWallSleeve:z.object({pipeAlias:z.string().min(1),symbolId:z.number().int().positive(),levelId:z.number().int().positive(),registrationId:z.string().trim().min(1).max(100),linkInstanceId:z.number().int().positive(),linkedHostId:z.number().int().positive(),xMm:z.number().min(-1e8).max(1e8),yMm:z.number().min(-1e8).max(1e8),zMm:z.number().min(-1e8).max(1e8),thicknessMm:z.number().positive().max(1000),diameterMm:z.number().positive().max(100)}).strict().optional(),trayWallSleeve:z.object({trayAlias:z.string().min(1),symbolId:z.number().int().positive(),levelId:z.number().int().positive(),registrationId:z.string().trim().min(1).max(100),linkInstanceId:z.number().int().positive(),linkedHostId:z.number().int().positive(),xMm:z.number().min(-1e8).max(1e8),yMm:z.number().min(-1e8).max(1e8),zMm:z.number().min(-1e8).max(1e8),thicknessMm:z.number().positive().max(10000),widthMm:z.number().positive().max(10000),heightMm:z.number().positive().max(10000)}).strict().optional()}).strict().or(z.object({sprinklerProbeOnly:z.literal(true),commitReviewedSprinkler:z.literal(true).optional(),sourcePipeId:z.number().int().positive().safe(),referenceHeadId:z.number().int().positive().safe(),targetDuctId:z.number().int().positive().safe(),auditWitnessIds:z.array(z.number().int().positive().safe()).min(1).max(32).refine(ids=>new Set(ids).size===ids.length).optional(),minClearanceMm:z.number().min(2200)}).strict()).or(domesticRouteGate).optional(),executionMode:z.enum(['atomic','group_isolated']).describe('Default atomic; group_isolated commits independent groups and rolls back failed groups. BIM governance requires atomic.').optional(),diagnosticPreviewOnly:z.boolean().optional(),summary:z.string().min(1),documentIdentity:z.string().min(1),source:z.string().optional(),expectedRevision:z.number().int().min(0).optional(),topologicalWallOrder:z.boolean().optional(),topologicalBuildOrder:z.boolean().optional(),operations:z.array(planOperationInput).min(1).max(1000)};
-register('revit.plan.create','Validate and preview a proposed plan without changing elements. Missing types, hosts and unit errors are rejected. An operator-approved modelingKickoffId and modelingScope are required for any executable preview. DiagnosticPreviewOnly permits inspection of BIM governance operations without a kickoff; those previews cannot be executed. Document identity/revision must still match. Native coordination operations, including bridge_mep_crossing_gap, each require one standalone atomic operation and exact document pins. They use an in-transaction native quality gate. Expiry is returned by the native plan.',planInput,(args,signal)=>{args={...args,operations:args.operations.map(applyFamilyNameDefault)};const checked=inspectPlanStepReferences(args.operations,{executionMode:args.executionMode,project:true});validateOperations(checked.operations,{mepRouteGate:args.mepRouteGate}); return callRevit('revit.plan.create',args,signal);});
+register('revit.plan.create','Validate and preview a proposed plan without changing elements. Missing types, hosts and unit errors are rejected. An operator-approved modelingKickoffId and modelingScope are required for any executable preview. DiagnosticPreviewOnly permits inspection of BIM governance operations without a kickoff; those previews cannot be executed. Document identity/revision must still match. Native coordination operations, including bridge_mep_crossing_gap, each require one standalone atomic operation and exact document pins. They use an in-transaction native quality gate. Expiry is returned by the native plan.',planInput,async(args,signal)=>{args={...args,operations:args.operations.map(applyFamilyNameDefault)};const checked=inspectPlanStepReferences(args.operations,{executionMode:args.executionMode,project:true});validateOperations(checked.operations,{mepRouteGate:args.mepRouteGate}); const created=await callRevit('revit.plan.create',args,signal); return {...created,impactPreview:buildImpactPreviewPayload(created,args.operations)};});
 register('revit.plan.get','Get status of an existing plan, especially after a timeout. Committed plans return their receipt; pending plans never write.',{planId:z.string().min(1)},(args,signal)=>callRevit('revit.plan.get',args,signal));
 register('revit.plan.confirm','After explicit user chat approval of the unchanged previewed plan, execute once without any Revit confirmation dialog. For BIM governance operations pass approvedPlanId equal to planId after exact chat approval. One transaction group, no automatic save.',{planId:z.string().min(1),approvedPlanId:z.string().regex(/^[a-f0-9]{32}$/).optional()},(args,signal)=>executionAuthorization.commit('revit.plan.confirm',args,signal),{readOnly:false});
 register('revit.plan.cancel','Cancel a pending preview. A committed plan cannot be cancelled; use Revit Undo instead.',{planId:z.string().min(1)},(args,signal)=>callRevit('revit.plan.cancel',args,signal));
@@ -662,6 +735,36 @@ register('revit.drawing.coordination_sections_plan','Read-only deep-coordination
 const {coordinationSheetIndexFields,planCoordinationSheetIndex}=await import('./drawing-050.mjs');
 register('revit.drawing.coordination_sheet_index_plan','Plan a reserved A1 sheet index from current native sheet bounds and real drawing numbers. Deep coordination, no write.',coordinationSheetIndexFields,(args,signal)=>planCoordinationSheetIndex(args,callRevit,signal));
 const {cadModelReviewSchema,runCadModelReview}=await import('./cad-model-review.mjs');
-register('revit.cad.model_review','Read-only CAD vs existing Revit model review with concrete engineering quantity (m3) comparison by category and floor, level/elevation mismatch detection, material/family misuse checks (steel-for-concrete, masonry vs cast-in-place RC walls, finish-masked slabs/roofs, zero-volume stairs), native geometry audit summary, and a Simplified Chinese Markdown report. Never creates a plan, modifies, or saves the model.',cadModelReviewSchema.shape,(args,signal)=>runCadModelReview(args,callRevit,signal),{readOnly:true,destructive:false,idempotent:true});
+register('revit.cad.model_review','Read-only CAD vs Revit concrete quantity, level, material and geometry review. Reports beam and column matches, direct vs inferred sections, conflicting labels, unpaired items and coverage. Set deepSteelGeometry=true for an extended native endpoint scan. Use outputDir under exports for complete Markdown, JSON and Excel evidence. Interactive lists are sampled. Never creates a plan, modifies, or saves the model.',cadModelReviewSchema,(args,signal)=>runCadModelReview(args,callRevit,signal),{readOnly:true,destructive:false,idempotent:false});
+register('revit.repair_memory','Host-resident failure memory and quarantine gate. List, query advice, observe failures, record remedies, or quarantine/release repeating failure call shapes without touching Revit.',repairMemoryInputShape,args=>repairMemoryStore.handle(args),{readOnly:false,destructive:false,idempotent:false});
+register('revit.template_kit','Host-resident self-describing Revit template kit manifest tool (revit-auto.template-kit/1). Load, validate, search by mm dimensions, or build a template catalog offline without querying Revit.',templateKitInputShape,args=>handleTemplateKit(args),{readOnly:true,destructive:false,idempotent:true});
+const documentBatchModelSchema=z.object({
+  filePath:z.string().min(1).max(500),
+  detach:z.boolean().optional(),
+  expectedVersion:z.string().min(4).max(40).optional(),
+  reads:z.array(z.enum(['document_info','counts','warnings','health_summary'])).min(1).max(4).optional(),
+  close:z.literal('discard').optional()
+}).strict();
+register('revit.document.batch','Read-only closed-document batch inspection for 1..100 local .rvt files. Opens workshared copies detached by default, never touches already-open documents, never saves, and always closes opened copies.',{models:z.array(documentBatchModelSchema).min(1).max(100),dryRun:z.boolean().optional(),uiBudgetMs:z.number().int().min(1000).max(600000).optional()},(args,signal)=>callRevit('revit.document.batch',args,signal,{requiredFeatures:['document-batch-v1']}),{readOnly:true,destructive:false,idempotent:true});
+register('revit.export.mesh_json','Export triangulated model geometry in meters with elementId/uniqueId provenance to a new local JSON file without modifying the Revit model.',{outputPath:z.string().min(1).max(500),categories:z.array(z.string().min(1).max(120)).max(100).optional(),skipDirectShape:z.boolean().optional(),...documentPinFields},(args,signal)=>callRevit('revit.export.mesh_json',args,signal,{requiredFeatures:['horizun-inspired-ops-v1']}),{readOnly:true,destructive:false,idempotent:false});
+register('revit.family.inspect','Read-only inspection of a loadable Revit family internal parameters, formulas, types, and subcategories without modifying the model.',{familyId:z.number().int().positive(),...documentPinFields},(args,signal)=>callRevit('revit.family.inspect',args,signal,{requiredFeatures:['family-edit-and-reload-v1']}),{readOnly:true,destructive:false,idempotent:true});
+register('revit.bcf.exchange','Read or write buildingSMART BCF 2.1/3.0 (.bcf/.bcfzip) coordination issue archives offline, or export revit_collision_check findings directly to BCF.',bcfExchangeInputShape,args=>handleBcfExchange(args),{readOnly:false,destructive:false,idempotent:false});
+register('revit.federation.audit','Read-only federated model alignment audit comparing host Project Base Point, Survey Point, True North, levels, and grids against all loaded RVT links.',{toleranceMm:z.number().finite().min(0.1).max(1000).optional(),...documentPinFields},(args,signal)=>callRevit('revit.federation.audit',args,signal,{requiredFeatures:['federation-and-coord-v1']}),{readOnly:true,destructive:false,idempotent:true});
+register('revit.audit.support_access','Read-only structural support connectivity (unsupported beam ends, rooms without floor) and accessibility audit (door clear width).',{minDoorClearWidthMm:z.number().finite().positive().max(5000).optional(),maxRampSlopeRatio:z.number().finite().positive().max(1).optional(),minHeadroomMm:z.number().finite().positive().max(10000).optional(),...documentPinFields},(args,signal)=>callRevit('revit.audit.support_access',args,signal,{requiredFeatures:['federation-and-coord-v1']}),{readOnly:true,destructive:false,idempotent:true});
+register('revit.deliver.ifc','One-stop IFC delivery audit combining Pset/InventoryCode coverage, georeference checks, and buildingSMART IDS validation into one auditable receipt.',deliverIfcInputShape,(args,signal)=>runDeliverIfc(args,signal),{readOnly:true,destructive:false,idempotent:true});
+register('revit.ifc.to_bim_plan','Offline IFC STEP geometry extractor for walls, columns, beams, slabs, doors, windows, and storeys in millimeter coordinates ready for revit_plan_create mapping.',ifcToBimInputShape,args=>buildIfcToBimPlan(args),{readOnly:true,destructive:false,idempotent:true});
+register('revit.mep.fixture_connect_plan','Read-only plumbing/MEP fixture branch routing planner with optional P-trap drop, gravity slope, headroom check, and candidate create_pipe operations.',mepFixtureConnectInputShape,args=>planMepFixtureConnections(args),{readOnly:true,destructive:false,idempotent:true});
+register('revit.rebar.plan','Read-only structural beam/column rebar layout planner computing reinforcement ratio, clear spacing checks, steel tonnage, and create_rebar_set/stirrup candidate operations.',rebarPlanInputShape,args=>planStructuralRebar(args),{readOnly:true,destructive:false,idempotent:true});
+register('revit.rebar.audit','Read-only native Revit rebar audit checking missing hosts, minimum clear spacing, concrete cover, and total estimated rebar weight.',{minCoverMm:z.number().finite().min(5).max(200).optional(),minClearSpacingMm:z.number().finite().min(10).max(200).optional(),...documentPinFields},(args,signal)=>callRevit('revit.rebar.audit',args,signal,{requiredFeatures:['rebar-audit-v1']}),{readOnly:true,destructive:false,idempotent:true});
+register('revit.point_cloud.sample','Read-only bounded sampling of points (in mm) from a linked Revit PointCloudInstance inside an optional regionBoxMm.',{pointCloudInstanceId:z.number().int().positive().optional(),averageDistanceMm:z.number().finite().min(5).max(2000).optional(),maxPoints:z.number().int().min(100).max(50000).optional(),regionBoxMm:z.object({min:scenePoint,max:scenePoint}).strict().optional(),...documentPinFields},(args,signal)=>callRevit('revit.point_cloud.sample',args,signal,{requiredFeatures:['point-cloud-sample-v1']}),{readOnly:true,destructive:false,idempotent:true});
+register('revit.point_cloud.plan','Offline RANSAC point-cloud segmentation (.ply/.xyz/.pts/.las or sampled pointsMm) detecting walls, slabs, and cylindrical pipes/columns with RMSE confidence.',pointCloudPlanInputShape,args=>planPointCloudToBim(args),{readOnly:true,destructive:false,idempotent:true});
+register('revit.landxml.toposolid_plan','Offline LandXML TIN surface parser generating convex-hull boundary, elevation points (mm), and candidate create_toposolid operations.',landXmlToposolidInputShape,args=>planLandXmlToposolid(args),{readOnly:true,destructive:false,idempotent:true});
+register('revit.schedule.4d_link','Offline 4D construction schedule linker (MS Project MSPDI XML or CSV) generating ElementId-guarded set_parameter operations by WBS code.',schedule4dLinkInputShape,args=>planSchedule4dLink(args),{readOnly:true,destructive:false,idempotent:true});
+register('revit.budget.compare','Offline BOQ vs budget reconciliation flagging quantity variances above threshold, missing items, and extra items. Refuses partial BOQ inputs.',budgetCompareInputShape,args=>compareBudgetAgainstBoq(args),{readOnly:true,destructive:false,idempotent:true});
+register('revit.selection.validate_ids','Read-only ElementId/UniqueId revalidation with anti-swap protection: callers without expectedUniqueId receive holderUniqueId (identifies=false) rather than a trusted uniqueId.',{items:z.array(z.object({elementId:z.number().int().positive(),expectedUniqueId:z.string().min(1).max(120).optional(),expectedCategory:z.string().min(1).max(120).optional()}).strict()).min(1).max(500),...documentPinFields},(args,signal)=>callRevit('revit.selection.validate_ids',args,signal,{requiredFeatures:['validate-ids-and-workshared-v1']}),{readOnly:true,destructive:false,idempotent:true});
+register('revit.workshared.relinquish','Relinquish current user borrowed worksets and elements without syncing to central. Defaults to dryRun=true rehearsal.',{dryRun:z.boolean().optional(),...documentPinFields},(args,signal)=>callRevit('revit.workshared.relinquish',args,signal,{requiredFeatures:['validate-ids-and-workshared-v1']}),{readOnly:false,destructive:false,idempotent:true});
+registerMcpPrompts(server);
+registerImpactPreviewApp(server);
+installParentLifetimeGuard();
 toolProfiles.start();
 await server.connect(new StdioServerTransport());

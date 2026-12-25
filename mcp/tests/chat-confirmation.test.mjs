@@ -44,7 +44,7 @@ test('native batch status observes committed work only and keeps verification in
 test('recent-element modeless panel pins requests to the same batch and document',async()=>{
   const source=await fs.readFile(path.join(root,'v27/ConnectionStatus.cs'),'utf8');
   assert.match(source,/ExternalEvent\.Create\(new LocateRecent\(\)\)/);
-  assert.doesNotMatch(source,/ShowDialog\(|TaskDialog\.Show\(/);
+  assert.doesNotMatch(source,/ShowDialog\s*\(|TaskDialog\.Show\s*\(/);
   assert.match(source,/!history\.Contains\(requested\)/);
   assert.match(source,/requested\.Identity != RevitCommandRouter\.Identity\(uiDoc\.Document\)/);
   assert.match(source,/requested\.UniqueIds\s*\.Select\(uid\s*=>\s*uiDoc\.Document\.GetElement\(uid\)\)\s*\.OfType<Element>\(\)\s*\.Where\(e\s*=>\s*e is not ElementType\)/);
