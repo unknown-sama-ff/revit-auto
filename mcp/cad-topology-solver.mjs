@@ -1903,23 +1903,30 @@ export function buildComponentTable(orderedWalls, columns, boundOpenings, ordere
   return { rows, csv: csvRows.join('\n') };
 }
 
+// Native preflight represents a full circle either as CIRCLE or as two
+// same-sense semicircular arcs. A two-point chord alone is not a pile.
+export function circularPileDiameterPoints(prim) {
+  const t = prim.t || prim.type;
+  if (t === 'CIRCLE' && Array.isArray(prim.p) && prim.p.slice(0,2).every(Number.isFinite) &&
+      prim.p.length >= 2 && Number.isFinite(prim.r) && prim.r > 0) {
+    const [x,y] = prim.p;
+    return [[x-prim.r,y],[x+prim.r,y]];
+  }
+  if ((t === 'LWPOLYLINE' || t === 'POLYLINE') && prim.c === true &&
+      Array.isArray(prim.pts) && prim.pts.length === 2 && Array.isArray(prim.b) && prim.b.length === 2 &&
+      Math.abs(prim.b[0]) === 1 && prim.b[0] === prim.b[1] && Number.isFinite(prim.b[0]) &&
+      prim.pts.every(p => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]))) return prim.pts;
+  return null;
+}
+
 function extractCircularPiles(primitives, pileLayers, xform, crop, { minDiameterMm = 300, maxDiameterMm = 2500 } = {}) {
   if (!pileLayers || pileLayers.length === 0) return [];
   const piles = [];
   for (const prim of primitives) {
-    const t = prim.t || prim.type;
     const layer = prim.l || prim.layer || '0';
     if (!matchLayer(layer, pileLayers)) continue;
-    let diameterPoints;
-    if (t === 'CIRCLE' && Array.isArray(prim.p) && Number.isFinite(prim.r)) {
-      const [x, y] = prim.p;
-      diameterPoints = [[x - prim.r, y], [x + prim.r, y]];
-    } else if ((t === 'LWPOLYLINE' || t === 'POLYLINE') && prim.c === true &&
-        Array.isArray(prim.pts) && prim.pts.length === 2 && Array.isArray(prim.b) && prim.b.length === 2 &&
-        ((prim.b[0] === 1 && prim.b[1] === 1) || (prim.b[0] === -1 && prim.b[1] === -1))) {
-      diameterPoints = prim.pts;
-    }
-    if (!diameterPoints?.every(pt => Array.isArray(pt) && Number.isFinite(pt[0]) && Number.isFinite(pt[1]))) continue;
+    const diameterPoints = circularPileDiameterPoints(prim);
+    if (!diameterPoints) continue;
     const [a, b] = diameterPoints.map(xform);
     const cx = (a.x + b.x) / 2, cy = (a.y + b.y) / 2;
     const diam = Math.round(hypot(a.x - b.x, a.y - b.y));

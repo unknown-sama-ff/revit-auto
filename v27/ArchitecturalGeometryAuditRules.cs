@@ -149,6 +149,14 @@ internal readonly record struct SteelAuditUnknown(long ElementId, string Check, 
     string? Endpoint = null, long? TargetId = null, string? TargetKind = null,
     double? SampledMinimumMm = null, double? SampledMaximumMm = null,
     int? ProjectedPointCount = null, int? TipPointCount = null, string? ReasonCode = null);
+internal readonly record struct SteelEndpointMeasurement(
+    long ElementId, string Endpoint, string Result, string? ReasonCode,
+    double TipMinZMm, double TipMaxZMm, double SolidInsetFromAxisMm,
+    int TipPointCount, int ProjectedPointCount, long? TargetId, string? TargetKind,
+    double? SampledMinimumMm, double? SampledMaximumMm);
+internal readonly record struct FoundationHeadMeasurement(
+    long ElementId, double CenterXMm, double CenterYMm, double TopZMm, double BottomZMm, double DiameterMm,
+    int SampleCount, long[] ContactTargetIds, bool Incomplete);
 internal readonly record struct SteelMemberProfile(long ElementId, long TypeId, string Category,
     string Role, string Material, string Family, string TypeName, double? BottomZMm, double? TopZMm,
     SteelPoint? LocalX, SteelPoint? LocalY, SteelPoint? LocalZ,
@@ -178,7 +186,9 @@ internal sealed record SteelGeometryAudit(
     bool Truncated, SteelDuplicateFinding[]? DuplicateEnvelopeCandidates = null,
     SteelSpliceCandidate[]? SpliceAlignmentCandidates = null,
     SteelFrameDatumStepCandidate[]? FrameDatumStepCandidates = null,
-    SteelGeometryCoverage? Coverage = null, BeamEndpointGapFinding[]? UnevenFaceContacts = null);
+    SteelGeometryCoverage? Coverage = null, BeamEndpointGapFinding[]? UnevenFaceContacts = null,
+    SteelEndpointMeasurement[]? EndpointMeasurements = null,
+    FoundationHeadMeasurement[]? FoundationHeads = null);
 
 internal sealed record ArchitecturalGeometryAuditReport(
     int ScannedWallCount,
@@ -390,7 +400,56 @@ internal static class ArchitecturalGeometryAuditRules
         return results.ToArray();
     }
 
-    internal static bool IsSteelEndpointGap(double mm) => double.IsFinite(mm) && mm > 2.0 && mm <= 100;
+    internal const double EndpointSearchMm = 100;
+    internal static bool IsSteelEndpointGap(double mm) => double.IsFinite(mm) && mm > 2.0 && mm <= EndpointSearchMm;
+
+    // A cylinder enclosing a void, a cut sector or a sloping element is not
+    // a verified vertical solid pile. Coordinates and volumes here are in mm.
+    internal static SteelPoint[] FoundationHeadSamples(SteelPoint a, SteelPoint b, double radiusMm, double volumeMm3)
+    {
+        var height = Math.Abs(b.Z - a.Z);
+        var expected = Math.PI * radiusMm * radiusMm * height;
+        if (!double.IsFinite(a.Length) || !double.IsFinite(b.Length) || !double.IsFinite(volumeMm3) ||
+            !double.IsFinite(expected) || radiusMm <= 0 || height <= 1 || volumeMm3 <= 0 ||
+            Math.Abs(a.X-b.X) > 0.01 || Math.Abs(a.Y-b.Y) > 0.01 ||
+            // Revit may approximate curved solid volume. Actual side radii
+            // and full-circle cap loops are verified independently first.
+            Math.Abs(volumeMm3 - expected) > expected * 1e-4) return [];
+        var center = a.Z >= b.Z ? a : b;
+        var samples = new SteelPoint[9];
+        samples[0] = center;
+        for (var i = 0; i < 8; i++)
+        {
+            var t = i * Math.PI / 4;
+            samples[i+1] = center + new SteelPoint(Math.Cos(t),Math.Sin(t),0) * (radiusMm * 0.95);
+        }
+        return samples;
+    }
+
+    // A sloping cut may expose only the leading edge in the 1 mm tip band.
+    // Its two ends are not sufficient evidence for the contact of the face.
+    internal static bool HasTipArea(IReadOnlyList<SteelPoint> samples, SteelPoint direction)
+    {
+        if (samples.Count < 3 || !double.IsFinite(direction.Length) || direction.Length < 1e-9) return false;
+        var axis = direction * (1 / direction.Length);
+        var origin = samples[0];
+        var longest = new SteelPoint();
+        var maxLength = 0d;
+        for (var i = 1; i < samples.Count; ++i)
+        {
+            var v = samples[i] - origin;
+            var transverse = v - axis * v.Dot(axis);
+            var length = transverse.Length;
+            if (!double.IsFinite(length)) return false;
+            if (length > maxLength) { maxLength = length; longest = transverse; }
+        }
+        if (maxLength <= 0.1) return false;
+        var normal = new SteelPoint(axis.Y * longest.Z - axis.Z * longest.Y,
+            axis.Z * longest.X - axis.X * longest.Z, axis.X * longest.Y - axis.Y * longest.X);
+        for (var i = 1; i < samples.Count; ++i)
+            if (Math.Abs((samples[i] - origin).Dot(normal)) > 0.1 * maxLength) return true;
+        return false;
+    }
 
     // A beam may touch a floor along its entire length. This alone cannot
     // confirm its end support. A column may bear directly on that floor.

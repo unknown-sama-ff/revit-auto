@@ -1,52 +1,57 @@
 import {
-  alignStructuralFrameToGridTable, detectStructuralFrames, extractStructuralFoundations
+  alignStructuralFrameToGridTable, cleanStructCadText, detectStructuralFrames, extractStructuralFoundations
 } from './cad-structural-solver.mjs';
 import { extractFrameGridSystem } from './cad-multistory-orchestrator.mjs';
 
 const validId = id => Number.isSafeInteger(id) && id > 0;
 const boundedMm = value => Number.isFinite(value) && Math.abs(value) <= 1e8;
 
-function parseElevationMm(rawValue, unitHint = '') {
-  const n = Number(rawValue);
-  if (!Number.isFinite(n)) return null;
-  if (/mm/i.test(unitHint) || Math.abs(n) > 100) return Math.round(n * 100) / 100;
-  return Math.round(n * 1000 * 100) / 100;
-}
+// A drawing can contain several pile tables. Only a single consistent value
+// is a global default. Explicit units take precedence over magnitude heuristics.
+const foundationFields = [
+  ['pileDiameterMm', /(?:桩径|pile\s*dia(?:meter)?)\s*[:=为]?\s*[ΦφФD∅]?\s*/gi],
+  ['pileLengthMm', /(?:有效)?桩长\s*[:=为]?\s*/gi],
+  ['pileTopElevationMm', /(?:桩顶标高|pile\s*top\s*elev(?:ation)?)\s*[:=为]?\s*/gi],
+  ['pileBottomElevationMm', /(?:桩底标高|pile\s*bottom\s*elev(?:ation)?)\s*[:=为]?\s*/gi],
+  ['capThicknessMm', /(?:承台[高厚]度?|基础厚度?|cap\s*thickness)\s*[:=为]?\s*/gi],
+  ['capBottomElevationMm', /(?:承台底标高|基础底标高|foundation\s*bottom\s*elev(?:ation)?)\s*[:=为]?\s*/gi]
+];
 
 export function extractFoundationSpecFromNotes(records = []) {
-  const spec = {
-    pileDiameterMm: null,
-    pileTopElevationMm: null,
-    pileBottomElevationMm: null,
-    capThicknessMm: null,
-    capBottomElevationMm: null
-  };
+  const values = new Map(foundationFields.map(([k])=>[k,new Set()]));
+  const conflicts = new Set();
   for (const r of records) {
     if (r?.t !== 'TEXT' && r?.t !== 'MTEXT') continue;
-    const text = String(r.v ?? '').normalize('NFKC');
-    if (!text) continue;
-    if (spec.pileDiameterMm === null) {
-      const m = /(?:桩径|pile\s*dia(?:meter)?)\s*[:：=]?\s*[ΦφDd]?\s*(\d{3,4})\s*(?:mm)?/i.exec(text);
-      if (m) spec.pileDiameterMm = Number(m[1]);
-    }
-    if (spec.pileTopElevationMm === null) {
-      const m = /(?:桩顶标高|pile\s*top\s*elev(?:ation)?)\s*[:：=]?\s*([+-]?\d+(?:\.\d+)?)\s*(mm|m)?/i.exec(text);
-      if (m) spec.pileTopElevationMm = parseElevationMm(m[1], m[2] || '');
-    }
-    if (spec.pileBottomElevationMm === null) {
-      const m = /(?:桩底标高|pile\s*bottom\s*elev(?:ation)?)\s*[:：=]?\s*([+-]?\d+(?:\.\d+)?)\s*(mm|m)?/i.exec(text);
-      if (m) spec.pileBottomElevationMm = parseElevationMm(m[1], m[2] || '');
-    }
-    if (spec.capThicknessMm === null) {
-      const m = /(?:承台厚[度]?|基础厚[度]?|cap\s*thickness)\s*[:：=]?\s*(\d{3,4})\s*(?:mm)?/i.exec(text);
-      if (m) spec.capThicknessMm = Number(m[1]);
-    }
-    if (spec.capBottomElevationMm === null) {
-      const m = /(?:承台底标高|基础底标高|foundation\s*bottom\s*elev(?:ation)?)\s*[:：=]?\s*([+-]?\d+(?:\.\d+)?)\s*(mm|m)?/i.exec(text);
-      if (m) spec.capBottomElevationMm = parseElevationMm(m[1], m[2] || '');
+    const text = cleanStructCadText(String(r.v ?? '')).normalize('NFKC').replace(/−/g,'-');
+    for (const [key,re] of foundationFields) {
+      for (const match of text.matchAll(re)) {
+        const input = text.slice(match.index+match[0].length);
+        const number = /^([+-]?\d+(?:\.\d+)?)\s*(mm|毫米|m|米)?(?![\d.A-Za-z])/i.exec(input);
+        if (!number) {
+          if (/^[约≥≤><]/.test(input)) conflicts.add(key);
+          continue;
+        }
+        if (/^\s*(?:[~至到～/、]|[-+]\s*\d|[,，]\s*[Φφ]?\d)/u.test(input.slice(number[0].length))) {
+          conflicts.add(key);
+          continue;
+        }
+        const raw = Number(number[1]), unit = number[2]?.toLowerCase();
+        const elevation = key.endsWith('ElevationMm');
+        if (key === 'pileLengthMm' && !unit) { conflicts.add(key); continue; }
+        const meters = unit ? unit === 'm' || unit === '米' :
+          elevation && (Math.abs(raw)<=100 || number[1].includes('.'));
+        const mm = Math.round(raw*(meters ? 1000 : 1)*100)/100;
+        if (!boundedMm(mm) || (!elevation && mm<=0) ||
+            (key === 'pileDiameterMm' && (mm<200 || mm>3000)) ||
+            (key === 'capThicknessMm' && (mm<100 || mm>10000))) { conflicts.add(key); continue; }
+        values.get(key).add(mm);
+        if (values.get(key).size > 1) conflicts.add(key);
+      }
     }
   }
-  return spec;
+  const result = { conflicts:[...conflicts] };
+  for (const [key,set] of values) result[key] = set.size === 1 && !conflicts.has(key) ? [...set][0] : null;
+  return result;
 }
 
 export function buildFoundationStageOperations({
@@ -69,15 +74,23 @@ export function buildFoundationStageOperations({
   const pileIds = new Set(revitCatalog?.pileFoundationSymbolIds ?? []);
   const hasCompletePileSpec = Number.isFinite(parsedSpec.pileDiameterMm) &&
     Number.isFinite(parsedSpec.pileTopElevationMm) && Number.isFinite(parsedSpec.pileBottomElevationMm) &&
-    pileIds.size > 0;
+    parsedSpec.pileTopElevationMm > parsedSpec.pileBottomElevationMm && pileIds.size > 0;
+  let pileSpecConflict = false;
   function collect(records, calibration) {
     const inventory = extractStructuralFoundations(records, {
       placementCandidates: true, scaleMmPerUnit: calibration?.scaleMmPerUnit ?? scale
     });
     result.pileCount += inventory.pileCount;
+    if (inventory.unresolvedCapBlocks.length) {
+      pileSpecConflict = true;
+      specBlocker(`${inventory.unresolvedCapBlocks.length} 个承台块未展开出圆形桩位，不能按每块一桩处理。`);
+    }
     if (inventory.pileCount) {
-      if (hasCompletePileSpec) result.resolvedPileSpec = true;
-      else specBlocker(inventory.blockers[0]);
+      const mismatch = inventory.measuredPileDiametersMm.some(d=>d!==parsedSpec.pileDiameterMm);
+      if (!hasCompletePileSpec || mismatch) {
+        pileSpecConflict = true;
+        specBlocker(hasCompletePileSpec ? '桩径说明与图示直径不符，请按桩表分组复核。' : inventory.blockers[0]);
+      }
     }
     if (!calibration) {
       result.skippedCapCount += inventory.capCount;
@@ -127,6 +140,7 @@ export function buildFoundationStageOperations({
     }
   }
 
+  result.resolvedPileSpec = result.pileCount>0 && hasCompletePileSpec && !pileSpecConflict;
   result.alignedCapCount = caps.length;
   const lowest = boundLevels[0];
   const levelId = options.foundationLevelId ?? lowest?.levelId;
@@ -134,7 +148,9 @@ export function buildFoundationStageOperations({
     ? options.foundationElevationMm
     : parsedSpec.capBottomElevationMm;
   const hasExplicitElevation = Number.isFinite(resolvedFoundationElevationMm);
-  const zMm = hasExplicitElevation ? resolvedFoundationElevationMm : lowest?.elevationMm;
+  const capDatumConflict = !hasExplicitElevation && parsedSpec.conflicts.includes('capBottomElevationMm');
+  const zMm = hasExplicitElevation ? resolvedFoundationElevationMm : capDatumConflict ? null : lowest?.elevationMm;
+  if (capDatumConflict && caps.length) specBlocker('承台底标高存在多值或范围，未按最低楼层替代。');
   const usableLevel = validId(levelId) &&
     !(isLiveCatalog && boundLevels.some(level => level.levelId === levelId && level.isSyntheticLevelId === true));
   const capSymbol = id => validId(id) && !pileIds.has(id) && id !== revitCatalog?.wallFoundationTypeId;

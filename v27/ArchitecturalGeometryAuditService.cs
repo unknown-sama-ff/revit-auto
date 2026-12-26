@@ -288,6 +288,7 @@ internal static class ArchitecturalGeometryAuditService
         var fragments = new List<SteelFragmentFinding>();
         var gaps = new List<BeamEndpointGapFinding>();
         var uneven = new List<BeamEndpointGapFinding>();
+        var measurements = deep ? new List<SteelEndpointMeasurement>() : null;
         var stopReasons = new HashSet<string>();
         int candidateCount = 0, examinedEndpoints = 0;
         bool collectionIncomplete = false, stopWork = false;
@@ -507,27 +508,37 @@ internal static class ArchitecturalGeometryAuditService
                 var extremum = a.Points.Max(p=>side*(p-nominal).DotProduct(axisDirection));
                 var rawTipPoints = a.Points.Where(p=>extremum-side*(p-nominal).DotProduct(axisDirection) <= Ft(1))
                     .Select(Point).ToArray();
-                var tipSamples = ArchitecturalGeometryAuditRules.SelectBoundedTipSamples(rawTipPoints, Basis(axisDirection), 16)
-                    .Select(p => new XYZ(Ft(p.X), Ft(p.Y), Ft(p.Z))).ToArray();
+                var tipPoints = ArchitecturalGeometryAuditRules.SelectBoundedTipSamples(rawTipPoints, Basis(axisDirection), 16);
+                var tipSamples = tipPoints.Select(p => new XYZ(Ft(p.X), Ft(p.Y), Ft(p.Z))).ToArray();
                 var endpointName = a.Category == "Column"
                     ? ((a.Start.Z <= a.End.Z) == isStart ? "bottom" : "top")
                     : (isStart ? "start" : "end");
-                if (tipSamples.Length == 0) { Unk(a.Element,"Endpoint", $"{endpointName}: No usable tip vertices for sampling."); continue; }
+                if (tipSamples.Length == 0)
+                {
+                    unknown.Add(new(a.Element.Id.Value, "Endpoint", $"{endpointName}: No usable tip vertices for sampling.",
+                        endpointName, ReasonCode:"no_tip_samples"));
+                    continue;
+                }
                 var anyCandidate = false;
                 var best = double.PositiveInfinity;
                 double? bestMax = null;
                 SteelNative? nearest = null;
                 bool referenceOnly = false;
                 int projectedPointCount = 0;
+                string result = "sampled_contact";
+                string? reasonCode = null;
                 void Pending(string code, string reason)
                 {
+                    result = "unknown";
+                    reasonCode = code;
                     unknown.Add(new(a.Element.Id.Value, "Endpoint", $"{endpointName}: {reason}",
                         endpointName, nearest?.Element.Id.Value, nearest?.Category,
                         double.IsFinite(best) ? Mm(best) : null, bestMax.HasValue ? Mm(bestMax.Value) : null,
                         projectedPointCount, tipSamples.Length, code));
                 }
-                var searchPad = Ft(50);
-                var samplePad = Ft(100);
+                // Broad and narrow phases must cover the same gap interval.
+                var searchPad = Ft(ArchitecturalGeometryAuditRules.EndpointSearchMm);
+                var samplePad = searchPad;
                 var qMinX = Math.Min(nominal.X, tipSamples.Min(p => p.X)) - searchPad;
                 var qMaxX = Math.Max(nominal.X, tipSamples.Max(p => p.X)) + searchPad;
                 var qMinY = Math.Min(nominal.Y, tipSamples.Min(p => p.Y)) - searchPad;
@@ -645,21 +656,34 @@ internal static class ArchitecturalGeometryAuditService
                 else if (projectionUnknown && !(bestMax <= contactEps))
                     Pending("projection_failed", "A face projection failed; contact unresolved.");
                 else if (nearest is null) Pending("no_projection", "Nearby geometry was found but no usable face projection.");
-                else if (bestMax is null || Mm(bestMax.Value) > 100)
+                else if (!ArchitecturalGeometryAuditRules.HasTipArea(tipPoints, Basis(axisDirection)))
+                    Pending("edge_samples_only", "Tip samples span an edge or a point; full contact is unresolved.");
+                else if (bestMax is null || Mm(bestMax.Value) > ArchitecturalGeometryAuditRules.EndpointSearchMm)
                     Pending(bestMax is null ? "partial_projection" : "projection_out_of_range", "Partial or out-of-range face projection; exact contact not established.");
                 else if (ArchitecturalGeometryAuditRules.IsSteelEndpointGap(Mm(best)))
                 {
                     var embedded = EmbeddedAtEndpoint(a, nearest, nominal);
                     if (embedded is null)
                         Pending("intersection_failed", $"End intersection unresolved with {nearest.Element.Id.Value}.");
-                    else if (!embedded.Value)
+                    else if (embedded.Value) result = "embedded";
+                    else
+                    {
+                        result = "gap";
                         gaps.Add(new(a.Element.Id.Value,endpointName,nearest.Category,nearest.Element.Id.Value,Mm(best),
                             "FineSolidTipVertexToFaceSample",bestMax is { } mx ? Mm(mx) : null));
-                    if (stopWork) break;
+                    }
                 }
                 else if (bestMax is { } spread && ArchitecturalGeometryAuditRules.IsSteelEndpointGap(Mm(spread)))
+                {
+                    result = "uneven";
                     uneven.Add(new(a.Element.Id.Value,endpointName,nearest.Category,nearest.Element.Id.Value,Mm(best),
                         "UnevenFaceContactCandidate",Mm(spread)));
+                }
+                measurements?.Add(new(a.Element.Id.Value, endpointName, result, reasonCode,
+                    rawTipPoints.Min(p => p.Z), rawTipPoints.Max(p => p.Z), -Mm(extremum),
+                    tipPoints.Length, projectedPointCount, nearest?.Element.Id.Value, nearest?.Category,
+                    double.IsFinite(best) ? Mm(best) : null, bestMax is { } far ? Mm(far) : null));
+                if (stopWork) break;
             }
             if (!stopWork && endpointsWithoutSupport == 2 && a.Category == "Framing")
             {
@@ -745,12 +769,85 @@ internal static class ArchitecturalGeometryAuditService
             }
             if (stopWork) break;
         }
+        var heads = deep ? new List<FoundationHeadMeasurement>() : null;
+        if (heads is not null && !collectionIncomplete && !stopWork)
+        {
+            var foundations = endpointTargets.Where(m => m.Category == "Foundation").ToArray();
+            var tolerance = Ft(2);
+            foreach (var pile in foundations)
+            {
+                if (watch.Elapsed.TotalSeconds > totalSeconds) { Stop("time_limit"); break; }
+                if (pile.Solids.Count != 1) continue;
+                SteelPoint[] head;
+                double diameter, bottom;
+                try
+                {
+                    var solid = pile.Solids[0];
+                    if (!solid.Faces.OfType<CylindricalFace>().Any()) continue;
+                    if (CollisionCheckService.TryReadFullCylinder(solid,out var reason) is not { } cylinder)
+                    {
+                        Unk(pile.Element,"FoundationProfile",reason);
+                        continue;
+                    }
+                    var a = cylinder.Axis.Start;
+                    var b = cylinder.Axis.End;
+                    head = ArchitecturalGeometryAuditRules.FoundationHeadSamples(
+                        new(a.X,a.Y,a.Z), new(b.X,b.Y,b.Z), cylinder.RadiusMm, solid.Volume * 304.8 * 304.8 * 304.8);
+                    diameter = 2 * cylinder.RadiusMm;
+                    bottom = Math.Min(a.Z,b.Z);
+                }
+                catch { Unk(pile.Element,"FoundationProfile","Native foundation cylinder could not be verified."); continue; }
+                if (head.Length == 0)
+                {
+                    Unk(pile.Element,"FoundationProfile","Cylinder is not vertical or the measured volume is inconsistent.");
+                    continue;
+                }
+                var points = head.Select(p => new XYZ(Ft(p.X),Ft(p.Y),Ft(p.Z))).ToArray();
+                var contacts = new List<long>();
+                var incomplete = false;
+                foreach (var target in foundations)
+                {
+                    if (target.Min!.X > points[0].X+tolerance) break;
+                    if (target.Element.Id == pile.Element.Id || !Contains(target,points[0],tolerance)) continue;
+                    if (pairs >= maxPairs || watch.Elapsed.TotalSeconds > totalSeconds)
+                    { Stop(pairs >= maxPairs ? "pair_limit" : "time_limit"); break; }
+                    pairs++;
+                    try
+                    {
+                        // Require all nine points on the same trimmed underside.
+                        // Neither a bounding box nor a matching elevation proves contact.
+                        foreach (var face in target.Solids.SelectMany(s=>s.Faces.OfType<PlanarFace>()))
+                        {
+                            if (face.FaceNormal.Z > -0.999999 || Math.Abs(face.Origin.Z-points[0].Z) > tolerance) continue;
+                            bool all = true;
+                            foreach (var p in points)
+                            {
+                                if (projections >= maxProjections || watch.Elapsed.TotalSeconds > totalSeconds)
+                                { Stop(projections >= maxProjections ? "projection_limit" : "time_limit"); all = false; break; }
+                                projections++;
+                                var hit = face.Project(p);
+                                if (hit is null || !double.IsFinite(hit.Distance) || hit.Distance > tolerance || !face.IsInside(hit.UVPoint))
+                                { all = false; break; }
+                            }
+                            if (stopWork) break;
+                            if (all) { contacts.Add(target.Element.Id.Value); break; }
+                        }
+                    }
+                    catch { incomplete = true; }
+                    if (stopWork) break;
+                }
+                heads.Add(new(pile.Element.Id.Value,head[0].X,head[0].Y,head[0].Z,bottom,diameter,
+                    head.Length,contacts.ToArray(),incomplete || stopWork));
+                if (stopWork) break;
+            }
+        }
         var frameDatumSteps = ArchitecturalGeometryAuditRules.ScreenSteelFrameDatumSteps(profiles);
         if (frameDatumSteps.Length == ArchitecturalGeometryAuditRules.MaxFindingsPerKind) stopReasons.Add("datum_step_result_limit");
         var coverage = new SteelGeometryCoverage(candidateCount, members.Count, maxMembers, structural.Length,
             examinedEndpoints, pairs, booleans, projections, stopReasons.Order().ToArray());
         return new(beams.ToArray(),columns.ToArray(),fragments.ToArray(),gaps.ToArray(),unknown.ToArray(),profiles.ToArray(),
-            stopReasons.Count > 0, duplicateEnvelopes.ToArray(),splices.ToArray(),frameDatumSteps,coverage,uneven.ToArray());
+            stopReasons.Count > 0, duplicateEnvelopes.ToArray(),splices.ToArray(),frameDatumSteps,coverage,uneven.ToArray(),
+            measurements?.ToArray(),heads?.ToArray());
     }
 
     private static (double NormalX, double NormalY)[]? ReadPaintedColumnFaceNormals(

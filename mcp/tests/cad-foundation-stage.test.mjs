@@ -140,6 +140,27 @@ test('extractFoundationSpecFromNotes parses pile and cap elevations and unblocks
   assert.deepEqual(stage.capSizeGroups, [{ sizeKey: '2000X1600', widthMm: 2000, depthMm: 1600, count: 1 }]);
 });
 
+test('foundation notes keep explicit metre units and reject conflicting or incomplete schedules', () => {
+  const r = extractFoundationSpecFromNotes([{t:'TEXT',v:'桩顶标高 +120.000m，桩底标高 -300mm，承台厚1.25米，桩长18m，桩长 18000mm'}]);
+  assert.equal(r.pileTopElevationMm,120000);
+  assert.equal(r.pileBottomElevationMm,-300);
+  assert.equal(r.capThicknessMm,1250);
+  assert.equal(r.pileLengthMm,18000);
+  assert.deepEqual(r.conflicts,[]);
+  const conflict = extractFoundationSpecFromNotes([{t:'MTEXT',v:'桩长18m~25m，桩径700mm，桩径750mm，承台厚1400mm，承台高1200mm'}]);
+  assert.equal(conflict.pileLengthMm,null);
+  assert.equal(conflict.pileDiameterMm,null);
+  assert.equal(conflict.capThicknessMm,null);
+  const records = [cap(0,0),pile,{t:'TEXT',v:'桩径800mm，桩顶标高-1.2m，桩底标高-20m，承台底标高-1.2m，承台底标高-2.3m'}];
+  const stage = buildFoundationStageOperations({structRecords:records, boundLevels,
+    revitCatalog:{pileFoundationSymbolIds:[11]},options:{allowUnalignedFoundations:true,syntheticFoundationSymbolId:22}});
+  assert.equal(stage.resolvedPileSpec,false);
+  assert.equal(stage.resolvedCapSpec,false);
+  assert.equal(stage.operations.length,0);
+  assert.ok(stage.blockers.some(b=>b.message.includes('桩径说明')));
+  assert.ok(stage.blockers.some(b=>b.message.includes('承台底标高')));
+});
+
 test('buildDatumOperations detects unmatched redundant template levels without creating duplicate matches', () => {
   const res = buildDatumOperations(
     [{ floorKey: '1F', name: '1F', elevationMm: 0 }, { floorKey: '2F', name: '2F', elevationMm: 5100 }],

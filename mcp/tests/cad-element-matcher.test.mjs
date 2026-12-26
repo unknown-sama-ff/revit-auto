@@ -275,6 +275,13 @@ function anchoredPairs(cad, model) {
   }).beams;
 }
 
+test('a reversed width/depth beam section must not pass as a rotated column', () => {
+  const match=anchoredPairs([cadSpan(10000,8000,{widthMm:600,depthMm:200})],[modelSpan(25,10000,8000)]);
+  assert.equal(match.sectionMismatchCount,1);
+  assert.equal(match.sectionMismatches[0].cadSection,'600×200');
+  assert.equal(match.sectionMismatches[0].revitSection,'200×600');
+});
+
 test('diagonal CAD beam and axis framing cannot silently pair even with equal width', () => {
   const diag = cadSpan(3000, 8000, { dx: 1850, dy: 1850, spanMm: 2616 });
   const vertical = modelSpan(7, 4100, 7930, 200, 1440, 'L_200x400');

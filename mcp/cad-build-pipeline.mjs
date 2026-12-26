@@ -1,7 +1,7 @@
 import { planCadFamilyAutoload } from './cad-family-autoload.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { readCadText, prepareArtifactPath, writeNewArtifact, within, verifyCadPreflightGeometry } from './local-files.mjs';
+import { readCadText, prepareArtifactPath, writeNewArtifact, within, readCadGeometrySource } from './local-files.mjs';
 import { runCadPreflight } from './cad-preflight.mjs';
 import { draftCadMappingSpec } from './cad-mapping-spec.mjs';
 import { extractCadSemantics } from './cad-semantic-extractor.mjs';
@@ -1427,13 +1427,14 @@ export function renderBuildPipelineMarkdownReport(result) {
 
 async function discoverInputFiles(input, allowLocalFs) {
   const discovered = [];
-  const pushFile = (p, label, explicitRole) => {
+  const pushFile = (p, label, explicitRole, { allowManifest = false } = {}) => {
     const ext = path.extname(p).toLowerCase();
-    if (!['.jsonl', '.dwg', '.dxf'].includes(ext)) return;
+    const isShardedManifest = allowManifest && path.basename(p).toLowerCase() === 'manifest.json';
+    if (!['.jsonl', '.dwg', '.dxf'].includes(ext) && !isShardedManifest) return;
     discovered.push({
       path: path.resolve(p),
-      label: label || path.basename(p),
-      ext,
+      label: label || (isShardedManifest ? path.basename(path.dirname(path.resolve(p))) : path.basename(p)),
+      ext: isShardedManifest ? '.manifest' : ext,
       explicitRole: explicitRole || null
     });
   };
@@ -1459,9 +1460,9 @@ async function discoverInputFiles(input, allowLocalFs) {
   if (Array.isArray(input.files)) {
     for (const item of input.files) {
       if (typeof item === 'string' && item.trim()) {
-        pushFile(item.trim(), null, null);
+        pushFile(item.trim(), null, null, { allowManifest: true });
       } else if (item && typeof item === 'object' && typeof item.path === 'string' && item.path.trim()) {
-        pushFile(item.path.trim(), item.label || null, item.role || null);
+        pushFile(item.path.trim(), item.label || null, item.role || null, { allowManifest: true });
       }
     }
   }
@@ -1482,28 +1483,7 @@ async function discoverInputFiles(input, allowLocalFs) {
 }
 
 async function readJsonlFileRecords(filePath, allowLocalFs) {
-  let raw;
-  if (allowLocalFs) {
-    const resolved = await fs.realpath(filePath);
-    const bytes = await fs.readFile(resolved);
-    await verifyCadPreflightGeometry(resolved, bytes);
-    raw = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-  } else {
-    raw = await readCadText(filePath, '.jsonl');
-  }
-  const records = [];
-  for (const [index, line] of raw.split(/\r?\n/).entries()) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    let parsed;
-    try { parsed = JSON.parse(trimmed); } catch { parsed = null; }
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      throw Object.assign(new Error(`Invalid CAD geometry record (line ${index + 1}).`), { code: 'cad_geometry_incomplete' });
-    }
-    records.push(parsed);
-  }
-  if (!records.length) throw Object.assign(new Error('Empty CAD geometry file.'), { code: 'cad_geometry_incomplete' });
-  return records;
+  return (await readCadGeometrySource(filePath, { allowLocalFs })).records;
 }
 
 /**
@@ -1539,7 +1519,7 @@ export async function runCadBuildPipeline(input = {}, internalOptions = {}) {
       throw Object.assign(new Error('No .jsonl, .dwg, or .dxf CAD files found in inputDir / files.'), { code: 'no_cad_inputs' });
     }
     for (const f of files) {
-      if (f.ext === '.jsonl') {
+      if (f.ext === '.jsonl' || f.ext === '.manifest') {
         const records = await readJsonlFileRecords(f.path, allowLocalFs);
         loadedSources.push({ label: f.label, path: f.path, explicitRole: f.explicitRole, records });
       } else if ((f.ext === '.dwg' || f.ext === '.dxf') && input.extractDwg === true) {
@@ -1549,7 +1529,9 @@ export async function runCadBuildPipeline(input = {}, internalOptions = {}) {
             code: 'cad_coordinate_shift_required', details: pf.coordinateSafety
           });
         }
-        const extractedPath = pf?.sourceEvidence?.geometryJsonlPath;
+        const extractedPath = pf?.sourceEvidence?.sharded && pf?.sourceEvidence?.manifestPath
+          ? pf.sourceEvidence.manifestPath
+          : pf?.sourceEvidence?.geometryJsonlPath;
         if (extractedPath) {
           const records = await readJsonlFileRecords(extractedPath, true);
           loadedSources.push({ label: f.label, path: extractedPath, explicitRole: f.explicitRole, records });
@@ -1699,7 +1681,8 @@ export async function runCadBuildPipeline(input = {}, internalOptions = {}) {
   }
 
   // Step 6: Run unified multi-story Arch + Struct + Stair orchestration (zero manual calibration!)
-  const structRecords = byRole.struct_framing.flatMap(s => s.records);
+  const structRecords = byRole.struct_framing.flatMap((s, i) =>
+    s.records.map(r => ({...r, cadSourceIndex:i + 1})));
   const stairRecords = byRole.arch_stair_detail.flatMap(s => s.records);
   const scheduleRecords = byRole.arch_notes_schedule.flatMap(s => s.records);
 
@@ -1767,6 +1750,11 @@ export async function runCadBuildPipeline(input = {}, internalOptions = {}) {
     blockers.push({ severity: 'P0', category: 'missing_arch_plans', message: '未识别到建筑平面图，无法建立建筑主体墙柱与全局定位轴网。' });
   }
 
+  const unresolvedBeamElevationCount = orchestrationResult.summary?.unresolvedBeamElevationCount ?? 0;
+  if (unresolvedBeamElevationCount) {
+    blockers.push({ severity:'P1', category:'beam_elevation_unresolved',
+      message: `${unresolvedBeamElevationCount} 处梁标高缺少唯一依据，未生成对应梁。请按层核对标注归属和斜梁两端标高。` });
+  }
   const curtainTypeId = revitCatalog?.curtainWallTypeId;
   let curtainTypeSetup = null;
   const unmatchedSpecialtyCount = (orchestrationResult.floors ?? [])
@@ -2072,6 +2060,7 @@ export async function runCadBuildPipeline(input = {}, internalOptions = {}) {
       structFusedFloorCount: orchestrationResult.structuralAlignment?.summary?.fusedFloorCount ?? 0,
       structBeamsExtracted: orchestrationResult.summary?.structuralBeamsExtracted ?? 0,
       structBeamsEmitted: orchestrationResult.summary?.structuralBeamsEmitted ?? 0,
+      unresolvedBeamElevationCount,
       structFoundationPileCount: foundationInv?.pileCount ?? 0,
       structFoundationCapCount: foundationInv?.capCount ?? 0,
       structFoundationCapsEmitted: foundationStage.operations.length,

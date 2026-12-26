@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
-import { permittedPath, verifyCadPreflightDigest } from './local-files.mjs';
+import { permittedPath, readCadShardedGeometry, verifyCadPreflightDigest } from './local-files.mjs';
 import { modelEntityBounds } from './cad-preflight.mjs';
 import { cadBlockName, collectCadXrefs, decodeHatchBoundary, readLeader } from './cad-dxf-evidence.mjs';
 
@@ -43,7 +43,9 @@ const cmp = (a,b) => a < b ? -1 : a > b ? 1 : 0;
 async function scan(file, signal, visit) {
   signal?.throwIfAborted();
   const resolved = await permittedPath(file);
-  if (path.extname(resolved).toLowerCase() !== '.jsonl') throw error('invalid_cad_file', 'Expected a geometry JSONL file.');
+  const ext = path.extname(resolved).toLowerCase();
+  const isShardedManifest = path.basename(resolved).toLowerCase() === 'manifest.json';
+  if (ext !== '.jsonl' && !isShardedManifest) throw error('invalid_cad_file', 'Expected a geometry JSONL file or sharded preflight manifest.json.');
   const absolute = path.resolve(file);
   if (path.relative(absolute, resolved)) throw error('cad_path_alias', 'Linked CAD paths are forbidden.');
   let parent = path.parse(absolute).root;
@@ -53,6 +55,25 @@ async function scan(file, signal, visit) {
   }
   const stat = await fs.lstat(resolved, { bigint:true });
   if (!stat.isFile() || stat.nlink !== 1n) throw error('invalid_cad_file', 'Expected an ordinary unlinked file.');
+  if (isShardedManifest) {
+    const drawing = await readCadShardedGeometry(resolved, { allowLocalFs: true });
+    const after = await fs.lstat(resolved, { bigint: true });
+    if (!after.isFile() || ['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs'].some(k => after[k] !== stat[k]) || after.nlink !== 1n) {
+      throw changed();
+    }
+    let lines = 0;
+    for (const row of drawing.records) {
+      if (lines % 4096 === 0) signal?.throwIfAborted();
+      lines++;
+      if (!row || typeof row !== 'object' || Array.isArray(row) || !typeOf(row)) {
+        throw error('invalid_cad_record', 'Expected a CAD JSONL object at record ' + lines);
+      }
+      visit(row, lines, 0);
+    }
+    if (!lines) throw error('invalid_cad_record', 'Empty CAD geometry snapshot.');
+    const totalBytes = (drawing.manifest?.parts ?? []).reduce((s, p) => s + (Number(p.geometryBytes) || 0), 0);
+    return { sha256: drawing.geometrySha256, bytes: totalBytes, lines, sharded: true, partCount: drawing.partCount };
+  }
   const fd = await fs.open(resolved, 'r');
   try {
     const check = async () => {

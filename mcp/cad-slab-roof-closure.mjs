@@ -84,6 +84,13 @@ function containsContour(outer, inner, tolerance = EPS) {
   });
 }
 
+// Use the same edge/intersection test as the closure engine. Both endpoints
+// can be inside a concave perimeter while the segment crosses its recess.
+export function segmentsOutsidePlanarContour(boundary, segments, toleranceMm = 1) {
+  return segments.filter(({ x1, y1, x2, y2 }) =>
+    !containsContour(boundary, [xy(x1, y1), xy(x2, y2)], toleranceMm));
+}
+
 // Sweep by lower X bounds and discard pairs outside the expanded Y intervals.
 function forNearbyPairs(segments, padding, visit) {
   const boxes = segments.map(([a, b], i) => ({

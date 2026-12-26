@@ -1,4 +1,4 @@
-import { readCadText, writeNewArtifact } from './local-files.mjs';
+import { readCadGeometrySource, writeNewArtifact } from './local-files.mjs';
 import { cadBlockName, collectCadXrefs, decodeHatchBoundary, readLeader } from './cad-dxf-evidence.mjs';
 
 import { buildExpectedScopeLedger, scopeFloorKey } from './cad-expected-scope.mjs';
@@ -230,16 +230,155 @@ function detailSillHeights(textRecords) {
   return heights;
 }
 
+const SCHEDULE_TITLE_RE = /门表|窗表|门窗表|防火卷帘表|百叶表/;
+const isConciseScheduleTitle = text =>
+  typeof text === 'string' && text.length <= 24 && !/[。；;]$/.test(text) && SCHEDULE_TITLE_RE.test(text);
+
+function medianNum(vals) {
+  if (!vals.length) return 0;
+  const s = [...vals].sort((a, b) => a - b);
+  const mid = Math.floor(s.length / 2);
+  return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
+}
+
+function parseScheduleRow(t, rowItems, cols) {
+  const { totCol, sizeCol, sillCol, typeCol, noteCol, floorCols } = cols;
+  // Adjacent quantity columns can be much closer than a text width. Assign
+  // each numeric cell to only its nearest header. Never choose by input order.
+  const columns = [...floorCols, ...(totCol ? [totCol] : [])];
+  const quantityCells = new Map(columns.map(c => [c, []]));
+  let ambiguousCells = false;
+  const isFloorDash = text => /^[-—－–\/]$/.test(text);
+  for (const c of rowItems) {
+    const isNum = /^\d+$/.test(c.text);
+    const isDash = isFloorDash(c.text);
+    if ((!isNum && !isDash) || !columns.length) continue;
+    const distances = columns.map(col => Math.abs(c.x - col.x));
+    const closest = Math.min(...distances);
+    const col = columns[distances.indexOf(closest)];
+    if (isDash && col === totCol) continue;
+    if (closest >= (col === totCol ? 700 : 260)) continue;
+    if (distances.indexOf(closest) !== distances.lastIndexOf(closest)) {
+      ambiguousCells = true;
+      continue;
+    }
+    quantityCells.get(col).push(c);
+  }
+  const totals = quantityCells.get(totCol) ?? [];
+  const totCell = totals.length === 1 ? totals[0] : null;
+  const sizeCell = sizeCol
+    ? rowItems.find(c => Math.abs(c.x - sizeCol.x) < 1200 && /\d+\s*[xX×\*]\s*\d+/.test(c.text))
+    : rowItems.find(c => /\d{3,5}\s*[xX×\*]\s*\d{3,5}/.test(c.text));
+  const sillCell = sillCol
+    ? rowItems.find(c => Math.abs(c.x - sillCol.x) < 900 && /^\+?\d+(?:\.\d+)?\s*(?:mm|m)?$/i.test(c.text))
+    : null;
+  const typeCell = typeCol
+    ? rowItems.find(c => Math.abs(c.x - typeCol.x) < 1200 && c.text !== '-' && c.text.length >= 2)
+    : null;
+  const noteCell = noteCol
+    ? rowItems.find(c => Math.abs(c.x - noteCol.x) < 2500 && c.text !== '-' && c.text.length >= 2)
+    : null;
+  let perFloorQty = null;
+  const floorQuantities = [];
+  if (floorCols.length > 0) {
+    const floorMap = {};
+    for (const fc of floorCols) {
+      const cells = quantityCells.get(fc);
+      const cell = cells.length === 1 ? cells[0] : null;
+      const cellQty = cell ? (isFloorDash(cell.text) ? 0 : Number(cell.text)) : null;
+      floorQuantities.push({
+        floorKey: scopeFloorKey(fc.text),
+        columnHandle: fc.handle,
+        columnCoordinates: fc.coordinates,
+        quantity: cellQty,
+        quantityHandle: cell?.handle,
+        quantityCoordinates: cell?.coordinates
+      });
+      if (cellQty !== null && cellQty > 0) {
+        floorMap[fc.text.toUpperCase()] = cellQty;
+      }
+    }
+    if (Object.keys(floorMap).length > 0) perFloorQty = floorMap;
+  }
+  const rowText = rowItems.map(c => c.text).join(' ');
+  const cls = classifyOpeningCode(t.text, rowText);
+  const sillHeightMm = parseSillHeight(sillCell?.text) ?? openingSillCallout(rowText);
+  let widthMm = cls.widthMm;
+  let heightMm = cls.heightMm;
+  if (sizeCell) {
+    const sm = /(\d{3,5})\s*[xX×\*]\s*(\d{3,5})/.exec(sizeCell.text);
+    if (sm) {
+      widthMm = Number(sm[1]);
+      heightMm = Number(sm[2]);
+    }
+  }
+  const qty = totCell ? Number(totCell.text) : 0;
+  const entry = {
+    ...cls,
+    widthMm,
+    heightMm,
+    sillHeightMm,
+    ...(perFloorQty ? { perFloorQty } : {}),
+    ...(typeCell ? { typeNote: typeCell.text } : {}),
+    ...(noteCell ? { notes: noteCell.text } : {}),
+    expectedLeafMode: ['door', 'fire_door', 'steel_door', 'aluminum_glass_door'].includes(cls.category) && widthMm
+      ? (widthMm >= 1400 ? 'double' : 'single')
+      : cls.expectedLeafMode,
+    scheduleQty: qty
+  };
+  const quantityIssue = ambiguousCells || totals.length !== 1
+    ? 'schedule_total_unverified'
+    : (floorQuantities.length && !validFloorQuantities(floorQuantities, qty)
+      ? 'schedule_floor_quantities_unverified'
+      : null);
+  const scheduleRow = {
+    src: t.src,
+    code: entry.code,
+    handle: t.handle,
+    coordinates: t.coordinates,
+    quantity: totCell ? qty : null,
+    quantityHandle: totCell?.handle,
+    quantityCoordinates: totCell?.coordinates,
+    ...(floorQuantities.length ? { floorQuantities } : {}),
+    quantityIssue
+  };
+  return { entry, scheduleRow, qty, hasSize: Boolean(sizeCell), hasTotal: Boolean(totCell), floorValid: !quantityIssue };
+}
+
 function parseScheduleTables(textRecords) {
-  const headers = textRecords.filter(t => t.text === '设计编号' || t.text === '门窗编号' || t.text === '编号');
+  const headers = textRecords
+    .filter(t => t.text === '设计编号' || t.text === '门窗编号' || t.text === '编号')
+    .sort((a, b) => String(a.src).localeCompare(String(b.src)) || b.y - a.y || a.x - b.x);
   const tables = [];
   const codeMap = new Map();
   const scheduleRows = [];
+  const claimedCodeItems = new Set();
+  const templates = [];
 
   for (const hdr of headers) {
+    // Stop vertically stacked tables before the next lower table header/title in the same column.
+    const lowerHeaders = headers.filter(other =>
+      other !== hdr && other.src === hdr.src &&
+      Math.abs(other.x - hdr.x) <= 2000 && other.y < hdr.y - 300
+    );
+    const nextLower = lowerHeaders.length
+      ? lowerHeaders.reduce((best, cur) => (cur.y > best.y ? cur : best))
+      : null;
+    let minY = hdr.y - 35000;
+    if (nextLower) {
+      const lowerTitles = textRecords.filter(t =>
+        t.src === hdr.src && t.x >= hdr.x - 1500 && t.x <= hdr.x + 17000 &&
+        t.y > nextLower.y && t.y <= nextLower.y + 1500 && isConciseScheduleTitle(t.text)
+      );
+      const lowerTop = lowerTitles.length
+        ? Math.max(...lowerTitles.map(t => t.y))
+        : nextLower.y + 200;
+      minY = Math.max(minY, lowerTop - 100);
+    }
+
     const sub = textRecords.filter(t =>
       t.src === hdr.src && t.x >= hdr.x - 1500 && t.x <= hdr.x + 17000 &&
-      t.y >= hdr.y - 35000 && t.y <= hdr.y + 2000
+      t.y >= minY && t.y <= hdr.y + 2000
     );
     const headerBand = sub.filter(t => Math.abs(t.y - hdr.y) < 450);
     const totCol = headerBand.find(t => /^总计$|^合计$|^总数$|^数量$/.test(t.text)) ?? sub.find(t => /^总计$|^合计$|^总数$|^数量$/.test(t.text));
@@ -253,107 +392,177 @@ function parseScheduleTables(textRecords) {
       .filter(t => t.x > hdr.x + 1200 && (!totCol || t.x < totCol.x - 150) &&
         /^(?:B[1-9]\d*|[1-9]\d{0,2}F|RF|MEZZ|MRF)$/u.test(scopeFloorKey(t.text)))
       .sort((a, b) => a.x - b.x);
-    const titleObj = sub.find(t => /门表|窗表|门窗表|防火卷帘表/.test(t.text));
+    const titleCandidates = sub
+      .filter(t => t.y >= hdr.y - 100 && t.y <= hdr.y + 2000 && isConciseScheduleTitle(t.text))
+      .sort((a, b) => Math.abs(a.y - hdr.y) - Math.abs(b.y - hdr.y));
+    const titleObj = titleCandidates[0] ?? null;
+
     const rows = [];
+    const matchedCodeXs = [];
+    const matchedRowYs = [];
     let totalQty = 0;
 
     for (const t of sub) {
       if (Math.abs(t.x - hdr.x) > 900 || t.y >= hdr.y - 150) continue;
       if (!parseCodeDimensions(t.text.toUpperCase())) continue;
       const rowItems = sub.filter(c => Math.abs(c.y - t.y) < 180);
-      // Adjacent quantity columns can be much closer than a text width. Assign
-      // each numeric cell to only its nearest header. Never choose by input order.
-      const columns = [...floorCols,...(totCol?[totCol]:[])];
-      const quantityCells = new Map(columns.map(c=>[c,[]]));
-      let ambiguousCells = false;
-      for (const c of rowItems) {
-        if (!/^\d+$/.test(c.text) || !columns.length) continue;
-        const distances=columns.map(col=>Math.abs(c.x-col.x));
-        const closest=Math.min(...distances);
-        const col=columns[distances.indexOf(closest)];
-        if (closest >= (col===totCol?700:260)) continue;
-        if (distances.indexOf(closest)!==distances.lastIndexOf(closest)) {
-          ambiguousCells=true;
-          continue;
-        }
-        quantityCells.get(col).push(c);
-      }
-      const totals=quantityCells.get(totCol)??[];
-      const totCell=totals.length===1?totals[0]:null;
-      const sizeCell = sizeCol
-        ? rowItems.find(c => Math.abs(c.x - sizeCol.x) < 1200 && /\d+\s*[xX×\*]\s*\d+/.test(c.text))
-        : rowItems.find(c => /\d{3,5}\s*[xX×\*]\s*\d{3,5}/.test(c.text));
-      const sillCell = sillCol
-        ? rowItems.find(c => Math.abs(c.x - sillCol.x) < 900 && /^\+?\d+(?:\.\d+)?\s*(?:mm|m)?$/i.test(c.text))
-        : null;
-      const typeCell = typeCol
-        ? rowItems.find(c => Math.abs(c.x - typeCol.x) < 1200 && c.text !== '-' && c.text.length >= 2)
-        : null;
-      const noteCell = noteCol
-        ? rowItems.find(c => Math.abs(c.x - noteCol.x) < 2500 && c.text !== '-' && c.text.length >= 2)
-        : null;
-      let perFloorQty = null;
-      const floorQuantities=[];
-      if (floorCols.length > 0) {
-        const floorMap = {};
-        for (const fc of floorCols) {
-          const cells=quantityCells.get(fc);
-          const cell=cells.length===1?cells[0]:null;
-          floorQuantities.push({floorKey:scopeFloorKey(fc.text),columnHandle:fc.handle,columnCoordinates:fc.coordinates,
-            quantity:cell?Number(cell.text):null,quantityHandle:cell?.handle,quantityCoordinates:cell?.coordinates});
-          if (cell) {
-            const n = Number(cell.text);
-            if (n > 0) floorMap[fc.text.toUpperCase()] = n;
-          }
-        }
-        if (Object.keys(floorMap).length > 0) perFloorQty = floorMap;
-      }
-      const rowText = rowItems.map(c => c.text).join(' ');
-      const cls = classifyOpeningCode(t.text, rowText);
-      const sillHeightMm = parseSillHeight(sillCell?.text) ?? openingSillCallout(rowText);
-      let widthMm = cls.widthMm;
-      let heightMm = cls.heightMm;
-      if (sizeCell) {
-        const sm = /(\d{3,5})\s*[xX×\*]\s*(\d{3,5})/.exec(sizeCell.text);
-        if (sm) {
-          widthMm = Number(sm[1]);
-          heightMm = Number(sm[2]);
-        }
-      }
-      const qty = totCell ? Number(totCell.text) : 0;
-      totalQty += qty;
-      const entry = {
-        ...cls,
-        widthMm,
-        heightMm,
-        sillHeightMm,
-        ...(perFloorQty ? { perFloorQty } : {}),
-        ...(typeCell ? { typeNote: typeCell.text } : {}),
-        ...(noteCell ? { notes: noteCell.text } : {}),
-        expectedLeafMode: ['door', 'fire_door', 'steel_door', 'aluminum_glass_door'].includes(cls.category) && widthMm
-          ? (widthMm >= 1400 ? 'double' : 'single')
-          : cls.expectedLeafMode,
-        scheduleQty: qty
-      };
-      rows.push(entry);
-      scheduleRows.push({
-        src:t.src,code:entry.code,handle:t.handle,coordinates:t.coordinates,quantity:totCell ? qty : null,
-        quantityHandle:totCell?.handle,quantityCoordinates:totCell?.coordinates,
-        ...(floorQuantities.length?{floorQuantities}:{}),
-        quantityIssue:ambiguousCells || totals.length!==1 ? 'schedule_total_unverified' :
-          floorQuantities.length && !validFloorQuantities(floorQuantities,qty) ? 'schedule_floor_quantities_unverified' : null
-      });
-      const existing = codeMap.get(entry.code);
-      if (!existing || qty > existing.scheduleQty) codeMap.set(entry.code, entry);
+      const parsed = parseScheduleRow(t, rowItems, { totCol, sizeCol, sillCol, typeCol, noteCol, floorCols });
+      claimedCodeItems.add(t);
+      matchedCodeXs.push(t.x);
+      matchedRowYs.push(t.y);
+      totalQty += parsed.qty;
+      rows.push(parsed.entry);
+      scheduleRows.push(parsed.scheduleRow);
+      const existing = codeMap.get(parsed.entry.code);
+      if (!existing || parsed.qty > existing.scheduleQty) codeMap.set(parsed.entry.code, parsed.entry);
     }
 
     if (rows.length > 0) {
+      const title = titleObj?.text || '未命名门窗表';
       tables.push({
-        title: titleObj?.text || '未命名门窗表',
+        title,
         anchor: { x: hdr.x, y: hdr.y },
         typeCount: rows.length,
         totalQuantity: totalQty
       });
+      if (totCol) {
+        templates.push({
+          src: hdr.src,
+          title,
+          hdrX: hdr.x,
+          hdrY: hdr.y,
+          codeOffsetX: medianNum(matchedCodeXs.map(x => x - hdr.x)),
+          minY: Math.min(...matchedRowYs),
+          maxY: Math.max(...matchedRowYs),
+          totCol,
+          sizeCol,
+          sillCol,
+          typeCol,
+          noteCol,
+          floorCols
+        });
+      }
+    }
+  }
+
+  // Detect headerless side-by-side continuation columns (续栏) that share a
+  // parsed table's exact column geometry and pass floor-sum verification.
+  if (templates.length > 0) {
+    const bySrc = new Map();
+    for (const tpl of templates) {
+      if (!bySrc.has(tpl.src)) bySrc.set(tpl.src, []);
+      bySrc.get(tpl.src).push(tpl);
+    }
+    for (const [src, srcTemplates] of bySrc.entries()) {
+      const srcTexts = textRecords.filter(t => t.src === src);
+      const unclaimed = srcTexts.filter(t => !claimedCodeItems.has(t) && parseCodeDimensions(t.text.toUpperCase()));
+      if (unclaimed.length < 2) continue;
+
+      // Group unclaimed opening-code cells into vertical X columns (±600 mm)
+      const sortedByX = [...unclaimed].sort((a, b) => a.x - b.x || b.y - a.y);
+      const xGroups = [];
+      for (const item of sortedByX) {
+        const last = xGroups.at(-1);
+        if (last && Math.abs(item.x - last.anchorX) <= 600) {
+          last.items.push(item);
+          last.anchorX = medianNum(last.items.map(x => x.x));
+        } else {
+          xGroups.push({ anchorX: item.x, items: [item] });
+        }
+      }
+
+      for (const grp of xGroups) {
+        if (grp.items.length < 2) continue;
+        // Deduplicate rows at the same Y (<180 mm) and sort top-to-bottom
+        const byY = [...grp.items].sort((a, b) => b.y - a.y || a.x - b.x);
+        const rowsInCol = [];
+        for (const item of byY) {
+          if (!rowsInCol.length || Math.abs(rowsInCol.at(-1).y - item.y) >= 180) {
+            rowsInCol.push(item);
+          }
+        }
+        if (rowsInCol.length < 2) continue;
+
+        const dys = [];
+        for (let i = 1; i < rowsInCol.length; i++) dys.push(rowsInCol[i - 1].y - rowsInCol[i].y);
+        const medDy = medianNum(dys);
+        if (medDy < 150 || medDy > 1500) continue;
+
+        // Split into contiguous vertical blocks if separated by a large gap
+        const splitGap = Math.max(2500, medDy * 4);
+        const blocks = [[rowsInCol[0]]];
+        for (let i = 1; i < rowsInCol.length; i++) {
+          if (rowsInCol[i - 1].y - rowsInCol[i].y > splitGap) blocks.push([rowsInCol[i]]);
+          else blocks.at(-1).push(rowsInCol[i]);
+        }
+
+        for (const block of blocks) {
+          if (block.length < 2) continue;
+          const colX = medianNum(block.map(r => r.x));
+          const blockTop = block[0].y;
+          const blockBot = block.at(-1).y;
+          const bandTexts = srcTexts.filter(t =>
+            t.x >= colX - 1200 && t.x <= colX + 17500 &&
+            t.y >= blockBot - 250 && t.y <= blockTop + 250
+          );
+
+          // Evaluate each template on this source by column offset projection + floor-sum agreement
+          let best = null;
+          for (const tpl of srcTemplates) {
+            const projHdrX = colX - tpl.codeOffsetX;
+            const shiftCol = c => (c ? { ...c, x: projHdrX + (c.x - tpl.hdrX) } : null);
+            const projCols = {
+              totCol: shiftCol(tpl.totCol),
+              sizeCol: shiftCol(tpl.sizeCol),
+              sillCol: shiftCol(tpl.sillCol),
+              typeCol: shiftCol(tpl.typeCol),
+              noteCol: shiftCol(tpl.noteCol),
+              floorCols: tpl.floorCols.map(shiftCol)
+            };
+            const parsedRows = block.map(t => {
+              const rowItems = bandTexts.filter(c => Math.abs(c.y - t.y) < 180);
+              return { t, parsed: parseScheduleRow(t, rowItems, projCols) };
+            });
+            const withSizeAndTot = parsedRows.filter(x => x.parsed.hasSize && x.parsed.hasTotal).length;
+            const validCount = parsedRows.filter(x => x.parsed.floorValid && x.parsed.hasTotal).length;
+            const ratio = withSizeAndTot / block.length;
+            const validRatio = validCount / block.length;
+            if (withSizeAndTot < 2 || ratio < 0.7 || (tpl.floorCols.length > 0 && (validCount < 2 || validRatio < 0.6))) continue;
+            // Prefer highest valid count, then matching category family (e.g. 窗表 for C/LBY/FC rows), then closest distance
+            const dist = Math.hypot(colX - tpl.hdrX, (blockTop + blockBot) / 2 - tpl.hdrY);
+            const windowish = parsedRows.filter(x => /window|louver/.test(x.parsed.entry.category)).length > block.length / 2;
+            const doorish = parsedRows.filter(x => /door/.test(x.parsed.entry.category)).length > block.length / 2;
+            const titleBonus = (windowish && /窗表/.test(tpl.title)) || (doorish && /门表/.test(tpl.title)) ? 1 : 0;
+            if (!best || validCount > best.validCount ||
+                (validCount === best.validCount && titleBonus > best.titleBonus) ||
+                (validCount === best.validCount && titleBonus === best.titleBonus && dist < best.dist)) {
+              best = { tpl, parsedRows, validCount, titleBonus, dist, projHdrX };
+            }
+          }
+
+          if (!best) continue;
+          let totalQty = 0;
+          const entries = [];
+          for (const { t, parsed } of best.parsedRows) {
+            if (claimedCodeItems.has(t)) continue;
+            claimedCodeItems.add(t);
+            totalQty += parsed.qty;
+            entries.push(parsed.entry);
+            scheduleRows.push(parsed.scheduleRow);
+            const existing = codeMap.get(parsed.entry.code);
+            if (!existing || parsed.qty > existing.scheduleQty) codeMap.set(parsed.entry.code, parsed.entry);
+          }
+          if (entries.length > 0) {
+            tables.push({
+              title: `${best.tpl.title}（续）`,
+              anchor: { x: Math.round(best.projHdrX), y: Math.round(blockTop) },
+              isContinuation: true,
+              typeCount: entries.length,
+              totalQuantity: totalQty
+            });
+          }
+        }
+      }
     }
   }
 
@@ -385,18 +594,16 @@ export async function extractCadSemantics(input) {
     sourceStats.push({ label: 'inline', recordCount: input.primitives.length });
   }
   for (const src of sources) {
-    const raw = await readCadText(src.path, '.jsonl');
-    const lines = raw.split(/\r?\n/u);
-    let cnt = 0;
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      const obj = JSON.parse(trimmed);
-      obj.__src = src.label;
-      allRecords.push(obj);
-      cnt++;
+    const drawing = await readCadGeometrySource(src.path);
+    for (const obj of drawing.records) {
+      allRecords.push({ ...obj, __src: src.label });
     }
-    sourceStats.push({ label: src.label, path: src.path, recordCount: cnt });
+    sourceStats.push({
+      label: src.label,
+      path: src.path,
+      recordCount: drawing.records.length,
+      ...(drawing.partCount ? { sharded: true, partCount: drawing.partCount } : {})
+    });
   }
 
   const textRecords = [];

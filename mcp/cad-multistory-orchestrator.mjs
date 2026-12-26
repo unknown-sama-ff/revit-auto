@@ -1667,6 +1667,7 @@ export async function orchestrateMultiStoryCad(input = {}) {
         columnCount: structFloorFusion.columnCount,
         slabInfo: structFloorFusion.slabInfo,
         emittedOperationCount: structFloorFusion.emittedOperationCount,
+        unresolvedBeamElevations: structFloorFusion.unresolvedBeamElevations,
         unmappedBeamSizes: structFloorFusion.unmappedBeamSizes,
         unmappedColumnSizes: structFloorFusion.unmappedColumnSizes
       } : null,
@@ -1697,6 +1698,7 @@ export async function orchestrateMultiStoryCad(input = {}) {
       structuralFusedFloorCount: structuralReport?.summary?.fusedFloorCount ?? 0,
       structuralBeamsExtracted: structuralReport?.summary?.totalBeamsExtracted ?? 0,
       structuralBeamsEmitted: structuralReport?.summary?.totalBeamsEmitted ?? 0,
+      unresolvedBeamElevationCount: structuralReport?.summary?.unresolvedBeamElevationCount ?? 0,
       stairFramesDetected: stairReport?.summary?.detectedStairFrameCount ?? 0,
       stairFramesAligned: stairReport?.summary?.alignedStairFrameCount ?? 0,
       stairsEmitted: stairReport?.summary?.emittedStairCount ?? 0,

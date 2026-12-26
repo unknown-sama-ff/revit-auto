@@ -100,9 +100,25 @@ function candidateCodes(row, wanted) {
     if (wanted.has(exact) || parseCodeDimensions(raw) || field==='openingTypeCode') {
       if (!found.has(exact)) found.set(exact,field);
     } else if (field==='typeName' || field==='familyName') {
-      for (const token of raw.split(/[^\p{L}\p{N}-]+/u)) {
-        const code=parseCodeDimensions(token)?.code;
-        if (code && !found.has(code)) found.set(code,field);
+      for (const segment of raw.split(/[^\p{L}\p{N}_-]+/u).filter(Boolean)) {
+        const direct=parseCodeDimensions(segment)?.code;
+        if (direct) {
+          if (!found.has(direct)) found.set(direct,field);
+          continue;
+        }
+        if (!segment.includes('_')) continue;
+        const parts=segment.split('_').filter(Boolean);
+        for (let i=0; i<parts.length; i++) {
+          const single=parseCodeDimensions(parts[i])?.code;
+          if (single) {
+            if (!found.has(single)) found.set(single,field);
+            continue;
+          }
+          if (i+1<parts.length && (i===0 || !/^[A-Z]+$/u.test(parts[i-1]))) {
+            const joined=parseCodeDimensions(parts[i]+'_'+parts[i+1])?.code;
+            if (joined && !found.has(joined)) found.set(joined,field);
+          }
+        }
       }
     }
   }

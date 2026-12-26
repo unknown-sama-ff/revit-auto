@@ -4,7 +4,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { buildBoqScopeComparison } from './boq-export.mjs';
-import { writeNewArtifact, readCadText, verifyCadPreflightGeometry } from './local-files.mjs';
+import { writeNewArtifact, readCadGeometry, readCadShardedGeometry, cadPreflightIssue } from './local-files.mjs';
+import { buildCadDrawingEvidence } from './cad-drawing-evidence.mjs';
+import { extractCadSemantics } from './cad-semantic-extractor.mjs';
 import { buildXlsxWorkbookBuffer } from './xlsx-writer.mjs';
 import {
   classifyCadSourceRecords,
@@ -12,7 +14,7 @@ import {
   extractLevelTableFromElevations
 } from './cad-build-pipeline.mjs';
 import { estimateStructuralConcreteFromCad } from './cad-concrete-takeoff.mjs';
-import { compactElementMatching, matchCadElementsToModel, reviewMemberEndpoints } from './cad-element-matcher.mjs';
+import { compactElementMatching, matchCadElementsToModel, reviewMemberEndpoints, reviewFoundationPositions } from './cad-element-matcher.mjs';
 import { runCadPreflight } from './cad-preflight.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -25,6 +27,11 @@ const CONCRETE_CATEGORIES = Object.freeze([
   'OST_Roofs',
   'OST_Walls',
   'OST_Stairs'
+]);
+
+const OPENING_CATEGORIES = Object.freeze([
+  'OST_Doors',
+  'OST_Windows'
 ]);
 
 const CATEGORY_ORDER = Object.freeze([
@@ -112,6 +119,7 @@ export function normalizeReviewFloorKey(rawLabel) {
 
 function classifyFoundationSubKind(familyName, typeName) {
   const txt = `${familyName} ${typeName}`;
+  if (/pile[-_ ]*cap|承台/i.test(txt)) return 'cap';
   if (/pile|桩|PHC|灌注/i.test(txt)) return 'pile';
   if (/cap|承台|独基|独立基础|pad|isolated|\bCT\d/i.test(txt)) return 'cap';
   if (/raft|筏板|底板|mat/i.test(txt)) return 'raft';
@@ -242,7 +250,10 @@ export function summarizeModelConcrete(boqData) {
       missingGradeCount: 0,
       grades: {},
       subKinds: {},
-      levelVolumes: {}
+      levelVolumes: {},
+      // Preserve unrounded gross and net quantities until the comparison
+      // scope is known. A cut beam's gross volume differs from its BOQ net.
+      levelQuantities: {}
     };
   }
   const excludedWalls = {
@@ -319,6 +330,10 @@ export function summarizeModelConcrete(boqData) {
     bucket.areaM2 += row.areaM2;
     bucket.lengthM += row.lengthM;
     bucket.levelVolumes[fk] = (bucket.levelVolumes[fk] || 0) + row.volumeM3;
+    const quantity = bucket.levelQuantities[fk] ??= { count: 0, net: 0, gross: 0 };
+    quantity.count++;
+    quantity.net += row.volumeM3;
+    quantity.gross += elemGrossVol;
     if (row.hasNativeTakeoff) { bucket.nativeTakeoffCount++; nativeTakeoffElementCount++; }
     if (row.volumeSource === 'solid_geometry_fallback') { bucket.solidFallbackCount++; solidFallbackElementCount++; }
 
@@ -553,8 +568,13 @@ export function extractCadConcreteExpectations({
     }
 
     const ft = structuralTakeoff.foundationTakeoff;
-    if (ft && ((ft.pileCount ?? 0) > 0 || (ft.capCount ?? 0) > 0)) {
+    if (ft && ((ft.pileCount ?? 0) > 0 || (ft.capCount ?? 0) > 0 || ft.unresolvedCapBlocks?.length)) {
       categories.foundation.count = (ft.pileCount ?? 0) + (ft.capCount ?? 0);
+      if (ft.unresolvedCapBlocks?.length) categories.foundation.count = null;
+      if (ft.outsidePlan?.piles?.length || ft.outsidePlan?.caps?.length) {
+        categories.foundation.notes.push(`平面以外另列 ${ft.outsidePlan.piles.length} 处桩位和 ${ft.outsidePlan.caps.length} 道基础轮廓，未纳入对比`);
+      }
+      if (ft.duplicatePileCount) categories.foundation.notes.push(`同坐标桩位重复记录 ${ft.duplicatePileCount} 条，已单列复核`);
       if (Number.isFinite(ft.volumeM3) && ft.volumeM3 > 0) {
         categories.foundation.volumeM3 = ft.volumeM3;
         categories.foundation.netRefVolumeM3 = ft.volumeM3;
@@ -580,6 +600,8 @@ export function extractCadConcreteExpectations({
     const skipBeam = categories.beam.volumeM3 !== null;
     const skipCol = categories.column.volumeM3 !== null;
     const skipSlab = categories.slab.volumeM3 !== null;
+    const skipRoof = categories.roof.volumeM3 !== null;
+    const skipWall = categories.rc_wall.volumeM3 !== null;
     let beamMissingSec = 0, colMissingSec = 0, slabMissingThk = 0, roofMissingThk = 0, wallMissingDim = 0;
 
     for (const st of cadPipelineResult.executionPlan?.stages ?? []) {
@@ -613,12 +635,12 @@ export function extractCadConcreteExpectations({
             const thkMm = finitePos(op.thicknessMm) ? op.thicknessMm : (finitePos(op.expectedThicknessMm) ? op.expectedThicknessMm : 0);
             if (netAreaMm2 > 0 && thkMm > 0) addVolume('slab', fk, (netAreaMm2 * thkMm) / 1e9, 1);
             else { slabMissingThk++; categories.slab.count = (categories.slab.count ?? 0) + 1; }
-          } else if (op.operationType === 'create_footprint_roof') {
+          } else if (op.operationType === 'create_footprint_roof' && !skipRoof) {
             const areaMm2 = polygonAreaMm2(op.boundary);
             const thkMm = finitePos(op.thicknessMm) ? op.thicknessMm : 0;
             if (areaMm2 > 0 && thkMm > 0) addVolume('roof', fk, (areaMm2 * thkMm) / 1e9, 1);
             else { roofMissingThk++; categories.roof.count = (categories.roof.count ?? 0) + 1; }
-          } else if (op.operationType === 'create_wall') {
+          } else if (op.operationType === 'create_wall' && !skipWall) {
             if (!CAST_IN_PLACE_CONC_RE.test(`${op.typeName ?? ''} ${op.wallTypeName ?? ''} ${op.material ?? ''}`)) continue;
             if (MASONRY_RE.test(`${op.typeName ?? ''} ${op.wallTypeName ?? ''}`)) continue;
             const lenMm = distance3dMm(op.start, op.end);
@@ -685,7 +707,8 @@ export function extractCadConcreteExpectations({
         categories.foundation.count = fCnt;
         categories.foundation.basis = 'gross_cad_foundation_spec';
         categories.foundation.missingBasis = [];
-        categories.foundation.levelVolumes.B1 = fVol;
+        const floor = normalizeReviewFloorKey(f.floorKey);
+        categories.foundation.levelVolumes = floor ? { [floor]: fVol } : {};
       }
     }
     for (const c of cadExpectations.columns ?? []) {
@@ -719,11 +742,14 @@ export function extractCadConcreteExpectations({
     }
     if (cadExpectations.concreteByCategory && typeof cadExpectations.concreteByCategory === 'object') {
       for (const [key, spec] of Object.entries(cadExpectations.concreteByCategory)) {
-        if (!categories[key] || !spec || typeof spec !== 'object') continue;
+        if (!Object.hasOwn(categories, key) || !spec || typeof spec !== 'object') continue;
         if (Number.isFinite(spec.volumeM3) && spec.volumeM3 >= 0) {
           categories[key].volumeM3 = spec.volumeM3;
           categories[key].netRefVolumeM3 = Number.isFinite(spec.netRefVolumeM3) ? spec.netRefVolumeM3 : spec.volumeM3;
           categories[key].basis = spec.basis ?? 'cad_stated_quantity';
+          // A reviewed category total supersedes the extracted estimate.
+          // Its scope cannot be inferred from the superseded floor split.
+          categories[key].levelVolumes = {};
           categories[key].missingBasis = [];
         }
         if (Number.isFinite(spec.count) && spec.count >= 0) categories[key].count = spec.count;
@@ -732,14 +758,22 @@ export function extractCadConcreteExpectations({
       }
     }
     if (Array.isArray(cadExpectations.concreteByLevel)) {
+      const reviewed = new Map();
       for (const row of cadExpectations.concreteByLevel) {
-        const fk = normalizeReviewFloorKey(row.floorKey);
+        const fk = normalizeReviewFloorKey(row?.floorKey);
+        if (!fk || !Object.hasOwn(categories, row.category)) continue;
         const cat = categories[row.category];
-        if (!fk || !cat) continue;
         if (Number.isFinite(row.volumeM3) && row.volumeM3 >= 0) {
-          cat.levelVolumes[fk] = (cat.levelVolumes[fk] ?? 0) + row.volumeM3;
+          if (!reviewed.has(cat)) reviewed.set(cat, {});
+          const floors = reviewed.get(cat);
+          floors[fk] = (floors[fk] ?? 0) + row.volumeM3;
           cat.basis = cat.basis ?? row.basis ?? 'cad_level_quantity';
         }
+      }
+      for (const [cat, floors] of reviewed) {
+        // An explicit floor is an override, not a second copy of its volume.
+        Object.assign(cat.levelVolumes, floors);
+        if (cat.volumeM3 === null) cat.volumeM3 = Object.values(floors).reduce((a,b) => a+b, 0);
       }
     }
     if (Array.isArray(cadExpectations.unverifiedNotes)) {
@@ -755,8 +789,13 @@ export function extractCadConcreteExpectations({
   for (const c of Object.values(categories)) {
     if (c.volumeM3 !== null && Number.isFinite(c.volumeM3)) {
       c.volumeM3 = round2(c.volumeM3);
-      c.netRefVolumeM3 = c.netRefVolumeM3 !== null ? round2(c.netRefVolumeM3) : c.volumeM3;
-      for (const [k, v] of Object.entries(c.levelVolumes)) c.levelVolumes[k] = round2(v);
+      c.netRefVolumeM3 = Number.isFinite(c.netRefVolumeM3) ? round2(c.netRefVolumeM3) : c.volumeM3;
+      const normalizedVolumes = {};
+      for (const [k, v] of Object.entries(c.levelVolumes)) {
+        const fk = k === 'UNSPECIFIED' || k.startsWith('UNMAPPED:') ? k : normalizeReviewFloorKey(k) ?? 'UNSPECIFIED';
+        normalizedVolumes[fk] = (normalizedVolumes[fk] ?? 0) + (Number.isFinite(v) && v >= 0 ? v : NaN);
+      }
+      c.levelVolumes = Object.fromEntries(Object.entries(normalizedVolumes).map(([k,v]) => [k, round2(v)]));
       c.status = (c.basis === 'slab_envelope_estimate' || c.basis === 'roof_envelope_estimate')
         ? 'partial'
         : (c.missingBasis.length > 0 ? 'partial' : (c.basis?.includes('explicit') || c.basis?.includes('stated') ? 'verified' : 'estimated'));
@@ -804,7 +843,8 @@ export function compareLevels(modelLevels = [], cadLevels = [], modelByLevel = [
   for (const ml of modelLevels) {
     const rawName = String(ml?.name ?? ml?.level ?? '');
     const fk = normalizeReviewFloorKey(rawName) ?? `UNMAPPED:${rawName}`;
-    const elevMm = Number(ml?.elevationMm ?? ml?.elevation);
+    const rawElevation = ml?.elevationMm ?? ml?.elevation;
+    const elevMm = rawElevation == null || String(rawElevation).trim() === '' ? NaN : Number(rawElevation);
     if (!modelByKey.has(fk)) modelByKey.set(fk, []);
     modelByKey.get(fk).push({ id: ml?.id ?? null, name: rawName, elevationMm: Number.isFinite(elevMm) ? round2(elevMm) : null });
   }
@@ -912,11 +952,13 @@ const nativeChecks = [
 
 const geometryReasonLabels = {
   FineSolid: '没有可用精细实体', MemberAxis: '轴线资料不足', PairSolid: '实体求交未判定',
+  FoundationProfile:'基础圆柱几何待核',
   EnvelopePairSolid: '包围范围内求交未判定', OrphanCandidate: '两端缺少支承线索',
   Endpoint: '端点资料不足', no_target: '附近未找到候选支承', no_projection: '附近实体未取得投影',
   floor_or_roof_only: '仅有楼板或屋面等邻近面线索', non_bearing_wall: '仅有非承重墙等邻近面线索',
   partial_projection: '仅部分采样点取得投影', projection_out_of_range: '投影超出检查范围',
-  projection_failed: '端面投影失败', intersection_failed: '端部实体求交未判定'
+  projection_failed: '端面投影失败', intersection_failed: '端部实体求交未判定',
+  edge_samples_only:'仅采到边或点', no_tip_samples:'端部没有有效采样点', invalid_endpoint_evidence:'端点记录无效或重复'
 };
 const endpointLabels = { start: '起点', end: '终点', bottom: '柱底', top: '柱顶' };
 const targetLabels = { Framing: '结构梁', Column: '柱', Foundation: '基础', Connection: '连接件',
@@ -1114,6 +1156,7 @@ function inferVarianceCause({ catKey, cad, model, diffPct }) {
 }
 
 const CAUSE_LABELS = Object.freeze({
+  quantity_scope_blocked: '楼层或数量依据不完整，暂停汇总比较',
   zero_volume_in_revit: 'Revit 楼梯内置体积为 0（需按实体/详图另算）',
   finish_layer_masks_concrete: '复合层主材质被防潮/保温层遮蔽，需核对结构层厚度',
   cad_spec_incomplete: 'CAD 缺闭合尺寸/高度依据，暂无法对比',
@@ -1125,6 +1168,45 @@ const CAUSE_LABELS = Object.freeze({
   within_tolerance: '在允许偏差范围内'
 });
 
+function quantityScope(cad, model, blockedFloors, truncated) {
+  const floors = Object.keys(cad.levelVolumes);
+  const scoped = floors.length > 0 && !(floors.length === 1 && floors[0] === 'UNSPECIFIED');
+  const unavailable = (basis, reason) => ({
+    basis, reason, floors, excludedFloors: [], modelCount: null, modelM3: null, modelGrossM3: null,
+    excludedModelM3: model.volumeM3
+  });
+  if (cad.volumeM3 === null) return unavailable('no_cad', null);
+  if (truncated) return unavailable('blocked', '模型清单截断');
+  if (scoped) {
+    const conflicts = floors.filter(f => blockedFloors.has(f) || f === 'UNSPECIFIED' || f.startsWith('UNMAPPED:'));
+    if (conflicts.length) return unavailable('blocked', '楼层无法唯一对应 ' + conflicts.join('、'));
+    const sum = Object.values(cad.levelVolumes).reduce((s,v) => s + v, 0);
+    // Each floor and the total may have been independently rounded to 0.01 m³.
+    if (!Number.isFinite(sum) || Math.abs(sum - cad.volumeM3) > (floors.length + 1) * 0.005 + 1e-8) {
+      return unavailable('blocked', `CAD 分层合计 ${round2(sum)} m³ 与分类总量 ${cad.volumeM3} m³ 不符`);
+    }
+    if (model.levelQuantities.UNSPECIFIED) return unavailable('blocked', '模型中存在未注明楼层的同类构件');
+  }
+  let count = 0, net = 0, gross = 0;
+  const excludedFloors = [];
+  for (const [fk, q] of Object.entries(model.levelQuantities)) {
+    const excluded = scoped ? !Object.hasOwn(cad.levelVolumes, fk) :
+      cad.basis === 'slab_envelope_estimate' && fk === 'SITE';
+    if (excluded) {
+      excludedFloors.push({ floorKey: fk, count: q.count, modelM3: round2(q.net), modelGrossM3: round2(q.gross) });
+    } else {
+      count += q.count;
+      net += q.net;
+      gross += q.gross;
+    }
+  }
+  return {
+    basis: scoped ? 'same_floor_category' : 'category_total', floors: scoped ? floors : [], excludedFloors,
+    modelCount: count, modelM3: round2(net), modelGrossM3: round2(gross),
+    excludedModelM3: round2(model.volumeM3 - round2(net))
+  };
+}
+
 export function analyzeCadModelReview({
   documentInfo = {},
   modelLevels = [],
@@ -1134,7 +1216,11 @@ export function analyzeCadModelReview({
   structuralTakeoff = null,
   cadLevelTable = null,
   cadExpectations = null,
+  cadInputs = null,
+  structRecords = null,
   expectedScopeLedger = null,
+  openingBoq = null,
+  openingScheduleSummary = null,
   warningTolerancePct = 5,
   mismatchTolerancePct = 12,
   levelToleranceMm = 20
@@ -1142,6 +1228,7 @@ export function analyzeCadModelReview({
   const modelConcrete = summarizeModelConcrete(modelBoq);
   const cadExpected = extractCadConcreteExpectations({ cadPipelineResult, structuralTakeoff, cadLevelTable, cadExpectations });
   const levelReview = compareLevels(modelLevels, cadExpected.levels, modelConcrete.byLevel, levelToleranceMm);
+  const blockedFloors = new Set(levelReview.rows.filter(r => r.status === 'ambiguous_level').map(r => r.floorKey));
   const auditSummary = summarizeNativeAudit(modelAudit);
   if (auditSummary?.geometry) {
     const byId = new Map((modelBoq?.details ?? []).map(row => [row.elementId, row]));
@@ -1150,25 +1237,78 @@ export function analyzeCadModelReview({
       return { ...item, level: row?.level, typeName: row?.typeName, category: row?.category };
     });
   }
-  const openingComparison = expectedScopeLedger && modelBoq
-    ? buildBoqScopeComparison(modelBoq, expectedScopeLedger)
+  const openingComparison = expectedScopeLedger && (openingBoq || modelBoq)
+    ? buildBoqScopeComparison(openingBoq ?? modelBoq, expectedScopeLedger)
     : null;
   const nativeMembers = modelAudit?.architectureGeometryAudit?.steelGeometry?.members ?? [];
+  const foundationMatching = reviewFoundationPositions({
+    takeoff:structuralTakeoff?.foundationTakeoff, nativeMembers, truncated:modelConcrete.truncated,
+    foundationHeads:modelAudit?.architectureGeometryAudit?.steelGeometry?.foundationHeads,
+    model:(modelBoq?.details ?? []).filter(d=>d.category==='OST_StructuralFoundation').map(d=>({
+      ...d,subKind:classifyFoundationSubKind(d.familyName ?? d.family,d.typeName ?? d.type)
+    })).filter(d=>d.subKind==='pile' || d.subKind==='cap')
+  });
   const steelIds = new Set(modelConcrete.steelMembersInConcreteCats.map(x => x.elementId).filter(id => id != null));
   const elementMatching = matchCadElementsToModel({
     structuralTakeoff,
     nativeMembers,
     modelBoqDetails: (modelBoq?.details ?? []).filter(r => !steelIds.has(r.elementId)),
     normalizeFloor: normalizeReviewFloorKey,
-    blockedFloors: new Set(levelReview.rows.filter(r => r.status === 'ambiguous_level').map(r => r.floorKey)),
+    blockedFloors,
     fullDetails: true
   });
   const memberEndpoints = reviewMemberEndpoints({
     matching: elementMatching, nativeMembers, geometry: auditSummary?.geometry, samples: auditSummary?.samples, steelIds,
+    measurements: modelAudit?.architectureGeometryAudit?.steelGeometry?.endpointMeasurements,
+    levelRows: levelReview.rows, levelToleranceMm,
     modelBoqDetails: modelBoq?.details ?? [], cadLevels: cadExpected.levels, normalizeFloor: normalizeReviewFloorKey
   });
+  const drawingEvidence = Array.isArray(structRecords) && structRecords.length
+    ? buildCadDrawingEvidence({ structRecords, elementMatching, foundationMatching, memberEndpoints })
+    : null;
   const elementAnomalies = buildElementAnomalies({ modelConcrete, auditSummary, cadExpected, modelBoq });
   const findings = [];
+  if (cadInputs?.skippedCount) findings.push({
+    severity:'P1',code:'cad_input_incomplete',count:cadInputs.skippedCount,
+    message:'有 ' + cadInputs.skippedCount + ' 个输入未能读取，详见图纸来源。比较仅覆盖已取得的依据。'
+  });
+  if (foundationMatching) {
+    const f = foundationMatching;
+    if (f.registration.status !== 'registered' || f.truncated) {
+      findings.push({severity:'P1',code:'foundation_registration_incomplete',category:'foundation',
+        message:'基础坐标配准依据不足或模型清单截断，暂不判定缺桩或缺承台。'});
+    }
+    if (f.positionReviewCount || f.unresolvedCapBlocks.length) {
+      findings.push({severity:'P1',code:'foundation_position_review',category:'foundation',count:f.positionReviewCount,
+        message:`基础定位有 ${f.positionReviewCount} 条记录待核，另有 ${f.unresolvedCapBlocks.length} 个承台块缺桩位证据。请复核桩位、承台轮廓和桩头接触。`});
+    }
+    for (const p of f.rows) {
+      if (!p.reviewRequired || p.status==='unregistered') continue;
+      const kind = p.kind==='pile' ? '桩位' : '承台';
+      elementAnomalies.push({severity:'P1',type:kind+'待核',category:'foundation',elementId:p.elementId ?? null,
+        level:p.level ?? '',coords:(p.registeredXYMm ?? p.modelXYMm)?.join(', '),
+        summary:[foundationStatus[p.status],p.sourceBlock,p.handle ? '句柄 '+p.handle : '',
+          foundationStatus[p.shapeStatus],foundationStatus[p.sizeStatus],foundationStatus[p.jointStatus]].filter(Boolean).join('，'),
+        action:'复核基础平面与详图，确认编号、轴网、边界及桩顶标高'});
+    }
+  }
+  if (memberEndpoints?.elevationReviewCount) {
+    findings.push({ severity:'P1',code:'beam_elevation_review',category:'beam',count:memberEndpoints.elevationReviewCount,
+      message:`${memberEndpoints.elevationReviewCount} 根梁需核对标高依据。轴线标高、实体标高与图示梁顶分别列出，核对标注归属和梁顶定位方式后再调整。` });
+    for (const r of memberEndpoints.rows.filter(r => r.elevationReview)) {
+      elementAnomalies.push({ severity:'P1', type:'梁标高待核',category:'beam',elementId:r.elementId,level:r.floorKey,coords:r.coordsMm,
+        summary: `${elevationLabels[r.elevationReview] ?? '标高依据待核'}，轴线 ${fmtNum(r.axisStartZMm)} / ${fmtNum(r.axisEndZMm)} mm，所属层 ${fmtNum(r.modelLevelMm)} mm，图示梁顶 ${fmtNum(r.cadTopMm)} mm`,
+        action:'核查剖面、反梁或降板设计、截面定位与连接切削' });
+    }
+  }
+  if (memberEndpoints?.axisPositionReviewCount) findings.push({
+    severity:'P1',code:'beam_axis_position_review',category:'beam',count:memberEndpoints.axisPositionReviewCount,
+    message:`${memberEndpoints.axisPositionMemberCount} 根梁共 ${memberEndpoints.axisPositionReviewCount} 个未判定端的轴线与实体端面均在图示边界内，优先核对图示端点和轴线定位。未确认存在结构间隙。`
+  });
+  if (memberEndpoints?.unverifiedCount && !auditSummary?.geometry?.truncated) findings.push({
+    severity:'P1',code:'member_endpoints_unverified',count:memberEndpoints.unverifiedCount,
+    message:`${memberEndpoints.unverifiedCount} 根梁柱缺少可核验的端部证据，请检查几何覆盖和原生记录。`
+  });
   const conflictCount = structuralTakeoff?.beamTakeoff?.conflictCount ?? 0;
   if (conflictCount) findings.push({
     severity: 'P1', code: 'cad_beam_section_conflict', category: 'beam', count: conflictCount,
@@ -1236,49 +1376,63 @@ export function analyzeCadModelReview({
   for (const key of CATEGORY_ORDER) {
     const m = modelConcrete.byCategory[key];
     const c = cadExpected.categories[key];
-    // Compare superstructure building slabs against CAD floor slabs (exclude outdoor SITE pavement when CAD slabs are superstructure-only)
-    const compareModelVol = (key === 'slab' && siteSlabVolumeM3 > 0 && c.basis === 'slab_envelope_estimate')
-      ? round2(m.volumeM3 - siteSlabVolumeM3)
-      : m.volumeM3;
-    const diffM3 = c.volumeM3 !== null ? round2(compareModelVol - c.volumeM3) : null;
-    const diffPct = (c.volumeM3 !== null && c.volumeM3 > 0)
+    const scope = quantityScope(c, m, blockedFloors, modelConcrete.truncated);
+    const compareModelVol = scope.modelM3;
+    const comparable = compareModelVol !== null;
+    const diffM3 = comparable ? round2(compareModelVol - c.volumeM3) : null;
+    const diffPct = (comparable && c.volumeM3 > 0)
       ? round2(((compareModelVol - c.volumeM3) / c.volumeM3) * 100)
       : null;
     const refBasisVol = c.netRefVolumeM3 ?? c.volumeM3;
-    const netRefDiffM3 = refBasisVol !== null ? round2(compareModelVol - refBasisVol) : null;
-    const netRefDiffPct = (refBasisVol !== null && refBasisVol > 0)
+    const netRefDiffM3 = comparable ? round2(compareModelVol - refBasisVol) : null;
+    const netRefDiffPct = (comparable && refBasisVol > 0)
       ? round2(((compareModelVol - refBasisVol) / refBasisVol) * 100)
       : null;
-    const compareModelGrossVol = (key === 'slab' && siteSlabVolumeM3 > 0 && c.basis === 'slab_envelope_estimate')
-      ? round2(m.grossVolumeM3 - siteSlabVolumeM3)
-      : m.grossVolumeM3;
-    const grossDiffM3 = c.volumeM3 !== null ? round2(compareModelGrossVol - c.volumeM3) : null;
-    const grossDiffPct = (c.volumeM3 !== null && c.volumeM3 > 0)
+    const compareModelGrossVol = scope.modelGrossM3;
+    const grossDiffM3 = comparable ? round2(compareModelGrossVol - c.volumeM3) : null;
+    const grossDiffPct = (comparable && c.volumeM3 > 0)
       ? round2(((compareModelGrossVol - c.volumeM3) / c.volumeM3) * 100)
       : null;
-    const extraSiteNote = (key === 'slab' && siteSlabVolumeM3 > 0 && c.basis === 'slab_envelope_estimate')
-      ? [`主体板 ${compareModelVol} m³ 参与对比（另含室外地坪 ${siteSlabVolumeM3} m³）`]
-      : [];
+    const scopeNotes = [];
+    if (scope.basis === 'blocked') {
+      scopeNotes.push(scope.reason);
+      if (!modelConcrete.truncated) findings.push({
+        severity: 'P1', code: 'quantity_scope_blocked', category: key,
+        message: `${CATEGORY_LABELS[key]}暂停汇总比较，${scope.reason}。`
+      });
+    } else if (scope.excludedFloors.length) {
+      const detail = scope.excludedFloors.map(x => `${x.floorKey} ${x.modelM3}`).join('、');
+      scopeNotes.push(`未比模型量 ${scope.excludedModelM3} m³（${detail}）`);
+      findings.push({
+        severity: 'P1', code: 'quantity_scope_partial', category: key,
+        message: `${CATEGORY_LABELS[key]}缺少对应 CAD 分层量，${scopeNotes[0]}。`
+      });
+    }
 
-    let status = 'unknown';
-    if (c.volumeM3 !== null) {
+    let status = scope.basis === 'blocked' ? 'blocked' : 'unknown';
+    if (comparable) {
       if (c.status === 'partial') {
         status = 'partial';
       } else if (netRefDiffPct !== null) {
         const abs = Math.abs(netRefDiffPct);
         status = abs <= warningTolerancePct ? 'match' : (abs <= mismatchTolerancePct ? 'warning' : 'mismatch');
       } else {
-        status = m.volumeM3 === 0 ? 'match' : 'mismatch';
+        status = compareModelVol === 0 ? 'match' : 'mismatch';
       }
     }
 
-    const cause = inferVarianceCause({ catKey: key, cad: c, model: m, diffPct: netRefDiffPct ?? diffPct });
+    const cause = status === 'blocked' ? 'quantity_scope_blocked' : inferVarianceCause({
+      catKey: key, cad: c, model: comparable ? { ...m, count: scope.modelCount, volumeM3: compareModelVol } : m,
+      diffPct: netRefDiffPct ?? diffPct
+    });
     quantityRows.push({
       category: key,
       label: CATEGORY_LABELS[key],
       cadCount: c.count,
       modelCount: m.count,
-      countDiff: c.count !== null ? m.count - c.count : null,
+      comparisonScope: scope,
+      compareModelCount: scope.modelCount,
+      countDiff: c.count !== null && comparable ? scope.modelCount - c.count : null,
       cadVolumeM3: c.volumeM3,
       cadNetRefVolumeM3: c.netRefVolumeM3,
       modelGrossVolumeM3: m.grossVolumeM3,
@@ -1296,25 +1450,19 @@ export function analyzeCadModelReview({
       cause,
       causeLabel: CAUSE_LABELS[cause] ?? cause,
       missingBasis: c.missingBasis,
-      notes: [...c.notes, ...extraSiteNote],
+      notes: [...c.notes, ...scopeNotes],
       finishMaskedVolumeM3: m.finishMaskedVolumeM3,
       grades: m.grades,
       subKinds: m.subKinds
     });
 
-    if (status === 'mismatch') {
+    if (status === 'mismatch' || status === 'warning') {
+      const delta = netRefDiffPct === null ? `${netRefDiffM3} m³` : `${netRefDiffPct > 0 ? '+' : ''}${netRefDiffPct}%`;
       findings.push({
-        severity: 'P0',
-        code: 'concrete_volume_mismatch',
+        severity: status === 'mismatch' ? 'P0' : 'P1',
+        code: 'concrete_volume_' + status,
         category: key,
-        message: `${CATEGORY_LABELS[key]}混凝土体积按净参口径偏差 ${netRefDiffPct > 0 ? '+' : ''}${netRefDiffPct}%（CAD 毛 ${c.volumeM3} / 净参 ${refBasisVol} m³ vs 模型 ${m.volumeM3} m³）：${CAUSE_LABELS[cause]}`
-      });
-    } else if (status === 'warning') {
-      findings.push({
-        severity: 'P1',
-        code: 'concrete_volume_warning',
-        category: key,
-        message: `${CATEGORY_LABELS[key]}混凝土体积按净参口径偏差 ${netRefDiffPct > 0 ? '+' : ''}${netRefDiffPct}%（CAD 毛 ${c.volumeM3} / 净参 ${refBasisVol} m³ vs 模型 ${m.volumeM3} m³）：${CAUSE_LABELS[cause]}`
+        message: `${CATEGORY_LABELS[key]}混凝土体积按净参口径偏差 ${delta}（CAD 毛 ${c.volumeM3} / 净参 ${refBasisVol} m³，同范围模型 ${compareModelVol} m³）。${CAUSE_LABELS[cause]}`
       });
     }
     if (m.finishMaskedCount > 0) {
@@ -1392,7 +1540,20 @@ export function analyzeCadModelReview({
     findings.push({
       severity: 'P0',
       code: 'opening_schedule_mismatch',
+      count: openingComparison.mismatchCount,
       message: `门窗表应建实建对账发现 ${openingComparison.mismatchCount} 个型号数量不符`
+    });
+  }
+  if (openingScheduleSummary?.arithmeticAnomalies?.length > 0) {
+    const sample = openingScheduleSummary.arithmeticAnomalies
+      .slice(0, 6)
+      .map(a => `${a.code}(分层合${a.floorSum}≠总计${a.scheduleQty})`)
+      .join('、');
+    findings.push({
+      severity: 'P1',
+      code: 'cad_opening_schedule_arithmetic_error',
+      count: openingScheduleSummary.arithmeticAnomalies.length,
+      message: `CAD 门窗表发现 ${openingScheduleSummary.arithmeticAnomalies.length} 条分层合计数与总计列不一致：${sample}`
     });
   }
 
@@ -1425,7 +1586,7 @@ export function analyzeCadModelReview({
       }
     }
     const modelTotal = ml?.concreteVolumeM3 ?? 0;
-    const blocked = modelConcrete.truncated || levelReview.rows.some(r => r.floorKey === fk && r.status === 'ambiguous_level');
+    const blocked = modelConcrete.truncated || blockedFloors.has(fk) || fk === 'UNSPECIFIED' || fk.startsWith('UNMAPPED:');
     // Compare like categories on the gross basis. Never spread an aggregate
     // net deduction across floors or count an absent CAD quantity as zero.
     const compareModelGrossM3 = hasCad && !blocked ? round2(comparableGross) : null;
@@ -1439,13 +1600,35 @@ export function analyzeCadModelReview({
       comparisonBasis: 'same_category_gross',
       comparisonStatus: blocked ? 'blocked' : !hasCad ? 'no_cad' : (excludedCategories.length || partialCategories.length) ? 'partial' : 'available',
       compareModelGrossM3,
-      excludedModelM3: round2(Math.max(0, modelTotal - comparableNet)),
+      excludedModelM3: blocked ? round2(modelTotal) : round2(Math.max(0, modelTotal - comparableNet)),
       excludedCategories,
       partialCategories,
       diffM3,
       diffPct,
       categories: catBreakdown
     };
+  });
+
+  const planEnclosures = [];
+  for (const category of ['slab', 'roof']) {
+    const frames = structuralTakeoff?.[category + 'Takeoff']?.frames;
+    if (!Array.isArray(frames)) continue;
+    for (const f of frames) {
+      if (!f?.enclosure) continue;
+      const floorKey = normalizeReviewFloorKey(f.floorKey);
+      const model = modelConcrete.byCategory[category].levelQuantities[floorKey];
+      planEnclosures.push({
+        category, floorKey, title: f.title, thicknessMm:f.thicknessMm,
+        envelopeAreaM2:f.envelopeAreaM2, envelopeVolumeM3:f.grossVolumeM3,
+        modelFloorM3: model && !modelConcrete.truncated && !blockedFloors.has(floorKey) ? round2(model.net) : null,
+        ...f.enclosure
+      });
+    }
+  }
+  const openPlans = planEnclosures.filter(p => p.status !== 'single');
+  if (openPlans.length) findings.push({
+    severity: 'P1', code: 'plan_enclosure_incomplete', count: openPlans.length,
+    message: `${openPlans.length} 幅结构图的梁柱边线未形成覆盖全部线段的单一外轮廓，请核对详图、分区及断线。外包估算不能用于判定漏板。`
   });
 
   // Keep high-priority evidence ahead of long unpaired lists in every format.
@@ -1456,6 +1639,10 @@ export function analyzeCadModelReview({
   const overallStatus = p0Count > 0 ? 'fail_review_required'
     : (p1Count > 0 || cadExpected.knownCategoryCount === 0 ? 'warning_review_required' : 'pass');
 
+  const comparableRows = quantityRows.filter(row => Number.isFinite(row.compareModelVolumeM3));
+  const sumCompared = field => comparableRows.length
+    ? round2(comparableRows.reduce((sum,row) => sum + row[field], 0)) : null;
+  const comparedModelM3 = sumCompared('compareModelVolumeM3');
   const review = {
     schemaVersion: 2,
     readOnly: true,
@@ -1467,6 +1654,8 @@ export function analyzeCadModelReview({
       revision: documentInfo.revision ?? modelBoq?.documentRevision ?? modelAudit?.documentRevision ?? null
     },
     cadSource: cadExpected.sourceType,
+    cadInputs,
+    referenceLayouts: structuralTakeoff?.referenceLayouts ?? [],
     cadAxisGrid: cadExpected.axisGrid ? {
       verticalCount: cadExpected.axisGrid.verticalCount,
       horizontalCount: cadExpected.axisGrid.horizontalCount,
@@ -1484,6 +1673,12 @@ export function analyzeCadModelReview({
       cadConcreteVolumeM3: cadExpected.totalCadVolumeM3,
       cadNetRefVolumeM3: cadExpected.totalCadNetRefVolumeM3,
       cadKnownCategoryCount: cadExpected.knownCategoryCount,
+      comparedCategoryCount: comparableRows.length,
+      comparedCadGrossM3: sumCompared('cadVolumeM3'),
+      comparedCadNetRefM3: sumCompared('cadNetRefVolumeM3'),
+      comparedModelGrossM3: sumCompared('compareModelGrossVolumeM3'),
+      comparedModelM3,
+      excludedModelM3: round2(modelConcrete.totalConcreteVolumeM3 - (comparedModelM3 ?? 0)),
       modelConcreteElementCount: modelConcrete.totalConcreteElementCount,
       elementAnomalyCount: elementAnomalies.length,
       boqTruncated: modelConcrete.truncated,
@@ -1495,6 +1690,7 @@ export function analyzeCadModelReview({
     },
     quantityRows,
     levelQuantityRows,
+    planEnclosures,
     modelByGrade: modelConcrete.byGrade,
     excludedWalls: modelConcrete.excludedWalls,
     steelMembersInConcreteCats: modelConcrete.steelMembersInConcreteCats,
@@ -1502,11 +1698,16 @@ export function analyzeCadModelReview({
     auditSummary,
     boqCategoryCounts: modelBoq?.categoryCounts ?? [],
     elementMatching,
+    foundationMatching,
     memberEndpoints,
+    drawingEvidence,
     siteSlabVolumeM3,
     elementAnomalies,
     openingComparison,
-    unverifiedNotes: cadExpected.unverifiedNotes,
+    openingScheduleSummary,
+    unverifiedNotes: [...cadExpected.unverifiedNotes,...(cadInputs?.rows ?? [])
+      .filter(row=>row.status==='skipped')
+      .map(row=>'跳过图纸「' + row.name + '」，' + row.usage + '（' + row.reason + '）')],
     findings
   };
 
@@ -1516,6 +1717,75 @@ export function analyzeCadModelReview({
 const fmtNum = v => (v === null || v === undefined || !Number.isFinite(v)) ? '—' : v.toFixed(2);
 const fmtPct = v => (v === null || v === undefined || !Number.isFinite(v)) ? '—' : `${v > 0 ? '+' : ''}${v.toFixed(2)}%`;
 const mdCell = v => String(v ?? '').replace(/\r?\n/g, ' ').replaceAll('|', '｜');
+const cadOriginLabels = {
+  preflight_cache: '已核验缓存',
+  preflight_sharded_cache: '已核验分卷缓存',
+  preflight: '本次预检',
+  preflight_sharded: '本次分卷预检',
+  jsonl: '几何文件'
+};
+const cadRoleLabels = {
+  struct_framing:'结构图',arch_elev_sec:'立剖面',arch_plan:'建筑平面',arch_notes_schedule:'说明与门窗表',
+  arch_stair_detail:'楼梯与大样',mep_plan:'机电',unknown:'未识别'
+};
+const cadIssueLabels = {
+  cad_geometry_row_limit:'提取达到行数上限，需分窗口核查，未计入残缺几何',
+  cad_preflight_incomplete:'仅有失败、摘要或局部预检，需要完整几何',
+  cad_geometry_incomplete:'几何为空、损坏或与记录不符，需要重新提取',
+  raw_dwg_requires_extractDwg_true:'未找到匹配缓存，请启用 DWG 提取或提供完整几何',
+  dxf_requires_geometry:'DXF 需提供完整几何文件',
+  cad_source_changed:'源图或副本已改变，请重新核对预检',
+  missing_cad_console_path:'未配置 CAD 控制台，无法新提取',
+  duplicate_geometry:'重复几何，仅计一次',duplicate_input_path:'重复路径，仅计一次',
+  invalid_cad_file:'需要普通本地文件',unsupported_extension:'不支持此格式',
+  unreadable_jsonl:'无法读取几何文件，请检查导入目录和文件大小',
+  ENOENT:'找不到文件',EACCES:'没有读取权限'
+};
+
+function describeCadInputs(loaded, useStructure, useLevels, useOpenings = false) {
+  const takeoff = loaded.structuralTakeoff;
+  const rows = loaded.sources.map(s => {
+    const frames = takeoff?.frameCountBySource?.[s.index] ?? 0;
+    const layouts = takeoff?.referenceLayouts?.filter(f=>f.sourceIndex === s.index) ?? [];
+    let usage = '不参与混凝土对账';
+    if (s.role === 'arch_elev_sec') usage = useLevels ? '提取标高' : '采用传入的标高表';
+    if (useOpenings && (s.role === 'arch_plan' || s.role === 'arch_notes_schedule')) {
+      usage = s.role === 'arch_notes_schedule' ? '提取门窗表（不参与混凝土对账）' : '提取建筑平面门窗块（不参与混凝土对账）';
+    }
+    if (s.role === 'struct_framing') {
+      usage = !useStructure ? '采用传入的结构量' : frames ? '提取结构量，主体图框 ' + frames + ' 个'
+        : layouts.length ? '布置图仅作旁证' : '结构记录，无主体图框';
+      if (useStructure && layouts.length) usage += '，排除 ' + layouts.length + ' 个预制布置图框的背景梁柱及板估量';
+    }
+    if (s.sharded && s.partCount) usage += `（分 ${s.partCount} 卷，逐卷核验通过）`;
+    return {...s,usage,status:'read'};
+  });
+  for (const [items,status] of [[loaded.skippedFiles,'skipped'],[loaded.duplicateFiles,'duplicate']]) {
+    for (const item of items) {
+      const desc = cadIssueLabels[item.reason] ?? '未取得完整几何';
+      rows.push({name:path.basename(item.file),status,reason:item.reason,
+        usage:desc + (item.original ? '（同 ' + path.basename(item.original) + '）' : '')});
+    }
+  }
+  return {rows,readCount:loaded.sources.length,
+    cacheCount:loaded.sources.filter(s=>s.origin==='preflight_cache' || s.origin==='preflight_sharded_cache').length,
+    shardedCount:loaded.sources.filter(s=>s.sharded).length,
+    skippedCount:loaded.skippedFiles.length,duplicateCount:loaded.duplicateFiles.length};
+}
+
+function inputRows(review) {
+  const rows = [];
+  for (const s of review.cadInputs?.rows ?? []) {
+    const origin = cadOriginLabels[s.origin] ?? (s.status==='skipped' ? '未读取' : '重复');
+    rows.push([s.index ?? '',s.name,origin,cadRoleLabels[s.role] ?? '',s.recordCount ?? '',s.usage,
+      s.sourceSha256 ?? '',s.geometrySha256 ?? '',s.runId ?? '',s.reason ?? '']);
+  }
+  for (const f of review.referenceLayouts ?? []) {
+    rows.push([f.sourceIndex ?? '',f.title,'图框旁证',f.floorKey ?? '', '',
+      '梁线 ' + f.beamLineCount + ' 条，柱轮廓 ' + f.columnOutlineCount + ' 个。背景构件不单独计量或生成。','','','','precast_layout']);
+  }
+  return rows;
+}
 const evidenceLabels = {
   default_section: '默认截面', direct_callout: '直接标注', shared_callout: '共用标注',
   collinear_span_propagation: '跨间推断', conflicting_span_callouts: '相邻标注冲突'
@@ -1554,7 +1824,34 @@ const sectionStatusLabels = {
   inferred_mismatch: '推断差异待核', conflict: '相邻标注冲突', fallback: '默认截面未核', unknown: '资料不足',
   ambiguous: '配对待核对', unpaired: '未配对', steel_separate: '型钢单列'
 };
+const enclosureLabels = {
+  single:'单一轮廓', fragmented:'多个轮廓', outlying_segments:'轮廓外有线段',
+  open:'无闭合轮廓', incomplete:'含曲边或无效线段', limit:'超出检查上限'
+};
+const foundationStatus = {
+  matched:'位置配对', unregistered:'未配准', ambiguous:'位置多解', cad_only:'仅图示候选', model_only:'仅模型候选',
+  rectangle:'闭合矩形', multiple_outlines:'同心多轮廓', open:'轮廓未闭合', non_rectangular:'非矩形待核',
+  different_projection:'投影尺寸不符', same_projection:'投影相符', different_diameter:'桩径不符',
+  same_diameter:'圆柱直径相符', unverified:'尺寸待核', sampled_contact:'九点接触对应承台',
+  outside_projection:'超出投影范围', same_elevation:'仅标高相符', vertical_separation:'竖向间距待核',
+  embedment_review:'嵌入量待核', contact_unverified:'未证实接触对应承台'
+};
+const foundationNote = '桩位按圆心配准。桩径取原生圆柱面，承台尺寸用平面投影复核。桩头接触仅在同块承台与九点实测对象一致时记录，不能证明承载能力。未配对项需复核图纸范围，不能直接定为漏建。';
+function foundationSize(p) {
+  if (p.kind==='pile') return p.diameterMm ? 'Φ'+p.diameterMm : '';
+  return p.outlines?.map(o=>o.widthMm && o.depthMm ? o.widthMm+'×'+o.depthMm : '待核').join(' / ') ?? '';
+}
+const elevationLabels = {
+  level_offset_unconfirmed:'轴线偏离所属层，缺独立梁顶标注',
+  axis_differs_from_cad_top:'轴线与图示梁顶有高差',
+  shared_elevation:'共用标高归属待核', ambiguous_elevation:'标高值或单位待核',
+  slope_endpoints_required:'斜梁缺两端标高', slope_mark_outside_span:'斜梁标注落在邻跨，归属待核'
+};
+const enclosureNote = '梁柱边线仅按 1 mm 容差吸附，不跨空隙补线。仅列 6 m² 及以上的外轮廓，单一轮廓覆盖全部有效边线时才按图示参考厚度估算。未扣洞口，不能替代板边界和净量。模型列为整层同类实建量，多图时勿相加。';
 function endpointResult(e) {
+  if (e.status === 'sampled_contact') return '采样点接触';
+  if (e.status === 'embedded') return '端部实体相交';
+  if (e.reasonCode === 'invalid_endpoint_evidence') return geometryReasonLabels[e.reasonCode];
   if (e.status === 'gap') return '间隙候选';
   if (e.status === 'uneven') return '局部接触待核';
   if (e.status === 'unknown') return geometryReasonLabels[e.reasonCode] ?? '未判定';
@@ -1567,6 +1864,7 @@ const STATUS_ZH = {
   warning: '偏差预警',
   mismatch: '超差',
   partial: 'CAD估算(参考)',
+  blocked: '暂停比较',
   ambiguous_level: '多标高待核对',
   unknown: 'CAD缺依据',
   missing_in_model: '模型缺层',
@@ -1597,14 +1895,21 @@ export function renderCadModelReviewMarkdown(review) {
     ``,
     `## 一、混凝土工程量总对比`,
     ``,
-    `| 构件类别 | CAD 数量 | 模型数量 | CAD 毛量 (m³) | 模型毛量 (m³) | 毛差% | CAD 净参 (m³) | 模型实建 (m³) | 净参差值 | 净参偏差率 | 状态 | 原因/说明 |`,
+    s.comparedCategoryCount
+      ? `同范围比较覆盖 ${s.comparedCategoryCount} 类，CAD 毛量 ${fmtNum(s.comparedCadGrossM3)} m³、模型毛量 ${fmtNum(s.comparedModelGrossM3)} m³。CAD 净参 ${fmtNum(s.comparedCadNetRefM3)} m³、模型实建 ${fmtNum(s.comparedModelM3)} m³。另有 ${fmtNum(s.excludedModelM3)} m³ 模型实建量未参与比较。`
+      : '暂无可比体积。未比量保留在模型全量中。',
+    '有分层依据的类别仅对比对应楼层，只有分类总量的按类别核对。CAD 有量而模型缺项的楼层保留差额。空白表示缺少依据或暂停比较。',
+    '',
+    `| 构件类别 | CAD 数量 | 模型总数 | CAD 毛量 (m³) | 同范围模型毛量 (m³) | 毛差% | CAD 净参 (m³) | 同范围模型实建 (m³) | 净参差值 | 净参偏差率 | 状态 | 原因/说明 |`,
     `|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|`
   ];
 
   for (const r of review.quantityRows ?? []) {
     const extras = [...(r.notes ?? []), ...(r.missingBasis?.length ? [`缺：${r.missingBasis.join('、')}`] : [])];
+    if (r.comparisonScope?.basis === 'same_floor_category') extras.push(`比较 ${r.comparisonScope.floors.join('、')} 共 ${r.compareModelCount} 件`);
+    if (r.compareModelVolumeM3 == null && r.modelVolumeM3 > 0) extras.push(`未比实建 ${fmtNum(r.modelVolumeM3)} m³`);
     const suffix = extras.length ? `；${extras.join('；')}` : '';
-    lines.push(`| ${mdCell(r.label)} | ${r.cadCount ?? '—'} | ${r.modelCount} | ${fmtNum(r.cadVolumeM3)} | ${fmtNum(r.compareModelGrossVolumeM3 ?? r.modelGrossVolumeM3)} | ${fmtPct(r.grossDiffPct)} | ${fmtNum(r.cadNetRefVolumeM3)} | ${fmtNum(r.compareModelVolumeM3 ?? r.modelVolumeM3)} | ${fmtNum(r.netRefDiffM3)} | ${fmtPct(r.netRefDiffPct)} | ${STATUS_ZH[r.status] ?? r.status} | ${mdCell(`${r.causeLabel}${suffix}`)} |`);
+    lines.push(`| ${mdCell(r.label)} | ${r.cadCount ?? '—'} | ${r.modelCount} | ${fmtNum(r.cadVolumeM3)} | ${fmtNum(r.compareModelGrossVolumeM3)} | ${fmtPct(r.grossDiffPct)} | ${fmtNum(r.cadNetRefVolumeM3)} | ${fmtNum(r.compareModelVolumeM3)} | ${fmtNum(r.netRefDiffM3)} | ${fmtPct(r.netRefDiffPct)} | ${STATUS_ZH[r.status] ?? r.status} | ${mdCell(`${r.causeLabel}${suffix}`)} |`);
   }
 
   if (review.cadStructuralNotes?.rawHits?.length) {
@@ -1619,6 +1924,29 @@ export function renderCadModelReviewMarkdown(review) {
     }
   }
 
+  const foundation = review.foundationMatching;
+  if (foundation) {
+    const {pile,cap,registration:c} = foundation;
+    lines.push('', '### 桩位与承台复核', '',
+      c.status==='registered' ? `以 ${c.anchorCount} 个桩位配准，平移 X ${c.offsetXMm} mm、Y ${c.offsetYMm} mm。中心距中位数 ${c.medianResidualMm} mm。` :
+        '无法唯一配准桩位，图纸与模型分别列出。', '',
+      '| 类别 | 图示候选 | 模型 | 位置配对 | 仅图示 | 仅模型 | 尺寸不符 |',
+      '|---|---:|---:|---:|---:|---:|---:|');
+    for (const [label,g] of [['桩位',pile],['承台',cap]]) {
+      lines.push(`| ${label} | ${g.cad} | ${g.model} | ${g.matched} | ${g.cadOnly} | ${g.modelOnly} | ${g.differentSize} |`);
+    }
+    lines.push('',`已核对相同圆柱直径 ${pile.sameDiameter} 根，承台底与桩顶标高相符 ${foundation.equalElevationCount} 根，九点接触对应承台 ${foundation.sampledContactCount} 根。承台轮廓待核 ${foundation.unresolvedCapCount} 处。`,'',foundationNote,'');
+    const pending = foundation.rows.filter(p=>p.reviewRequired && p.status!=='unregistered');
+    if (pending.length) {
+      lines.push(`待核记录 ${pending.length} 条，以下最多列 20 条。`, '',
+        '| 类别 | 状态 | 图块 | 句柄 | 配准或模型坐标 (mm) | CAD 尺寸 (mm) | 模型 ID | 复核项 |',
+        '|---|---|---|---|---|---|---:|---|');
+      for (const p of pending.slice(0,20)) {
+        const reason = [p.shapeStatus,p.sizeStatus,p.jointStatus].map(k=>foundationStatus[k]).filter(Boolean).join('，');
+        lines.push(`| ${p.kind==='pile'?'桩':'承台'} | ${foundationStatus[p.status]} | ${mdCell(p.sourceBlock ?? '—')} | ${mdCell(p.handle ?? '—')} | ${(p.registeredXYMm ?? p.modelXYMm)?.join(', ') ?? '—'} | ${foundationSize(p)||'—'} | ${p.elementId ?? '—'} | ${reason || '核对平面位置'} |`);
+      }
+    }
+  }
   lines.push(``, `### 混凝土强度等级分布（模型）`, ``, `| 强度等级 / 状态 | 体积 (m³) |`, `|---|---:|`);
   for (const [g, v] of Object.entries(review.modelByGrade ?? {}).sort((a, b) => b[1] - a[1])) {
     const label = g === 'masked_by_finish_or_insulation' ? '复合层被防潮/保温层遮蔽（待核实混凝土层）'
@@ -1643,9 +1971,27 @@ export function renderCadModelReviewMarkdown(review) {
     lines.push(`| ${mdCell(row.floorKey)} | ${mdCell(row.rawLabels.join(' / ') || '—')} | ${fmtNum(row.cadConcreteM3)} | ${fmtNum(row.compareModelGrossM3)} | ${fmtNum(row.diffM3)} | ${fmtNum(row.modelConcreteM3)} | ${fmtNum(row.excludedModelM3)} | ${mdCell(levelParts(row))} |`);
   }
 
+  if (review.planEnclosures?.length) {
+    lines.push('', '### 楼板与屋面外包估算复核', '', enclosureNote, '',
+      '| 楼层 | 类别 | 外包矩形 (m²) | 最大闭合轮廓 (m²) | 轮廓数 | 外部线段 | 参考厚度 (mm) | 轮廓参考量 (m³) | 模型整层 (m³) | 核查结果 |',
+      '|---|---|---:|---:|---:|---:|---:|---:|---:|---|');
+    for (const p of review.planEnclosures) {
+      lines.push(`| ${mdCell(p.floorKey ?? '—')} | ${CATEGORY_LABELS[p.category]} | ${fmtNum(p.envelopeAreaM2)} | ${fmtNum(p.largestAreaM2)} | ${p.contourCount ?? '—'} | ${p.outsideSegmentCount ?? '—'} | ${p.thicknessMm ?? '—'} | ${fmtNum(p.referenceVolumeM3)} | ${fmtNum(p.modelFloorM3)} | ${enclosureLabels[p.status] ?? '待核'} |`);
+    }
+  }
   lines.push(``, `## 三、楼层与标高核对`, ``, `| 楼层键 | CAD 标高 (mm) | 模型标高名 | 模型标高 (mm) | 偏差 (mm) | 宿主构件数 | 状态 |`, `|---|---:|---|---:|---:|---:|---|`);
   for (const row of review.levelReview?.rows ?? []) {
     lines.push(`| ${mdCell(row.floorKey)} | ${fmtNum(row.cadElevationMm)} | ${mdCell(row.modelLevelName ?? '—')} | ${fmtNum(row.modelElevationMm)} | ${fmtNum(row.deltaMm)} | ${row.elementCount} | ${STATUS_ZH[row.status] ?? row.status} |`);
+  }
+  if (review.memberEndpoints?.elevationReviewCount) {
+    const members = review.memberEndpoints;
+    lines.push('', '### 梁标高待核', '',
+      `共 ${members.elevationReviewCount} 根，以下最多列 20 根。高差相对所属项目标高，梁顶只取本跨独立标注。实体顶面可能受楼板扣减。`, '',
+      '| 楼层 | 构件 ID | 项目标高 (mm) | 轴线起 / 终 (mm) | 轴线高差 (mm) | 实体底 / 顶 (mm) | 图示梁顶 (mm) | 待核依据 |',
+      '|---|---:|---:|---:|---:|---:|---:|---|');
+    for (const r of members.rows.filter(r=>r.elevationReview).slice(0,20)) {
+      lines.push(`| ${mdCell(r.floorKey)} | ${r.elementId} | ${fmtNum(r.modelLevelMm)} | ${fmtNum(r.axisStartZMm)} / ${fmtNum(r.axisEndZMm)} | ${r.axisOffsetsMm.map(fmtNum).join(' / ')} | ${fmtNum(r.bottomZMm)} / ${fmtNum(r.topZMm)} | ${fmtNum(r.cadTopMm)} | ${elevationLabels[r.elevationReview] ?? '标高依据待核'} |`);
+    }
   }
 
   if (review.auditSummary) {
@@ -1656,6 +2002,10 @@ export function renderCadModelReviewMarkdown(review) {
       const coverage = c ? `收集 ${c.collectedMemberCount}/${c.candidateMemberCount} 件，检查 ${c.examinedEndpointCount}/${c.structuralMemberCount * 2} 个梁柱端点。` : '当前原生版本未提供逐项覆盖数。';
       lines.push(`**${geo.deep ? '深度' : '常规'}几何检查${geo.truncated ? '有截断' : '无截断'}**　${coverage}未判定 ${geo.unknownCount} 条。`, '');
       const members = review.memberEndpoints;
+      if (members?.measuredEndpointCount) {
+        const counts = members.endpointCounts;
+        lines.push(`原生端点记录 ${members.measuredEndpointCount} 条，采样点接触 ${counts.sampled_contact ?? 0}，端部相交 ${counts.embedded ?? 0}，局部接触 ${counts.uneven ?? 0}，间隙候选 ${counts.gap ?? 0}，未判定 ${counts.unknown ?? 0}。采样点接触仅说明几何关系，不能证明承载能力。`, '');
+      }
       if (members?.count) lines.push(`清单中的 ${members.count} 根梁柱按构件汇总，两端未判定 ${members.bothUnknownCount} 根，单端未判定 ${members.oneUnknownCount} 根，缺端点检查记录 ${members.unverifiedCount} 根。端面内退量含设计留缝及连接切削，需对照支承详图。`, '');
       if (geo.unknownCount) lines.push('未判定原因按证据记录统计，' +
         Object.entries(geo.unknownByReason).map(([k, n]) => `${geometryReasonLabels[k] ?? '其他几何证据'} ${n} 条`).join('、') + '。', '');
@@ -1728,10 +2078,103 @@ export function renderCadModelReviewMarkdown(review) {
     for (const f of sorted) lines.push(`| ${f.severity} | ${mdCell(f.message)} |`);
   }
 
-  if (review.unverifiedNotes?.length > 0) {
-    lines.push(``, `## 七、图纸缺失与待确认口径说明`, ``);
-    for (const n of review.unverifiedNotes) lines.push(`- ${n}`);
+  if (review.drawingEvidence?.hasFindings) {
+    const de = review.drawingEvidence;
+    lines.push('', '## 原图句柄核对（梁截面与基础候选）', '');
+    if (de.beams?.length) {
+      lines.push('| 类别 | 对象 / 构件ID | 原图句柄 | 关键核对数据 | 核对结论与风险边界 |', '|---|---|---|---|---|');
+      for (const b of de.beams) {
+        const handles = [
+          b.edgeLines?.length ? `边线 ${b.edgeLines.map(e => e.handle).join('、')}` : '',
+          b.primaryCallout ? `主标注 ${b.primaryCallout.handle}` : '',
+          ...b.nearbyCompetingCallouts.filter(c => c.matchesRevitSection).slice(0, 2).map(c => `邻近标注 ${c.handle}`)
+        ].filter(Boolean).join('；');
+        const keyData = [
+          `CAD ${b.cadSection} / 模型 ${b.revitSection}`,
+          b.drawnWidthMm != null ? `边线宽 ${b.drawnWidthMm} mm` : '',
+          b.drawnSpanMm != null ? `跨长 ${b.drawnSpanMm} mm` : '',
+          b.elevationBasis?.modelLevelMm != null ? `层标高 ${b.elevationBasis.modelLevelMm} mm / 图示顶标高 ${b.elevationBasis.cadTopMm ?? '无'}` : ''
+        ].filter(Boolean).join('，');
+        lines.push(`| 梁截面 | ${b.floorKey} #${b.elementId} | ${mdCell(handles)} | ${mdCell(keyData)} | ${mdCell(b.reviewNote)} |`);
+      }
+    }
+    if (de.foundation?.openCapOutlines?.length || de.foundation?.axisAlignedGroups?.length) {
+      if (!de.beams?.length) {
+        lines.push('| 类别 | 对象 / 构件ID | 原图句柄 | 关键核对数据 | 核对结论与风险边界 |', '|---|---|---|---|---|');
+      }
+      for (const o of de.foundation.openCapOutlines) {
+        const handles = [
+          `轮廓 ${o.handle}`,
+          o.nearestLabel ? `文字 ${o.nearestLabel.handle}(${o.nearestLabel.text})` : '',
+          `桩 ${o.enclosedPiles.map(p => p.handle).join('、')}`
+        ].filter(Boolean).join('；');
+        const keyData = `首尾缺口 ${o.endpointGapMm} mm，内含 ${o.enclosedPiles.length} 根桩（Φ${o.diametersMm.join('/')}）`;
+        lines.push(`| 未闭合承台 | ${mdCell(o.nearestLabel?.text ?? o.handle)} | ${mdCell(handles)} | ${mdCell(keyData)} | ${mdCell(o.reviewNote)} |`);
+      }
+      for (const g of de.foundation.axisAlignedGroups) {
+        const handles = [
+          `块 ${g.anchors.map(a => a.handle).join('、')}`,
+          g.sharedAxis ? `轴线 ${g.sharedAxis.handle}` : '',
+          g.nearestInnerAxis ? `内轴 ${g.nearestInnerAxis.handle}` : '',
+          g.boundaryAnnotations[0] ? `文字 ${g.boundaryAnnotations[0].handle}(${g.boundaryAnnotations[0].text})` : ''
+        ].filter(Boolean).join('；');
+        const coordAxis = g.orientation === 'H' ? 'Y' : 'X';
+        const keyData = [
+          `${g.sourceBlocks.join('/') || '基础'} 共 ${g.pileCount} 桩 ${g.capCount} 承台`,
+          g.registeredCoordMm != null ? `配准 ${coordAxis}=${g.registeredCoordMm} mm` : '',
+          g.nearestInnerAxis ? `距内轴 ${g.nearestInnerAxis.spacingMm} mm` : ''
+        ].filter(Boolean).join('，');
+        lines.push(`| 分界轴线组 | ${mdCell(g.boundaryAnnotations[0]?.text ?? g.sharedAxis?.handle ?? '轴线组')} | ${mdCell(handles)} | ${mdCell(keyData)} | ${mdCell(g.reviewNote)} |`);
+      }
+    }
+    if (de.beamConflicts?.totalMatched) {
+      const bc = de.beamConflicts;
+      lines.push('', `**相邻标注冲突梁分诊**：已配对冲突梁共 ${bc.totalMatched} 根，其中 ${bc.matchesCandidateCount} 根模型截面命中两侧候选之一，${bc.outsideCandidatesCount} 根模型截面均未命中两侧候选（优先核查）。`);
+      if (bc.outsideCandidates?.length) {
+        lines.push('', '| 楼层 | 构件ID | 模型截面 | 两侧CAD候选 | 梁边线句柄 | 核对结论 |', '|---|---:|---|---|---|---|');
+        for (const c of bc.outsideCandidates.slice(0, 20)) {
+          const candText = c.candidates.map(x => `${x.section}${x.handle ? `(${x.handle})` : ''}`).join(' / ');
+          lines.push(`| ${c.floorKey} | ${c.elementId} | ${mdCell(c.revitSection ?? '—')} | ${mdCell(candText)} | ${mdCell(c.edgeHandles.join('、'))} | ${mdCell(c.reviewNote)} |`);
+        }
+      }
+    }
   }
+
+  if (review.openingScheduleSummary || review.openingComparison) {
+    const os = review.openingScheduleSummary;
+    const oc = review.openingComparison;
+    lines.push('', '## 门窗表与建筑平面核对', '');
+    if (os) {
+      lines.push(`识别门窗表 ${os.tables.length} 张（${os.tables.map(t => `${t.title} ${t.typeCount}型/${t.totalQuantity}樘`).join('、')}），表列合计 ${os.totalScheduleTypes} 个型号 / ${os.totalScheduleQty} 樘；平面识别门窗块 ${os.planInsertTotal} 处；台账确认 ${os.confirmedCount} 项、待核 ${os.ambiguousCount} 项。`);
+      if (os.arithmeticAnomalies?.length) {
+        lines.push('', '**CAD 门窗表自身合计数错误（分层之和 ≠ 总计列）**：' + os.arithmeticAnomalies.map(a => `${a.code}（句柄 ${a.handle}，分层合 ${a.floorSum} ≠ 总计 ${a.scheduleQty}）`).join('、'));
+      }
+    }
+    if (oc) {
+      const matched = oc.rows.filter(r => r.status === 'match').length;
+      lines.push('', `**Revit 门窗实建对账**：状态 \`${oc.status}\`，一致 ${matched} 型，不符 ${oc.mismatchCount} 型，待核 ${oc.unknownCount} 型，模型未匹配门窗 ${oc.unmatchedOpeningCount} 件，未识别编号 ${oc.unclassifiedOpeningCount} 件。`);
+      const notable = oc.rows.filter(r => r.status === 'mismatch').slice(0, 25);
+      if (notable.length) {
+        lines.push('', '| 型号 | 品类 | 应建 | 实建 | 差值 | 状态 | 原因 |', '|---|---|---:|---:|---:|---|---|');
+        for (const r of notable) {
+          lines.push(`| ${mdCell(r.openingCode)} | ${mdCell(r.category)} | ${r.expectedCount ?? '—'} | ${r.actualCount ?? '—'} | ${r.difference ?? '—'} | ${r.status} | ${mdCell(r.reason ?? '')} |`);
+        }
+      }
+    }
+  }
+
+  const drawings = inputRows(review);
+  lines.push('', '## 七、图纸来源与待核事项', '');
+  if (drawings.length) {
+    const input = review.cadInputs;
+    if (input) lines.push('读取 ' + input.readCount + ' 份，其中复用完整预检 ' + input.cacheCount +
+      ' 份。未读取 ' + input.skippedCount + ' 份，重复 ' + input.duplicateCount + ' 份。完整摘要见数据文件。','');
+    lines.push('| 图号索引 | 文件或图框 | 来源 | 类型或楼层 | 记录数 | 用途 |','|---|---|---|---|---|---|');
+    for (const row of drawings) lines.push('| ' + row.slice(0,6).map(mdCell).join(' | ') + ' |');
+    lines.push('');
+  }
+  for (const n of review.unverifiedNotes ?? []) lines.push('- ' + mdCell(n));
+  if (!drawings.length && !review.unverifiedNotes?.length) lines.push('未提供单独的 CAD 文件清单。');
 
   lines.push(
     ``,
@@ -1748,74 +2191,79 @@ export function renderCadModelReviewMarkdown(review) {
 }
 
 export function buildCadModelReviewXlsxBuffer(review) {
-  const qRows = [['构件类别', 'CAD数量', '模型数量', 'CAD毛量(m3)', '模型毛量(m3)', '毛差(%)', 'CAD净参(m3)', '模型实建(m3)', '净参差值(m3)', '净参偏差率(%)', '状态', '原因/说明']];
-  let sumCadGross = 0, sumModelGross = 0, sumCadNet = 0, sumModel = 0;
+  const qRows = [['构件类别', 'CAD数量', '模型总数', '可比CAD毛量(m³)', '同范围模型毛量(m³)', '毛差(%)', '可比CAD净参(m³)', '同范围模型实建(m³)', '净参差值(m³)', '净参偏差率(%)', '状态', '原因/说明',
+    '模型实建全量(m³)', '未比实建量(m³)', '比较范围', '参与比较的模型数量', 'CAD原毛量(m³)', 'CAD原净参(m³)']];
   for (let i = 0; i < (review.quantityRows ?? []).length; i++) {
     const r = review.quantityRows[i];
     const excelRow = i + 2;
-    const hasNet = Number.isFinite(r.cadNetRefVolumeM3);
-    const gross = r.compareModelGrossVolumeM3 ?? r.modelGrossVolumeM3;
-    const model = r.compareModelVolumeM3 ?? r.modelVolumeM3;
+    const gross = r.compareModelGrossVolumeM3;
+    const model = r.compareModelVolumeM3;
+    const hasNet = Number.isFinite(r.cadNetRefVolumeM3) && Number.isFinite(model);
     const hasGross = Number.isFinite(r.cadVolumeM3) && Number.isFinite(gross);
-    if (Number.isFinite(r.cadVolumeM3)) sumCadGross += r.cadVolumeM3;
-    if (Number.isFinite(gross)) sumModelGross += gross;
-    if (hasNet) sumCadNet += r.cadNetRefVolumeM3;
-    if (Number.isFinite(model)) sumModel += model;
+    const scope = r.comparisonScope;
     qRows.push([
       r.label,
       r.cadCount ?? '',
       r.modelCount,
-      r.cadVolumeM3 ?? '',
+      hasGross ? r.cadVolumeM3 : '',
       gross ?? '',
       (hasGross && r.cadVolumeM3 > 0)
         ? { formula: `ROUND((E${excelRow}-D${excelRow})/D${excelRow}*100,2)`, cached: r.grossDiffPct }
         : '',
-      r.cadNetRefVolumeM3 ?? '',
-      model,
+      hasNet ? r.cadNetRefVolumeM3 : '',
+      model ?? '',
       hasNet ? { formula: `ROUND(H${excelRow}-G${excelRow},2)`, cached: round2(model - r.cadNetRefVolumeM3) } : '',
       (hasNet && r.cadNetRefVolumeM3 > 0)
         ? { formula: `ROUND((H${excelRow}-G${excelRow})/G${excelRow}*100,2)`, cached: r.netRefDiffPct }
         : '',
       STATUS_ZH[r.status] ?? r.status,
-      [r.causeLabel, ...(r.notes ?? []), ...(r.missingBasis ?? [])].join('；')
+      [r.causeLabel, ...(r.notes ?? []), ...(r.missingBasis ?? [])].join('；'),
+      r.modelVolumeM3, scope?.excludedModelM3 ?? '',
+      scope?.basis === 'same_floor_category' ? scope.floors.join('、') : hasNet ? '分类总量' : '未比较',
+      r.compareModelCount ?? '', r.cadVolumeM3 ?? '', r.cadNetRefVolumeM3 ?? ''
     ]);
   }
   const qEnd = qRows.length;
+  const sumColumn = (col, index) => {
+    const values = qRows.slice(1).map(row => row[index]).filter(Number.isFinite);
+    return values.length ? { formula: `SUM(${col}2:${col}${qEnd})`, cached: round2(values.reduce((a,b) => a+b, 0)) } : '';
+  };
   qRows.push([
     '合计',
-    { formula: `SUM(B2:B${qEnd})`, cached: (review.quantityRows ?? []).reduce((s, r) => s + (r.cadCount ?? 0), 0) },
-    { formula: `SUM(C2:C${qEnd})`, cached: (review.quantityRows ?? []).reduce((s, r) => s + (r.modelCount ?? 0), 0) },
-    { formula: `SUM(D2:D${qEnd})`, cached: round2(sumCadGross) },
-    { formula: `SUM(E2:E${qEnd})`, cached: round2(sumModelGross) },
-    '',
-    { formula: `SUM(G2:G${qEnd})`, cached: round2(sumCadNet) },
-    { formula: `SUM(H2:H${qEnd})`, cached: round2(sumModel) },
-    '', '', '', '含未闭合依据类别时合计仅供参考'
+    sumColumn('B',1), sumColumn('C',2), sumColumn('D',3), sumColumn('E',4), '',
+    sumColumn('G',6), sumColumn('H',7),
+    review.quantityRows?.some(r => Number.isFinite(r.netRefDiffM3))
+      ? { formula: `ROUND(H${qEnd+1}-G${qEnd+1},2)`, cached: round2(review.summary.comparedModelM3 - review.summary.comparedCadNetRefM3) } : '',
+    '', '', '体积差仅合计可比类别。分项四舍五入可能造成尾差。',
+    sumColumn('M',12), sumColumn('N',13), '', sumColumn('P',15), sumColumn('Q',16), sumColumn('R',17)
   ]);
 
-  const lRows = [['楼层', '模型标高名', 'CAD已计量(m³)', '模型同类毛量(m³)', '同类差值(m³)', '模型全量(m³)', '未比实测量(m³)', '范围说明']];
+  const lRows = [['楼层', '模型标高名', '可比CAD毛量(m³)', '模型同类毛量(m³)', '同类差值(m³)', '模型全量(m³)', '未比实测量(m³)', '范围说明', 'CAD原毛量(m³)']];
   for (let i = 0; i < (review.levelQuantityRows ?? []).length; i++) {
     const r = review.levelQuantityRows[i];
     const er = i + 2;
     lRows.push([
       r.floorKey,
       r.rawLabels.join(' / '),
-      r.cadConcreteM3 ?? '',
+      Number.isFinite(r.diffM3) ? r.cadConcreteM3 : '',
       r.compareModelGrossM3 ?? '',
       Number.isFinite(r.diffM3) ? { formula: `ROUND(D${er}-C${er},2)`, cached: r.diffM3 } : '',
       r.modelConcreteM3,
       r.excludedModelM3 ?? '',
-      levelParts(r)
+      levelParts(r), r.cadConcreteM3 ?? ''
     ]);
   }
   const lEnd = lRows.length;
   if (lEnd > 1) lRows.push([
     '合计', '',
-    { formula: `SUM(C2:C${lEnd})`, cached: round2((review.levelQuantityRows ?? []).reduce((s, r) => s + (r.cadConcreteM3 ?? 0), 0)) },
+    review.levelQuantityRows.some(r => Number.isFinite(r.diffM3)) ? { formula: `SUM(C2:C${lEnd})`,
+      cached: round2(review.levelQuantityRows.reduce((s,r) => s + (Number.isFinite(r.diffM3) ? r.cadConcreteM3 : 0), 0)) } : '',
     ...[['D','compareModelGrossM3'],['E','diffM3'],['F','modelConcreteM3'],['G','excludedModelM3']].map(([col,key]) =>
       review.levelQuantityRows.some(r => Number.isFinite(r[key]))
         ? { formula: `SUM(${col}2:${col}${lEnd})`, cached: round2(review.levelQuantityRows.reduce((s,r) => s + (r[key] ?? 0),0)) } : ''),
-    '同类差值仅合计可比行，模型全量含未比类别'
+    '同类差值仅合计可比行，模型全量含未比类别',
+    review.levelQuantityRows.some(r => Number.isFinite(r.cadConcreteM3)) ? { formula: `SUM(I2:I${lEnd})`,
+      cached: round2(review.levelQuantityRows.reduce((s,r) => s + (r.cadConcreteM3 ?? 0),0)) } : ''
   ]);
 
   const eRows = [['楼层键', 'CAD标高(mm)', '模型标高名', '模型标高(mm)', '偏差(mm)', '宿主构件数', '状态']];
@@ -1875,7 +2323,7 @@ export function buildCadModelReviewXlsxBuffer(review) {
   if (review.elementMatching) {
     const mRows = [['类别', '楼层', '状态', '构件ID', '模型坐标(mm)', 'CAD截面', '模型截面/类型', '备注',
       '截面依据', 'CAD原坐标(mm)', '配准坐标(mm)', '标注坐标(mm)', '跨长(mm)', '候选截面及标注位置(mm)',
-      'CAD 梁边线句柄', '截面标注句柄', '标注方向(°)']];
+      'CAD 梁边线句柄', '截面标注句柄', '标注方向(°)','标注超出本跨(mm)','标注距轴线(mm)','梁标高待核项']];
     const conflicts = [['楼层', '模型ID', '模型类型', 'CAD原坐标(mm)', '配准坐标(mm)', '跨长(mm)', '相邻候选截面及标注位置(mm)', '配对状态']];
     for (const grp of [review.elementMatching.columns, review.elementMatching.beams]) {
       const lbl = grp.kind === 'column' ? '结构柱' : '结构梁';
@@ -1883,7 +2331,8 @@ export function buildCadModelReviewXlsxBuffer(review) {
         const sizes = candidateSizes(p);
         mRows.push([lbl, p.floorKey, status, p.elementId ?? '', modelCoords, p.cadSection, p.revitType ?? '', note,
           evidenceLabel(p), p.cadCoordsMm ?? '', p.registeredCoordsMm ?? '', p.calloutPointMm?.join(', ') ?? '', p.spanMm ?? '', sizes,
-          p.edgeHandles?.join('、') ?? '', p.calloutHandle ?? '', p.calloutRotationDeg ?? '']);
+          p.edgeHandles?.join('、') ?? '', p.calloutHandle ?? '', p.calloutRotationDeg ?? '',
+          p.calloutProjection?.alongOutsideMm ?? '',p.calloutProjection?.transverseMm ?? '',elevationLabels[p.elevationIssue] ?? '']);
         if (sizes) conflicts.push([p.floorKey, p.elementId ?? '', p.revitType ?? '', p.cadCoordsMm, p.registeredCoordsMm, p.spanMm, sizes, status]);
       };
       if (grp.sampled) mRows.push([lbl, '', '仅含样本', '', '', '', '', '交互响应已抽样，请使用工具直接导出的工作簿']);
@@ -1915,14 +2364,31 @@ export function buildCadModelReviewXlsxBuffer(review) {
     nRows.push(['梁柱标高', '梁按起点、终点，柱按底端、顶端读取。实体顶底可能受连接切削影响。图示顶标高只取本跨明标，空白表示无依据。']);
     const rows = [['构件ID','楼层','类别','模型类型','截面检查','图示截面','中心坐标(mm)','未判定端数',
       '起点或柱底','关联ID①','内退①(mm)','终点或柱顶','关联ID②','内退②(mm)',
-      '轴线起点Z(mm)','轴线终点Z(mm)','实体底Z(mm)','实体顶Z(mm)','图示梁顶Z(mm)','标注句柄']];
+      '轴线起点Z(mm)','轴线终点Z(mm)','实体底Z(mm)','实体顶Z(mm)','图示梁顶Z(mm)','标注句柄',
+      '所属层标高(mm)','起点或柱底相对标高(mm)','终点或柱顶相对标高(mm)','梁标高待核项']];
+    const tips = [['构件ID','楼层','端点','几何证据','相邻ID','相邻类别','已投影点数','采样点数',
+      '最小距离(mm)','最大距离(mm)','端部最低Z(mm)','端部最高Z(mm)','轴线X(mm)','轴线Y(mm)','轴线Z(mm)',
+      '图示X(mm)','图示Y(mm)','轴线相对图示内退(mm)','实体相对图示内退(mm)','实体相对轴端内退(mm)',
+      '轴线横向偏移(mm)','建议复核位置','梁边句柄','配准状态','记录来源']];
+    nRows.push(['端点实测', '最低和最高标高取实体轴向最外端 1 mm 范围的顶点。实体相对轴端内退沿三维轴线量取，相对图示内退在平面内量取。正为内退，负为伸出。']);
+    nRows.push(['轴线定位待核', '仅筛选配准可靠、轴线与实体端面均内退超过 2 mm、相互偏差和轴线横向偏移均不超过 2 mm 的未判定端。需结合支承节点复核，不应按该值自动延伸。']);
     const mm = n => Number.isFinite(n) ? round2(n) : '';
     for (const r of review.memberEndpoints.rows) {
       rows.push([r.elementId,r.floorKey,r.kind === 'beam' ? '梁' : '柱',r.typeName,sectionStatusLabels[r.sectionStatus],
         r.cadSection ?? '',r.coordsMm,r.unknownEnds,...r.ends.flatMap(e=>[endpointResult(e),e.targetId ?? '',e.insetMm ?? '']),
-        ...[r.axisStartZMm,r.axisEndZMm,r.bottomZMm,r.topZMm,r.cadTopMm].map(mm),r.calloutHandle ?? '']);
+        ...[r.axisStartZMm,r.axisEndZMm,r.bottomZMm,r.topZMm,r.cadTopMm].map(mm),r.calloutHandle ?? '',
+        mm(r.modelLevelMm),mm(r.axisOffsetsMm?.[0]),mm(r.axisOffsetsMm?.[1]),elevationLabels[r.elevationReview] ?? '']);
+      for (const e of r.ends) tips.push([
+        r.elementId,r.floorKey,endpointLabels[e.name],endpointResult(e),e.targetId ?? '',targetLabels[e.targetKind] ?? '',
+        e.projectedPointCount ?? '',e.tipPointCount ?? '',mm(e.minimumMm),mm(e.maximumMm),mm(e.tipMinZMm),mm(e.tipMaxZMm),
+        ...(e.axisXYZMm ?? ['','','']),...(e.cadXYMm ?? ['','']),mm(e.axisInsetMm),mm(e.insetMm),mm(e.solidInsetFromAxisMm),
+        mm(e.transverseMm),e.reviewAxisPosition ? '轴线定位待核' : '',(r.edgeHandles ?? []).join('、'),
+        r.registrationStatus === 'ok' ? '已配准' : r.registrationStatus ? '配准待核' : '',
+        e.measured ? '原生端点实测' : e.status === 'not_verified' ? '缺记录' : '原生审计摘要'
+      ]);
     }
     sheets.push({ name: '梁柱两端与标高', rows });
+    sheets.push({ name: '端点实测与定位', rows: tips });
   }
   if (geo?.unknown?.length) {
     const unknownRows = [['楼层', '构件ID', '构件类型', '检查位置', '未判定原因', '相邻构件ID', '相邻类别',
@@ -1936,106 +2402,361 @@ export function buildCadModelReviewXlsxBuffer(review) {
     }
     sheets.push({ name: '几何未判定明细', rows: unknownRows });
   }
+  if (review.foundationMatching) {
+    const f = review.foundationMatching;
+    nRows.push(['桩与承台',foundationNote]);
+    nRows.push(['基础配准',f.registration.status==='registered'
+      ? `平移 X ${f.registration.offsetXMm} mm、Y ${f.registration.offsetYMm} mm，${f.registration.anchorCount} 个唯一桩位，中心距中位数 ${f.registration.medianResidualMm} mm。位置检索半径 ${f.registration.searchMm} mm。`
+      : '缺可靠配准，图示与模型位置分别列示。']);
+    const rows = [['类别','位置状态','复核标记','CAD图块','图元句柄','CAD原坐标(mm)','配准坐标(mm)','模型ID','模型坐标(mm)',
+      '中心距(mm)','图示尺寸(mm)','模型投影(mm)','原生桩径(mm)','尺寸复核','承台轮廓','实体底Z(mm)','实体顶Z(mm)',
+      '同块承台ID','承台底减桩顶(mm)','桩头检查','实测接触对象ID','模型类型','图纸序号']];
+    for (const p of f.rows) {
+      rows.push([p.kind==='pile'?'桩':'承台',foundationStatus[p.status],p.reviewRequired?'待核':'',p.sourceBlock ?? '',
+        p.handle ?? '',p.cadXYMm?.join(', ') ?? '',p.registeredXYMm?.join(', ') ?? '',p.elementId ?? '',
+        p.modelXYMm?.join(', ') ?? '',p.residualMm ?? '',foundationSize(p),p.modelSizeMm?.join('×') ?? '',
+        p.nativeDiameterMm ?? '',foundationStatus[p.sizeStatus] ?? '',foundationStatus[p.shapeStatus] ?? '',
+        p.bottomZMm ?? '',p.topZMm ?? '',p.capId ?? '',p.capBottomMinusPileTopMm ?? '',
+        foundationStatus[p.jointStatus] ?? '',p.contactTargetIds?.join('、') ?? '',p.typeName ?? '',p.sourceIndex ?? '']);
+    }
+    if (rows.length>1) sheets.push({name:'桩位与承台',rows});
+    const other = [['来源','图层','图块','句柄','CAD原坐标(mm)','图示桩径(mm)','图纸序号']];
+    for (const [kind,items] of [['平面外桩位',f.outsidePlan?.piles],['平面外基础轮廓',f.outsidePlan?.caps],
+      ['缺内部桩位',f.unresolvedCapBlocks]]) {
+      for (const p of items ?? []) other.push([kind,p.layer,p.sourceBlock ?? p.blockName ?? '',p.handle ?? '',
+        [p.cx,p.cy].map(round2).join(', '),p.diameterMm ?? '',p.cadSourceIndex ?? '']);
+    }
+    if (other.length>1) sheets.push({name:'基础未计入图元',rows:other});
+  }
+  if (review.planEnclosures?.length) {
+    nRows.push(['梁柱外轮廓', enclosureNote]);
+    const rows = [['楼层','类别','图名','外包矩形(m²)','最大闭合轮廓(m²)','轮廓数','轮廓外线段数','曲边数','跳过边数',
+      '厚度(mm)','矩形估算(m³)','轮廓参考量(m³)','模型整层实建(m³)','核查结果','轮廓外图元句柄（前30个）']];
+    for (const p of review.planEnclosures) rows.push([
+      p.floorKey ?? '',CATEGORY_LABELS[p.category],p.title ?? '',p.envelopeAreaM2,p.largestAreaM2 ?? '',
+      p.contourCount ?? '',p.outsideSegmentCount ?? '',p.curvedEdges ?? '',p.skippedEdges ?? '',
+      p.thicknessMm ?? '',p.envelopeVolumeM3,p.referenceVolumeM3 ?? '',p.modelFloorM3 ?? '',
+      enclosureLabels[p.status] ?? '待核',(p.outsideHandles ?? []).slice(0,30).join('、')
+    ]);
+    sheets.push({ name:'板与屋面外轮廓', rows });
+  }
+  if (review.drawingEvidence?.hasFindings) {
+    const de = review.drawingEvidence;
+    const evRows = [['核对类别', '楼层或分组', '构件ID或块名', '主要句柄', '辅助/邻近句柄', '图示指标', '模型对比', '核对说明与风险边界']];
+    for (const b of de.beams ?? []) {
+      const alt = b.nearbyCompetingCallouts
+        .map(c => `${c.handle}(${c.text},${c.rotationDeg}°${c.orthogonalToBeam ? ',正交' : ''})`)
+        .join('；');
+      evRows.push([
+        '梁截面原图核对',
+        b.floorKey ?? '',
+        b.elementId ?? '',
+        [...(b.edgeLines ?? []).map(e => e.handle), b.primaryCallout?.handle].filter(Boolean).join('、'),
+        alt,
+        [b.cadSection, b.drawnWidthMm != null ? `边线宽${b.drawnWidthMm}` : '', b.drawnSpanMm != null ? `跨${b.drawnSpanMm}` : ''].filter(Boolean).join(' / '),
+        `${b.revitSection}（层标高 ${b.elevationBasis?.modelLevelMm ?? '—'} / 图示顶 ${b.elevationBasis?.cadTopMm ?? '无'}）`,
+        b.reviewNote ?? ''
+      ]);
+    }
+    for (const o of de.foundation?.openCapOutlines ?? []) {
+      evRows.push([
+        '未闭合承台轮廓',
+        o.nearestLabel?.text ?? '',
+        o.layer ?? '',
+        o.handle ?? '',
+        [o.nearestLabel ? `${o.nearestLabel.handle}(${o.nearestLabel.text})` : '', ...o.enclosedPiles.map(p => `${p.handle}(Φ${p.diameterMm})`)].filter(Boolean).join('、'),
+        `首尾缺口 ${o.endpointGapMm} mm，内含 ${o.enclosedPiles.length} 桩`,
+        '仅图示候选',
+        o.reviewNote ?? ''
+      ]);
+    }
+    for (const g of de.foundation?.axisAlignedGroups ?? []) {
+      evRows.push([
+        '分界轴线基础组',
+        g.boundaryAnnotations[0]?.text ?? '',
+        g.sourceBlocks.join('/') || '',
+        g.anchors.map(a => a.handle).join('、'),
+        [g.sharedAxis ? `轴${g.sharedAxis.handle}` : '', g.nearestInnerAxis ? `内轴${g.nearestInnerAxis.handle}(${g.nearestInnerAxis.spacingMm}mm)` : '',
+          g.boundaryAnnotations[0] ? `文${g.boundaryAnnotations[0].handle}(${g.boundaryAnnotations[0].text})` : ''].filter(Boolean).join('；'),
+        `桩 ${g.pileCount}、承台 ${g.capCount}${g.registeredCoordMm != null ? `，配准${g.orientation === 'H' ? 'Y' : 'X'}=${g.registeredCoordMm}` : ''}`,
+        '仅图示候选',
+        g.reviewNote ?? ''
+      ]);
+    }
+    for (const u of de.foundation?.unclassifiedCadOnly ?? []) {
+      evRows.push([
+        '其他仅图示基础',
+        '',
+        u.sourceBlock ?? (u.kind === 'pile' ? '桩' : '承台'),
+        u.handle ?? '',
+        u.rawLayer ?? '',
+        u.diameterMm ? `Φ${u.diameterMm}` : (u.shapeStatus ?? ''),
+        '仅图示候选',
+        u.rawEntityFound ? `原图图元 ${u.rawType} 已定位，请结合基础图核对归属` : '未定位到单条原图图元，请核对块分解来源'
+      ]);
+    }
+    for (const c of de.beamConflicts?.outsideCandidates ?? []) {
+      const candText = c.candidates.map(x => `${x.section}${x.handle ? `(${x.handle})` : ''}`).join(' / ');
+      evRows.push([
+        '冲突梁未命中候选',
+        c.floorKey ?? '',
+        c.elementId ?? '',
+        (c.edgeHandles ?? []).join('、'),
+        candText,
+        [c.drawnWidthMm != null ? `边线宽${c.drawnWidthMm}` : '', c.drawnSpanMm != null ? `跨${c.drawnSpanMm}` : ''].filter(Boolean).join(' / '),
+        c.revitSection ?? '',
+        c.reviewNote ?? ''
+      ]);
+    }
+    if (evRows.length > 1) sheets.push({ name: '原图句柄核对', rows: evRows });
+  }
+  if (review.openingScheduleSummary || review.openingComparison) {
+    const oRows = [['型号', '品类', '表列应建', '平面块数', '模型实建', '差值(实建-应建)', '状态', '原因/说明', 'CAD句柄']];
+    const os = review.openingScheduleSummary;
+    const planMap = new Map((os?.inventory ?? []).map(i => [i.code, i]));
+    if (review.openingComparison?.rows?.length) {
+      for (const r of review.openingComparison.rows) {
+        const inv = planMap.get(r.openingCode);
+        oRows.push([
+          r.openingCode ?? '',
+          r.category ?? '',
+          r.expectedCount ?? inv?.scheduleQty ?? '',
+          inv?.planInsertCount ?? '',
+          r.actualCount ?? '',
+          r.difference ?? '',
+          r.status ?? '',
+          r.reason ?? '',
+          (r.cadHandles ?? []).slice(0, 8).join('、')
+        ]);
+      }
+    } else if (os?.inventory?.length) {
+      for (const inv of os.inventory) {
+        oRows.push([
+          inv.code ?? '',
+          inv.category ?? '',
+          inv.scheduleQty ?? '',
+          inv.planInsertCount ?? '',
+          '',
+          '',
+          inv.scheduleQty && inv.planInsertCount && inv.scheduleQty !== inv.planInsertCount ? 'cad_plan_diff' : 'cad_only',
+          '',
+          ''
+        ]);
+      }
+    }
+    for (const a of os?.arithmeticAnomalies ?? []) {
+      oRows.push([
+        a.code,
+        '表列算术异常',
+        a.scheduleQty,
+        '',
+        '',
+        a.floorSum - a.scheduleQty,
+        'arithmetic_error',
+        `分层合计 ${a.floorSum} ≠ 总计 ${a.scheduleQty}`,
+        a.handle ?? ''
+      ]);
+    }
+    if (oRows.length > 1) sheets.push({ name: '门窗表与实建核对', rows: oRows });
+  }
+  const drawings = inputRows(review);
+  if (drawings.length) sheets.push({name:'图纸来源与排除',rows:[
+    ['图号索引','文件或图框','来源','类型或楼层','记录数','用途','原图 SHA-256','几何 SHA-256','预检批次','原因代码'],
+    ...drawings
+  ]});
   return buildXlsxWorkbookBuffer(sheets.map(sheet => ({
     ...sheet, autoFilter: !['设计说明与口径','混凝土工程量总对比','按楼层工程量对比'].includes(sheet.name)
   })));
-}
-
-async function readJsonlRecordsSafe(filePath, { allowLocalFs = false } = {}) {
-  const resolved = path.resolve(filePath);
-  let raw;
-  if (allowLocalFs) {
-    const bytes = await fs.readFile(resolved);
-    await verifyCadPreflightGeometry(resolved, bytes);
-    raw = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-  } else {
-    // readCadText has already verified the exact bytes, before UTF-8 decoding.
-    raw = await readCadText(filePath, '.jsonl');
-  }
-  const records = [];
-  for (const line of raw.split(/\r?\n/u)) {
-    const t = line.trim();
-    if (!t) continue;
-    records.push(JSON.parse(t));
-  }
-  return { records, geometryDigest: crypto.createHash('sha256').update(raw, 'utf8').digest('hex') };
 }
 
 async function sha256FileHex(filePath) {
   const hash = crypto.createHash('sha256');
   const file = await fs.open(filePath,'r');
   try {
-    for await (const chunk of file.createReadStream({ autoClose: false })) hash.update(chunk);
+    const stat = await file.stat();
+    if (!stat.isFile() || stat.size > 20 * 1024 * 1024) throw new Error('Expected a bounded local CAD input.');
+    for await (const chunk of file.createReadStream({ autoClose:false, end:stat.size })) hash.update(chunk);
     return hash.digest('hex');
   } finally {
     await file.close();
   }
 }
 
-async function scanManifestsForSha(dir, targetSha, maxDepth, found = []) {
-  if (maxDepth < 0) return found;
-  let entries;
+async function projectPreflightRoots(workRoot) {
+  // Only direct preflight folders and named run folders are eligible. Do not
+  // crawl the entire workspace, dependency trees, exports or linked folders.
   try {
-    entries = await fs.readdir(dir, { withFileTypes: true });
-  } catch {
-    return found;
-  }
-  for (const e of entries) {
-    const full = path.join(dir, e.name);
-    if (e.isFile() && e.name.toLowerCase() === 'manifest.json') {
-      try {
-        const raw = await fs.readFile(full, 'utf8');
-        const m = JSON.parse(raw.replace(/^\uFEFF/, ''));
-        const mSha = String(m?.sourceSha256After ?? m?.sourceSha256Before ?? '').trim().toLowerCase();
-        if (mSha !== targetSha || m?.skipGeometryJsonl === true || m?.timedOut || m?.stallDetected || m?.modelWindow ||
-            (m.status && m.status !== 'cad-preflight-complete-review-logs') ||
-            (m.consoleExitCode != null && m.consoleExitCode !== 0) ||
-            (m.sourceSha256Before && m.sourceSha256Before.toLowerCase() !== targetSha)) continue;
-        const native = /^cad-preflight-[a-f0-9]{32}$/i.test(path.basename(dir));
-        const meta = m.artifacts?.['geometry.jsonl'];
-        if (native && (!meta || m.status !== 'cad-preflight-complete-review-logs' || m.consoleExitCode !== 0)) continue;
-        const candidates = new Set([path.join(dir,'geometry.jsonl'),m?.geometryPath].filter(Boolean));
-        for (const candidate of candidates) {
-          try {
-            const c = path.resolve(dir,candidate);
-            if (path.relative(dir,path.dirname(c)) !== '' || path.extname(c).toLowerCase() !== '.jsonl') continue;
-            const st = await fs.lstat(c);
-            if (st.isFile() && st.size > 0 && (!meta || (st.size === meta.bytes && typeof meta.sha256 === 'string' &&
-                await sha256FileHex(c) === meta.sha256.toLowerCase()))) {
-              found.push({ geometryJsonlPath: path.resolve(c), manifestPath: path.resolve(full), sourceSha256: targetSha });
-              return found;
-            }
-          } catch {}
-        }
-      } catch {}
-    } else if (e.isDirectory() && maxDepth > 0) {
-      await scanManifestsForSha(full, targetSha, maxDepth - 1, found);
-      if (found.length > 0) return found;
+    if (!(await fs.lstat(workRoot)).isDirectory()) return [];
+    const entries = await fs.readdir(workRoot,{withFileTypes:true});
+    const roots = [];
+    for (const e of entries) {
+      if (!e.isDirectory() || skipCacheDirs.has(e.name.toLowerCase())) continue;
+      const run = path.join(workRoot,e.name);
+      roots.push(/^cad-preflight(?:-|$)/i.test(e.name) ? run : path.join(run,'cad-preflight'));
     }
-  }
-  return found;
+    return roots;
+  } catch { return []; }
 }
 
-export async function findCachedCadGeometryBySha256({ dwgPath, cacheRoots = null } = {}) {
-  const resolved = path.resolve(dwgPath);
-  let targetSha;
+const nativeRunName = /^cad-preflight-[a-f0-9]{32}$/i;
+const skipCacheDirs = new Set(['.git','node_modules','runtime','releases','exports']);
+const localCadPath = file => typeof file === 'string' && file.length && !/^(?:[\\/]{2}|https?:|file:)/i.test(file) &&
+  !path.resolve(file).split(path.sep).some(part => part.toLowerCase() === 'runtime');
+
+async function physicalCadPath(file) {
+  const resolved = await fs.realpath(file);
+  if (!localCadPath(resolved)) return false;
+  if (!path.relative(file,resolved)) return true;
+  // Windows can expand a perfectly ordinary 8.3 TEMP path. Check its
+  // ancestors for links instead of rejecting every spelling difference.
+  let current = path.parse(file).root;
+  for (const part of path.relative(current,file).split(path.sep)) {
+    current = path.join(current,part);
+    if ((await fs.lstat(current)).isSymbolicLink()) return false;
+  }
+  return true;
+}
+
+// Build a per-request index. Missing/rejected receipts never count as a hit,
+// and a stale or malformed file cannot mask a later valid retry.
+async function indexReceipts(dir, depth, state, custom) {
+  if (state.dirs.get(dir) >= depth) return;
+  const indexed = state.dirs.has(dir);
+  state.dirs.set(dir,depth);
+  let entries;
   try {
-    targetSha = await sha256FileHex(resolved);
-  } catch {
-    return null;
+    if (!(await fs.lstat(dir)).isDirectory() || !await physicalCadPath(dir)) return;
+    entries = await fs.readdir(dir,{withFileTypes:true});
+  } catch { return; }
+  const native = nativeRunName.test(path.basename(dir));
+  for (const e of entries) {
+    const full = path.join(dir,e.name);
+    if (e.isDirectory() && depth > 0 && !native && !skipCacheDirs.has(e.name.toLowerCase())) {
+      await indexReceipts(full,depth-1,state,custom);
+    } else if (!indexed && (native || custom) && e.isFile() && e.name.toLowerCase() === 'manifest.json') {
+      try {
+        const stat = await fs.lstat(full);
+        if (!stat.isFile() || stat.size > 1024 * 1024) continue;
+        const m = JSON.parse((await fs.readFile(full,'utf8')).replace(/^\uFEFF/,''));
+        const sha = String(m?.sourceSha256After ?? m?.sourceSha256Before ?? '').toLowerCase();
+        if (!/^[0-9a-f]{64}$/u.test(sha)) continue;
+        if (!state.receipts.has(sha)) state.receipts.set(sha,[]);
+        state.receipts.get(sha).push({dir,manifestPath:full,m,native,finished:Date.parse(m.finishedUtc) || 0});
+      } catch { /* unparseable or unrelated receipt */ }
+    }
   }
-  const roots = Array.isArray(cacheRoots) && cacheRoots.length > 0
-    ? cacheRoots.map(r => path.resolve(r))
-    : [path.dirname(resolved), path.join(REPO_ROOT, 'imports', 'cad-preflight')];
-  const seen = new Set();
-  for (const root of roots) {
-    const key = root.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    const matches = await scanManifestsForSha(root, targetSha, 3);
-    if (matches.length > 0) return matches[0];
+}
+
+async function preflightFailureReason(dir, m) {
+  // A row-limited run can have a generic failure, exit 0 and valid JSONL.
+  // Only use an intact, bounded console log to identify that specific cause.
+  const meta = m.artifacts?.['console.decoded.log'];
+  if (m.status === 'failed-unaccepted' && meta?.bytes > 0 && meta.bytes <= 1024*1024) {
+    try {
+      const log = path.join(dir,'console.decoded.log');
+      const st = await fs.lstat(log);
+      if (st.isFile() && st.size === meta.bytes) {
+        const bytes = await fs.readFile(log);
+        if (crypto.createHash('sha256').update(bytes).digest('hex') === meta.sha256?.toLowerCase() &&
+            /^CAD_PREFLIGHT_ERROR:\s*geometry-row-limit-use-model-windows\b/im.test(bytes.toString('utf8')))
+          return 'cad_geometry_row_limit';
+      }
+    } catch { /* the log is optional diagnostic evidence */ }
   }
-  return null;
+  return 'cad_preflight_incomplete';
+}
+
+function newCacheState() {
+  return {dirs:new Map(),receipts:new Map()};
+}
+
+async function cachedDrawing({dwgPath,cacheRoots,workRoot=path.join(REPO_ROOT,'work'),
+  state=newCacheState(),allowLocalFs=false,signal}) {
+  if (!localCadPath(dwgPath)) return {reason:'invalid_cad_file'};
+  const resolved = path.resolve(dwgPath);
+  let sha;
+  try {
+    if (!(await fs.lstat(resolved)).isFile() || !await physicalCadPath(resolved))
+      return {reason:'invalid_cad_file'};
+    sha = await sha256FileHex(resolved);
+  } catch { return {}; }
+  const custom = Array.isArray(cacheRoots) && cacheRoots.length > 0;
+  const roots = custom ? cacheRoots.map(root => path.resolve(root))
+    : [path.dirname(resolved),path.join(REPO_ROOT,'imports','cad-preflight')];
+  const issues = new Set();
+  const checked = new Set();
+  for (const project of custom ? [false] : [false,true]) {
+    signal?.throwIfAborted();
+    if (project) state.projectRoots ??= await projectPreflightRoots(workRoot);
+    for (const root of project ? state.projectRoots : roots) {
+      await indexReceipts(root,3,state,custom);
+    }
+    const candidatesForSource = state.receipts.get(sha) ?? [];
+    candidatesForSource.sort((a,b)=>b.finished-a.finished || a.dir.localeCompare(b.dir));
+    for (const entry of candidatesForSource) {
+      if (checked.has(entry)) continue;
+      checked.add(entry);
+      const {m,dir,native,manifestPath} = entry;
+      const isSharded = m?.status === 'cad-preflight-sharded-complete-review-logs';
+      const meta = m.artifacts?.['geometry.jsonl'];
+      // Legacy manifests without byte metadata are only supported when a
+      // caller explicitly supplies cacheRoots. MCP never exposes this option.
+      const issue = cadPreflightIssue(native ? m : {
+        status:'cad-preflight-complete-review-logs',consoleExitCode:0,...m
+      });
+      if (issue || (native && !isSharded && (!meta || !m.sourceSha256Before || !m.sourceSha256After ||
+          (!custom && !m.copySha256After)))) {
+        issues.add(issue === 'cad_source_changed' ? issue : await preflightFailureReason(dir,m));
+        continue;
+      }
+      if (isSharded) {
+        try {
+          const drawing = await readCadShardedGeometry(manifestPath, {
+            allowLocalFs,
+            expected: { sourceSha256: sha, geometrySha256: m.geometryPartsDigest?.toLowerCase() }
+          });
+          if (await sha256FileHex(resolved) !== sha) return { reason: 'cad_source_changed' };
+          const hit = {
+            geometryJsonlPath: manifestPath,
+            manifestPath,
+            sourceSha256: sha,
+            geometrySha256: drawing.geometrySha256,
+            sharded: true,
+            partCount: drawing.partCount
+          };
+          return { hit, drawing };
+        } catch {
+          issues.add('cad_geometry_incomplete');
+          continue;
+        }
+      }
+      const candidates = new Set([path.join(dir,'geometry.jsonl')]);
+      if (!native && typeof m.geometryPath === 'string') candidates.add(path.resolve(dir,m.geometryPath));
+      for (const file of candidates) {
+        if (path.relative(dir,path.dirname(file)) || path.extname(file).toLowerCase() !== '.jsonl') continue;
+        try {
+          const st = await fs.lstat(file);
+          if (!st.isFile() || st.size <= 0 || st.size > 20*1024*1024 ||
+              (meta && (st.size !== meta.bytes || typeof meta.sha256 !== 'string'))) {
+            issues.add('cad_geometry_incomplete');
+            continue;
+          }
+          const expected = {native,requireCopy:!custom,sourceSha256:sha,geometrySha256:meta?.sha256?.toLowerCase()};
+          const drawing = await readCadGeometry(file,{allowLocalFs,expected});
+          if (await sha256FileHex(resolved) !== sha) return {reason:'cad_source_changed'};
+          const hit = {geometryJsonlPath:file,manifestPath,sourceSha256:sha,geometrySha256:drawing.geometrySha256};
+          return {hit,drawing};
+        } catch { issues.add('cad_geometry_incomplete'); }
+      }
+    }
+  }
+  return {reason:['cad_geometry_row_limit','cad_source_changed','cad_geometry_incomplete','cad_preflight_incomplete']
+    .find(code => issues.has(code))};
+}
+
+export async function findCachedCadGeometryBySha256(options = {}) {
+  const {hit} = await cachedDrawing({...options,allowLocalFs:true});
+  return hit ?? null;
 }
 
 export async function loadCadTakeoffFromPaths({
@@ -2043,6 +2764,8 @@ export async function loadCadTakeoffFromPaths({
   cadInputDir = null,
   extractDwg = false,
   cacheRoots = null,
+  workRoot,
+  signal,
   dwgTimeoutSeconds = 360,
   slabThicknessOverrideMm = null,
   pileLengthOverrideMm = null,
@@ -2051,13 +2774,16 @@ export async function loadCadTakeoffFromPaths({
 } = {}) {
   const discovered = [];
   const expandDir = async dirPath => {
+    if (!localCadPath(dirPath)) throw new Error('Expected a local CAD input directory.');
     const resolvedDir = path.resolve(dirPath);
+    if (!await physicalCadPath(resolvedDir)) throw new Error('Expected an unlinked CAD input directory.');
     const entries = await fs.readdir(resolvedDir, { withFileTypes: true });
     for (const e of entries) {
       if (e.isFile() && /\.(?:jsonl|dwg|dxf)$/i.test(e.name)) discovered.push(path.join(resolvedDir, e.name));
     }
   };
   for (const item of cadFiles) {
+    if (!localCadPath(item)) { discovered.push(item); continue; }
     try {
       const st = await fs.lstat(path.resolve(item));
       if (st.isDirectory()) { await expandDir(item); continue; }
@@ -2067,14 +2793,23 @@ export async function loadCadTakeoffFromPaths({
   if (cadInputDir) await expandDir(cadInputDir);
   const elevRecords = [];
   const structRecords = [];
+  const archPlanRecords = [];
+  const scheduleRecords = [];
   const skippedFiles = [];
   const ignoredFiles = [];
   const cacheHits = [];
+  const sources = [];
+  const cacheState = newCacheState();
   const geometryInputs = new Map();
   const duplicateFiles = [];
 
   const inputPaths = new Set();
   for (const file of discovered) {
+    signal?.throwIfAborted();
+    if (!localCadPath(file)) {
+      skippedFiles.push({file,reason:'invalid_cad_file'});
+      continue;
+    }
     const canonical = path.resolve(file);
     const inputKey = process.platform === 'win32' ? canonical.toLowerCase() : canonical;
     if (inputPaths.has(inputKey)) {
@@ -2083,27 +2818,45 @@ export async function loadCadTakeoffFromPaths({
     }
     inputPaths.add(inputKey);
     const ext = path.extname(file).toLowerCase();
-    let jsonlPath = file;
+    let jsonlPath = file, cached = null, drawing, expected = null;
     if (ext === '.dwg' || ext === '.dxf') {
-      const cached = await findCachedCadGeometryBySha256({ dwgPath: file, cacheRoots });
+      const lookup = await cachedDrawing({dwgPath:file,cacheRoots,workRoot,state:cacheState,allowLocalFs,signal});
+      cached = lookup.hit;
       if (cached) {
         jsonlPath = cached.geometryJsonlPath;
-        cacheHits.push({ file, ...cached });
+        drawing = lookup.drawing;
       } else {
-        if (!extractDwg) {
-          skippedFiles.push({ file, reason: 'raw_dwg_requires_extractDwg_true' });
+        if (!extractDwg || lookup.reason === 'invalid_cad_file' || ext === '.dxf') {
+          skippedFiles.push({ file, reason: lookup.reason ??
+            (ext === '.dxf' ? 'dxf_requires_geometry' : 'raw_dwg_requires_extractDwg_true') });
           continue;
         }
-        const preflight = await runCadPreflight({
-          filePath: file,
-          timeoutSeconds: dwgTimeoutSeconds,
-          stallTimeoutSeconds: Math.min(90, Math.max(30, Math.floor(dwgTimeoutSeconds / 6)))
-        });
-        const geoPath = preflight?.sourceEvidence?.geometryJsonlPath ?? preflight?.geometryJsonlPath ?? null;
+        let preflight;
+        try {
+          preflight = await runCadPreflight({
+            filePath: file,
+            timeoutSeconds: dwgTimeoutSeconds,
+            stallTimeoutSeconds: Math.min(90, Math.max(30, Math.floor(dwgTimeoutSeconds / 6)))
+          },signal);
+        } catch (err) {
+          if (signal?.aborted || err.code === 'cancelled' || err.name === 'AbortError') throw err;
+          skippedFiles.push({file,reason:err.code ?? 'cad_preflight_failed',cacheReason:lookup.reason});
+          continue;
+        }
+        const isShardedPreflight = preflight?.sourceEvidence?.sharded === true && preflight?.sourceEvidence?.manifestPath;
+        const geoPath = isShardedPreflight
+          ? preflight.sourceEvidence.manifestPath
+          : (preflight?.sourceEvidence?.geometryJsonlPath ?? preflight?.geometryJsonlPath ?? null);
         if (!geoPath) {
           skippedFiles.push({ file, reason: preflight?.stallRecovery?.stallReason ?? preflight?.status ?? 'preflight_no_geometry' });
           continue;
         }
+        expected = {
+          native: true,
+          sharded: Boolean(isShardedPreflight),
+          sourceSha256: preflight.sourceEvidence?.sourceSha256After?.toLowerCase(),
+          ...(isShardedPreflight ? { geometrySha256: preflight.sourceEvidence?.geometryPartsDigest?.toLowerCase() } : {})
+        };
         jsonlPath = geoPath;
       }
     } else if (ext !== '.jsonl') {
@@ -2111,23 +2864,45 @@ export async function loadCadTakeoffFromPaths({
       continue;
     }
 
-    let records, geometryDigest;
     try {
-      ({ records, geometryDigest } = await readJsonlRecordsSafe(jsonlPath, { allowLocalFs }));
+      drawing ??= expected?.sharded
+        ? await readCadShardedGeometry(jsonlPath, { allowLocalFs, expected })
+        : await readCadGeometry(jsonlPath, { allowLocalFs, expected });
+      if (expected && await sha256FileHex(file) !== expected.sourceSha256) {
+        skippedFiles.push({file,reason:'cad_source_changed'});
+        continue;
+      }
     } catch (err) {
-      skippedFiles.push({ file, reason: err?.code ?? err?.message ?? 'unreadable_jsonl' });
+      skippedFiles.push({ file, reason: err?.code ?? 'unreadable_jsonl' });
       continue;
     }
+    const {records,geometryDigest,geometrySha256,sourceSha256} = drawing;
+    const sharded = Boolean(cached?.sharded || expected?.sharded);
+    const partCount = cached?.partCount ?? drawing.partCount;
+    if (cached) cacheHits.push({file,...cached});
     if (geometryInputs.has(geometryDigest)) {
       duplicateFiles.push({ file, reason: 'duplicate_geometry', original: geometryInputs.get(geometryDigest) });
       continue;
     }
     geometryInputs.set(geometryDigest, file);
-    const cls = classifyCadSourceRecords(records, { path: jsonlPath, label: path.basename(jsonlPath) });
+    const cls = classifyCadSourceRecords(records, { path:file, label:path.basename(file) });
+    sources.push({index:geometryInputs.size,name:path.basename(file),role:cls.role,recordCount:records.length,
+      sourceSha256:cached?.sourceSha256 ?? sourceSha256, geometrySha256, geometryTextSha256:geometryDigest,
+      ...(sharded ? { sharded: true, partCount } : {}),
+      runId:nativeRunName.test(path.basename(path.dirname(jsonlPath))) ? path.basename(path.dirname(jsonlPath)) : undefined,
+      origin:cached ? (sharded ? 'preflight_sharded_cache' : 'preflight_cache') : ext==='.jsonl' ? 'jsonl' : (sharded ? 'preflight_sharded' : 'preflight')});
     if (cls.role === 'arch_elev_sec') {
       for (const r of records) elevRecords.push(r);
     } else if (cls.role === 'struct_framing') {
-      for (const r of records) structRecords.push(r);
+      // DXF handles are unique within one drawing only. Keep insert children
+      // from a different CAD file out of the same foundation group.
+      for (const r of records) structRecords.push({ ...r, cadSourceIndex:geometryInputs.size });
+    } else if (cls.role === 'arch_plan') {
+      for (const r of records) archPlanRecords.push({ ...r, __src: path.basename(file) });
+      ignoredFiles.push({ file, role: cls.role, recordCount: records.length });
+    } else if (cls.role === 'arch_notes_schedule') {
+      for (const r of records) scheduleRecords.push({ ...r, __src: path.basename(file) });
+      ignoredFiles.push({ file, role: cls.role, recordCount: records.length });
     } else {
       ignoredFiles.push({ file, role: cls.role, recordCount: records.length });
     }
@@ -2143,7 +2918,7 @@ export async function loadCadTakeoffFromPaths({
       })
     : null;
 
-  return { cadLevelTable, structuralTakeoff, skippedFiles, ignoredFiles, cacheHits, duplicateFiles };
+  return { cadLevelTable, structuralTakeoff, structRecords, archPlanRecords, scheduleRecords, skippedFiles, ignoredFiles, cacheHits, duplicateFiles, sources };
 }
 
 // Native detail reads stop at 5000 rows. Split only the truncated category,
@@ -2237,9 +3012,10 @@ export async function collectFullModelBoq(callRevit, documentPin = {}, signal, c
 export const cadModelReviewSchema = z.object({
   documentIdentity: z.string().min(1).optional(),
   expectedRevision: z.number().int().nonnegative().optional(),
-  cadFiles: z.array(z.string().min(1).max(1024)).max(32).optional(),
-  cadInputDir: z.string().min(1).max(1024).optional(),
-  extractDwg: z.boolean().optional(),
+  cadFiles: z.array(z.string().min(1).max(1024)).max(32).optional()
+    .describe('原始 DWG、几何 JSONL 或图纸目录。按文件摘要复用完整预检，叠合板布置图的背景梁柱不重复计量。'),
+  cadInputDir: z.string().min(1).max(1024).optional().describe('读取该目录直属的图纸，重复路径与重复几何只计一次。'),
+  extractDwg: z.boolean().optional().describe('仅在没有可用缓存时启动 DWG 预检。默认关闭。未读取的图纸列入 cadInputs。'),
   dwgTimeoutSeconds: z.number().int().min(30).max(900).optional(),
   slabThicknessOverrideMm: z.number().min(50).max(1000).optional(),
   pileLengthOverrideMm: z.number().min(1000).max(150000).optional(),
@@ -2254,6 +3030,7 @@ export const cadModelReviewSchema = z.object({
   modelLevels: z.array(z.record(z.string(), z.unknown())).optional(),
   includeNativeAudit: z.boolean().optional(),
   deepSteelGeometry: z.boolean().optional(),
+  includeOpeningReview: z.boolean().optional().describe('同步对账建筑门窗表、平面门窗块与 Revit 门窗实建数量（默认关闭以保持混凝土基线一致）。'),
   warningTolerancePct: z.number().min(0).max(50).optional(),
   mismatchTolerancePct: z.number().min(0).max(100).optional(),
   levelToleranceMm: z.number().min(0).max(500).optional(),
@@ -2268,16 +3045,23 @@ export async function runCadModelReview(args, callRevit = null, signal = undefin
   let modelAudit = args.modelAudit ?? null;
   let cadLevelTable = args.cadLevelTable ?? null;
   let structuralTakeoff = args.structuralTakeoff ?? null;
-  let cadExpectations = args.cadExpectations ?? null;
+  const cadExpectations = args.cadExpectations ?? null;
+  let cadInputs = null;
+  let structRecords = null;
+  let openingScheduleSummary = null;
+  let derivedExpectedScopeLedger = args.expectedScopeLedger ?? null;
+  let openingBoq = null;
+  const wantOpenings = args.includeOpeningReview === true;
   if (args.deepSteelGeometry && (args.includeNativeAudit === false || (modelBoq && !modelAudit))) {
     throw new Error('深度检查需要原生审计，离线复核请同时提供同版深度审计数据。');
   }
 
   // One-click load from CAD file paths or directory when provided
-  if ((!structuralTakeoff || !cadLevelTable) && ((args.cadFiles?.length ?? 0) > 0 || args.cadInputDir)) {
+  if ((!structuralTakeoff || !cadLevelTable || wantOpenings) && ((args.cadFiles?.length ?? 0) > 0 || args.cadInputDir)) {
     const loaded = await loadCadTakeoffFromPaths({
       cadFiles: args.cadFiles ?? [],
       cadInputDir: args.cadInputDir ?? null,
+      signal,
       extractDwg: args.extractDwg === true,
       dwgTimeoutSeconds: args.dwgTimeoutSeconds ?? 360,
       slabThicknessOverrideMm: args.slabThicknessOverrideMm ?? null,
@@ -2285,24 +3069,46 @@ export async function runCadModelReview(args, callRevit = null, signal = undefin
       capHeightOverrideMm: args.capHeightOverrideMm ?? null,
       allowLocalFs: allowArbitraryOutputDir
     });
+    cadInputs = describeCadInputs(loaded,!structuralTakeoff,!cadLevelTable,wantOpenings);
     if (!cadLevelTable) cadLevelTable = loaded.cadLevelTable;
-    if (!structuralTakeoff) structuralTakeoff = loaded.structuralTakeoff;
-    if (loaded.cacheHits?.length > 0) {
-      const notes = loaded.cacheHits.map(ch => `命中 SHA-256 缓存复用「${path.basename(ch.file)}」→ ${path.basename(ch.geometryJsonlPath)}`);
-      cadExpectations = {
-        ...(cadExpectations ?? {}),
-        unverifiedNotes: [...(cadExpectations?.unverifiedNotes ?? []), ...notes]
-      };
+    if (!structuralTakeoff) {
+      structuralTakeoff = loaded.structuralTakeoff;
+      structRecords = loaded.structRecords ?? null;
     }
-    if (loaded.skippedFiles.length > 0 || loaded.duplicateFiles.length > 0 || (loaded.ignoredFiles?.length ?? 0) > 0) {
-      const notes = [
-        ...loaded.skippedFiles.map(sf => `跳过 CAD 文件「${path.basename(sf.file)}」：${sf.reason}`),
-        ...(loaded.ignoredFiles ?? []).map(ig => `未参与混凝土对账的 CAD 文件「${path.basename(ig.file)}」：识别类型为 ${ig.role}（仅提取结构平面与建筑立剖面）`),
-        ...loaded.duplicateFiles.map(sf => `重复 CAD 输入「${path.basename(sf.file)}」仅计一次${sf.original ? `（与「${path.basename(sf.original)}」几何文件内容相同）` : ''}`)
-      ];
-      cadExpectations = {
-        ...(cadExpectations ?? {}),
-        unverifiedNotes: [...(cadExpectations?.unverifiedNotes ?? []), ...notes]
+    if (wantOpenings && ((loaded.scheduleRecords?.length ?? 0) > 0 || (loaded.archPlanRecords?.length ?? 0) > 0)) {
+      const sem = await extractCadSemantics({
+        primitives: [...(loaded.scheduleRecords ?? []), ...(loaded.archPlanRecords ?? [])]
+      });
+      if (!derivedExpectedScopeLedger) derivedExpectedScopeLedger = sem.expectedScopeLedger ?? null;
+      const openingItems = (sem.expectedScopeLedger?.items ?? []).filter(i => i.kind === 'opening');
+      const arithmeticAnomalies = [];
+      for (const item of openingItems) {
+        if (!Array.isArray(item.floorQuantities) || !Number.isSafeInteger(item.quantity)) continue;
+        if (item.floorQuantities.every(f => Number.isSafeInteger(f.quantity) && f.quantity >= 0)) {
+          const floorSum = item.floorQuantities.reduce((s, f) => s + f.quantity, 0);
+          if (floorSum !== item.quantity) {
+            arithmeticAnomalies.push({
+              code: item.openingCode,
+              handle: item.cadHandles?.[0] ?? null,
+              floorSum,
+              scheduleQty: item.quantity
+            });
+          }
+        }
+      }
+      const tables = sem.openings?.scheduleTables ?? [];
+      const inventory = sem.openings?.inventory ?? [];
+      openingScheduleSummary = {
+        tables,
+        totalScheduleTypes: tables.reduce((s, t) => s + (t.typeCount ?? 0), 0),
+        totalScheduleQty: tables.reduce((s, t) => s + (t.totalQuantity ?? 0), 0),
+        distinctCodeCount: sem.openings?.distinctCodeCount ?? inventory.length,
+        planInsertTotal: inventory.reduce((s, i) => s + (i.planInsertCount ?? 0), 0),
+        confirmedCount: openingItems.filter(i => i.status === 'confirmed').length,
+        ambiguousCount: openingItems.filter(i => i.status === 'ambiguous').length,
+        arithmeticAnomalies,
+        categoryTotals: sem.openings?.categoryTotals ?? {},
+        inventory
       };
     }
   }
@@ -2311,13 +3117,18 @@ export async function runCadModelReview(args, callRevit = null, signal = undefin
     if (!callRevit) throw new Error('Either modelBoq or a live Revit bridge is required.');
     const ctx = await callRevit('revit.context.get', {}, signal);
     documentInfo = ctx?.document ?? {};
-    if (!modelLevels.length && Array.isArray(ctx?.levels)) modelLevels = ctx.levels;
     const pin = {};
     const docId = args.documentIdentity ?? documentInfo.identity;
     const expRev = args.expectedRevision ?? documentInfo.revision;
     if (docId) pin.documentIdentity = docId;
     if (expRev !== undefined) pin.expectedRevision = expRev;
     modelBoq = await collectFullModelBoq(callRevit, pin, signal);
+    if (wantOpenings) {
+      openingBoq = await collectFullModelBoq(callRevit, pin, signal, OPENING_CATEGORIES);
+    }
+    // BOQ levels use Level.ProjectElevation, the same datum as native XYZ.
+    // The context's display elevation can be relative to a survey point.
+    if (!modelLevels.length) modelLevels = modelBoq.levels?.length ? modelBoq.levels : (ctx?.levels ?? []);
     if (!modelAudit && args.includeNativeAudit !== false) {
       modelAudit = await callRevit('revit.audit.run', {
         ...pin,
@@ -2349,7 +3160,11 @@ export async function runCadModelReview(args, callRevit = null, signal = undefin
     structuralTakeoff,
     cadLevelTable,
     cadExpectations,
-    expectedScopeLedger: args.expectedScopeLedger ?? null,
+    cadInputs,
+    structRecords,
+    expectedScopeLedger: derivedExpectedScopeLedger,
+    openingBoq,
+    openingScheduleSummary,
     warningTolerancePct: args.warningTolerancePct ?? 5,
     mismatchTolerancePct: args.mismatchTolerancePct ?? 12,
     levelToleranceMm: args.levelToleranceMm ?? 20
@@ -2383,6 +3198,7 @@ export async function runCadModelReview(args, callRevit = null, signal = undefin
   }
 
   const audit = review.auditSummary;
+  const foundation = review.foundationMatching;
   return {
     ...review,
     auditSummary: audit ? {
@@ -2392,6 +3208,15 @@ export async function runCadModelReview(args, callRevit = null, signal = undefin
         unknownSampled: audit.geometry.unknownCount > 10 } : null
     } : null,
     elementMatching: compactElementMatching(review.elementMatching),
+    foundationMatching: foundation ? {
+      ...foundation,rows:foundation.rows.slice(0,20),sampled:foundation.rows.length>20,
+      rowCount:foundation.rows.length,unresolvedCapBlocks:foundation.unresolvedCapBlocks.slice(0,10),
+      unresolvedCapBlockCount:foundation.unresolvedCapBlocks.length,
+      outsidePlan:{pileCount:foundation.outsidePlan?.piles?.length ?? 0,capCount:foundation.outsidePlan?.caps?.length ?? 0}
+    } : null,
+    planEnclosures: review.planEnclosures.map(({ boundaryMm, outsideHandles, ...p }) => ({
+      ...p, outsideHandles: outsideHandles?.slice(0,10), outsideHandlesSampled: (outsideHandles?.length ?? 0) > 10
+    })),
     memberEndpoints: review.memberEndpoints ? { ...review.memberEndpoints, rows: review.memberEndpoints.rows.slice(0,10),
       sampled: review.memberEndpoints.count > 10 } : null,
     elementAnomalies: review.elementAnomalies.slice(0, 120),

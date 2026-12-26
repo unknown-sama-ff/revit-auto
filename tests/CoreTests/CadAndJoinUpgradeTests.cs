@@ -19,6 +19,45 @@ internal static class CadAndJoinUpgradeTests
                 ArchitecturalGeometryAuditRules.CanHaveCoincidentAxes(a,near with { StartMm = null }))
                 throw new Exception("Axis range prefilter lost a valid pair or retained a disjoint pair.");
         });
+        test("Pile heads need an upright solid cylinder before testing same-face contact", () =>
+        {
+            var top = new SteelPoint(15000,-64000,-5500);
+            var bottom = top + new SteelPoint(0,0,-35000);
+            var volume = Math.PI*400*400*35000;
+            var points = ArchitecturalGeometryAuditRules.FoundationHeadSamples(bottom,top,400,volume);
+            if (points.Length != 9 || points[0] != top || points.Distinct().Count() != 9 ||
+                points.Skip(1).Any(p => p.Z != top.Z || Math.Abs((p-top).Length-380) > 1e-6) ||
+                !points.SequenceEqual(ArchitecturalGeometryAuditRules.FoundationHeadSamples(top,bottom,400,volume)) ||
+                ArchitecturalGeometryAuditRules.FoundationHeadSamples(top,bottom,400,volume*0.99998).Length != 9 ||
+                ArchitecturalGeometryAuditRules.FoundationHeadSamples(top,bottom,400,volume*0.999).Length != 0 ||
+                ArchitecturalGeometryAuditRules.FoundationHeadSamples(top,bottom,400,volume*0.8).Length != 0 ||
+                ArchitecturalGeometryAuditRules.FoundationHeadSamples(top,bottom+new SteelPoint(2,0,0),400,volume).Length != 0 ||
+                ArchitecturalGeometryAuditRules.FoundationHeadSamples(top,bottom,400,double.NaN).Length != 0)
+                throw new Exception("Unverified pile shapes must not be promoted to a solid round head.");
+        });
+        test("Steel tip evidence rejects edge-only samples on sloped or vertical cuts", () =>
+        {
+            var origin = new SteelPoint(1000000, 800000, 15000);
+            var axis = new SteelPoint(3,0,4);
+            var across = new SteelPoint(0,160,0);
+            var depth = new SteelPoint(400,0,-300);
+            if (!ArchitecturalGeometryAuditRules.HasTipArea([origin, origin+across, origin+depth],axis) ||
+                !ArchitecturalGeometryAuditRules.HasTipArea([origin, origin+across, origin+depth],axis * -1) ||
+                !ArchitecturalGeometryAuditRules.HasTipArea([new(0,0,10),new(0,4,10),new(5,2,10)],new(0,0,1)) ||
+                ArchitecturalGeometryAuditRules.HasTipArea([origin,origin+across],axis) ||
+                ArchitecturalGeometryAuditRules.HasTipArea([origin,origin+across,origin+across*2+axis*0.1],axis) ||
+                ArchitecturalGeometryAuditRules.HasTipArea([origin,origin+across,origin+depth],new(0,0,0)) ||
+                ArchitecturalGeometryAuditRules.HasTipArea([origin,origin+across,origin+depth,new(double.NaN,0,1)],axis))
+                throw new Exception("Only a two-dimensional cross-section can provide face-contact evidence.");
+        });
+        test("Steel gap screening includes the full 100 mm search envelope", () =>
+        {
+            if (ArchitecturalGeometryAuditRules.EndpointSearchMm != 100 ||
+                !ArchitecturalGeometryAuditRules.IsSteelEndpointGap(75) ||
+                !ArchitecturalGeometryAuditRules.IsSteelEndpointGap(100) ||
+                ArchitecturalGeometryAuditRules.IsSteelEndpointGap(100.1))
+                throw new Exception("Candidate search and end gap classification must cover the same range.");
+        });
         test("Complete endpoint contact outranks an earlier corner hit within tolerance", () =>
         {
             if (!ArchitecturalGeometryAuditRules.PreferEndpointProjection(0.01,0.02,0,null,0.05) ||

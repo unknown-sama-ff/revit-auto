@@ -188,10 +188,18 @@ Thresholds affect this **report only**. They never relax a native transaction ga
 - **弹窗策略**：设置面板可分别选择“自动取消保存提醒（永不保存）”与“自动关闭外部工具失败通知”。保存提醒默认开启、外部工具失败默认关闭；只处理精确白名单，普通保存确认和未知弹窗原样保留。测试副本生命周期租约期间全部保留给停机门禁。无效本地配置禁止自动关闭；环境变量 `REVIT_AUTO_CLOSE_DIALOGS`、`REVIT_AUTO_CLOSE_SAVE_REMINDER`、`REVIT_AUTO_CLOSE_EXTERNAL_TOOL_FAILURE` 的 `false`/ `0` 只能关闭。通过 `revit_bridge_health` 查看有界且脱敏的 `modalDialogPolicy`。
 - **原生 API 帮助**：`revit_api_help` 归 `admin`。用 `{mode:"search", query:"Wall", assembly:"RevitAPI"}` 查找当前已加载的公共类型，或用 `{mode:"type", query:"Autodesk.Revit.DB.Wall", memberKind:"methods", memberFilter:"Create", limit:20}` 查看声明签名。支持分页；短名不唯一时返回候选。不读取活动模型、不调用检索到的方法、不加载外部程序集。
 
+### 按原始图纸复核模型
+
+`revit_cad_model_review` 只读比较 CAD 与当前 Revit 清单。将原始 DWG、完整几何 JSONL 或目录传给 `cadFiles`，也可用 `cadInputDir` 读取目录直属文件。默认不启动提取。对 DWG 优先查找同目录及包内 `imports/cad-preflight`，再查包内 `work/cad-preflight*` 和 `work/*/cad-preflight`。自动复用须核对原图、提取副本、完整预检状态、几何字节数和 SHA-256。若无缓存且已配置 CAD 控制台，可显式启用 `extractDwg`。
+
+查看 `cadInputs` 或工作簿「图纸来源与排除」确认读取范围。重复路径和相同几何只计一次。超时、失败、单卷窗口及仅摘要的记录不能作为完整图纸；行数触发 150,000 行上限时，`cad-preflight` 保留单卷上限并自动执行连续分卷完整提取（`cad-preflight-sharded-complete-review-logs`），逐卷核对 SHA-256、字节数、边界句柄连续性与实际行数后才允许复用。单张图纸未读取会保留原因，已读取成果可供局部复核。
+
+结构图按文件独立识别图框后再配对。叠合板、预制构件的布置图框作为 `referenceLayouts` 保留，背景梁柱和板外包面积不重复计入主体，也不据此生成梁柱。实际预制板分块、叠合层厚度和扣洞工程量需另核。对账同时输出可复用的原图句柄核对（`drawingEvidence` 及工作簿「原图句柄核对」表），覆盖梁截面不符的边线/主标注/正交邻近标注/标高护栏、冲突梁候选分诊、未闭合承台轮廓及分界轴线基础组；传入 `includeOpeningReview: true` 时可同步对账门窗表（含叠放表隔离与无表头续栏）、建筑平面门窗块与 Revit 门窗实建清单。
+
 ### 批次步骤引用、CAD 空间查询和 PDF 复核
 
 - **步骤输出引用**：保留原有 `@stepId`。少量明确支持的 ElementId 字段可用 `{"$ref":"copied.created[1]"}`；还支持 `elementId`、`changed[0]`、`evidence.materialId` 等白名单 ID。索引从 0 开始，必须指向已声明的前序步骤；隔离组不能跨组引用。原预览保留引用对象，执行前在当前事务组解析并按真实 ID 再验证。越界或原生参数不是 ElementId 时不默认代值、不放行；必须加载支持 `plan-step-ref-v1` 的后端。已有确证／数值专用输入仍不接受推迟引用。
-- **CAD 空间工具**：`revit_cad_profile`、`revit_cad_query`、`revit_cad_cluster_text` 均读取 `geometryJsonlPath`，不启动 CAD。坐标用 JSONL 源坐标；`bbox` 看实体范围，`band` 用零基索引和实体中心确定 X/Y 带，两者互斥。后续分页必须沿用相同查询和未改变的文件，游标只在创建它的 MCP 进程可用。文字聚类支持 `weak`、`normal`、`strong`，字高可显式回退，成组结果用于复核而不是建模授权。
+- **CAD 空间工具**：`revit_cad_profile`、`revit_cad_query`、`revit_cad_cluster_text` 均读取单个 `geometry.jsonl` 或已核验分卷总清单 `manifest.json`，不启动 CAD。坐标用 JSONL 源坐标；`bbox` 看实体范围，`band` 用零基索引和实体中心确定 X/Y 带，两者互斥。后续分页必须沿用相同查询和未改变的文件或分卷摘要，游标只在创建它的 MCP 进程可用。文字聚类支持 `weak`、`normal`、`strong`，字高可显式回退，成组结果用于复核而不是建模授权。
 - **矢量 PDF**：`revit_pdf_qa` 可查空白、文字重叠、有效纸框、字体、预期注记和两版差异；`revit_pdf_read_schedule` 优先读取有笔画网格，退回对齐推断时明确标记。未支持编码、加密、解压上限或以栅格为主的页面不能判 `clean`；工具不做 OCR，不替代实图确认。可把 QA 返回的精简 `deliveryReceipt` 作为 `revit_delivery_readiness` 的可选 `pdfQa`，形成第八项；省略后仍保留原七项。
 
 ### 建筑收口、图面装箱与局部复拍

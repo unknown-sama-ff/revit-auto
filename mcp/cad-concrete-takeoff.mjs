@@ -1,10 +1,12 @@
 import {
   cleanStructCadText,
-  detectStructuralFrames,
+  splitStructuralFrames,
   extractStructuralBeams,
   extractStructuralColumns,
   extractStructuralFoundations
 } from './cad-structural-solver.mjs';
+import { extractFoundationSpecFromNotes } from './cad-foundation-stage.mjs';
+import { extractPlanarOuterContours, segmentsOutsidePlanarContour } from './cad-slab-roof-closure.mjs';
 
 const round2 = n => Math.round(n * 100) / 100;
 const round4 = n => Math.round(n * 10000) / 10000;
@@ -98,31 +100,15 @@ export function parseStructuralDesignNotes(records = []) {
         notes.rawHits.push(`梯板=${m[1].toUpperCase()}`);
       }
     }
-    if (notes.pileDiameterMm === null) {
-      const m = /(?:有效)?桩径\s*[:：=为]?\s*[ΦφФD∅]?\s*(\d{3,4})\s*(?:mm)?/i.exec(text);
-      if (m) {
-        const d = Number(m[1]);
-        if (d >= 200 && d <= 3000) {
-          notes.pileDiameterMm = d;
-          notes.rawHits.push(`桩径=${d}mm`);
-        }
-      }
-    }
-    if (notes.pileLengthMm === null) {
-      const m = /(?:有效)?桩长\s*[:：=为约]?\s*(\d+(?:\.\d+)?)\s*(mm|m)\b/i.exec(text);
-      if (m) {
-        const val = Number(m[1]);
-        notes.pileLengthMm = m[2].toLowerCase() === 'm' ? Math.round(val * 1000) : Math.round(val);
-        notes.rawHits.push(`桩长=${notes.pileLengthMm}mm`);
-      }
-    }
-    if (notes.capHeightMm === null) {
-      const m = /(?:承台高[度]?|承台厚[度]?)\s*[:：=为]?\s*(\d{3,4})\s*(?:mm)?/i.exec(text);
-      if (m) {
-        notes.capHeightMm = Number(m[1]);
-        notes.rawHits.push(`承台高=${notes.capHeightMm}mm`);
-      }
-    }
+  }
+  const spec = extractFoundationSpecFromNotes(records);
+  notes.pileDiameterMm = spec.pileDiameterMm;
+  notes.pileLengthMm = spec.pileLengthMm;
+  notes.capHeightMm = spec.capThicknessMm;
+  notes.capBottomElevationMm = spec.capBottomElevationMm;
+  notes.foundationConflicts = spec.conflicts;
+  for (const [s,n] of [['桩径',notes.pileDiameterMm],['桩长',notes.pileLengthMm],['承台高',notes.capHeightMm]]) {
+    if (n != null) notes.rawHits.push(s+'='+n+'mm');
   }
   return notes;
 }
@@ -359,6 +345,152 @@ function computeFrameBounds(records) {
   };
 }
 
+// Independent check on the rectangle used for the envelope estimate. This
+// traces framing, not a slab boundary. Never infer holes, slab thicknesses,
+// missing closing edges, or a concrete quantity from an incomplete trace.
+export function reviewFrameEnclosure(records, thicknessMm) {
+  const segments = [];
+  const snapToleranceMm = 1, minAreaSqM = 6, segmentLimit = 3000;
+  const stats = { snapToleranceMm, minAreaSqM, segmentLimit, skippedEdges: 0, curvedEdges: 0 };
+  const add = (a, b, handle, bulge) => {
+    if (bulge != null && Number(bulge) !== 0) { stats.curvedEdges++; return; }
+    if (![a?.[0], a?.[1], b?.[0], b?.[1]].every(Number.isFinite)) { stats.skippedEdges++; return; }
+    const length = Math.hypot(a[0]-b[0], a[1]-b[1]);
+    if (length === 0) return;
+    if (length < 1.5) { stats.skippedEdges++; return; }
+    segments.push({ x1: a[0], y1: a[1], x2: b[0], y2: b[1], handle });
+  };
+  for (const r of records) {
+    if (!/^(BEAM|COLU?)$/i.test(r?.l)) continue;
+    if (r.t === 'LINE') add(r.p1, r.p2, r.h);
+    else if (r.t === 'LWPOLYLINE' || r.t === 'POLYLINE') {
+      if (!Array.isArray(r.pts) || r.pts.length < 2) { stats.skippedEdges++; continue; }
+      const close = r.c === true || r.closed === true;
+      for (let i = 0; i < r.pts.length - (close ? 0 : 1) && segments.length <= segmentLimit; i++) {
+        add(r.pts[i], r.pts[(i+1)%r.pts.length], r.h, (r.b ?? r.bulges)?.[i]);
+      }
+    } else if (['ARC','CIRCLE','SPLINE','ELLIPSE'].includes(r.t)) stats.curvedEdges++;
+    if (segments.length > segmentLimit) return { ...stats, status:'limit', referenceVolumeM3:null };
+  }
+  stats.segmentCount = segments.length;
+  const { contours, diagnostics } = extractPlanarOuterContours(segments, {
+    snapToleranceMm, maxBridgeGapMm: 0, minAreaSqM, minEdgeLengthMm: 1.5, mergeAdjacentContours: false
+  });
+  const main = contours.reduce((a,b) => !a || b.areaSqM > a.areaSqM ? b : a, null);
+  const result = {
+    ...stats, contourCount: contours.length, largestAreaM2: main ? round2(main.areaSqM) : null,
+    ignoredInteriorCount: diagnostics.ignoredInteriorContourCount,
+    referenceVolumeM3: null
+  };
+  if (!main) return { ...result, status:'open' };
+  const outside = segmentsOutsidePlanarContour(main.boundary, segments, snapToleranceMm);
+  result.outsideSegmentCount = outside.length;
+  result.outsideHandles = [...new Set(outside.map(s=>s.handle).filter(Boolean))].sort();
+  result.boundaryMm = main.boundary.map(p => [round2(p.xMm),round2(p.yMm)]);
+  result.status = contours.length > 1 ? 'fragmented' : outside.length ? 'outlying_segments' :
+    stats.skippedEdges || stats.curvedEdges ? 'incomplete' : 'single';
+  if (result.status === 'single' && Number.isFinite(thicknessMm) && thicknessMm > 0) {
+    result.referenceVolumeM3 = round2(main.areaSqM * thicknessMm / 1000);
+  }
+  return result;
+}
+
+function foundationQuantities(records, frames, notes, pileLengthOverrideMm, capHeightOverrideMm) {
+  // An exploded cap block can contain several pile circles. If a drawing also
+  // has section/detail diagrams, retain the out-of-plan records separately.
+  const planned = new Set(), sources = new Set();
+  for (const frame of frames) {
+    if (/详图|剖面|节点|section|detail/i.test(frame.rawTitle ?? '')) continue;
+    const blockSources = new Set(frame.records.filter(r => /^CT[-_]?\d/i.test(r.fb ?? '') &&
+      /PILE|桩/i.test(r.l ?? '') && (r.t === 'CIRCLE' || (r.c && r.pts?.length === 2 && r.b?.length === 2)))
+      .map(r => r.cadSourceIndex ?? 0));
+    const namedPlan = /(?:桩位|承台|基础).*(?:平面|布置)|(?:pile|foundation).*plan/i.test(frame.rawTitle ?? '');
+    for (const r of frame.records) {
+      const source = r.cadSourceIndex ?? 0;
+      if (blockSources.has(source) || namedPlan) { planned.add(r); sources.add(source); }
+    }
+  }
+  const outOfPlan = r => sources.has(r.cadSourceIndex ?? 0) && !planned.has(r);
+  const main = sources.size ? records.filter(r=>!outOfPlan(r)) : records;
+  const inventory = extractStructuralFoundations(main,{quantityEvidence:true});
+  const outside = sources.size ? extractStructuralFoundations(records.filter(outOfPlan),{quantityEvidence:true}) : null;
+  const pileLengthMm = pileLengthOverrideMm ?? notes.pileLengthMm;
+  const capHeightMm = capHeightOverrideMm ?? notes.capHeightMm;
+  const capBlockCount = main.filter(r=>r?.t === 'INSERT' && /^CT[-_]?\d+/i.test(String(r.b ?? r.n ?? ''))).length;
+  const missingBasis = [], pileCountsByDiameter = {};
+  const piles = [], caps = [];
+  const centers = new Map();
+  let duplicatePileCount = 0;
+  for (const p of inventory.piles) {
+    const key = [p.cadSourceIndex ?? 0,round2(p.cx),round2(p.cy)].join(':');
+    const existing = centers.get(key);
+    if (existing) {
+      duplicatePileCount++;
+      if (existing.diameterMm !== p.diameterMm) {
+        existing.diameterMm = null;
+        existing.diameterConflict = true;
+      }
+      continue;
+    }
+    const pile = {...p};
+    centers.set(key,pile);
+    piles.push(pile);
+  }
+  const measuredDiameters = new Set(piles.map(p=>p.diameterMm).filter(Number.isFinite));
+  const defaultDiameter = notes.pileDiameterMm;
+  const useDefault = defaultDiameter > 0 && [...measuredDiameters].every(d=>d===defaultDiameter);
+  let unresolvedDiameters = 0, pileAreaM2 = 0;
+  for (const p of piles) {
+    if (!p.diameterMm && !p.diameterConflict && useDefault) {
+      p.diameterMm = defaultDiameter;
+      p.diameterSource = 'design_note';
+    }
+    if (!p.diameterMm) { unresolvedDiameters++; continue; }
+    pileCountsByDiameter[p.diameterMm] = (pileCountsByDiameter[p.diameterMm] ?? 0) + 1;
+    pileAreaM2 += Math.PI * (p.diameterMm/2000)**2;
+  }
+  // Concentric alternative outlines belonging to the same parent insert
+  // describe a single location, not additive concrete volumes.
+  const groups = new Map();
+  for (const c of inventory.caps) {
+    const key = c.handle && c.sourceBlock ? JSON.stringify([c.cadSourceIndex ?? 0,c.handle,c.sourceBlock,round2(c.cx),round2(c.cy)]) : null;
+    let cap = key && groups.get(key);
+    if (!cap) {
+      cap = { cx:c.cx, cy:c.cy, handle:c.handle, sourceBlock:c.sourceBlock, cadSourceIndex:c.cadSourceIndex, outlines:[] };
+      caps.push(cap);
+      if (key) groups.set(key,cap);
+    }
+    cap.outlines.push({closed:c.closed, widthMm:c.rectangle?.widthMm, depthMm:c.rectangle?.depthMm,
+      rotationDegrees:c.rectangle?.rotationDegrees, boundsWidthMm:c.widthMm, boundsDepthMm:c.depthMm});
+  }
+  let capAreaM2 = 0, unresolvedCapCount = 0;
+  for (const c of caps) {
+    const o = c.outlines[0];
+    c.shapeStatus = c.outlines.length > 1 ? 'multiple_outlines' : !o.closed ? 'open' :
+      o.widthMm && o.depthMm ? 'rectangle' : 'non_rectangular';
+    if (c.shapeStatus !== 'rectangle') { unresolvedCapCount++; continue; }
+    capAreaM2 += o.widthMm*o.depthMm/1e6;
+  }
+  if (piles.length && !(Number.isFinite(pileLengthMm) && pileLengthMm>0)) {
+    missingBasis.push(notes.foundationConflicts?.includes('pileLengthMm') ? '桩长存在多值或范围，需按桩表分组' : `桩位 ${piles.length} 处缺统一桩长或桩表`);
+  }
+  if (piles.length && defaultDiameter && !useDefault) missingBasis.push('桩径说明与图示桩径不一致');
+  if (unresolvedDiameters) missingBasis.push(`${unresolvedDiameters} 个桩位直径缺失或冲突`);
+  if (inventory.unresolvedCapBlocks.length) missingBasis.push(`${inventory.unresolvedCapBlocks.length} 个承台块未取得内部桩位`);
+  if (caps.length && !(Number.isFinite(capHeightMm) && capHeightMm>0)) {
+    missingBasis.push(notes.foundationConflicts?.includes('capThicknessMm') ? '承台高度存在多值或范围，需按编号分组' : `承台候选 ${caps.length} 处缺统一承台高度`);
+  }
+  if (unresolvedCapCount) missingBasis.push(`${unresolvedCapCount} 处承台多轮廓、非矩形或未闭合，未按外包框计量`);
+  const volume = (pileAreaM2*(pileLengthMm ?? 0) + capAreaM2*(capHeightMm ?? 0))/1000;
+  return {
+    pileCount:piles.length, pileCountsByDiameter, pileDiametersMm:Object.keys(pileCountsByDiameter).map(Number),
+    capCount:caps.length, capBlockCount, distinctCalloutCodes:inventory.distinctCalloutCodes,
+    volumeM3:!missingBasis.length && volume>0 ? round2(volume) : null, missingBasis,
+    piles,caps,unresolvedCapCount,duplicatePileCount,unresolvedCapBlocks:inventory.unresolvedCapBlocks,
+    outsidePlan:{ piles:outside?.piles ?? [],caps:outside?.caps ?? [] }
+  };
+}
+
 /**
  * Deterministic standalone structural CAD concrete takeoff engine.
  * Reuses cad-structural-solver.mjs directly; never requires arch plans to produce estimates.
@@ -380,10 +512,10 @@ export function estimateStructuralConcreteFromCad(structRecords = [], options = 
     capHeightOverrideMm = null
   } = options;
 
-  const notes = parseStructuralDesignNotes(structRecords);
-  const axisGrid = extractStandaloneAxisGrid(structRecords);
+  const { frames, referenceLayouts, primaryRecords } = splitStructuralFrames(structRecords, { includeFoundation: true });
+  const notes = parseStructuralDesignNotes(primaryRecords);
+  const axisGrid = extractStandaloneAxisGrid(primaryRecords);
   const levelMap = buildLevelHeightMap(levelTable);
-  const frames = detectStructuralFrames(structRecords, { includeFoundation: true });
 
   const defaultSecBeam = notes.defaultSecondaryBeamMm ?? { widthMm: 200, depthMm: 400 };
   const slabThkMm = Number.isFinite(slabThicknessOverrideMm) && slabThicknessOverrideMm > 0
@@ -506,6 +638,8 @@ export function estimateStructuralConcreteFromCad(structRecords = [], options = 
           axisMm: [b.x1, b.y1, b.x2, b.y2].map(round2),
           topOffsetMm: explicit ? b.topOffsetMm ?? undefined : undefined,
           absoluteTopElevationMm: explicit ? b.absoluteTopElevationMm ?? undefined : undefined,
+          elevationIssue: b.elevationIssue ?? undefined,
+          calloutProjection: b.calloutProjection,
           explicitSection: explicit,
           sectionEvidenceSource: evidence,
           edgeHandles: b.edgeHandles,
@@ -533,13 +667,15 @@ export function estimateStructuralConcreteFromCad(structRecords = [], options = 
       if (isRoof && roofThkMm) {
         const estVol = bounds.areaM2 * (roofThkMm / 1000);
         roofEnvelopeVolumeM3 += estVol;
-        roofFrames.push({ floorKey: fk ?? 'RF', title: frame.rawTitle, envelopeAreaM2: bounds.areaM2, thicknessMm: roofThkMm, grossVolumeM3: round2(estVol) });
+        roofFrames.push({ floorKey: fk ?? 'RF', title: frame.rawTitle, envelopeAreaM2: bounds.areaM2,
+          thicknessMm: roofThkMm, grossVolumeM3: round2(estVol), enclosure: reviewFrameEnclosure(frame.records, roofThkMm) });
         const rKey = fk ?? 'RF';
         roofByFloor[rKey] = round2((roofByFloor[rKey] ?? 0) + estVol);
       } else if (slabThkMm) {
         const estVol = bounds.areaM2 * (slabThkMm / 1000);
         slabEnvelopeVolumeM3 += estVol;
-        slabFrames.push({ floorKey: fk, title: frame.rawTitle, envelopeAreaM2: bounds.areaM2, thicknessMm: slabThkMm, grossVolumeM3: round2(estVol) });
+        slabFrames.push({ floorKey: fk, title: frame.rawTitle, envelopeAreaM2: bounds.areaM2,
+          thicknessMm: slabThkMm, grossVolumeM3: round2(estVol), enclosure: reviewFrameEnclosure(frame.records, slabThkMm) });
         if (fk) slabByFloor[fk] = round2((slabByFloor[fk] ?? 0) + estVol);
       }
     }
@@ -631,36 +767,7 @@ export function estimateStructuralConcreteFromCad(structRecords = [], options = 
   }
 
   // --- Foundations ---
-  const fInv = extractStructuralFoundations(structRecords);
-  const pileLenMm = pileLengthOverrideMm ?? notes.pileLengthMm;
-  const capHMm = capHeightOverrideMm ?? notes.capHeightMm;
-  const capBlockCount = structRecords.filter(r => r?.t === 'INSERT' && /^CT\d+/i.test(String(r.b ?? ''))).length;
-  let foundationVolumeM3 = null;
-  const foundationMissing = [];
-  if ((fInv?.pileCount ?? 0) > 0 && !Number.isFinite(pileLenMm)) {
-    foundationMissing.push(`桩 ${fInv.pileCount} 根缺桩长/表一（可能为独立图块或外部参照）`);
-  }
-  if ((fInv?.capCount ?? 0) > 0 && !Number.isFinite(capHMm)) {
-    foundationMissing.push(`承台 ${fInv.capCount} 个（含CT图块 ${capBlockCount} 个）缺承台高度参数`);
-  }
-  if (foundationMissing.length === 0 && ((fInv?.pileCount ?? 0) > 0 || (fInv?.capCount ?? 0) > 0)) {
-    let fVol = 0;
-    const pileDiaMm = fInv.pileDiametersMm?.[0] ?? notes.pileDiameterMm;
-    if (fInv.pileCount > 0 && Number.isFinite(pileDiaMm) && pileDiaMm > 0 && pileLenMm) {
-      const rM = pileDiaMm / 2000;
-      fVol += Math.PI * rM * rM * (pileLenMm / 1000) * fInv.pileCount;
-    }
-    if (fInv.capCount > 0 && capHMm && Array.isArray(fInv.caps)) {
-      for (const cap of fInv.caps) {
-        const cw = cap.rectangle?.widthMm ?? cap.widthMm;
-        const cd = cap.rectangle?.depthMm ?? cap.depthMm;
-        if (Number.isFinite(cw) && cw > 0 && Number.isFinite(cd) && cd > 0) {
-          fVol += (cw * cd * capHMm) / 1e9;
-        }
-      }
-    }
-    if (fVol > 0) foundationVolumeM3 = round2(fVol);
-  }
+  const foundationTakeoff = foundationQuantities(primaryRecords,frames,notes,pileLengthOverrideMm,capHeightOverrideMm);
 
   const beamGrossTotal = beamExplicitVolumeM3 + beamInferredVolumeM3 + beamFallbackVolumeM3;
   const avgExplicitBeamDepthMm = beamExplicitLenMm > 0 ? beamExplicitDepthLenMm / beamExplicitLenMm : null;
@@ -682,6 +789,12 @@ export function estimateStructuralConcreteFromCad(structRecords = [], options = 
     notes,
     axisGrid,
     frameCount: frames.length,
+    frameCountBySource: frames.reduce((counts,frame) => {
+      const index = frame.cadSourceIndex ?? 0;
+      counts[index] = (counts[index] ?? 0) + 1;
+      return counts;
+    },Object.create(null)),
+    referenceLayouts,
     beamTakeoff: {
       frameCount: beamFrames.length,
       count: beamCount,
@@ -756,14 +869,6 @@ export function estimateStructuralConcreteFromCad(structRecords = [], options = 
       deductionNote: '由 WALL 图层成对平行线×对应层高计算（净参按 0.92 估算洞口与暗柱重叠扣减）',
       byFloor: rcWallByFloor
     },
-    foundationTakeoff: {
-      pileCount: fInv?.pileCount ?? 0,
-      pileDiametersMm: fInv?.pileDiametersMm ?? [],
-      capCount: fInv?.capCount ?? 0,
-      capBlockCount,
-      distinctCalloutCodes: fInv?.distinctCalloutCodes ?? [],
-      volumeM3: foundationVolumeM3,
-      missingBasis: foundationMissing
-    }
+    foundationTakeoff
   };
 }

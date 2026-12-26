@@ -541,6 +541,30 @@ internal static partial class CollisionCheckService
         faceTypes = solid.Faces.Cast<Face>().Take(8).Select(face=>face.GetType().Name).ToArray()
     };
     private sealed record CertifiedCylinder(ClearanceEdge Axis, double RadiusMm, CylindricalFace[] OuterSides);
+    internal static (ClearanceEdge Axis, double RadiusMm)? TryReadFullCylinder(Solid solid, out string reason)
+    {
+        // Reuse the bounded native topology check, then require a full disk
+        // at each end. An enclosing cylinder alone also fits a pipe or sector.
+        var cylinder = ReadCylinder(solid, static () => { }, out reason);
+        if (cylinder is null) return null;
+        reason = "not-two-full-circular-caps";
+        var caps = solid.Faces.OfType<PlanarFace>().ToArray();
+        if (caps.Length != 2 || caps.Length+cylinder.OuterSides.Length != solid.Faces.Size) return null;
+        foreach (var cap in caps)
+        {
+            if (cap.EdgeLoops.Size != 1) return null;
+            var lengthMm = 0d;
+            foreach (Edge edge in cap.EdgeLoops.get_Item(0))
+            {
+                using var curve = edge.AsCurve();
+                if (curve is not Arc arc || Math.Abs(arc.Radius*304.8 - cylinder.RadiusMm) > 0.01) return null;
+                lengthMm += arc.Length * 304.8;
+            }
+            if (!double.IsFinite(lengthMm) || Math.Abs(lengthMm-2*Math.PI*cylinder.RadiusMm)>0.01) return null;
+        }
+        reason = "full-cylinder";
+        return (cylinder.Axis, cylinder.RadiusMm);
+    }
     private static bool OnOuterSide(CertifiedCylinder shape, ClearancePoint point, Action budget)
     {
         var p = new XYZ(point.X/304.8,point.Y/304.8,point.Z/304.8);

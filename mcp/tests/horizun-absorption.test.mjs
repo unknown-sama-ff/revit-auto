@@ -139,7 +139,11 @@ test('impact preview adapter summarizes operations, enforces non-empty narrowing
   assert.equal(narrowed.keptOperations.length, 1);
   assert.equal(narrowed.requiresFreshRehearsal, true);
   assert.throws(() => narrowPlanOperations(ops, [0, 1]), { code: 'empty_narrowed_plan' });
-  assert.match(renderImpactPreviewHtml(), /Revit-Auto 写入影响预览/);
+  const html = renderImpactPreviewHtml();
+  assert.match(html, /Revit-Auto 写入影响预览/);
+  assert.doesNotMatch(html, /\.innerHTML\s*=/);
+  assert.match(html, /@container preview-table/);
+  assert.match(html, /--bg-canvas:\s*#0d0f14/);
 });
 
 test('stale server detector and parent lifetime guard detect version drift and stdin close', async () => {

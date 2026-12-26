@@ -30,6 +30,8 @@ Use `install-v27.ps1 -RevitYear <year> -DryRun` for read-only install/bridge dia
 
 These are build checks, not live validation. Portable CI runs contracts without Autodesk SDKs.
 
+## [v6.5.0](docs/release-v6.5.0.md) · CAD drawing evidence, BOQ dashboards and regional cost adjustments
+
 ## v6.4.0: Pro-parity BIM capabilities, safety guards, and CAD/MEP/BOQ engine upgrades
 
 - **Safety guards & modern MCP protocol:** Added element-level `UniqueId` identity guards, `UnitSanityRules` magnitude checks, cooperative budget & partial-coverage accounting in `revit_search` (enforced fail-closed by `revit_delivery_readiness`), host-resident `revit_repair_memory` / `revit_template_kit`, local enterprise policy, 5 standard MCP Prompts, `ui://revit-auto/impact-preview` MCP App, and `staleServer` / WER crash dump diagnostics.

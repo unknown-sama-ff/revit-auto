@@ -22,6 +22,7 @@ import {
   parseStructuralDesignNotes,
   extractStandaloneAxisGrid,
   extractRcWallsFromLayer,
+  reviewFrameEnclosure,
   estimateStructuralConcreteFromCad
 } from '../cad-concrete-takeoff.mjs';
 
@@ -257,6 +258,121 @@ test('findCachedCadGeometryBySha256 and loadCadTakeoffFromPaths reuse matching m
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
+});
+
+async function cacheFixture(t) {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'dwg-review-')));
+  t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const workRoot=path.join(root,'work');
+  const dwgPath=path.join(root,'input','structure.dwg');
+  await fs.mkdir(path.dirname(dwgPath));
+  const source=Buffer.from('AC1018-' + crypto.randomUUID());
+  const sha=b=>crypto.createHash('sha256').update(b).digest('hex');
+  const sourceHash=sha(source);
+  await fs.writeFile(dwgPath,source);
+  const text=JSON.stringify({t:'TEXT',l:'图名',p:[0,0],v:'一层结构平面图'})+'\r\n';
+  const run=async (number,patch={},geometry=text,subdir='batch')=>{
+    const dir=path.join(workRoot,subdir,'cad-preflight','run-'+number,
+      'cad-preflight-'+number.toString(16).padStart(32,'0'));
+    await fs.mkdir(dir,{recursive:true});
+    const receipt={status:'cad-preflight-complete-review-logs',consoleExitCode:0,
+      sourceSha256Before:sourceHash.toUpperCase(),sourceSha256After:sourceHash,copySha256After:sourceHash,
+      artifacts:{'geometry.jsonl':{bytes:Buffer.byteLength(geometry),sha256:sha(geometry)}},...patch};
+    await fs.writeFile(path.join(dir,'manifest.json'),'\uFEFF'+JSON.stringify(receipt));
+    await fs.writeFile(path.join(dir,'geometry.jsonl'),geometry);
+    return dir;
+  };
+  const load=(options={})=>loadCadTakeoffFromPaths({cadFiles:[dwgPath],workRoot,allowLocalFs:true,...options});
+  return {root,workRoot,dwgPath,sourceHash,text,sha,run,load};
+}
+
+test('DWG project lookup binds full receipts, skips failed runs and falls through damaged retries', async t => {
+  const {workRoot,dwgPath,sourceHash,text,sha,run,load}=await cacheFixture(t);
+  await run(1,{status:'failed-unaccepted',consoleExitCode:0});
+  await run(2,{skipGeometryJsonl:true});
+  await run(3,{modelWindow:{start:0,endExclusive:1,selectedTotal:1}});
+  await run(4,{sourceSha256Before:sha('different')});
+  await run(5,{copySha256After:sha('bad-copy')});
+  await run(6,{copySha256After:undefined});
+  await run(7,{fullGeometryCertified:false});
+  await run(8,{artifacts:{'geometry.jsonl':{bytes:Buffer.byteLength(text),sha256:sha('unrelated')}}});
+  await run(9,{},text+'[]\n');
+  await run(10,{stallDetected:true});
+  await run(11,{timedOut:true});
+  await run(12,{},text,'releases');
+  const unrelated=path.join(workRoot,'batch','cad-preflight','not-a-native-run');
+  await fs.mkdir(unrelated);
+  await fs.writeFile(path.join(unrelated,'manifest.json'),JSON.stringify({sourceSha256After:sourceHash}));
+  await fs.writeFile(path.join(unrelated,'geometry.jsonl'),text);
+  assert.equal(await findCachedCadGeometryBySha256({dwgPath,workRoot}),null);
+  const good=await run(13,{},'\uFEFF'+text);
+  const hit=await findCachedCadGeometryBySha256({dwgPath,workRoot});
+  assert.equal(hit.geometryJsonlPath,path.join(good,'geometry.jsonl'));
+  assert.equal(hit.geometrySha256,sha('\uFEFF'+text));
+  assert.equal(await findCachedCadGeometryBySha256({dwgPath,workRoot,cacheRoots:[path.dirname(dwgPath)]}),null);
+  const copy=path.join(path.dirname(dwgPath),'geometry-copy.jsonl');
+  await fs.writeFile(copy,text.replace('\r\n','\n'));
+  const result=await load({cadFiles:[dwgPath,copy]});
+  assert.equal(result.sources.length,1);
+  assert.equal(result.sources[0].sourceSha256,sourceHash);
+  assert.equal(result.sources[0].geometrySha256,hit.geometrySha256);
+  assert.equal(result.duplicateFiles[0].reason,'duplicate_geometry');
+  const recent=await run(14,{finishedUtc:'2026-04-15T00:00:00Z'});
+  await run(15,{finishedUtc:'2026-04-16T00:00:00Z',status:'failed-unaccepted'});
+  const latest=await findCachedCadGeometryBySha256({dwgPath,workRoot});
+  assert.equal(latest.geometryJsonlPath,path.join(recent,'geometry.jsonl'));
+  const stop=new AbortController(); stop.abort();
+  await assert.rejects(load({signal:stop.signal}),{name:'AbortError'});
+});
+
+test('row-limit evidence requires an exact diagnostic log and cannot override a successful retry', async t => {
+  const {sha,run,load}=await cacheFixture(t);
+  const log='CAD_PREFLIGHT_ERROR: geometry-row-limit-use-model-windows\r\n';
+  const bad=await run(1,{status:'failed-unaccepted',consoleExitCode:0,artifacts:{
+    'console.decoded.log':{bytes:Buffer.byteLength(log),sha256:sha(log)}
+  }});
+  const file=path.join(bad,'console.decoded.log');
+  await fs.writeFile(file,log);
+  const result=await load();
+  assert.equal(result.skippedFiles[0].reason,'cad_geometry_row_limit');
+  assert.equal(result.structuralTakeoff,null);
+  await fs.writeFile(file,log.replace('limit','count'));
+  assert.equal((await load()).skippedFiles[0].reason,'cad_preflight_incomplete');
+  await fs.writeFile(file,log);
+  await run(2);
+  assert.equal((await load()).cacheHits.length,1);
+});
+
+test('review lists DWG provenance, partial scope and layout exclusions in JSON, Markdown and Excel', async t => {
+  const {root,workRoot,sourceHash,dwgPath,run}=await cacheFixture(t);
+  const rows=[{t:'TEXT',l:'图名',p:[2000,0],v:'四层叠合楼板平面布置图'}];
+  for(let i=0;i<24;i++) rows.push({t:'LINE',l:'BEAM',p1:[0,i*400],p2:[8000,i*400]});
+  const good=await run(1,{},rows.map(r=>JSON.stringify(r)).join('\n'));
+  // Exercise discovery beside a drawing without configuring global import roots.
+  const adjacent=path.join(path.dirname(dwgPath),path.basename(good));
+  await fs.rename(good,adjacent);
+  const broken=path.join(root,'broken.jsonl');
+  await fs.writeFile(broken,'{"t":"TEXT"}\nnull\n');
+  const report=await runCadModelReview({modelBoq:{details:[]},cadFiles:[dwgPath,dwgPath,broken],
+    outputDir:path.join(workRoot,'review')},null,undefined,{allowArbitraryOutputDir:true});
+  assert.deepEqual([report.cadInputs.readCount,report.cadInputs.skippedCount,report.cadInputs.duplicateCount],[1,1,1]);
+  assert.equal(report.cadInputs.rows[0].sourceSha256,sourceHash);
+  assert.equal(report.cadInputs.rows[0].runId,path.basename(adjacent));
+  assert.equal(report.referenceLayouts[0].sourceIndex,1);
+  assert.ok(report.findings.some(f=>f.code==='cad_input_incomplete' && f.severity==='P1'));
+  assert.notEqual(report.overallStatus,'pass');
+  assert.equal(report.unverifiedNotes.some(s=>s.includes('命中')),false);
+  assert.match(report.markdown,/四层叠合楼板平面布置图/);
+  assert.match(report.markdown,/已核验缓存/);
+  const data=await fs.readFile(report.writtenArtifacts.jsonPath,'utf8');
+  assert.deepEqual(JSON.parse(data).cadInputs,report.cadInputs);
+  assert.equal(data.includes(JSON.stringify(root).slice(1,-1)),false);
+  const book=unzipSync(await fs.readFile(report.writtenArtifacts.xlsxPath));
+  assert.match(strFromU8(book['xl/workbook.xml']),/图纸来源与排除/);
+  const evidence=Object.entries(book).find(([k,b])=>k.startsWith('xl/worksheets/')&&strFromU8(b).includes(sourceHash));
+  assert.ok(evidence);
+  assert.match(strFromU8(evidence[1]),/precast_layout/);
+  assert.match(strFromU8(evidence[1]),/cad_geometry_incomplete/);
 });
 
 test('estimateStructuralConcreteFromCad filters unannotated wide/oversized artifacts while keeping explicit beams', () => {
@@ -534,6 +650,219 @@ test('floor comparison uses only available CAD categories and compares gross bea
   assert.ok(analyzeCadModelReview(input).levelQuantityRows.every(r=>r.diffM3===null));
 });
 
+test('category totals compare the same CAD floors and keep unpriced model quantities visible', () => {
+  const rows = [
+    ['B1', 'OST_Floors', 100], ['一层', 'OST_Floors', 7], ['2F', 'OST_Floors', 9],
+    ['RF', 'OST_Floors', 3], ['室外地坪', 'OST_Floors', 40], ['B1', 'OST_StructuralFoundation', 200],
+    ['2F', 'OST_Roofs', 8], ['ROOF_MR', 'OST_Roofs', 12]
+  ];
+  const review = analyzeCadModelReview({
+    modelBoq: { details: rows.map(([level,category,volumeM3],i) =>
+      ({elementId:i+1,level,category,volumeM3,material:'现浇混凝土 C35'})) },
+    structuralTakeoff: {
+      slabTakeoff:{grossEnvelopeVolumeM3:20, netDeductedReferenceM3:18, byFloor:{'1F':10,'二层':10}},
+      roofTakeoff:{grossEnvelopeVolumeM3:15, netDeductedReferenceM3:12, byFloor:{ROOF_MR:15}}
+    }
+  });
+  const [foundation,,,slab,roof] = review.quantityRows;
+  assert.equal(slab.modelVolumeM3,159);
+  assert.equal(slab.compareModelVolumeM3,16);
+  assert.equal(slab.compareModelGrossVolumeM3,16);
+  assert.equal(slab.compareModelCount,2);
+  assert.equal(slab.grossDiffPct,-20);
+  assert.equal(slab.netRefDiffM3,-2);
+  assert.deepEqual(slab.comparisonScope.excludedFloors.map(f=>f.floorKey),['B1','RF','SITE']);
+  assert.equal(roof.compareModelVolumeM3,12);
+  assert.equal(foundation.compareModelVolumeM3,null);
+  assert.equal(foundation.modelVolumeM3,200);
+  assert.equal(review.summary.comparedModelM3,28);
+  assert.equal(review.summary.excludedModelM3,351);
+  assert.equal(review.summary.comparedCadNetRefM3,30);
+  assert.equal(review.summary.comparedModelGrossM3,
+    review.levelQuantityRows.reduce((a,b)=>a+(b.compareModelGrossM3??0),0));
+  assert.match(review.markdown,/B1 100、RF 3、SITE 40/);
+  const xml = strFromU8(unzipSync(buildCadModelReviewXlsxBuffer(review))['xl/worksheets/sheet1.xml']);
+  assert.match(xml,/<c r="H9"[^>]*><f>SUM\(H2:H8\)<\/f><v>28<\/v>/);
+  assert.match(xml,/<c r="I9"[^>]*><f>ROUND\(H9-G9,2\)<\/f><v>-2<\/v>/);
+  assert.match(xml,/<c r="M9"[^>]*><f>SUM\(M2:M8\)<\/f><v>379<\/v>/);
+  assert.doesNotMatch(xml,/ROUND\(H2-G2/);
+});
+
+test('independent per-floor overrides are not added to a previous takeoff and conflicts suspend totals', () => {
+  const input = {
+    structuralTakeoff:{slabTakeoff:{grossEnvelopeVolumeM3:10,netDeductedReferenceM3:9,byFloor:{'1F':10}}},
+    modelBoq:{details:[{elementId:1,category:'OST_Floors',level:'1F',volumeM3:9,material:'混凝土 C30'}]},
+    cadExpectations:{concreteByLevel:[{floorKey:'1F',category:'slab',volumeM3:10}]}
+  };
+  assert.equal(analyzeCadModelReview(input).quantityRows[3].netRefDiffM3,0);
+  input.cadExpectations.concreteByLevel[0].volumeM3=8;
+  const inconsistent = analyzeCadModelReview(input);
+  assert.equal(inconsistent.quantityRows[3].status,'blocked');
+  assert.equal(inconsistent.quantityRows[3].grossDiffM3,null);
+  assert.ok(inconsistent.findings.some(x=>x.code==='quantity_scope_blocked'));
+  assert.equal(inconsistent.levelQuantityRows[0].cadConcreteM3,8);
+  delete input.structuralTakeoff;
+  assert.equal(analyzeCadModelReview(input).quantityRows[3].cadVolumeM3,8);
+  for (const changes of [
+    {modelBoq:{...input.modelBoq,detailsTruncated:true}},
+    {modelLevels:[{name:'1F',elevationMm:0},{name:'一层',elevationMm:300}]}
+  ]) {
+    const r = analyzeCadModelReview({...input,...changes});
+    assert.equal(r.quantityRows[3].status,'blocked');
+    assert.equal(r.quantityRows[3].compareModelVolumeM3,null);
+    assert.equal(r.levelQuantityRows[0].excludedModelM3,9);
+    assert.equal(r.summary.comparedModelM3,null);
+    const xl = unzipSync(buildCadModelReviewXlsxBuffer(r));
+    assert.doesNotMatch(strFromU8(xl['xl/worksheets/sheet1.xml']),/ROUND\(H5-G5|SUM\(H2:H8/);
+    assert.doesNotMatch(strFromU8(xl['xl/worksheets/sheet2.xml']),/ROUND\(D2-C2|SUM\(C2:C2/);
+  }
+});
+
+test('CAD floor-only quantities preserve zero, missing beams, gross cutbacks and settlement rounding', () => {
+  const input = {
+    modelBoq:{details:['1F','2F'].map((level,i)=>({level,elementId:i+1,category:'OST_StructuralFraming',
+      material:'混凝土 C35',typeName:'KL_300x500',lengthM:10,volumeM3:1.25}))},
+    cadExpectations:{concreteByLevel:[{category:'beam',floorKey:'1F',volumeM3:1.5},
+      {category:'beam',floorKey:'3F',volumeM3:0.5}]}
+  };
+  const beam = analyzeCadModelReview(input).quantityRows[2];
+  assert.equal(beam.modelGrossVolumeM3,3);
+  assert.equal(beam.compareModelGrossVolumeM3,1.5);
+  assert.equal(beam.compareModelVolumeM3,1.25);
+  assert.equal(beam.grossDiffM3,-0.5);
+  assert.equal(beam.modelCount,2);
+  assert.equal(beam.compareModelCount,1);
+  input.cadExpectations.concreteByLevel = [{category:'beam',floorKey:'1F',volumeM3:0}];
+  const zero = analyzeCadModelReview(input);
+  assert.equal(zero.quantityRows[2].status,'mismatch');
+  assert.equal(zero.quantityRows[2].netRefDiffPct,null);
+  assert.doesNotMatch(zero.markdown,/null%|NaN|undefined/);
+  input.cadExpectations.concreteByCategory={beam:{volumeM3:3.01}};
+  input.cadExpectations.concreteByLevel=['1F','2F'].map(floorKey=>({category:'beam',floorKey,volumeM3:1.5}));
+  assert.equal(analyzeCadModelReview(input).quantityRows[2].compareModelGrossVolumeM3,3);
+});
+
+test('pipeline roof and wall operations only fill missing categories, and foundations need a floor source', () => {
+  const r = extractCadConcreteExpectations({
+    structuralTakeoff:{roofTakeoff:{grossEnvelopeVolumeM3:3,netDeductedReferenceM3:2.9,byFloor:{RF:3}},
+      rcWallTakeoff:{grossVolumeM3:2,count:1,byFloor:{'1F':2},totalLengthM:4}},
+    cadPipelineResult:{executionPlan:{stages:[{batches:[{floorKey:'1F',operations:[
+      {operationType:'create_footprint_roof',thicknessMm:200,boundary:[{xMm:0,yMm:0},{xMm:1000,yMm:0},{xMm:0,yMm:1000}]},
+      {operationType:'create_wall',typeName:'现浇混凝土墙',start:{xMm:0,yMm:0},end:{xMm:4000,yMm:0},heightMm:3000,thicknessMm:200}
+    ]}]}]}},
+    cadExpectations:{foundations:{raft:{areaM2:120,thicknessMm:500}}}
+  });
+  assert.equal(r.categories.roof.volumeM3,3);
+  assert.equal(r.categories.rc_wall.volumeM3,2);
+  assert.deepEqual(r.categories.foundation.levelVolumes,{});
+  assert.equal(r.categories.foundation.volumeM3,60);
+});
+
+test('concave framing traces exclude the recess and reject an unsupported shortcut with both ends inside', () => {
+  const plan = { t:'LWPOLYLINE', l:'BEAM', c:true, h:'P1',
+    pts:[[0,0],[10000,0],[10000,8000],[7000,8000],[7000,3000],[3000,3000],[3000,8000],[0,8000]] };
+  const single = reviewFrameEnclosure([plan],150);
+  assert.equal(single.status,'single');
+  assert.equal(single.largestAreaM2,60);
+  assert.equal(single.referenceVolumeM3,9);
+  const cross = reviewFrameEnclosure([plan,{t:'LINE',l:'BEAM',p1:[1000,6000],p2:[9000,6000],h:'B2'}],150);
+  // A cross bar can create another closed area. If so its remaining
+  // external span must be reflected in the new perimeter, not the old one.
+  assert.ok(cross.status!=='single'||cross.largestAreaM2===72);
+  const outside = reviewFrameEnclosure([plan,{t:'LINE',l:'BEAM',p1:[9000,1000],p2:[14000,1000],h:'B3'}],150);
+  assert.equal(outside.status,'outlying_segments');
+  assert.deepEqual(outside.outsideHandles,['B3']);
+  assert.equal(outside.referenceVolumeM3,null);
+  assert.equal(reviewFrameEnclosure([{...plan,c:false}],150).status,'open');
+  assert.equal(reviewFrameEnclosure([{...plan,b:[0,0.12]}],150).referenceVolumeM3,null);
+  assert.equal(reviewFrameEnclosure([plan,{...plan,pts:plan.pts.map(([x,y])=>[x+18000,y])}],150).status,'fragmented');
+  const open = [...plan.pts.map((p,i)=>({t:'LINE',l:'BEAM',p1:p,p2:plan.pts[(i+1)%plan.pts.length]}))];
+  open.at(-1).p2 = [0,20];
+  assert.equal(reviewFrameEnclosure(open,150).referenceVolumeM3,null);
+  const report = analyzeCadModelReview({
+    structuralTakeoff:{slabTakeoff:{grossEnvelopeVolumeM3:12,netDeductedReferenceM3:10.8,byFloor:{'1F':12},
+      frames:[{floorKey:'1F',envelopeAreaM2:80,thicknessMm:150,grossVolumeM3:12,enclosure:single}]}},
+    modelBoq:{details:[{category:'OST_Floors',level:'1F',material:'混凝土',volumeM3:8.5}]}
+  });
+  assert.equal(report.quantityRows[3].cadVolumeM3,12);
+  assert.equal(report.planEnclosures[0].modelFloorM3,8.5);
+  assert.match(report.markdown,/80\.00 \| 60\.00 \| 1 \| 0 \| 150 \| 9\.00 \| 8\.50/);
+  assert.match(strFromU8(unzipSync(buildCadModelReviewXlsxBuffer(report))['xl/workbook.xml']),/板与屋面外轮廓/);
+});
+
+test('pile circles inside a cap insert retain mixed diameters, reject chords and do not duplicate the parent', () => {
+  const arc = (x,d,b=1)=>({t:'LWPOLYLINE',l:'PILE_DASH',fb:'CT2',h:'A',c:true,b:[b,b],
+    pts:[[x-d/2,0],[x+d/2,0]]});
+  const records=[{t:'INSERT',l:'PILE',b:'CT2',h:'A',p:[1000,0]},arc(0,600),arc(2000,800,-1),
+    {...arc(3000,700),c:false},{...arc(5000,600),b:[-1,1]},
+    {t:'LWPOLYLINE',l:'BASE',fb:'CT2',h:'A',c:true,pts:[[-1000,-1000],[3000,-1000],[3000,1000],[-1000,1000]]}];
+  const options={pileLengthOverrideMm:10000,capHeightOverrideMm:1000};
+  const get = rows => estimateStructuralConcreteFromCad(rows,options).foundationTakeoff;
+  const f=get(records);
+  assert.equal(f.pileCount,2);
+  assert.deepEqual(f.pileCountsByDiameter,{600:1,800:1});
+  assert.equal(f.capCount,1);
+  assert.equal(f.volumeM3,15.85);
+  assert.equal(get([...records].reverse()).volumeM3,f.volumeM3);
+  assert.equal(get([records[0]]).pileCount,0);
+  assert.equal(get([records[0]]).unresolvedCapBlocks.length,1);
+  assert.equal(get([...records,arc(0,800)]).volumeM3,null);
+  const alt = get([...records,{...records.at(-1),pts:[[-1000,-2000],[3000,-2000],[3000,2000],[-1000,2000]]}]);
+  assert.equal(alt.capCount,1);
+  assert.equal(alt.caps[0].shapeStatus,'multiple_outlines');
+  assert.equal(alt.volumeM3,null);
+});
+
+test('cap takeoff measures rotated rectangles and never charges an open or curved bounding box', () => {
+  const outline = {t:'LWPOLYLINE',l:'BASE',c:true,pts:[[0,0],[1600,1200],[1000,2000],[-600,800]]};
+  const read = rows=>estimateStructuralConcreteFromCad(rows,{capHeightOverrideMm:1000}).foundationTakeoff;
+  assert.equal(read([outline]).volumeM3,2);
+  assert.equal(read([{...outline,c:false}]).volumeM3,null);
+  assert.equal(read([{...outline,c:false,pts:[...outline.pts,[0,0]]}]).volumeM3,2);
+  assert.equal(read([{...outline,b:[0,0.01,0,0]}]).volumeM3,null);
+  const many=read(Array.from({length:503},(_,i)=>({...outline,pts:outline.pts.map(([x,y])=>[x+i*4000,y])})));
+  assert.equal(many.caps.length,503);
+  assert.equal(many.volumeM3,1006);
+  const ambiguous=estimateStructuralConcreteFromCad([outline,{t:'TEXT',v:'承台厚1000mm，承台厚1200mm'}]).foundationTakeoff;
+  assert.equal(ambiguous.volumeM3,null);
+  assert.match(ambiguous.missingBasis.join(' '),/多值/);
+});
+
+test('pile matching uses a common plan translation, native diameters, and only the linked underside contact', async () => {
+  const xy = [[0,0],[4200,0],[0,5300],[6200,3400]];
+  const piles = xy.map(([x,y],i)=>({cx:x+900000,cy:y-120000,handle:'P'+i,sourceBlock:'CT1',diameterMm:700}));
+  piles.push({cx:920000,cy:-100000,handle:'extra',diameterMm:700});
+  const caps = piles.slice(0,4).map(p=>({...p,diameterMm:undefined,shapeStatus:'rectangle',
+    outlines:[{widthMm:1800,depthMm:1800,rotationDegrees:0,boundsWidthMm:1800,boundsDepthMm:1800}]}));
+  const details = xy.flatMap(([x,y],i)=>[0,1].map(cap=>({level:'B1',elementId:i+1+cap*10,
+    category:'OST_StructuralFoundation',typeName:cap?'承台':'桩',volumeM3:1,
+    boundsMm:{minXMm:x-(cap?900:350),maxXMm:x+(cap?900:350),minYMm:y-(cap?900:348.5),maxYMm:y+(cap?900:348.5)}})));
+  const members = details.map(d=>({elementId:d.elementId,category:'Foundation',fineSolidCount:1,...d.boundsMm,
+    topZMm:d.elementId>10?-1000:-2000,bottomZMm:d.elementId>10?-2000:-12000}));
+  const foundationHeads = xy.map(([x,y],i)=>({elementId:i+1,centerXMm:x,centerYMm:y,diameterMm:i===2?750:700,
+    topZMm:-2000,bottomZMm:-12000,sampleCount:9,incomplete:i===3,contactTargetIds:[i===1?11:i+11]}));
+  const input = {modelBoq:{details},modelAudit:{architectureGeometryAudit:{steelGeometry:{members,foundationHeads,truncated:false}}},
+    structuralTakeoff:{foundationTakeoff:{piles,caps,pileCount:5,capCount:4,volumeM3:null}}};
+  const r = analyzeCadModelReview(input);
+  const f = r.foundationMatching;
+  assert.equal(f.pile.matched,4);
+  assert.equal(f.pile.cadOnly,1);
+  assert.equal(f.pile.differentSize,1);
+  assert.equal(f.pile.sameDiameter,3);
+  assert.equal(f.cap.matched,4);
+  assert.equal(f.equalElevationCount,4);
+  assert.equal(f.sampledContactCount,2);
+  assert.equal(f.rows.find(x=>x.elementId===2).jointStatus,'contact_unverified');
+  assert.equal(f.rows.find(x=>x.elementId===4).jointStatus,'contact_unverified');
+  assert.deepEqual(f.rows.find(x=>x.handle==='extra').registeredXYMm,[20000,20000]);
+  assert.match(strFromU8(unzipSync(buildCadModelReviewXlsxBuffer(r))['xl/workbook.xml']),/桩位与承台/);
+  assert.match(r.markdown,/九点接触对应承台 2 根/);
+  assert.equal((await runCadModelReview({...input,modelBoq:{...input.modelBoq,detailsTruncated:true}})).foundationMatching.registration.status,'unverified');
+  const weak = analyzeCadModelReview({...input,modelBoq:{details:details.slice(0,4)}});
+  assert.equal(weak.foundationMatching.registration.status,'unverified');
+  assert.equal(weak.foundationMatching.pile.cadOnly,0);
+});
+
 test('partial scan and no architectural evidence cannot pass from empty defect arrays', () => {
   const input={modelBoq:{details:[]},cadExpectations:{concreteByCategory:{beam:{volumeM3:0}}}};
   const r=analyzeCadModelReview({...input,modelAudit:{ auditCoverage:{architectureGeometry:true,deepSteelGeometry:false},
@@ -634,12 +963,68 @@ test('member endpoint evidence preserves reversal, actual extents, unresolved co
   const xl=unzipSync(buildCadModelReviewXlsxBuffer(r));
   assert.match(strFromU8(xl['xl/workbook.xml']),/梁柱两端与标高/);
   const sheet=Object.entries(xl).find(([n,b])=>n.startsWith('xl/worksheets/')&&strFromU8(b).includes('内退①'));
-  assert.match(strFromU8(sheet[1]),/<autoFilter ref="A1:T2"\/>/);
+  assert.match(strFromU8(sheet[1]),/<autoFilter ref="A1:X2"\/>/);
   input.modelAudit.architectureGeometryAudit.steelGeometry.truncated=true;
   beam.sectionEvidenceSource='collinear_span_propagation';
   const other=analyzeCadModelReview(input).memberEndpoints.rows[0];
   assert.equal(other.cadTopMm,null);
   assert.equal(other.ends[0].status,'not_verified');
+});
+
+test('endpoint measurements separate axis location, solid trim, contact evidence and uncited level offsets', () => {
+  const member = {elementId:9,category:'Framing',fineSolidCount:1,startMm:{x:3900,y:0,z:6200},endMm:{x:100,y:0,z:6200},
+    minXMm:220,maxXMm:3900,minYMm:-100,maxYMm:100,bottomZMm:5600,topZMm:6200};
+  const measurement={elementId:9,endpoint:'end',result:'sampled_contact',tipMinZMm:5600,tipMaxZMm:6200,
+    projectedPointCount:4,tipPointCount:4,targetKind:'Column',targetId:33,sampledMinimumMm:0,sampledMaximumMm:0.1,
+    solidInsetFromAxisMm:120};
+  const pending={...measurement,endpoint:'start',result:'unknown',reasonCode:'floor_or_roof_only',targetKind:'Floor',
+    projectedPointCount:2,solidInsetFromAxisMm:0,sampledMaximumMm:undefined};
+  const steel={members:[member],truncated:false,coverage:{structuralMemberCount:1,examinedEndpointCount:2},
+    unknown:[{...pending,check:'Endpoint'}],endpointMeasurements:[pending,measurement]};
+  const input={
+    modelLevels:[{name:'二层',elevationMm:5000}],
+    structuralTakeoff:{beamTakeoff:{items:[0,10000,30000].map(x=>({floorKey:'2F',centerXMm:x+2000,centerYMm:0,
+      widthMm:200,depthMm:600,dx:4000,dy:0,spanMm:4000,axisMm:[x,0,x+4000,0],sectionEvidenceSource:'direct_callout'}))}},
+    modelBoq:{details:[0,10000,30000].map((x,i)=>({elementId:9+i,category:'OST_StructuralFraming',typeName:'B_200x600',
+      level:'2F',material:'混凝土 C30',boundsMm:{minXMm:x,maxXMm:x+4000,minYMm:-100,maxYMm:100,centerXMm:x+2000,centerYMm:0}}))},
+    modelAudit:{architectureGeometryAudit:{steelGeometry:steel}}
+  };
+  const result=analyzeCadModelReview(input);
+  const r=result.memberEndpoints.rows.find(x=>x.elementId===9);
+  assert.equal(r.elevationReview,'level_offset_unconfirmed');
+  assert.deepEqual(r.axisOffsetsMm,[1200,1200]);
+  assert.equal(r.cadTopMm,null);
+  assert.deepEqual(r.ends.map(e=>e.axisInsetMm),[100,100]);
+  assert.deepEqual(r.ends.map(e=>e.insetMm),[100,220]);
+  assert.deepEqual(r.ends.map(e=>e.solidInsetFromAxisMm),[0,120]);
+  assert.deepEqual(r.ends.map(e=>e.cadXYMm),[[4000,0],[0,0]]);
+  assert.deepEqual(r.ends.map(e=>e.reviewAxisPosition),[true,false]);
+  assert.equal(result.memberEndpoints.measuredEndpointCount,2);
+  assert.equal(result.memberEndpoints.endpointCounts.sampled_contact,1);
+  assert.equal(result.memberEndpoints.unverifiedCount,2);
+  assert.equal(r.ends[1].targetId,33);
+  assert.match(result.markdown,/梁标高待核/);
+  const xml=unzipSync(buildCadModelReviewXlsxBuffer(result));
+  const sheet=Object.entries(xml).find(([name,buf])=>name.startsWith('xl/worksheets/')&&strFromU8(buf).includes('轴线相对图示内退'));
+  assert.match(strFromU8(sheet[1]),/轴线定位待核/);
+  assert.match(strFromU8(sheet[1]),/采样点接触/);
+  input.structuralTakeoff.beamTakeoff.items[0].absoluteTopElevationMm=6200;
+  assert.equal(analyzeCadModelReview(input).memberEndpoints.elevationReviewCount,0);
+  for (const records of [[measurement,measurement],[{...measurement,projectedPointCount:2}],[],[{...measurement,sampledMaximumMm:25}]]) {
+    steel.endpointMeasurements=records;
+    const edited=analyzeCadModelReview(input).memberEndpoints.rows.find(x=>x.elementId===9);
+    assert.equal(edited.ends[1].status,'not_verified');
+  }
+});
+
+test('deep review uses the project datum for levels, not survey-relative display coordinates', async () => {
+  const result=await runCadModelReview({includeNativeAudit:false,cadLevelTable:{levels:[{floorKey:'2F',elevationMm:5000}]}},
+    async method=>method==='revit.context.get'
+      ? {document:{identity:'doc',revision:0},levels:[{name:'2F',elevationMm:126000}]}
+      : {documentIdentity:'doc',documentRevision:0,levels:[{name:'2F',elevationMm:5000}],details:[]});
+  assert.equal(result.levelReview.rows[0].status,'match');
+  assert.equal(result.levelReview.rows[0].modelElevationMm,5000);
+  assert.equal(compareLevels([{name:'1F',elevationMm:null}],[{floorKey:'1F',elevationMm:0}]).rows[0].modelElevationMm,null);
 });
 
 test('explicit steel members remain visible in native audit but cannot consume a concrete beam pairing', () => {

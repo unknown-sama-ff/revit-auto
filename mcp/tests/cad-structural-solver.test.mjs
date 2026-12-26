@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { alignAndSolveStructuralCad, matchStructuralFrameToFloors, classifySteelMemberCode, parseStructuralBeamCallout, parseStructuralColumnCallout, deduplicateBeams, extractStructuralBeams, extractStructuralColumns, snapBeamEndpoints } from '../cad-structural-solver.mjs';
+import { alignAndSolveStructuralCad, matchStructuralFrameToFloors, classifySteelMemberCode, parseStructuralBeamCallout, parseStructuralColumnCallout, deduplicateBeams, detectStructuralFrames, parseStructuralTitle, extractStructuralBeams, extractStructuralColumns, snapBeamEndpoints } from '../cad-structural-solver.mjs';
 import { validateOperations } from '../workflows.mjs';
+import { estimateStructuralConcreteFromCad } from '../cad-concrete-takeoff.mjs';
 
 function beam(start, end, layer = 'BEAM') {
   const dx = end[0] - start[0], dy = end[1] - start[1];
@@ -55,6 +56,50 @@ async function solve(primitives, overrides = {}) {
 
 const beamOps = floor => floor.operations.filter(op => op.operationType === 'create_structural_beam');
 const xy = ({ xMm, yMm }) => [xMm, yMm];
+
+test('precast layouts retain drawing evidence without emitting or estimating background framing', async () => {
+  const lines = Array.from({length:12}, (_,i) => beam([0,i*900], [9000,i*900])).flat();
+  const primary = framingSheet('一层梁平面图', [...lines, {t:'TEXT',p:[200,200],v:'未注板厚为130mm'}]);
+  const layout = framingSheet('一层叠合楼板平面布置图', [...lines, column(0,0),
+    {t:'TEXT',p:[300,400],v:'未注板厚为60mm'}]);
+  const reference = await solve(layout, {emitStructuralColumns:true});
+  assert.equal(reference.summary.totalBeamsEmitted,0);
+  assert.equal(reference.summary.totalColumnsEmitted,0);
+  assert.equal(reference.referenceLayouts.length,1);
+  assert.equal(reference.referenceLayouts[0].floorKey,'1F');
+  assert.equal(reference.referenceLayouts[0].beamLineCount,24);
+
+  // Two drawings can both start at the same CAD origin. Interleaving their
+  // entities must not mix titles, axes, notes or quantities.
+  const tag = (rows, cadSourceIndex) => rows.map(r => ({...r,cadSourceIndex}));
+  const sameOrigin = [...tag(layout,1),...tag(primary,2)];
+  const separateFrames = [...primary,...framingSheet('一层预制叠合板布置图',lines,50000)];
+  const baseline = estimateStructuralConcreteFromCad(primary);
+  assert.equal(baseline.beamTakeoff.count,12);
+  for (const rows of [sameOrigin,separateFrames]) {
+    const takeoff = estimateStructuralConcreteFromCad(rows);
+    assert.equal(takeoff.beamTakeoff.count,baseline.beamTakeoff.count);
+    assert.equal(takeoff.slabTakeoff.grossEnvelopeVolumeM3,baseline.slabTakeoff.grossEnvelopeVolumeM3);
+    assert.equal(takeoff.notes.defaultSlabThicknessMm,130);
+    assert.equal(takeoff.referenceLayouts.length,1);
+    assert.equal(takeoff.frameCount,1);
+    assert.equal((await solve(rows)).summary.totalBeamsEmitted,12);
+  }
+  assert.equal(estimateStructuralConcreteFromCad(sameOrigin).referenceLayouts[0].sourceIndex,1);
+});
+
+test('separate precast layout titles from primary plans, references and pile plans', () => {
+  for (const title of ['四层叠合板平面布置图','预制楼板平面图','二层预制构件布置图','3F PRECAST SLAB LAYOUT PLAN']) {
+    assert.equal(parseStructuralTitle(title)?.planKind,'precast_layout',title);
+  }
+  assert.equal(parseStructuralTitle('基础预制桩位平面布置图').planKind,'foundation_plan');
+  assert.equal(parseStructuralTitle('首层梁平法及叠合板布置图').planKind,'beam_plan');
+  assert.equal(parseStructuralTitle('二层结构平面布置及板配筋图').planKind,'slab_plan');
+  assert.notEqual(parseStructuralTitle('注：做法详见叠合板平面布置图')?.planKind,'precast_layout');
+  const sheet = framingSheet('',[...beam([0,0],[9000,0]),...beam([0,9000],[9000,9000]),
+    {t:'INSERT',p:[0,0],a:[{tag:'图名',value:'一层叠合板平面布置图'}]}]);
+  assert.equal(detectStructuralFrames(sheet)[0]?.planKind,'precast_layout');
+});
 
 test('extends clear spans to columns and cross-beam axes across registered sheets', async () => {
   const primitives = [
@@ -371,6 +416,48 @@ test('a marked change blocks a farther eligible donor, and propagation is invari
   }
 });
 
+test('double edges and short continuation merges use one coordinate basis even near a large survey origin', () => {
+  const line = (a,b) => ({t:'LINE',l:'BEAM',p1:a,p2:b});
+  const run = (x,y) => {
+    const raw = [line([x,y],[x+6000,y]),line([x+6000,y+301],[x,y+300]),
+      line([x+6100,y],[x+9900,y]),line([x+6100,y+300],[x+9900,y+300])];
+    const result=extractStructuralBeams(raw);
+    assert.equal(result.beams.length,1);
+    const b=result.beams[0];
+    return [b.geometricWidthMm,b.spanMm,...[b.x1-x,b.y1-y,b.x2-x,b.y2-y].map(n=>Math.round(n*100)/100)];
+  };
+  const atOrigin=run(0,0);
+  assert.ok(Math.abs(atOrigin[1]-9900)<1);
+  for(const [x,y] of [[1500000,0],[10000000,-45000000],[-8500000,5000000]]) assert.deepEqual(run(x,y),atOrigin);
+  const vertical=extractStructuralBeams([line([0,0],[-1,6000]),line([300,0],[301,6000])]);
+  assert.equal(vertical.beams.length,1);
+  assert.ok(Math.abs(vertical.beams[0].geometricWidthMm-301)<=1);
+});
+
+test('a closed shaft edge cannot pair its short tail with a distant bay but may bound a real side beam', () => {
+  const recs = [
+    {t:'LINE',l:'BEAM',h:'A',p1:[0,0],p2:[0,2300]},
+    {t:'LWPOLYLINE',l:'BEAM',c:true,h:'B',pts:[[200,300],[950,300],[950,-1400],[200,-1400]]},
+    {t:'LINE',l:'BEAM',h:'C',p1:[1150,2300],p2:[1150,-1400]}
+  ];
+  const {beams}=extractStructuralBeams(recs);
+  assert.deepEqual(beams.map(b=>[b.spanMm,b.geometricWidthMm]),[[1700,200]]);
+  assert.deepEqual(beams[0].edgeHandles.sort(),['B','C']);
+  const rect = { t:'LWPOLYLINE',l:'BEAM',c:true,pts:[[0,0],[240,0],[240,6500],[0,6500]] };
+  assert.equal(extractStructuralBeams([rect]).beams[0].spanMm,6500);
+  assert.equal(extractStructuralBeams([{...rect,b:[0,0.1,0,0]}]).beams.some(b=>b.sourceKind==='double_line'),false);
+});
+
+test('slope mark distinguishes the labelled bay from a close adjacent bay sharing the same text', () => {
+  const {beams}=extractStructuralBeams([...beam([0,0],[2000,0]),...beam([2200,0],[7200,0]),
+    {t:'TEXT',l:'截面',p:[2500,200],h:'A1',v:'240×700(斜梁)'}]);
+  const [first,second]=beams.sort((a,b)=>a.x1-b.x1);
+  assert.equal(first.elevationIssue,'slope_mark_outside_span');
+  assert.equal(first.calloutProjection.alongOutsideMm,500);
+  assert.equal(second.elevationIssue,'slope_endpoints_required');
+  assert.equal(second.calloutProjection.alongOutsideMm,0);
+});
+
 test('mixed CAD text bearings keep a nearer vertical section off the horizontal beam, preserving handles', () => {
   const lines = beam([1000, 2000], [6000, 2000]).map((line, i) => ({ ...line, h: 'E' + i }));
   const horizontal = { t: 'TEXT', h: 'AB', p: [1400,1450], l: '截面', r: 0, v: '240×600' };
@@ -408,6 +495,52 @@ test('a label shared by parallel beams never becomes the only donor to another b
   ]);
   assert.equal(beams.filter(b=>b.sectionEvidenceSource==='shared_callout').length,2);
   assert.equal(beams.find(b=>b.x1===3500).depthMm,null);
+});
+
+test('beam top marks respect explicit units, signs and multiple unresolved heights', () => {
+  for (const [note,mm] of [['-150mm',-150],['150 毫米',150],['＋２０５．５００ｍ',205500],['-1.850',-1850],['6300',6300],['0.000',0]]) {
+    const result = parseStructuralBeamCallout('KL1(2) 240×500 梁顶标高：'+note);
+    assert.equal(result.absoluteTopElevationMm,mm,note);
+    assert.equal(result.topOffsetMm,null);
+  }
+  assert.equal(parseStructuralBeamCallout('240×500（−50 mm）').topOffsetMm,-50);
+  assert.equal(parseStructuralBeamCallout('240×500(+0.1米)').topOffsetMm,100);
+  for (const text of ['梁顶标高5.100~6.300','梁顶标高5.100 梁顶标高6.300','梁顶标高同详图','(-50mm) 梁顶标高6.300']) {
+    const result = parseStructuralBeamCallout('KL1 240×500 '+text);
+    assert.equal(result.absoluteTopElevationMm,null);
+    assert.equal(result.elevationIssue,'ambiguous_elevation');
+  }
+});
+
+test('shared top mark, slope without endpoint heights and contradictory levels never create flat beams', async () => {
+  for (const [v,reason] of [['240×500(斜梁)','slope_endpoints_required'],['KL1 240×500 梁顶标高5.1~6.3','ambiguous_elevation'],
+    ['240×500(-0.050)','shared_elevation']]) {
+    const res = await solve(framingSheet('一层梁平面图',[
+      ...beam([0,0],[4000,0]), ...beam([0,1000],[4000,1000]),
+      {t:'TEXT',l:'截面',p:[2000,500],h:'A1',v}
+    ]));
+    const fl = res.floorFusions['1F'];
+    assert.equal(beamOps(fl).length,0);
+    assert.equal(res.summary.unresolvedBeamElevationCount,2);
+    assert.ok(fl.unresolvedBeamElevations.every(r=>r.reason===reason && r.calloutHandle==='A1' && r.planAxisMm.length===4));
+  }
+});
+
+test('wide shallow beams use the first dimension as width and never rotate a column-style symbol', async () => {
+  const wide = [
+    {t:'LINE',l:'BEAM',p1:[0,0],p2:[6000,0]},
+    {t:'LINE',l:'BEAM',p1:[0,600],p2:[6000,600]},
+    {t:'TEXT',l:'截面',v:'600×240 梁顶标高150mm',p:[3000,350]}
+  ];
+  const input = framingSheet('一层梁平面图',wide);
+  const b = extractStructuralBeams(wide).beams[0];
+  assert.deepEqual([b.widthMm,b.depthMm,b.absoluteTopElevationMm],[600,240,150]);
+  const swapped = await solve(input,{defaultBeamSymbolId:null,beamSymbolMap:{'240x600':77}});
+  assert.equal(beamOps(swapped.floorFusions['1F']).length,0);
+  assert.deepEqual(swapped.floorFusions['1F'].unmappedBeamSizes,['600x240']);
+  const exact = await solve(input,{beamSymbolMap:{'600×240':88}});
+  const [op] = beamOps(exact.floorFusions['1F']);
+  assert.deepEqual([op.symbolId,op.start.zMm,op.end.zMm],[88,150,150]);
 });
 
 test('snapping both ends of a sloped member preserves grade in either drawing direction', () => {

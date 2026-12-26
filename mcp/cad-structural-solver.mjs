@@ -1,5 +1,5 @@
-import { readCadText } from './local-files.mjs';
-import { extractClosedRects } from './cad-topology-solver.mjs';
+import { readCadGeometrySource } from './local-files.mjs';
+import { circularPileDiameterPoints, extractClosedRects } from './cad-topology-solver.mjs';
 
 export const structuralSectionRequestsKey = Symbol('structuralSectionRequests');
 
@@ -118,13 +118,34 @@ function getRecordBBox(rec) {
 // 1. Universal Structural Callout Parsers (GB 22G101 / PKPM / YJK / EN)
 // ---------------------------------------------------------------------------
 
+function beamElevationEvidence(text) {
+  const absolute = [...text.matchAll(/梁顶标高\s*[=:为]?\s*([+-]?\d+(?:\.\d+)?)\s*(毫米|mm|米|m)?(?![.\dA-Za-z])/giu)];
+  const relative = [...text.matchAll(/\(\s*([+-]\d+(?:\.\d+)?)\s*(毫米|mm|米|m)?\s*\)/gi)];
+  const unresolved = { topOffsetMm:null, absoluteTopElevationMm:null, elevationIssue:'ambiguous_elevation' };
+  if (absolute.length !== (text.match(/梁顶标高/g) ?? []).length ||
+      absolute.length > 1 || relative.length > 1 || (absolute.length && relative.length)) return unresolved;
+  const mark = absolute[0] ?? relative[0];
+  if (!mark) return { topOffsetMm:null, absoluteTopElevationMm:null };
+  const token = mark[1], val = Number(token), unit = mark[2]?.toLowerCase();
+  // Never consume the first number of a range or interpret explicit mm as m.
+  const tail = text.slice(mark.index + mark[0].length);
+  if (!Number.isFinite(val) || /^\s*(?:[~～至到→/]|[-+]\s*\d)/u.test(tail)) return unresolved;
+  if (!absolute.length && !unit && !token.includes('.')) return unresolved;
+  const meters = unit ? (unit === 'm' || unit === '米') :
+    (token.includes('.') || Math.abs(val) <= 200);
+  const mm = Math.round(val * (meters ? 1000 : 1));
+  if (Math.abs(mm) > (absolute.length ? 1000000 : 10000)) return unresolved;
+  return absolute.length ? { absoluteTopElevationMm:mm, topOffsetMm:null } :
+    { topOffsetMm:mm, absoluteTopElevationMm:null };
+}
+
 /**
  * Parse a structural beam callout from Chinese flat-method (KL1(2) 300x600),
  * plain section layers (300×700, 300x700(斜梁)), steel H-sections (H 350X200X6X12),
  * or English structural labels (B1 300x600, FB2 350x700).
  */
 export function parseStructuralBeamCallout(rawText) {
-  const text = cleanStructCadText(rawText);
+  const text = cleanStructCadText(rawText).normalize('NFKC').replace(/−/g, '-');
   if (!text || text.length > 100) return null;
 
   // Exclude rebar / note sentences that happen to have dimensions like 120x240x8 plate
@@ -132,24 +153,7 @@ export function parseStructuralBeamCallout(rawText) {
 
   const isSloped = /斜梁|坡梁|SLOPED/i.test(text);
 
-  // Extract optional elevation offset like (-0.050), (+0.100), or 梁顶标高-1.850
-  let topOffsetMm = null;
-  let absoluteTopElevationMm = null;
-  const absElevMatch = /梁顶标高\s*[=:：为]?\s*([+-]?\d+(?:\.\d+)?)/u.exec(text);
-  if (absElevMatch) {
-    const val = Number(absElevMatch[1]);
-    if (Number.isFinite(val)) {
-      absoluteTopElevationMm = Math.abs(val) <= 200 ? Math.round(val * 1000) : Math.round(val);
-    }
-  } else {
-    const relElevMatch = /\(([+-]\d+\.\d{2,3})\)/.exec(text);
-    if (relElevMatch) {
-      const val = Number(relElevMatch[1]);
-      if (Number.isFinite(val) && Math.abs(val) <= 10) {
-        topOffsetMm = Math.round(val * 1000);
-      }
-    }
-  }
+  const elevation = beamElevationEvidence(text);
 
   const classification = classifySteelMemberCode(text);
   const tapered = /\bH\s*[(（]\s*(\d+(?:\.\d+)?)\s*[~～]\s*(\d+(?:\.\d+)?)\s*[)）]\s*[xX×*]\s*(\d+(?:\.\d+)?)\s*[xX×*]\s*(\d+(?:\.\d+)?)\s*[xX×*]\s*(\d+(?:\.\d+)?)/i.exec(text);
@@ -157,7 +161,7 @@ export function parseStructuralBeamCallout(rawText) {
     const [depthAmm, depthBmm, widthMm, webThicknessMm, flangeThicknessMm] = tapered.slice(1).map(Number);
     return { ...classification, code: classification.steelCode ?? 'H', prefix: 'H', widthMm,
       depthMm: null, sectionProfile: { kind: 'tapered_h', depthAmm, depthBmm, widthMm, webThicknessMm, flangeThicknessMm },
-      materialHint: 'steel', isSloped, topOffsetMm, absoluteTopElevationMm, rawText: text };
+      materialHint: 'steel', isSloped, ...elevation, rawText: text };
   }
   // 1) Steel H/I-beam: H 350X200X6X12, HN400x200x8x13, HW300x300x10x15
   const steelMatch = /\b(H[NWML]?|I)\s*(\d{2,4})\s*[xX×*]\s*(\d{2,4})(?:\s*[xX×*]\s*(\d+(?:\.\d+)?)\s*[xX×*]\s*(\d+(?:\.\d+)?))?/i.exec(text);
@@ -172,8 +176,7 @@ export function parseStructuralBeamCallout(rawText) {
       spanCount: null,
       widthMm,
       depthMm,
-      topOffsetMm,
-      absoluteTopElevationMm,
+      ...elevation,
       materialHint: 'steel',
       isSloped,
       rawText: text
@@ -182,7 +185,7 @@ export function parseStructuralBeamCallout(rawText) {
 
   if (classification.memberRole && !/^GL-?\d/i.test(classification.steelCode)) {
     return { ...classification, code: classification.steelCode, prefix: classification.steelCode.replace(/-?\d.*$/, ''),
-      widthMm: null, depthMm: null, materialHint: 'steel', isSloped, topOffsetMm, absoluteTopElevationMm, rawText: text };
+      widthMm: null, depthMm: null, materialHint: 'steel', isSloped, ...elevation, rawText: text };
   }
 
   // 2) Full Chinese flat-method or English tagged beam: KL1(2) 300×600, WKL3A(4) 350x750, L12(1A) 200x450, JL1 500x1050, B1 300x600
@@ -217,8 +220,7 @@ export function parseStructuralBeamCallout(rawText) {
         spanCount: Number.isFinite(spanNum) ? spanNum : null,
         widthMm,
         depthMm,
-        topOffsetMm,
-        absoluteTopElevationMm,
+        ...elevation,
         materialHint: 'concrete',
         isSloped,
         rawText: text
@@ -227,7 +229,7 @@ export function parseStructuralBeamCallout(rawText) {
   }
 
   // 3) Plain section callout (e.g. PKPM/YJK 截面 layer: "300×700", "350x750", "300×700(斜梁)")
-  const plainMatch = /^(\d{3,4})\s*[xX×*]\s*(\d{3,4})(?:\s*[（(][^）)]*[）)])?$/.exec(text);
+  const plainMatch = /^(\d{3,4})\s*[xX×*]\s*(\d{3,4})(?:\s*\([^)]*\))?(?:\s*梁顶标高.*)?$/.exec(text);
   if (plainMatch) {
     const widthMm = Number(plainMatch[1]);
     const depthMm = Number(plainMatch[2]);
@@ -238,8 +240,7 @@ export function parseStructuralBeamCallout(rawText) {
         spanCount: null,
         widthMm,
         depthMm,
-        topOffsetMm,
-        absoluteTopElevationMm,
+        ...elevation,
         materialHint: 'concrete',
         isSloped,
         rawText: text
@@ -486,6 +487,11 @@ export function parseStructuralTitle(rawText) {
   let planKind = 'unknown';
   if (/楼梯|STAIR/i.test(text)) planKind = 'stair_struct';
   else if (groundBeamTitle.test(text)) planKind = 'beam_plan';
+  // A layout commonly includes a full copy of the background beams and
+  // columns. Only a layout title can demote it, never a cross-reference in a
+  // note or a combined primary reinforcement drawing.
+  else if (!/详见|参见|见图|说明|注[:：]|梁平法|梁配筋|梁平面|柱平法|结构平面|基础|桩位|FRAMING|BEAM/i.test(text) &&
+    /(?:叠合(?:楼|底)?板|预制(?:混凝土)?(?:叠合)?(?:楼板|底板|板|构件))\s*(?:平面(?:布置)?|布置)图|PRECAST[\s_-]+(?:FLOOR[\s_-]+)?SLAB[\s_-]+(?:LAYOUT|PLAN)/i.test(text)) planKind = 'precast_layout';
   else if (/桩位|承台|基础|底板|FOUNDATION|PILE|FOOTING/i.test(text)) planKind = 'foundation_plan';
   else if (/柱平法|柱布置|柱表|墙柱平法|COLUMN/i.test(text)) planKind = 'column_plan';
   else if (/梁平法|梁配筋|梁(?:结构)?(?:平面|布置)|FRAMING|BEAM/i.test(text)) planKind = 'beam_plan';
@@ -551,6 +557,44 @@ export function parseStructuralTitle(rawText) {
  * and structural spot elevations.
  */
 export function detectStructuralFrames(records, options = {}) {
+  // Coordinates, block handles and title locations are local to each DWG.
+  // Only combine the solved frames, after their captions have been bound.
+  if (!records.some(r => r?.cadSourceIndex != null)) return detectDrawingFrames(records, options);
+  const drawings = new Map();
+  for (const record of records) {
+    const index = record?.cadSourceIndex ?? 0;
+    if (!drawings.has(index)) drawings.set(index, []);
+    drawings.get(index).push(record);
+  }
+  const frames = [];
+  for (const [index, rows] of drawings) {
+    for (const frame of detectDrawingFrames(rows, options)) {
+      frame.cadSourceIndex = index;
+      if (drawings.size > 1) frame.frameId = 'src_' + index + '_' + frame.frameId;
+      frames.push(frame);
+    }
+  }
+  return frames;
+}
+
+export function splitStructuralFrames(records, options = {}) {
+  const all = detectStructuralFrames(records, options);
+  const layouts = all.filter(f => f.planKind === 'precast_layout');
+  if (!layouts.length) return { frames: all, referenceLayouts: [], primaryRecords: records };
+  const frames = all.filter(f => f.planKind !== 'precast_layout');
+  const background = new Set();
+  for (const frame of layouts) for (const record of frame.records) background.add(record);
+  // A record on a shared clip boundary still belongs to the primary sheet.
+  for (const frame of frames) for (const record of frame.records) background.delete(record);
+  const referenceLayouts = layouts.map(f => ({
+    sourceIndex: f.cadSourceIndex ?? null, title: f.rawTitle, floorKey: f.floorKey,
+    beamLineCount: f.metrics.beamLineCount, columnOutlineCount: f.metrics.colPolyCount,
+    bounds: f.cadBounds
+  }));
+  return { frames, referenceLayouts, primaryRecords: records.filter(r => !background.has(r)) };
+}
+
+function detectDrawingFrames(records, options) {
   const mergeGapMm = Number.isFinite(options.mergeGapMm) ? options.mergeGapMm : 10000;
   const beamLayerRe = options.beamLayerRegex || defaultBeamLayer;
   const colLayerRe = options.columnLayerRegex || /^COLU?$|^COL_|结构柱|S-COLS/i;
@@ -571,10 +615,10 @@ export function detectStructuralFrames(records, options = {}) {
 
     // Collect titleblock INSERTs carrying drawing titles (图名 / TITLE / DRAWING_NAME)
     if (t === 'INSERT' && Array.isArray(r.a)) {
-      const titleAttr = r.a.find(a => /^(?:图名|图纸名称|TITLE|DRAWING_NAME|SHEET_NAME)$/i.test(String(a?.tag || '').trim()) && String(a?.val || '').trim());
+      const titleAttr = r.a.find(a => /^(?:图名|图纸名称|TITLE|DRAWING_NAME|SHEET_NAME)$/i.test(String(a?.tag || '').trim()) && String(a?.val ?? a?.value ?? '').trim());
       const pt = getRecordPoint(r);
       if (titleAttr && pt) {
-        const parsed = parseStructuralTitle(titleAttr.val);
+        const parsed = parseStructuralTitle(titleAttr.val ?? titleAttr.value);
         if (parsed) {
           const sx = Array.isArray(r.s) && Number.isFinite(r.s[0]) ? Math.abs(r.s[0]) : 100;
           const attrPt = Array.isArray(titleAttr.p) && titleAttr.p.length >= 2 && Number.isFinite(titleAttr.p[0]) && Number.isFinite(titleAttr.p[1])
@@ -1128,12 +1172,22 @@ export function extractStructuralBeams(frameRecords, options = {}) {
     } else if (t === 'LWPOLYLINE' || t === 'POLYLINE') {
       const pts = getPolylinePoints(r);
       if (!pts) continue;
-      const n = r.closed ? pts.length : pts.length - 1;
+      const closed = r.closed || r.c === true;
+      const n = closed ? pts.length : pts.length - 1;
+      // Ignore end caps of a rectangular outline. A long side can also form
+      // the inside edge of a beam around a shaft, so allow real side overlaps.
+      const rectangle = closed && (pts.length === 4 || pts.length === 5) && extractClosedRects(
+        [{...r,t,l,pts,b:r.b ?? r.bulges}],[l],([x,y])=>({x:x*scale,y:y*scale}),null,
+        { minMm:minWidthMm,maxMm:Infinity,requireRectangularContour:true })[0];
+      const longSide = rectangle ? Math.max(...pts.slice(0,4).map((p,i) =>
+        Math.hypot(p[0]-pts[(i+1)%4][0],p[1]-pts[(i+1)%4][1])*scale)) : 0;
       for (let i = 0; i < n; i++) {
+        if (Number((r.b ?? r.bulges)?.[i] ?? 0) !== 0) continue;
         const a = pts[i], b = pts[(i + 1) % pts.length];
         const len = Math.hypot(b[0] - a[0], b[1] - a[1]) * scale;
-        if (len >= minSpanMm) {
-          rawSegs.push({ x1: a[0], y1: a[1], x2: b[0], y2: b[1], len, steelLayer, handle: r.h ?? r.handle });
+        if (len >= minSpanMm && len >= longSide - 2) {
+          rawSegs.push({ x1: a[0], y1: a[1], x2: b[0], y2: b[1], len, steelLayer, handle: r.h ?? r.handle,
+            outline: rectangle || undefined });
         }
       }
     }
@@ -1165,6 +1219,14 @@ export function extractStructuralBeams(frameRecords, options = {}) {
   // 2. Pair opposing parallel beam edge segments to collapse double-lines to centerlines
   const used = new Set();
   const centerlines = [];
+  // Compare both lines in the same basis. Subtracting their independent
+  // normal offsets multiplies a small angular error by the DWG world origin.
+  const project = (a,b,raw) => {
+    if (a.ux === b.ux && a.uy === b.uy) return { lo:b.tMin,hi:b.tMax,pLo:b.pCoord,pHi:b.pCoord };
+    const t1 = raw.x1*a.ux + raw.y1*a.uy, t2 = raw.x2*a.ux + raw.y2*a.uy;
+    const p1 = raw.x1*a.nx + raw.y1*a.ny, p2 = raw.x2*a.nx + raw.y2*a.ny;
+    return t1 < t2 ? {lo:t1,hi:t2,pLo:p1,pHi:p2} : {lo:t2,hi:t1,pLo:p2,pHi:p1};
+  };
 
   // Sort longest first so primary girder edges pair first cleanly.
   // Bucket by 10-degree direction bin (mod 180 deg) so nearly-parallel (dot >= 0.996, ~5.1 deg)
@@ -1188,6 +1250,7 @@ export function extractStructuralBeams(frameRecords, options = {}) {
     if (used.has(i)) continue;
     const a = segs[i];
     let bestJ = -1;
+    let bestGeometry = null;
     let bestScore = Infinity;
     let bestRank = Infinity;
     const baseBin = binOf[i];
@@ -1201,10 +1264,18 @@ export function extractStructuralBeams(frameRecords, options = {}) {
         if (a.steelLayer !== b.steelLayer) continue;
         const dot = Math.abs(a.ux * b.ux + a.uy * b.uy);
         if (dot < 0.996) continue; // within ~5 degrees
-        const gapMm = Math.abs(a.pCoord - b.pCoord) * scale;
-        if (gapMm < minWidthMm || gapMm > maxWidthMm) continue;
-        const overlap = (Math.min(a.tMax, b.tMax) - Math.max(a.tMin, b.tMin)) * scale;
-        if (overlap < Math.min(200, Math.min(a.len, b.len) * 0.5)) continue;
+        const q = project(a,b,rawSegs[j]);
+        const tStart = Math.max(a.tMin,q.lo), tEnd = Math.min(a.tMax,q.hi);
+        const overlap = (tEnd-tStart)*scale;
+        if (overlap < minSpanMm || overlap < Math.min(200, Math.min(a.len,b.len)*0.5)) continue;
+        if (rawSegs[i].outline !== rawSegs[j].outline && overlap < Math.min(a.len,b.len)*0.5) continue;
+        const slope = (q.pHi-q.pLo)/(q.hi-q.lo);
+        const w1 = q.pLo-a.pCoord + slope*(tStart-q.lo);
+        const w2 = q.pLo-a.pCoord + slope*(tEnd-q.lo);
+        if (w1*w2 <= 0 || Math.min(Math.abs(w1),Math.abs(w2))*scale < minWidthMm-1e-6 ||
+            Math.max(Math.abs(w1),Math.abs(w2))*scale > maxWidthMm+1e-6 ||
+            Math.abs(w1-w2)*scale > (options.maxWidthMismatchMm ?? 30)) continue;
+        const gapMm = Math.abs((w1+w2)/2)*scale;
         // Prefer tight width and high longitudinal overlap ratio
         const overlapRatio = overlap / Math.max(a.len, b.len);
         const score = gapMm - overlapRatio * 400;
@@ -1213,6 +1284,7 @@ export function extractStructuralBeams(frameRecords, options = {}) {
           bestScore = score;
           bestJ = j;
           bestRank = r;
+          bestGeometry = { tStart, tEnd, pMid:a.pCoord + (w1+w2)/4, widthMm:Math.round(gapMm+1e-7) };
         }
       }
     }
@@ -1221,11 +1293,8 @@ export function extractStructuralBeams(frameRecords, options = {}) {
       used.add(i);
       used.add(bestJ);
       const b = segs[bestJ];
-      const pMid = (a.pCoord + b.pCoord) * 0.5;
-      const tStart = Math.max(a.tMin, b.tMin);
-      const tEnd = Math.min(a.tMax, b.tMax);
+      const {pMid,tStart,tEnd,widthMm} = bestGeometry;
       const spanMm = (tEnd - tStart) * scale;
-      const widthMm = Math.round(Math.abs(a.pCoord - b.pCoord) * scale);
       if (spanMm >= minSpanMm) {
         centerlines.push({
           x1: a.ux * tStart + a.nx * pMid,
@@ -1247,7 +1316,7 @@ export function extractStructuralBeams(frameRecords, options = {}) {
   // Fallback for single-centerline CADs: if very few double-line pairs formed (< 25% of raw segs), keep unpaired lines too
   if (centerlines.length * 2 < segs.length * 0.3) {
     for (const s of segs) {
-      if (used.has(s.idx) || s.steelLayer) continue;
+      if (used.has(s.idx) || s.steelLayer || rawSegs[s.idx].outline) continue;
       centerlines.push({
         x1: s.ux * s.tMin + s.nx * s.pCoord,
         y1: s.uy * s.tMin + s.ny * s.pCoord,
@@ -1278,16 +1347,17 @@ export function extractStructuralBeams(frameRecords, options = {}) {
         const o = centerlines[j];
         if (cur.steelLayer !== o.steelLayer) continue;
         if (Math.abs(cur.ux * o.ux + cur.uy * o.uy) < 0.996) continue;
-        const pDiffMm = Math.abs(cur.pCoord - o.pCoord) * scale;
+        const q = project(cur,o,o);
+        const pDiffMm = Math.max(Math.abs(cur.pCoord - q.pLo), Math.abs(cur.pCoord - q.pHi)) * scale;
         if (pDiffMm > 50) continue;
         if (cur.geometricWidthMm && o.geometricWidthMm && Math.abs(cur.geometricWidthMm - o.geometricWidthMm) > 60) continue;
-        const overlap = Math.min(cur.tMax, o.tMax) - Math.max(cur.tMin, o.tMin);
-        if (overlap >= 0.8 * Math.min(cur.tMax - cur.tMin, o.tMax - o.tMin)) continue;
-        const gapMm = Math.max(cur.tMin - o.tMax, o.tMin - cur.tMax) * scale;
+        const overlap = Math.min(cur.tMax, q.hi) - Math.max(cur.tMin, q.lo);
+        if (overlap >= 0.8 * Math.min(cur.tMax - cur.tMin, q.hi - q.lo)) continue;
+        const gapMm = Math.max(cur.tMin - q.hi, q.lo - cur.tMax) * scale;
         if (gapMm <= 150) {
-          cur.tMin = Math.min(cur.tMin, o.tMin);
-          cur.tMax = Math.max(cur.tMax, o.tMax);
-          cur.pCoord = (cur.pCoord + o.pCoord) * 0.5;
+          cur.tMin = Math.min(cur.tMin, q.lo);
+          cur.tMax = Math.max(cur.tMax, q.hi);
+          cur.pCoord = (cur.pCoord + (q.pLo+q.pHi)/2) * 0.5;
           cur.x1 = cur.ux * cur.tMin + cur.nx * cur.pCoord;
           cur.y1 = cur.uy * cur.tMin + cur.ny * cur.pCoord;
           cur.x2 = cur.ux * cur.tMax + cur.nx * cur.pCoord;
@@ -1317,6 +1387,7 @@ export function extractStructuralBeams(frameRecords, options = {}) {
 
   for (const beam of merged) {
     let bestCallout = null;
+    let projection = null;
     let bestScore = Infinity;
 
     for (const c of callouts) {
@@ -1334,8 +1405,7 @@ export function extractStructuralBeams(frameRecords, options = {}) {
       const maxWidthMismatchMm = options.maxWidthMismatchMm ?? 30;
       let widthPenalty = 0;
       if (c.widthMm && beam.geometricWidthMm) {
-        const declaredWidth = c.depthMm ? Math.min(c.widthMm, c.depthMm) : c.widthMm;
-        const wDiff = Math.abs(declaredWidth - beam.geometricWidthMm);
+        const wDiff = Math.abs(c.widthMm - beam.geometricWidthMm);
         if (wDiff > maxWidthMismatchMm) continue;
         widthPenalty = wDiff <= 15 ? -250 : 0;
       }
@@ -1345,16 +1415,19 @@ export function extractStructuralBeams(frameRecords, options = {}) {
       if (score < bestScore) {
         bestScore = score;
         bestCallout = c;
+        projection = { alongOutsideMm:round2(alongOutMm), transverseMm:round2(perpDistMm) };
       }
     }
 
     if (bestCallout) {
       beam.callout = bestCallout;
+      beam.calloutProjection = projection;
       beam.code = bestCallout.code;
       beam.widthMm = bestCallout.widthMm ?? beam.geometricWidthMm;
       beam.depthMm = bestCallout.depthMm ?? null;
       beam.topOffsetMm = bestCallout.topOffsetMm ?? null;
       beam.absoluteTopElevationMm = bestCallout.absoluteTopElevationMm ?? null;
+      beam.elevationIssue = bestCallout.elevationIssue ?? (bestCallout.isSloped ? 'slope_endpoints_required' : null);
       beam.materialHint = beam.steelLayer ? 'steel' : bestCallout.materialHint;
       beam.isSloped = bestCallout.isSloped;
       beam.memberRole = bestCallout.memberRole;
@@ -1382,9 +1455,26 @@ export function extractStructuralBeams(frameRecords, options = {}) {
   const maxWidthMismatchMm = options.maxWidthMismatchMm ?? 30;
   const directBound = merged.filter(b => b.callout && b.widthMm && b.depthMm && b.geometricWidthMm);
   const calloutUses = new Map();
-  for (const b of directBound) calloutUses.set(b.callout, (calloutUses.get(b.callout) ?? 0) + 1);
-  for (const b of directBound) {
-    if (calloutUses.get(b.callout) > 1) b.sectionEvidenceSource = 'shared_callout';
+  for (const b of merged) if (b.callout) {
+    const uses = calloutUses.get(b.callout) ?? { count:0, inside:false };
+    uses.count++;
+    if (b.calloutProjection.alongOutsideMm <= 1) uses.inside = true;
+    calloutUses.set(b.callout, uses);
+  }
+  for (const b of merged) {
+    const uses = calloutUses.get(b.callout);
+    if (uses?.count > 1) {
+      b.sectionEvidenceSource = 'shared_callout';
+      if (b.isSloped && uses.inside && b.calloutProjection.alongOutsideMm > 1) {
+        b.elevationIssue = 'slope_mark_outside_span';
+      } else if (b.topOffsetMm !== null || b.absoluteTopElevationMm !== null) {
+        b.elevationIssue = 'shared_elevation';
+      }
+      if (b.elevationIssue) {
+        b.topOffsetMm = null;
+        b.absoluteTopElevationMm = null;
+      }
+    }
   }
   let propagatedCalloutCount = 0;
   let conflictingCalloutCount = 0;
@@ -1637,9 +1727,17 @@ export function extractStructuralFoundations(records, options = {}) {
   const capLayerRe = options.capLayerRegex || capLayer;
   const scale = options.scaleMmPerUnit ?? 1;
   const placementCandidates = options.placementCandidates === true;
+  const quantityEvidence = options.quantityEvidence === true;
 
   const piles = [];
   const caps = [];
+  const pileInserts = [];
+  const expanded = new Set();
+  const unresolvedCapBlocks = [];
+  const sourceKey = (record, name) => {
+    const handle = record.h ?? record.handle;
+    return handle && name ? JSON.stringify([record.cadSourceIndex ?? 0,handle,String(name).toUpperCase()]) : null;
+  };
   const callouts = [];
   const pileDiametersMm = new Set();
 
@@ -1667,15 +1765,23 @@ export function extractStructuralFoundations(records, options = {}) {
     const isCapLayer = capLayerRe.test(l) && !isPileLayer && !stripFootingLayer.test(l);
     if (isPileLayer) {
       const pt = getRecordPoint(r);
-      if (t === 'CIRCLE' && pt && Number.isFinite(r.r)) {
-        const dia = Math.round(r.r * 2 * scale);
+      const ends = circularPileDiameterPoints({t, p:pt, r:r.r, c:r.c ?? r.closed, pts:r.pts, b:r.b ?? r.bulges});
+      if (ends) {
+        const [[x1,y1],[x2,y2]] = ends;
+        const dia = Math.round(Math.hypot(x2-x1,y2-y1)*scale);
         if (dia >= 200 && dia <= 3000) {
-          piles.push({ cx: pt[0], cy: pt[1], diameterMm: dia, sourceKind: 'circle', layer: l });
+          const key = sourceKey(r,r.fb);
+          if (key) expanded.add(key);
+          piles.push({ cx:(x1+x2)/2, cy:(y1+y2)/2, diameterMm:dia,
+            sourceKind:t === 'CIRCLE' ? 'circle' : 'semicircle_pair', layer:l, handle:r.h ?? r.handle,
+            sourceBlock:r.fb, cadSourceIndex:r.cadSourceIndex });
           pileDiametersMm.add(dia);
         }
       } else if (t === 'INSERT') {
         if (pt) {
-          piles.push({ cx: pt[0], cy: pt[1], diameterMm: null, sourceKind: 'insert', blockName: r.n || r.name || null, layer: l });
+          const blockName = r.b || r.n || r.name || null;
+          pileInserts.push({key:sourceKey(r,blockName),item:{cx:pt[0],cy:pt[1],diameterMm:null,
+            sourceKind:'insert',blockName,layer:l,handle:r.h ?? r.handle,cadSourceIndex:r.cadSourceIndex}});
         }
       }
     } else if (isCapLayer) {
@@ -1693,6 +1799,15 @@ export function extractStructuralFoundations(records, options = {}) {
           const maxMm = placementCandidates ? Math.ceil(12000 * Math.SQRT2) : 12000;
           if (wMm >= minMm && dMm >= minMm && wMm <= maxMm && dMm <= maxMm) {
             const cap = { cx: (minX + maxX) * 0.5, cy: (minY + maxY) * 0.5, widthMm: wMm, depthMm: dMm, layer: l };
+            if (quantityEvidence) {
+              // A repeated first vertex explicitly closes a path even when
+              // the DXF closed flag is unset. Do not fill an open bounding box.
+              const closed = r.c === true || r.closed === true ||
+                Math.hypot(pts[0][0]-pts.at(-1)[0],pts[0][1]-pts.at(-1)[1])*scale <= 0.01;
+              const [rectangle] = closed ? extractClosedRects([{...r,t,l,pts,c:true,closed:true,b:r.b ?? r.bulges}],
+                [l],([x,y])=>({x:x*scale,y:y*scale}),null,{minMm,maxMm:12000,requireRectangularContour:true}) : [];
+              Object.assign(cap, {handle:r.h ?? r.handle,sourceBlock:r.fb,cadSourceIndex:r.cadSourceIndex,closed,rectangle});
+            }
             if (placementCandidates) {
               const [rectangle] = extractClosedRects([{ ...r, t, l, pts }], [l],
                 ([x, y]) => ({ x: x * scale, y: y * scale }), null,
@@ -1706,7 +1821,13 @@ export function extractStructuralFoundations(records, options = {}) {
     }
   }
 
+  for (const {key,item} of pileInserts) {
+    if (key && expanded.has(key)) continue;
+    if (/^(?:CT[-_]?\d|承台|PILE[-_ ]?CAP)/i.test(item.blockName ?? '')) unresolvedCapBlocks.push(item);
+    else piles.push(item);
+  }
   const blockers = [];
+  if (unresolvedCapBlocks.length) blockers.push('存在未取得内部桩位轮廓的承台块，不能按每块一桩统计。');
   if (piles.length > 0 || caps.length > 0) {
     if (pileDiametersMm.size === 0 && piles.length > 0) {
       blockers.push('检测到桩位图元但缺少显式桩径/桩长标注，需补全桩基表与经核验的桩基础 RFA 族后再建模。');
@@ -1723,14 +1844,16 @@ export function extractStructuralFoundations(records, options = {}) {
     capCount: caps.length,
     distinctCalloutCodes: [...new Set(callouts.map(c => c.code))].sort(),
     pileDiametersMm: [...pileDiametersMm].sort((a, b) => a - b),
+    measuredPileDiametersMm: [...new Set(piles.map(p=>p.diameterMm).filter(Number.isFinite))].sort((a,b)=>a-b),
     blockers,
-    piles: piles.slice(0, 500),
+    unresolvedCapBlocks,
+    piles: quantityEvidence ? piles : piles.slice(0, 500),
     caps: placementCandidates ? caps.map(cap => {
       const [minX, minY, maxX, maxY] = cap.bounds;
       const codes = new Set(callouts.filter(({ x, y }) =>
         x >= minX && x <= maxX && y >= minY && y <= maxY).map(({ code }) => code));
       return { ...cap, code: codes.size === 1 ? [...codes][0] : null, ambiguousCode: codes.size > 1 };
-    }) : caps.slice(0, 500)
+    }) : quantityEvidence ? caps : caps.slice(0, 500)
   };
 }
 
@@ -1783,15 +1906,18 @@ export function extractStructuralSlabs(frameRecords) {
 // 7. End-to-End Structural CAD Alignment & Native Operation Generator
 // ---------------------------------------------------------------------------
 
-function resolveSectionSymbol(widthMm, depthMm, symbolMap, defaultSymbolId) {
+function resolveSectionSymbol(widthMm, depthMm, symbolMap, defaultSymbolId, allowColumnRotation = false) {
   if (symbolMap && typeof symbolMap === 'object' && widthMm && depthMm) {
     const k1 = `${widthMm}x${depthMm}`;
     const k2 = `${widthMm}×${depthMm}`;
     if (Number.isSafeInteger(symbolMap[k1]) && symbolMap[k1] > 0) return { symbolId: symbolMap[k1], rotated90: false, sizeKey: k1 };
     if (Number.isSafeInteger(symbolMap[k2]) && symbolMap[k2] > 0) return { symbolId: symbolMap[k2], rotated90: false, sizeKey: k1 };
     // For columns, allow transposed WxD -> DxW with +90 deg rotation
-    const kSwap = `${depthMm}x${widthMm}`;
-    if (Number.isSafeInteger(symbolMap[kSwap]) && symbolMap[kSwap] > 0) return { symbolId: symbolMap[kSwap], rotated90: true, sizeKey: kSwap };
+    if (allowColumnRotation) {
+      for (const key of [`${depthMm}x${widthMm}`, `${depthMm}×${widthMm}`]) {
+        if (Number.isSafeInteger(symbolMap[key]) && symbolMap[key] > 0) return { symbolId: symbolMap[key], rotated90: true, sizeKey: key };
+      }
+    }
   }
   if (Number.isSafeInteger(defaultSymbolId) && defaultSymbolId > 0) {
     return { symbolId: defaultSymbolId, rotated90: false, fallback: true, sizeKey: widthMm && depthMm ? `${widthMm}x${depthMm}` : 'default' };
@@ -2009,15 +2135,14 @@ async function loadStructuralRecords(input) {
   }
   const records = [];
   const sources = [];
+  const seen = new Set();
   for (const src of paths) {
-    const raw = await readCadText(src.path, '.jsonl');
-    let count = 0;
-    for (const line of raw.split(/\r?\n/)) {
-      const s = line.trim();
-      if (!s) continue;
-      try { records.push(JSON.parse(s)); count++; } catch { /* skip malformed line */ }
-    }
-    sources.push({ label: src.label, path: src.path, count });
+    const drawing = await readCadGeometrySource(src.path);
+    if (seen.has(drawing.geometryDigest)) continue;
+    seen.add(drawing.geometryDigest);
+    const sourceIndex = sources.length + 1;
+    for (const record of drawing.records) records.push({...record,cadSourceIndex:sourceIndex});
+    sources.push({ label: src.label, path: src.path, count:drawing.records.length, sourceIndex });
   }
   return { records, sources };
 }
@@ -2041,7 +2166,7 @@ export async function alignAndSolveStructuralCad(input = {}) {
   const emitStructuralColumns = input.emitStructuralColumns === true;
   const maxSnapMm = input.beamEndpointSnapMm ?? 450;
 
-  const detectedFrames = detectStructuralFrames(records, {
+  const {frames: detectedFrames, referenceLayouts, primaryRecords} = splitStructuralFrames(records, {
     mergeGapMm: input.mergeGapMm,
     beamLayerRegex: input.beamLayerRegex,
     columnLayerRegex: input.columnLayerRegex,
@@ -2065,6 +2190,7 @@ export async function alignAndSolveStructuralCad(input = {}) {
         slabInfo: null,
         operations: [],
         unmappedBeamSizes: new Set(),
+        unresolvedBeamElevations: [],
         unmappedColumnSizes: new Set()
       });
     }
@@ -2132,7 +2258,7 @@ export async function alignAndSolveStructuralCad(input = {}) {
             const [ex, ey] = toModel(b.x2, b.y2);
             if (Math.hypot(ex - sx, ey - sy) < 100) continue;
             const baseZ = levelInfo ? levelInfo.elevationMm : (frame.inferredElevationMm ?? 0);
-            const zMm = round2(
+            const zMm = b.elevationIssue ? null : round2(
               b.absoluteTopElevationMm !== null
                 ? b.absoluteTopElevationMm
                 : baseZ + (b.topOffsetMm !== null ? b.topOffsetMm : beamTopOffsetMm)
@@ -2156,12 +2282,20 @@ export async function alignAndSolveStructuralCad(input = {}) {
             };
             bucket.beams.push(beamRecord);
 
+            if (b.elevationIssue) {
+              bucket.unresolvedBeamElevations.push({
+                reason: b.elevationIssue, frameId: frame.frameId, code: b.code,
+                calloutHandle: b.callout?.handle, edgeHandles: b.edgeHandles,
+                source: b.sectionEvidence, planAxisMm: [sx,sy,ex,ey]
+              });
+              continue;
+            }
             if (levelInfo && Number.isSafeInteger(levelInfo.levelId) && levelInfo.levelId > 0) {
               if (b.sectionEvidenceSource === 'conflicting_span_callouts') {
                 bucket.unmappedBeamSizes.add(`conflicting sections: ${b.sectionCandidates.map(s => `${s.widthMm}x${s.depthMm}`).join('/')}`);
                 continue;
               }
-              if (b.sectionProfile?.kind === 'tapered_h' || (b.memberRole && b.memberRole !== 'beam') || (b.isSloped && b.materialHint === 'steel')) {
+              if (b.sectionProfile?.kind === 'tapered_h' || (b.memberRole && b.memberRole !== 'beam')) {
                 bucket.unmappedBeamSizes.add(b.sectionEvidence ?? b.code ?? 'unresolved steel member');
                 continue;
               }
@@ -2216,6 +2350,7 @@ export async function alignAndSolveStructuralCad(input = {}) {
 
     frameReports.push({
       frameId: frame.frameId,
+      sourceIndex: frame.cadSourceIndex,
       planKind: frame.planKind,
       rawTitle: frame.rawTitle,
       inferredElevationMm: frame.inferredElevationMm,
@@ -2288,7 +2423,7 @@ export async function alignAndSolveStructuralCad(input = {}) {
         ? (Number.isSafeInteger(exactId) && exactId > 0 && (spec.memberRole !== 'wind_column' ||
           (Number.isFinite(spec.topElevationMm) && Number.isFinite(level.topElevationMm)))
           ? { symbolId: exactId, rotated90: false } : null)
-        : resolveSectionSymbol(spec.widthMm, spec.depthMm, columnSymbolMap, defaultColumnSymbolId);
+        : resolveSectionSymbol(spec.widthMm, spec.depthMm, columnSymbolMap, defaultColumnSymbolId, true);
       if (!sym) {
         bucket.unmappedColumnSizes.add(`${spec.widthMm}x${spec.depthMm}`);
         continue;
@@ -2322,16 +2457,18 @@ export async function alignAndSolveStructuralCad(input = {}) {
       slabInfo: bucket.slabInfo,
       emittedOperationCount: bucket.operations.length,
       unmappedBeamSizes: [...bucket.unmappedBeamSizes].sort(),
+      unresolvedBeamElevations: bucket.unresolvedBeamElevations,
       unmappedColumnSizes: [...bucket.unmappedColumnSizes].sort(),
       operations: bucket.operations
     };
   }
 
-  const foundationInventory = extractStructuralFoundations(records, { scaleMmPerUnit: input.scaleMmPerUnit ?? 1 });
+  const foundationInventory = extractStructuralFoundations(primaryRecords, { scaleMmPerUnit: input.scaleMmPerUnit ?? 1 });
 
   return {
     status: 'cad_structural_aligned',
     sources,
+    referenceLayouts,
     summary: {
       detectedFrameCount: detectedFrames.length,
       alignedFrameCount: alignedCount,
@@ -2339,6 +2476,7 @@ export async function alignAndSolveStructuralCad(input = {}) {
       fusedFloorCount: Object.keys(floorFusions).length,
       totalBeamsExtracted,
       totalBeamsEmitted,
+      unresolvedBeamElevationCount: Object.values(floorFusions).reduce((n,f) => n + f.unresolvedBeamElevations.length,0),
       totalColumnsExtracted,
       totalColumnsEmitted,
       [structuralSectionRequestsKey]: sectionRequests,

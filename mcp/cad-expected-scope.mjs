@@ -15,7 +15,7 @@ const wall = /墙体|墙线|隔墙|外墙|内墙|剪力墙|(?:^|[-_ ])WALLS?(?:[
 const outside = /不在本次范围|本次不实施|既有不改造|不在设计范围|OUTOFSCOPE|NOTINCONTRACT/i;
 
 export function scopeFloorKey(value) {
-  const s = clean(value).toUpperCase();
+  const s = clean(value).toUpperCase().replace(/\([±+\-−]?\d+(?:\.\d+)?(?:MM|M|米)?\)$/u, '');
   if (/^(?:RF|ROOF|屋面层?|屋顶层?)$/.test(s)) return 'RF';
   if (/^(?:夹层|MEZZ(?:ANINE)?|M1)$/.test(s)) return 'MEZZ';
   if (/^(?:设备层|机房层|屋面机房|ROOF_MR|MRF)$/.test(s)) return 'MRF';
@@ -81,7 +81,7 @@ const idOf = value => createHash('sha256').update(JSON.stringify(value)).digest(
 export function buildExpectedScopeLedger({primitives=[], coordinateFrame=null, frames=[], scheduleRows=[],
   isRoomLabel=()=>false, openingCode=()=>null, elevationCallout=()=>null}={}) {
   const groups = new Map(), sheets = [], items = [], unverified = [], sources = new Map();
-  const openByCode = new Map();
+  const openByCode = new Map(), seenIds = new Set();
   const sourceKey = raw => {
     if (!sources.has(raw)) sources.set(raw,'source-'+(sources.size+1));
     return sources.get(raw);
@@ -92,7 +92,10 @@ export function buildExpectedScopeLedger({primitives=[], coordinateFrame=null, f
     const status = row.excluded ? 'out_of_scope' : valid && row.handle && coordinates && cadHandles.length >= 2 &&
       support.some(x=>x.handle && x.handle!==row.handle && x.p) ? 'confirmed' : 'ambiguous';
     const body = {kind,source:row.src,frameId:row.frameId,cadHandles,coordinates,...fields};
-    items.push({scopeId:idOf(body),status,...body});
+    const scopeId = idOf(body);
+    if (kind !== 'opening' && seenIds.has(scopeId)) return;
+    seenIds.add(scopeId);
+    items.push({scopeId,status,...body});
   };
   const extracted = [];
   for (const r of primitives) {

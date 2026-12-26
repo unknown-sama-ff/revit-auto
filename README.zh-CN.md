@@ -30,6 +30,8 @@ flowchart LR
 
 隔离编译不等于实机验收。公开 CI 在没有 Autodesk SDK 的环境中执行便携契约测试。
 
+## [v6.5.0](docs/release-v6.5.0.md) · CAD 图纸证据、工程量看板与地区调差
+
 ## v6.4.0：全量 Pro 级能力闭环、安全守卫底座与 CAD/MEP/BOQ 深度优化
 
 - **安全守卫与现代 MCP 协议**：新增元素级 `UniqueId` 身份守卫、`UnitSanityRules` 单位防呆、`revit_search` 协作式预算与部分账本（`revit_delivery_readiness` 拒收 partial 回执）、宿主常驻 `revit_repair_memory` / `revit_template_kit`、本地企业策略、5 个标准 MCP Prompts、`ui://revit-auto/impact-preview` 交互式影响预览及 `staleServer` / WER 崩溃转储自检。

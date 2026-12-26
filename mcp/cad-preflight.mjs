@@ -1,10 +1,10 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
 import { createInterface } from 'node:readline';
 import path from 'node:path';
-import {permittedPath, readCadText} from './local-files.mjs';
+import { computeShardedGeometryDigest, permittedPath, readCadShardedGeometry, readCadText } from './local-files.mjs';
 import { z } from 'zod';
 import { buildStallReceipt, CircuitBreaker, classifyCadConsoleLog } from './stall-recovery.mjs';
 import { reviewGbCadMep } from './cad-gb-mep.mjs';
@@ -1098,6 +1098,367 @@ async function readManifestSafely(manifestPath) {
   }
 }
 
+async function detectGeometryRowLimitFailure(manifestPath, manifest, err) {
+  const combined = `${err?.message || ''}\n${err?.details?.stderr || ''}\n${manifest?.failure || ''}`;
+  if (/geometry-row-limit-use-model-windows/i.test(combined)) return true;
+  if (!manifestPath || !manifest) return false;
+  const meta = manifest.artifacts?.['console.decoded.log'];
+  if (!meta?.bytes || meta.bytes <= 0 || meta.bytes > 1024 * 1024 || typeof meta.sha256 !== 'string') return false;
+  try {
+    const logPath = path.join(path.dirname(manifestPath), 'console.decoded.log');
+    const st = await fs.lstat(logPath);
+    if (!st.isFile() || st.isSymbolicLink() || st.size !== meta.bytes) return false;
+    const bytes = await fs.readFile(logPath);
+    if (createHash('sha256').update(bytes).digest('hex') !== meta.sha256.toLowerCase()) return false;
+    return /^CAD_PREFLIGHT_ERROR:\s*geometry-row-limit-use-model-windows\b/im.test(bytes.toString('utf8'));
+  } catch {
+    return false;
+  }
+}
+
+function mergeCountMaps(target, source) {
+  if (!source || typeof source !== 'object' || Array.isArray(source)) return;
+  for (const [key, val] of Object.entries(source)) {
+    if (!Number.isFinite(val)) continue;
+    target[key] = (target[key] ?? 0) + val;
+  }
+}
+
+function mergeShardedPreflightSummaries(partSummaries, { partCount, totalGeometryRows, deduplicatedXrefRows }) {
+  const first = partSummaries[0] || {};
+  const countsByType = {};
+  const countsByLayer = {};
+  const geometrySummary = {
+    line: 0, polyline: 0, circle: 0, arc: 0, text: 0, dimension: 0, insert: 0, proxy: 0, other: 0
+  };
+  let modelSpaceEntityCount = 0;
+  let proxyEntityCount = 0;
+  const texts = [], dims = [], blocks = [];
+  let textsTruncated = false, dimensionsTruncated = false, blocksTruncated = false;
+
+  for (const pf of partSummaries) {
+    modelSpaceEntityCount += Number.isFinite(pf.modelSpaceEntityCount) ? pf.modelSpaceEntityCount : 0;
+    proxyEntityCount += Number.isFinite(pf.proxyEntityCount) ? pf.proxyEntityCount : 0;
+    mergeCountMaps(countsByType, pf.countsByType);
+    mergeCountMaps(countsByLayer, pf.countsByLayer);
+    const gs = pf.geometrySummary || {};
+    for (const k of Object.keys(geometrySummary)) {
+      if (Number.isFinite(gs[k])) geometrySummary[k] += gs[k];
+    }
+    if (pf.textsTruncated) textsTruncated = true;
+    for (const item of pf.texts ?? []) {
+      if (texts.length < 2000) texts.push(item);
+      else textsTruncated = true;
+    }
+    if (pf.dimensionsTruncated) dimensionsTruncated = true;
+    for (const item of pf.dimensions ?? []) {
+      if (dims.length < 1500) dims.push(item);
+      else dimensionsTruncated = true;
+    }
+    if (pf.blocksTruncated) blocksTruncated = true;
+    for (const item of pf.blocks ?? []) {
+      if (blocks.length < 1500) blocks.push(item);
+      else blocksTruncated = true;
+    }
+  }
+
+  return {
+    schemaVersion: first.schemaVersion ?? 1,
+    status: first.status ?? 'cad-preflight-readonly',
+    readOnlyRequested: first.readOnlyRequested !== false,
+    saveRequested: first.saveRequested === true,
+    sharded: true,
+    partCount,
+    dbmodBefore: first.dbmodBefore ?? 0,
+    dbmodAfter: partSummaries.at(-1)?.dbmodAfter ?? 0,
+    insunits: first.insunits ?? 0,
+    lunits: first.lunits ?? null,
+    measurement: first.measurement ?? null,
+    lispsys: first.lispsys ?? null,
+    dwgCodePage: first.dwgCodePage ?? null,
+    insbase: first.insbase ?? null,
+    extMin: first.extMin ?? null,
+    extMax: first.extMax ?? null,
+    layouts: first.layouts ?? ['Model'],
+    layers: first.layers ?? [],
+    layerCount: first.layerCount ?? (first.layers?.length ?? 0),
+    layersTruncated: first.layersTruncated === true,
+    xrefs: first.xrefs ?? [],
+    modelSpaceEntityCount,
+    paperSpaceEntityCount: first.paperSpaceEntityCount ?? 0,
+    proxyEntityCount,
+    geometryJsonlCount: totalGeometryRows,
+    deduplicatedXrefRows,
+    geometrySummary,
+    countsByType,
+    countsByLayer,
+    paperSpaceCountsByType: first.paperSpaceCountsByType ?? {},
+    textsTruncated,
+    texts,
+    dimensionsTruncated,
+    dimensions: dims,
+    blocksTruncated,
+    blocks,
+    paperSpaceTextsTruncated: first.paperSpaceTextsTruncated === true,
+    paperSpaceTexts: first.paperSpaceTexts ?? []
+  };
+}
+
+// Run contiguous read-only ModelSpace selection windows while preserving the
+// 150,000-row LISP limit and 20 MB per-part file limit, then verify every part's
+// hashes, boundary handles, row counts and merged summary before certifying.
+export async function runShardedCadPreflight({
+  sourcePath,
+  consolePath,
+  outputDirectory,
+  timeoutSeconds = 180,
+  stallTimeoutSeconds = 30,
+  initialWindowLimit = 5000,
+  maxParts = 128,
+  maxPartBytes = 20 * 1024 * 1024,
+  signal,
+  runner
+} = {}) {
+  const startedUtc = new Date().toISOString();
+  const resolvedSource = path.resolve(sourcePath);
+  const resolvedConsole = path.resolve(consolePath);
+  const resolvedOut = path.resolve(outputDirectory);
+  const execRunner = runner
+    ? opts => enqueuePreflightTask(() => runner(opts))
+    : runPreflightScript;
+
+  const bundleName = `cad-preflight-${randomUUID().replace(/-/g, '')}`;
+  const bundleDir = path.join(resolvedOut, bundleName);
+  const partsDir = path.join(bundleDir, 'parts');
+  await fs.mkdir(partsDir, { recursive: true });
+
+  const acceptedParts = [];
+  const partSummaries = [];
+  const seenXrefs = new Set();
+  let lastAcceptedManifestPath;
+  let currentWindowLimit = Math.max(1, Math.min(10000, Math.floor(initialWindowLimit)));
+  let expectedStart = 0;
+  let expectedPrevHandle = '';
+  let selectedTotal = null;
+  let sourceSha256 = null;
+  let exeSha256 = null;
+  let lispSha256 = null;
+  let dwgSignature = null;
+  let totalGeometryRows = 0;
+  let deduplicatedXrefRows = 0;
+  let attempts = 0;
+  const maxAttempts = Math.max(16, maxParts * 4);
+
+  while (acceptedParts.length < maxParts && attempts < maxAttempts) {
+    signal?.throwIfAborted();
+    attempts++;
+    let partResult;
+    try {
+      partResult = await execRunner({
+        sourcePath: resolvedSource,
+        consolePath: resolvedConsole,
+        outputDirectory: partsDir,
+        timeoutSeconds,
+        stallTimeoutSeconds,
+        skipGeometryJsonl: false,
+        modelWindowLimit: currentWindowLimit,
+        resumeManifestPath: lastAcceptedManifestPath,
+        signal
+      });
+    } catch (err) {
+      if (err?.code === 'cancelled' || signal?.aborted) throw err;
+      const errManifestPath = err?.details?.manifestPath ?? null;
+      const errManifest = await readManifestSafely(errManifestPath);
+      const hitRowLimit = await detectGeometryRowLimitFailure(errManifestPath, errManifest, err);
+      const hitSizeLimit = /exceeds the 50 MB budget/i.test(`${err?.message || ''}\n${errManifest?.failure || ''}`);
+      if ((hitRowLimit || hitSizeLimit) && currentWindowLimit > 1) {
+        currentWindowLimit = Math.max(1, Math.floor(currentWindowLimit / 2));
+        continue;
+      }
+      fail(
+        hitRowLimit ? 'cad_sharded_preflight_single_entity_over_limit' : (err?.code || 'cad_sharded_preflight_failed'),
+        `Sharded CAD preflight failed at window start ${expectedStart} (limit=${currentWindowLimit}): ${err?.message || 'unknown error'}`,
+        { bundleDir, partIndex: acceptedParts.length, expectedStart, currentWindowLimit, partManifestPath: errManifestPath }
+      );
+    }
+
+    const partManifestPath = partResult.manifestPath;
+    const pmBytes = await fs.readFile(partManifestPath);
+    const manifestSha256 = createHash('sha256').update(pmBytes).digest('hex');
+    const pm = JSON.parse(pmBytes.toString('utf8').replace(/^\uFEFF/u, ''));
+    const partDir = path.dirname(partManifestPath);
+    if (pm.status !== 'cad-preflight-window-review-logs' || pm.consoleExitCode !== 0 || !pm.modelWindow) {
+      fail('cad_sharded_preflight_invalid_part', `Window part ${acceptedParts.length} did not produce an accepted window receipt.`, {
+        bundleDir, partManifestPath, status: pm?.status ?? null
+      });
+    }
+    const w = pm.modelWindow;
+    const partPreflightPath = path.join(partDir, 'preflight.json');
+    const partGeometryPath = path.join(partDir, 'geometry.jsonl');
+    const gmStat = await fs.lstat(partGeometryPath);
+    if (!gmStat.isFile() || gmStat.isSymbolicLink()) {
+      fail('cad_sharded_preflight_invalid_part', `Window part ${acceptedParts.length} geometry.jsonl is missing or linked.`, { bundleDir, partManifestPath });
+    }
+    if (gmStat.size > maxPartBytes) {
+      if (currentWindowLimit > 1) {
+        currentWindowLimit = Math.max(1, Math.floor(currentWindowLimit / 2));
+        continue;
+      }
+      fail('cad_sharded_preflight_part_oversized', `Single-entity window at index ${expectedStart} exceeds maxPartBytes (${gmStat.size} > ${maxPartBytes}).`, {
+        bundleDir, partManifestPath, bytes: gmStat.size, maxPartBytes
+      });
+    }
+
+    const pfBytes = await fs.readFile(partPreflightPath);
+    const preflightSha256 = createHash('sha256').update(pfBytes).digest('hex');
+    const pf = JSON.parse(pfBytes.toString('utf8').replace(/^\uFEFF/u, ''));
+    const gmBytes = await fs.readFile(partGeometryPath);
+    const geometrySha256 = createHash('sha256').update(gmBytes).digest('hex');
+
+    const partSourceSha = String(pm.sourceSha256After ?? '').toLowerCase();
+    const partExeSha = String(pm.executableSha256 ?? '').toLowerCase();
+    const partLispSha = String(pm.lispSha256 ?? '').toLowerCase();
+    if (!/^[a-f0-9]{64}$/u.test(partSourceSha) ||
+        String(pm.sourceSha256Before ?? '').toLowerCase() !== partSourceSha ||
+        String(pm.copySha256After ?? '').toLowerCase() !== partSourceSha) {
+      fail('cad_sharded_preflight_integrity_error', `Part ${acceptedParts.length} failed source hash integrity check.`, { bundleDir, partManifestPath });
+    }
+    if (sourceSha256 === null) {
+      sourceSha256 = partSourceSha;
+      exeSha256 = partExeSha;
+      lispSha256 = partLispSha;
+      selectedTotal = w.selectedTotal;
+      dwgSignature = pm.dwgSignature ?? null;
+    } else if (partSourceSha !== sourceSha256 || partExeSha !== exeSha256 ||
+               partLispSha !== lispSha256 || w.selectedTotal !== selectedTotal) {
+      fail('cad_sharded_preflight_integrity_error', `Part ${acceptedParts.length} source/extractor/selectedTotal drifted mid-extraction.`, {
+        bundleDir, partManifestPath
+      });
+    }
+    if (w.start !== expectedStart || w.endExclusive <= w.start || w.endExclusive > selectedTotal ||
+        String(w.previousHandle ?? '') !== expectedPrevHandle || pf.modelSpaceEntityCount !== (w.endExclusive - w.start)) {
+      fail('cad_sharded_preflight_continuity_error', `Part ${acceptedParts.length} window continuity or entity count mismatch.`, {
+        bundleDir, partManifestPath, expectedStart, expectedPrevHandle, modelWindow: w
+      });
+    }
+
+    let partRows = 0;
+    const rawGeom = new TextDecoder('utf-8', { fatal: true }).decode(gmBytes);
+    for (const [lineIdx, line] of rawGeom.split(/\r?\n/u).entries()) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      let parsed;
+      try { parsed = JSON.parse(trimmed); } catch { /* do not echo raw text */ }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        fail('cad_sharded_preflight_invalid_jsonl', `Part ${acceptedParts.length} has invalid JSONL at line ${lineIdx + 1}.`, { bundleDir, partManifestPath });
+      }
+      partRows++;
+      if (parsed.t === 'XREF') {
+        const key = `${parsed.blockName ?? ''}|${parsed.xrefPath ?? ''}|${parsed.flags ?? ''}`;
+        if (seenXrefs.has(key)) deduplicatedXrefRows++;
+        else seenXrefs.add(key);
+      }
+    }
+    if (partRows !== pf.geometryJsonlCount) {
+      fail('cad_sharded_preflight_row_mismatch', `Part ${acceptedParts.length} geometry.jsonl row count (${partRows}) differs from preflight.json (${pf.geometryJsonlCount}).`, {
+        bundleDir, partManifestPath, partRows, summaryRows: pf.geometryJsonlCount
+      });
+    }
+
+    acceptedParts.push({
+      index: acceptedParts.length,
+      runDir: path.relative(bundleDir, partDir).replace(/\\/g, '/'),
+      start: w.start,
+      endExclusive: w.endExclusive,
+      selectedTotal: w.selectedTotal,
+      previousHandle: expectedPrevHandle,
+      lastHandle: w.lastHandle,
+      modelSpaceEntityCount: pf.modelSpaceEntityCount,
+      geometryJsonlCount: partRows,
+      manifestSha256,
+      preflightSha256,
+      preflightBytes: pfBytes.length,
+      geometrySha256,
+      geometryBytes: gmBytes.length
+    });
+    partSummaries.push(pf);
+    totalGeometryRows += partRows;
+    expectedStart = w.endExclusive;
+    expectedPrevHandle = w.lastHandle;
+    lastAcceptedManifestPath = partManifestPath;
+
+    if (pm.selectionEndReached) break;
+  }
+
+  if (!acceptedParts.length || expectedStart !== selectedTotal) {
+    fail('cad_sharded_preflight_incomplete', `Sharded CAD preflight stopped before covering all model entities (${expectedStart}/${selectedTotal ?? 'unknown'}).`, {
+      bundleDir, partCount: acceptedParts.length, expectedStart, selectedTotal
+    });
+  }
+
+  const mergedPreflight = mergeShardedPreflightSummaries(partSummaries, {
+    partCount: acceptedParts.length,
+    totalGeometryRows,
+    deduplicatedXrefRows
+  });
+  const bundlePreflightPath = path.join(bundleDir, 'preflight.json');
+  const mergedPreflightJson = JSON.stringify(mergedPreflight, null, 2);
+  await fs.writeFile(bundlePreflightPath, mergedPreflightJson, 'utf8');
+  const mergedPreflightBytes = Buffer.byteLength(mergedPreflightJson, 'utf8');
+  const mergedPreflightSha = createHash('sha256').update(mergedPreflightJson, 'utf8').digest('hex');
+
+  const geometryPartsDigest = computeShardedGeometryDigest(acceptedParts);
+  const bundleManifest = {
+    schemaVersion: 1,
+    status: 'cad-preflight-sharded-complete-review-logs',
+    sharded: true,
+    coverage: 'model-selection-sharded-complete',
+    fullGeometryCertified: true,
+    selectionEndReached: true,
+    source: resolvedSource,
+    sourceSha256Before: sourceSha256,
+    sourceSha256After: sourceSha256,
+    copySha256After: sourceSha256,
+    executable: resolvedConsole,
+    executableSha256: exeSha256,
+    lispSha256,
+    dwgSignature,
+    consoleExitCode: 0,
+    timedOut: false,
+    stallDetected: false,
+    stallReason: null,
+    skipGeometryJsonl: false,
+    saveRequested: false,
+    modelWriteRequested: false,
+    selectedTotal,
+    totalModelSpaceEntityCount: mergedPreflight.modelSpaceEntityCount,
+    totalGeometryRows,
+    deduplicatedXrefRows,
+    partCount: acceptedParts.length,
+    parts: acceptedParts,
+    geometryPartsDigest,
+    preflightPath: bundlePreflightPath,
+    artifacts: {
+      'preflight.json': { sha256: mergedPreflightSha, bytes: mergedPreflightBytes }
+    },
+    startedUtc,
+    finishedUtc: new Date().toISOString()
+  };
+  const bundleManifestPath = path.join(bundleDir, 'manifest.json');
+  await fs.writeFile(bundleManifestPath, JSON.stringify(bundleManifest, null, 2), 'utf8');
+
+  const verification = await readCadShardedGeometry(bundleManifestPath, {
+    allowLocalFs: true,
+    expected: { sourceSha256, geometrySha256: geometryPartsDigest }
+  });
+  return {
+    manifestPath: bundleManifestPath,
+    manifest: bundleManifest,
+    preflightData: mergedPreflight,
+    verification
+  };
+}
+
 function classifyPreflightFailure(err, manifest) {
   const message = `${err?.message || ''}\n${err?.details?.stderr || ''}\n${manifest?.failure || ''}`;
   const logHit = classifyCadConsoleLog(message);
@@ -1320,6 +1681,7 @@ export async function runCadPreflight(args = {}, signal, dependencies = {}) {
 
       let runResult = null;
       let degradedRecoveryFrom = null;
+      let shardedRecoveryFrom = null;
       try {
         runResult = await executeOnce({ skipGeometryJsonl: false, activeStallTimeout: stallTimeoutSeconds });
       } catch (primaryErr) {
@@ -1337,7 +1699,10 @@ export async function runCadPreflight(args = {}, signal, dependencies = {}) {
         }
         const primaryManifestPath = primaryErr?.details?.manifestPath ?? null;
         const primaryManifest = await readManifestSafely(primaryManifestPath);
-        const classification = classifyPreflightFailure(primaryErr, primaryManifest);
+        const isRowLimit = await detectGeometryRowLimitFailure(primaryManifestPath, primaryManifest, primaryErr);
+        const classification = isRowLimit
+          ? { stallDetected: false, stallReason: 'geometry_row_limit', recoverableWithDegradedRetry: false }
+          : classifyPreflightFailure(primaryErr, primaryManifest);
         const recoveryActions = [];
         if (primaryManifest?.orphanCleanup?.cleanedCount > 0) {
           recoveryActions.push('cleaned_owned_orphan_console');
@@ -1346,7 +1711,45 @@ export async function runCadPreflight(args = {}, signal, dependencies = {}) {
           recoveryActions.push('terminated_stalled_primary_console');
         }
 
-        if (autoRecover && classification.recoverableWithDegradedRetry && !signal?.aborted) {
+        if (isRowLimit && autoRecover && !signal?.aborted) {
+          recoveryActions.push('sharded_model_windows_complete_extraction');
+          try {
+            const sharded = await runShardedCadPreflight({
+              sourcePath: resolved,
+              consolePath: path.resolve(consolePath),
+              outputDirectory,
+              timeoutSeconds,
+              stallTimeoutSeconds,
+              signal,
+              runner: dependencies.runPreflightScript
+            });
+            runResult = { manifestPath: sharded.manifestPath, manifest: sharded.manifest, sharded };
+            shardedRecoveryFrom = {
+              stallReason: 'geometry_row_limit',
+              primaryManifestPath,
+              recoveryActions,
+              partCount: sharded.manifest.partCount,
+              totalGeometryRows: sharded.manifest.totalGeometryRows
+            };
+          } catch (shardErr) {
+            const circuitState = cadPreflightCircuitBreaker.recordFailure(circuitKey, 'geometry_row_limit');
+            const receipt = buildStallReceipt({
+              stallDetected: false,
+              stallReason: 'geometry_row_limit',
+              autoRecoveryAttempted: true,
+              recoveryActions,
+              recoveryOutcome: 'failed',
+              automaticRetryAllowed: false,
+              circuitState,
+              nextSafeAction: `Primary extraction exceeded the 150,000-row geometry limit and sharded extraction failed: ${shardErr?.message || 'unknown error'}`
+            });
+            fail(
+              shardErr?.code || 'cad_sharded_preflight_failed',
+              `CAD preflight hit the 150,000-row limit and sharded extraction failed: ${shardErr?.message || 'unknown error'}`,
+              { primaryManifestPath, stallReceipt: receipt, ...(shardErr?.details || {}) }
+            );
+          }
+        } else if (autoRecover && classification.recoverableWithDegradedRetry && !signal?.aborted) {
           recoveryActions.push('retry_summary_only_without_geometry_jsonl');
           try {
             runResult = await executeOnce({
@@ -1405,7 +1808,17 @@ export async function runCadPreflight(args = {}, signal, dependencies = {}) {
       const preflightRaw = await fs.readFile(manifest.preflightPath, 'utf8');
       rawData = JSON.parse(preflightRaw.replace(/^\uFEFF/, ''));
       const orphanCleanedCount = Number(manifest.orphanCleanup?.cleanedCount) || 0;
-      if (degradedRecoveryFrom) {
+      if (shardedRecoveryFrom) {
+        stallRecovery = buildStallReceipt({
+          stallDetected: false,
+          stallReason: 'geometry_row_limit',
+          autoRecoveryAttempted: true,
+          recoveryActions: shardedRecoveryFrom.recoveryActions,
+          recoveryOutcome: 'recovered_sharded_full',
+          automaticRetryAllowed: false,
+          nextSafeAction: `Primary single-file extraction hit the 150,000-row cap; automatically completed verified sharded extraction across ${shardedRecoveryFrom.partCount} volume(s) (${shardedRecoveryFrom.totalGeometryRows} rows total).`
+        });
+      } else if (degradedRecoveryFrom) {
         stallRecovery = buildStallReceipt({
           stallDetected: true,
           stallReason: degradedRecoveryFrom.stallReason,
@@ -1429,13 +1842,20 @@ export async function runCadPreflight(args = {}, signal, dependencies = {}) {
       }
 
       sourceEvidence = {
-        sourceKind: 'native-dwg-core-console',
+        sourceKind: shardedRecoveryFrom ? 'native-dwg-core-console-sharded' : 'native-dwg-core-console',
         filePath: resolved,
         manifestPath,
-        primaryFailedManifestPath: degradedRecoveryFrom?.primaryManifestPath ?? null,
+        primaryFailedManifestPath: shardedRecoveryFrom?.primaryManifestPath ?? degradedRecoveryFrom?.primaryManifestPath ?? null,
         preflightJsonPath: manifest.preflightPath,
         geometryJsonlPath: manifest.geometryPath ?? null,
         geometryJsonlBytes: manifest.artifacts?.['geometry.jsonl']?.bytes ?? null,
+        ...(shardedRecoveryFrom ? {
+          sharded: true,
+          partCount: manifest.partCount,
+          totalGeometryRows: manifest.totalGeometryRows,
+          geometryPartsDigest: manifest.geometryPartsDigest,
+          parts: manifest.parts
+        } : {}),
         skipGeometryJsonl: manifest.skipGeometryJsonl === true,
         orphanCleanedCount,
         sourceSha256Before: manifest.sourceSha256Before,
@@ -1460,9 +1880,14 @@ export async function runCadPreflight(args = {}, signal, dependencies = {}) {
   let report = evaluateCadCompleteness(rawData, reviewOptions);
   let sidecar;
   const needsCluster = report.coordinateSafety.maxDistanceAfterShiftM > report.coordinateSafety.limitM;
-  if (sourceEvidence?.geometryJsonlPath && (needsCluster || args.gbMepReview !== undefined)) {
+  if ((sourceEvidence?.geometryJsonlPath || sourceEvidence?.sharded) && (needsCluster || args.gbMepReview !== undefined)) {
     try {
-      sidecar = await readGbMepGeometry(sourceEvidence.geometryJsonlPath, signal);
+      if (sourceEvidence.sharded && sourceEvidence.manifestPath) {
+        const shardedData = await readCadShardedGeometry(sourceEvidence.manifestPath, { allowLocalFs: true });
+        sidecar = { entities: shardedData.records, invalidRows: 0, geometryTruncated: false };
+      } else {
+        sidecar = await readGbMepGeometry(sourceEvidence.geometryJsonlPath, signal);
+      }
     } catch (err) {
       if (signal?.aborted || args.gbMepReview !== undefined) throw err;
       extraWarnings.push('模型空间几何边车不可读，未能给出核心区平移建议；原图坐标阻断仍生效。');
