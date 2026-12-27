@@ -55,7 +55,7 @@ internal static class ViewRegionInspectRulesTests
         });
         test("subcrop maps U right V up on signed bounds including exact five percent windows", () =>
         {
-            if (Rules.ComputeSubCrop(-50, -80, 150, 20, Read(Sample).Region) != new Rules.Crop(0, -30, 150, 10) ||
+            if (Rules.ComputeSubCrop(-50, -80, 150, 20, Read(Sample).Region!) != new Rules.Crop(0, -30, 150, 10) ||
                 Rules.ComputeSubCrop(-1, -1, 1, 1, new(0, 0, 1, 1)) != new Rules.Crop(-1, -1, 1, 1))
                 throw new Exception("Region axes or origin changed.");
             var crop = Rules.ComputeSubCrop(0, 0, 100, 100, new(.65, .95, .70, 1));
@@ -69,6 +69,22 @@ internal static class ViewRegionInspectRulesTests
             Reject(() => Rules.ComputeSubCrop(0, 0, 1, 1, region with { MaxV = double.NaN }));
             Reject(() => Rules.ComputeSubCrop(0, 0, 1, 1, region with { MaxU = .0499 }));
             Reject(() => Rules.ComputeSubCrop(1, 0, Math.BitIncrement(1), 1, region with { MaxU = .1 }));
+        });
+        test("millimetre crops reach outside inactive extents and require exactly one coordinate system", () =>
+        {
+            const string box = "\"cropBoundsMm\":{\"minX\":30480,\"minY\":-3048,\"maxX\":45720,\"maxY\":6096}";
+            var prefix = Sample[..Sample.IndexOf("\"region\"", StringComparison.Ordinal)];
+            var raw = prefix + box + ",\"temporaryScale\":25}";
+            var request = Read(raw);
+            var state = new Rules.State("d", 0, "", false, "v", false, false, null, new(-100,-100,0),
+                new(100,100,1), default, new(1,0,0), new(0,1,0), new(0,0,1));
+            if (request.Region != null || request.TemporaryScale != 25 ||
+                Rules.ResolveCrop(request, state) != new Rules.Crop(100,-10,150,20)) throw new Exception();
+            foreach (var invalid in new[] { Sample[..^1] + "," + box + "}", raw.Replace("45720", "30480"),
+                raw.Replace("6096", "-3050"), raw.Replace("45720", "1e999"), raw.Replace("maxY", "maxZ"),
+                raw.Replace(":25}", ":0}"), raw.Replace(":25}", ":24001}"), raw.Replace(":25}", ":1.5}"),
+                raw.Replace(":25}", ":null}"), raw.Replace(box, "\"region\":null") })
+                Reject(() => Read(invalid));
         });
         test("region PNG evidence rejects corrupt signatures and invalid or truncated IHDR", () =>
         {
@@ -91,12 +107,24 @@ internal static class ViewRegionInspectRulesTests
                 AnnotationInsets = new(pad, pad, pad, pad),
                 Min = new(-5, 0, 0), Max = new(20, 10, 2) };
             var expected = new Rules.Crop(0, 0, 25, 10);
-            if (!Rules.MatchesCrop(state, recentered, expected) ||
-                Rules.MatchesCrop(state, recentered with { Origin = state.Origin }, expected) ||
-                Rules.MatchesCrop(state, recentered with { Visible = true }, expected) ||
-                Rules.MatchesCrop(state, recentered with { AnnotationInsets = new(pad, pad, .1, pad) }, expected) ||
-                Rules.MatchesCrop(state, recentered with { AnnotationCrop = 0 }, expected) ||
-                Rules.MatchesCrop(state, recentered with { BasisX = new(0, 1, 0) }, expected))
+            if (Rules.ToActiveFrame(state,recentered,expected) != new Rules.Crop(-5,0,20,10))
+                throw new Exception("The inactive crop was not reprojected into the newly activated frame.");
+            Reject(() => Rules.ToActiveFrame(state,recentered with { BasisX = new(0,1,0) },expected),"invalid_view_region");
+            var uncropped = state with { AnnotationCrop = null, AnnotationInsets = null };
+            var active = state with { Active = true };
+            var missing = recentered with { AnnotationCrop = null, AnnotationInsets = null };
+            if (!Rules.NeedsAnnotationCrop(uncropped, active) ||
+                !Rules.MatchesCrop(uncropped, active, recentered, expected) ||
+                Rules.MatchesCrop(uncropped, active, missing, expected) ||
+                Rules.MatchesCrop(uncropped, active, recentered with { AnnotationCrop = 0 }, expected) ||
+                !Rules.MatchesCrop(uncropped, missing, missing, expected))
+                throw new Exception("Annotation capability must be checked after activating a plan crop.");
+            if (!Rules.MatchesCrop(state, active, recentered, expected) ||
+                Rules.MatchesCrop(state, active, recentered with { Origin = state.Origin }, expected) ||
+                Rules.MatchesCrop(state, active, recentered with { Visible = true }, expected) ||
+                Rules.MatchesCrop(state, active, recentered with { AnnotationInsets = new(pad, pad, .1, pad) }, expected) ||
+                Rules.MatchesCrop(state, active, recentered with { AnnotationCrop = 0 }, expected) ||
+                Rules.MatchesCrop(state, active, recentered with { BasisX = new(0, 1, 0) }, expected))
                 throw new Exception("Invalid crop bounds or frame accepted.");
             Rules.VerifyRollback(state, state with { }, true);
             Rules.VerifyRollback(state, state with { Revision = 1 }, true, emptyRollback: true);
@@ -106,7 +134,7 @@ internal static class ViewRegionInspectRulesTests
             Reject(() => Rules.VerifyRollback(state, state with { Revision = 1, Active = true }, true, emptyRollback: true), "region_state_not_verified");
             foreach (var drift in new[]
             {
-                state with { Identity = "other" }, state with { Revision = 1 }, state with { Path = "other" },
+                state with { Identity = "other" }, state with { Revision = 1 }, state with { Path = "other" }, state with { Scale = 25 },
                 state with { Modified = true }, state with { ViewUid = "other" }, state with { Active = true },
                 state with { AnnotationInsets = null }, state with { Visible = true }, state with { AnnotationCrop = 1 }, state with { Min = new(.0001,0,0) },
                 state with { Max = new(25,10,3) }, state with { BasisX = new(0,1,0) }, state with { Origin = default }

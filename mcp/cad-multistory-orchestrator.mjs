@@ -1,7 +1,7 @@
 import { readCadText, writeNewArtifact } from './local-files.mjs';
 import { extractCadSemantics, classifyOpeningCode } from './cad-semantic-extractor.mjs';
 import { solveCadTopology } from './cad-topology-solver.mjs';
-import { alignAndSolveStructuralCad } from './cad-structural-solver.mjs';
+import { alignAndSolveStructuralCad, classifyGridAxis, normalizeGridLabel, parseCnNum as parseChineseOrArabicNumber, planCaptionReader, planStoreys } from './cad-structural-solver.mjs';
 import { solveStairDetails } from './cad-stair-solver.mjs';
 
 function round2(v) {
@@ -27,23 +27,6 @@ function cleanCadText(raw) {
     .trim();
 }
 
-const CN_DIGIT = { 零: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
-
-function parseChineseOrArabicNumber(token) {
-  const s = String(token || '').trim();
-  if (/^\d+$/.test(s)) return Number(s);
-  if (s === '首' || s === '底') return 1;
-  if (s === '十') return 10;
-  if (s.includes('十')) {
-    const [left, right] = s.split('十');
-    const tens = left ? (CN_DIGIT[left] ?? NaN) : 1;
-    const ones = right ? (CN_DIGIT[right] ?? NaN) : 0;
-    const val = tens * 10 + ones;
-    return Number.isFinite(val) ? val : null;
-  }
-  if (s.length === 1 && Object.hasOwn(CN_DIGIT, s)) return CN_DIGIT[s];
-  return null;
-}
 
 const TITLE_EXCLUDE_REGEX = /[。；]|详见|改为此层|尺寸标注|说明|引注|总说明|目录|图例|大样|节点|详图|做法|表中|如下/u;
 const DETAIL_SCOPE_REGEX = /(?:#?\d+\s*(?:室外|室内)?楼梯|楼梯间?\s*#?\d+|卫生间|电梯井|核心筒|局部|放大|大样|节点)/u;
@@ -57,7 +40,7 @@ export function parseFloorTitle(rawText, options = {}) {
   const hasPlanKeyword = /平面图|平面布置图|平面布置|配筋图|桩位图|平面|FLOOR\s*PLAN|ROOF\s*PLAN|PLAN\b/i.test(text);
   if (!hasPlanKeyword) return null;
 
-  const isDetail = DETAIL_SCOPE_REGEX.test(text);
+  const isDetail = DETAIL_SCOPE_REGEX.test(text) || /^(?:\d+#)?(?:楼梯(?:间)?|自行车坡道|车库坡道|坡道)/u.test(text);
   const discipline = STRUCT_DISCIPLINE_REGEX.test(text) ? 'structure' : 'arch';
   let planKind = discipline === 'structure' ? 'framing' : 'arch_plan';
   if (/桩位/u.test(text)) planKind = 'pile';
@@ -91,25 +74,8 @@ export function parseFloorTitle(rawText, options = {}) {
     };
   }
 
-  // 2. Floor Range: 三~六层 / 3-6层 / 3~6F / 二至五层
-  m = /([一二三四五六七八九十\d]+)\s*(?:~|-|至|到|、)\s*([一二三四五六七八九十\d]+)\s*(?:层|F)/i.exec(text);
-  if (m) {
-    const a = parseChineseOrArabicNumber(m[1]);
-    const b = parseChineseOrArabicNumber(m[2]);
-    if (a && b && a >= 1 && b > a && b <= 99) {
-      const floors = [];
-      for (let f = a; f <= b; f++) floors.push(`${f}F`);
-      return {
-        rawTitle: text,
-        floorKey: `${a}F-${b}F`,
-        floors,
-        sortOrder: a,
-        discipline,
-        planKind,
-        scope: isDetail ? 'detail' : 'full_plan'
-      };
-    }
-  }
+  const listed=planStoreys(text);
+  if (listed) return { rawTitle:text,...listed,discipline,planKind,scope:isDetail?'detail':'full_plan' };
 
   // 3. Roof machine room / penthouse: 机房层 / 屋顶机房 / 出屋面 / 构架层
   if (/机房层|屋顶机房|屋面机房|出屋面|构架层|PENTHOUSE/i.test(text)) {
@@ -310,11 +276,12 @@ export function detectDrawingFrames(records, options = {}) {
   const includeDetails = options.includeDetails === true;
 
   const rawTitleCandidates = [];
+  const caption = planCaptionReader(records);
   for (const rec of records) {
     const t = rec.t || rec.type;
     if (t !== 'TEXT' && t !== 'MTEXT') continue;
     if (!Array.isArray(rec.p) || !Number.isFinite(rec.p[0]) || !Number.isFinite(rec.p[1])) continue;
-    const parsed = parseFloorTitle(rec.v ?? rec.text ?? '');
+    const parsed = parseFloorTitle(caption(rec));
     if (!parsed) continue;
     if (!includeDetails && parsed.scope === 'detail') continue;
     if (disciplineFilter !== 'all' && parsed.discipline !== disciplineFilter) continue;
@@ -607,29 +574,8 @@ export function detectDrawingFrames(records, options = {}) {
   return frames;
 }
 
-const NON_GRID_TOKENS = new Set([
-  'WC', 'EL', 'UP', 'DN', 'FL', 'RL', 'GL', 'OK', 'NO', 'ID', 'AC', 'DC', 'PE', 'TV', 'AV',
-  'FM', 'MQ', 'KZ', 'KL', 'LL', 'GZ', 'JL', 'QL', 'XL', 'DL', 'ML', 'BY', 'PM', 'BG', 'CAD',
-  'CL', 'EQ', 'IN', 'ON', 'OF', 'TO', 'BY', 'MM', 'CM', 'KM'
-]);
-const GRID_LABEL_REGEX = /^(?:[1-9]\d?|[A-Z]{1,2}|[0-9]{1,2}\/[A-Z0-9]{1,2}|[A-Z]\/[0-9]{1,2}|0[A-Z0-9])$/;
 const AXIS_LAYER_REGEX = /轴|axis|grid|dote/i;
 const AXIS_BLOCK_REGEX = /axis|grid|bubb|轴号/i;
-
-function normalizeGridName(raw) {
-  const s = cleanCadText(raw).toUpperCase().replace(/\s+/g, '');
-  if (!s || s.length > 6) return null;
-  if (NON_GRID_TOKENS.has(s)) return null;
-  if (!GRID_LABEL_REGEX.test(s)) return null;
-  return s;
-}
-
-function classifyGridNameBias(name) {
-  // Returns 'vertical' for numeric-primary grids (1, 12, 1/3, 01) and 'horizontal' for alpha-primary (A, B, 1/A, 0A).
-  if (/^[0-9]+(?:\/[0-9]+)?$/.test(name)) return 'vertical';
-  if (/^(?:[0-9]+\/)?[A-Z]{1,2}$/.test(name) || /^0[A-Z]$/.test(name)) return 'horizontal';
-  return null;
-}
 
 export function extractFrameGridSystem(frameRecords, options = {}) {
   const bubbles = [];
@@ -671,7 +617,7 @@ export function extractFrameGridSystem(frameRecords, options = {}) {
       const blockName = String(rec.b || '');
       if (isAxisLayer || AXIS_BLOCK_REGEX.test(blockName)) {
         for (const attr of rec.a) {
-          const name = normalizeGridName(attr?.val ?? attr?.value ?? '');
+          const name = normalizeGridLabel(attr?.val ?? attr?.value ?? '', true);
           if (!name) continue;
           const radius = Math.max(250, Math.abs(rec.s?.[0] ?? 800) * 0.6);
           bubbles.push({
@@ -696,7 +642,7 @@ export function extractFrameGridSystem(frameRecords, options = {}) {
       }
     }
     if ((t === 'TEXT' || t === 'MTEXT') && Array.isArray(rec.p) && Number.isFinite(rec.p[0]) && Number.isFinite(rec.p[1])) {
-      const name = normalizeGridName(rec.v ?? rec.text ?? '');
+      const name = normalizeGridLabel(rec.v ?? rec.text ?? '', isAxisLayer);
       if (name) {
         shortTexts.push({ name, x: rec.p[0], y: rec.p[1], layer, isAxisLayer });
       }
@@ -821,7 +767,7 @@ export function extractFrameGridSystem(frameRecords, options = {}) {
   // C. Naming convention bias fallback for single-sided bubbles.
   for (const b of bubbles) {
     if (!b.orientation) {
-      b.orientation = classifyGridNameBias(b.name);
+      b.orientation = classifyGridAxis(b.name);
     }
   }
 

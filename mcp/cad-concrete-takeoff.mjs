@@ -625,6 +625,7 @@ export function estimateStructuralConcreteFromCad(structRecords = [], options = 
 
       if (beamItems.length < maxBeamItems) {
         beamItems.push({
+          sourceIndex: frame.cadSourceIndex,
           floorKey: fk,
           frameMinXMm: bounds?.minXMm ?? null,
           frameMinYMm: bounds?.minYMm ?? null,
@@ -745,6 +746,7 @@ export function estimateStructuralConcreteFromCad(structRecords = [], options = 
       for (const c of cols) {
         if (columnItems.length < maxColumnItems) {
           columnItems.push({
+            sourceIndex: frame.cadSourceIndex,
             floorKey: fk,
             frameMinXMm: bounds?.minXMm ?? null,
             frameMinYMm: bounds?.minYMm ?? null,

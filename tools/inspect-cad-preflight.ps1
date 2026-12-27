@@ -69,6 +69,15 @@ function Assert-PreflightScriptSyntax([string]$LispText) {
     return ($activeLines -join "`r`n")
 }
 
+function Get-PreflightReadOnlyFailure([string]$Text) {
+    # An echoed LISP command contains the same words. Only trust a marker
+    # emitted at the start of its own line, and only as evidence of failure.
+    if ($Text -cmatch '(?m)^[ \t]*CAD_PREFLIGHT_ERROR:[ \t]*(drawing-already-modified-on-open|drawing-modified-during-extraction)(?=[#\s]|$)') {
+        return $Matches[1]
+    }
+    return $null
+}
+
 function Test-PreflightInteractiveHangText([string]$Text) {
     if ([string]::IsNullOrWhiteSpace($Text)) { return $null }
     $tail=if ($Text.Length -gt 4096) { $Text.Substring($Text.Length - 4096) } else { $Text }
@@ -230,6 +239,18 @@ try {
     $run=Join-Path $output ('cad-preflight-'+[Guid]::NewGuid().ToString('N')); [IO.Directory]::CreateDirectory($run)|Out-Null
     $inputCopy=Join-Path $run 'source.dwg'; $preflight=Join-Path $run 'preflight.json'; $geometry=Join-Path $run 'geometry.jsonl'; $stdout=Join-Path $run 'stdout.log'; $stderr=Join-Path $run 'stderr.log'; $script=Join-Path $run 'preflight.scr'; $profile=Join-Path $run 'profile'
     $manifest=[ordered]@{schemaVersion=1;status='starting';source=$source;sourceSha256Before=$sourceHash;sourceCopy=$inputCopy;executable=$console;executableSha256=(Get-PreflightSha256 $console);lispSha256=(Get-PreflightSha256 $lisp);startedUtc=[DateTime]::UtcNow.ToString('o');supervisorPid=$PID;timeoutSeconds=$TimeoutSeconds;stallTimeoutSeconds=$StallTimeoutSeconds;skipGeometryJsonl=[bool]$SkipGeometryJsonl;orphanCleanup=$orphanCleanup;ownedPid=$null;ownedStartTimeUtc=$null;consoleExitCode=$null;timedOut=$false;stallDetected=$false;stallReason=$null;saveRequested=$false;modelWriteRequested=$false}
+    # AutoCAD 2022 copies a deep profile tree under /isolate. A nested
+    # sharded run can hit ERROR_FILENAME_EXCED_RANGE before opening the DWG.
+    # Keep the DWG and receipts together, shortening only the disposable profile.
+    if ($profile.Length -gt 160) {
+        $shortName='pf-'+[Guid]::NewGuid().ToString('N').Substring(0,16)
+        $profile=Join-Path $output $shortName
+        if ($profile.Length -gt 160) {
+            $profile=Join-Path (Resolve-PreflightLocalPath ([IO.Path]::GetTempPath())) $shortName
+        }
+        if (Test-Path -LiteralPath $profile) { throw 'Isolated CAD profile directory already exists.' }
+        $manifest.shortProfile=$true
+    }
     $manifest|ConvertTo-Json -Depth 8|Set-Content -LiteralPath (Join-Path $run 'manifest.json') -Encoding UTF8
     Copy-Item -LiteralPath $source -Destination $inputCopy
     if ((Get-PreflightSha256 $inputCopy) -ne $sourceHash) { throw 'Byte copy does not match source.' }
@@ -247,8 +268,11 @@ try {
     $info.EnvironmentVariables['CAD_PREFLIGHT_WINDOW_START']=[string]$windowStart
     $info.EnvironmentVariables['CAD_PREFLIGHT_WINDOW_PREV']=$windowPrev
     $proc=New-Object Diagnostics.Process; $proc.StartInfo=$info
-    $outStream=[IO.FileStream]::new($stdout,[IO.FileMode]::Create,[IO.FileAccess]::Write,[IO.FileShare]::ReadWrite)
-    $errStream=[IO.FileStream]::new($stderr,[IO.FileMode]::Create,[IO.FileAccess]::Write,[IO.FileShare]::ReadWrite)
+    # Keep the last partial 4 KiB visible to the watchdog while QUIT waits.
+    # CopyToAsync already buffers the pipe. A second FileStream buffer can
+    # otherwise hide the terminal marker until after process termination.
+    $outStream=[IO.FileStream]::new($stdout,[IO.FileMode]::Create,[IO.FileAccess]::Write,[IO.FileShare]::ReadWrite,1)
+    $errStream=[IO.FileStream]::new($stderr,[IO.FileMode]::Create,[IO.FileAccess]::Write,[IO.FileShare]::ReadWrite,1)
     if (-not $proc.Start()) { throw 'Core Console did not start.' }
     $manifest.ownedPid=$proc.Id; $ownedStart=$proc.StartTime.ToUniversalTime(); $manifest.ownedStartTimeUtc=$ownedStart.ToString('o'); $manifest.status='running'
     $manifest|ConvertTo-Json -Depth 8|Set-Content -LiteralPath (Join-Path $run 'manifest.json') -Encoding UTF8
@@ -261,6 +285,16 @@ try {
         $cpuMs=$lastCpuMs
         try { $proc.Refresh(); $cpuMs=$proc.TotalProcessorTime.TotalMilliseconds } catch {}
         $outBytes=Get-OptionalFileLength $stdout; $errBytes=Get-OptionalFileLength $stderr
+        # A dirty isolated drawing may leave QUIT spinning at a save prompt
+        # even after the extractor has already rejected it. Never answer it.
+        if ($outBytes -gt $lastOutBytes) {
+            $readOnlyFailure=Get-PreflightReadOnlyFailure (Read-PreflightLogTail $stdout)
+            if ($readOnlyFailure) {
+                $manifest.preflightError=$readOnlyFailure
+                Stop-OwnedPreflightConsole $proc $ownedStart $console
+                break
+            }
+        }
         $geomBytes=if ($SkipGeometryJsonl) { [int64]0 } else { Get-OptionalFileLength $geometry }
         $jsonBytes=Get-OptionalFileLength $preflight
         $progressed=($cpuMs -gt ($lastCpuMs + 10.0)) -or ($outBytes -gt $lastOutBytes) -or ($errBytes -gt $lastErrBytes) -or ($geomBytes -gt $lastGeomBytes) -or ($jsonBytes -gt $lastJsonBytes)
@@ -295,8 +329,6 @@ try {
     $manifest.consoleExitCode=$proc.ExitCode
     if (-not [Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($outTask,$errTask),5000)) { throw 'Log pipes did not close within the bounded drain interval.' }
     $outStream.Dispose(); $errStream.Dispose()
-    if ($manifest.stallDetected) { throw ('Core Console stalled and was terminated by watchdog: '+$manifest.stallReason) }
-    if ($manifest.timedOut -or $proc.ExitCode -ne 0) { throw 'Core Console timed out or returned a nonzero exit code.' }
     $log=''
     foreach($file in @($stdout,$stderr)) {
         $bytes=[IO.File]::ReadAllBytes($file)
@@ -304,6 +336,15 @@ try {
         $log+=$encoding.GetString($bytes)+"`n"
     }
     [IO.File]::WriteAllText((Join-Path $run 'console.decoded.log'),$log,[Text.UTF8Encoding]::new($false))
+    $readOnlyFailure=Get-PreflightReadOnlyFailure $log
+    if ($readOnlyFailure) { $manifest.preflightError=$readOnlyFailure }
+    if ($manifest.preflightError) { throw ('CAD read-only check failed: '+$manifest.preflightError+'. See console.decoded.log.') }
+    if ($manifest.stallDetected) { throw ('Core Console stalled and was terminated by watchdog: '+$manifest.stallReason) }
+    if ($manifest.timedOut) { throw 'Core Console timed out.' }
+    if ($proc.ExitCode -ne 0) {
+        if ($log -match '(?im)^ERROR: Copying folder failed.*errno=206') { throw 'Core Console /isolate profile path is too long (errno=206). Use a shorter output directory.' }
+        throw ('Core Console returned exit code '+$proc.ExitCode+'. Inspect console.decoded.log.')
+    }
     if ($log -notmatch '(?m)^\s*CAD_PREFLIGHT_SUCCESS modelSpace=' -or $log -match '(?m)^\s*CAD_PREFLIGHT_(FAILED|ERROR):' -or $log -match '(?im)(;\s*error|fatal error|licen[cs].*(fail|error)|drawing.*(corrupt|recover))') { throw 'CAD preflight log validation failed; inspect complete raw logs.' }
     if (-not [IO.File]::Exists($preflight) -or (Get-Item -LiteralPath $preflight).Length -gt 20MB) { throw 'Preflight JSON missing or exceeds the 20 MB budget.' }
     if (-not $SkipGeometryJsonl) {
@@ -311,6 +352,21 @@ try {
     }
     $data=Get-Content -LiteralPath $preflight -Raw|ConvertFrom-Json
     Assert-PreflightData $data
+    $actualGeomRows=$null
+    if (-not $SkipGeometryJsonl) {
+        $reader=[IO.StreamReader]::new($geometry,[Text.Encoding]::UTF8)
+        $actualGeomRows=[int64]0
+        try {
+            while ($null -ne ($rawLine=$reader.ReadLine())) {
+                if (-not [string]::IsNullOrWhiteSpace($rawLine)) { $actualGeomRows++ }
+            }
+        } finally { $reader.Dispose() }
+        if ($null -eq $data.geometryJsonlCount -or [int64]$data.geometryJsonlCount -ne $actualGeomRows) {
+            throw ('Preflight geometry JSONL row count mismatch (file='+$actualGeomRows+', summary='+$data.geometryJsonlCount+').')
+        }
+    }
+    $manifest.modelSpaceEntityCount=[int64]$data.modelSpaceEntityCount
+    $manifest.geometryJsonlCount=$actualGeomRows
     if ($ModelWindowLimit) {
         $row=$data.modelWindow
         if ($null -eq $row -or $row.start -ne $windowStart -or $row.previousHandle -cne $windowPrev -or

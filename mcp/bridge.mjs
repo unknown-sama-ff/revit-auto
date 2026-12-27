@@ -70,6 +70,8 @@ function requireFeatures(info, required, describe = missing =>
 async function dispatch(session,method,params = {},signal,{requiredFeatures=[],preferredAuditScope,inspectHostState=inspectRevitHostState,probeTimeoutMs=2000}={}) {
   if(!Array.isArray(requiredFeatures)||requiredFeatures.length>64||requiredFeatures.some(f=>typeof f!=='string'||!f.trim()||f.length>200))
     throw Object.assign(new Error('Invalid internal requiredFeatures.'),{code:'invalid_required_features'});
+  if(method==='revit.view.inspect_region' && (params.cropBoundsMm!==undefined || params.temporaryScale!==undefined))
+    requiredFeatures=[...requiredFeatures,'view-region-inspect-v2'];
   if (method==='revit.audit.run') {
     const scope=params.auditScope??preferredAuditScope??'full';
     if (!['full','overview','architecture','completeness'].includes(scope) ||
@@ -192,6 +194,8 @@ async function dispatch(session,method,params = {},signal,{requiredFeatures=[],p
     requiredFeatures=[...new Set([...requiredFeatures,'readonly-boq-extract'])];
   if(method==='revit.links.cad_geometry' && params.outputJsonlPath !== undefined)
     requiredFeatures=[...new Set([...requiredFeatures,'confined-cad-jsonl-export'])];
+  if(method==='revit.export.gfc')
+    requiredFeatures=[...new Set([...requiredFeatures,'controlled-gfc-export-v1'])];
   if(method==='revit.export.ifc')
     requiredFeatures=[...new Set([...requiredFeatures,'controlled-ifc-export','confined-ifc-export',...(params.inventoryPset===true?['ifc-native-inventory-pset-v1']:[]),
       ...(params.inventoryIncrementIds!==undefined||params.inventoryProtectedDigest!==undefined?['ifc-protected-increment-v1']:[])])];

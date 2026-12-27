@@ -44,15 +44,27 @@ export async function verifyCadPreflightGeometry(file, bytes) {
 // Both discovery and the final byte read have to reject partial geometry.
 // In particular a failed console job may exit with code zero.
 export function cadPreflightIssue(m) {
+  return manifestIssue(m, false);
+}
+
+const validHandle = h => typeof h==='string' && /^[0-9A-Fa-f]+$/u.test(h);
+
+function manifestIssue(m, reviewTail) {
   if (!m || m.failure || m.integrityFailure || m.cleanupFailure || m.stallDetected || m.timedOut ||
-      m.skipGeometryJsonl || m.modelWindow || m.fullGeometryCertified === false ||
+      m.skipGeometryJsonl || m.modelWindow || (!reviewTail && m.fullGeometryCertified === false) ||
       m.coverage === 'model-selection-window-only' || m.consoleExitCode !== 0)
     return 'cad_preflight_incomplete';
-  const singleComplete = m.status === 'cad-preflight-complete-review-logs';
-  const shardedComplete = m.status === 'cad-preflight-sharded-complete-review-logs' &&
-    m.sharded === true && m.fullGeometryCertified === true && m.selectionEndReached === true &&
-    m.coverage === 'model-selection-sharded-complete' && Array.isArray(m.parts) && m.parts.length >= 1;
-  if (!singleComplete && !shardedComplete)
+  const singleComplete = !reviewTail && m.status === 'cad-preflight-complete-review-logs';
+  // Existing bundles can claim completion before the last handle was validated.
+  // A blank terminal handle is never eligible for cache or geometry reads.
+  const complete = m.status === 'cad-preflight-sharded-complete-review-logs' &&
+    m.fullGeometryCertified === true && m.coverage === 'model-selection-sharded-complete';
+  const limited = reviewTail && m.status === 'cad-preflight-sharded-review-only' &&
+    m.fullGeometryCertified === false && m.coverage === 'model-selection-unreadable-tail';
+  const sharded = (complete || limited) && m.sharded === true && m.selectionEndReached === true &&
+    Array.isArray(m.parts) && m.parts.length >= 1 && m.parts.every((p,i)=>
+      reviewTail && i===m.parts.length-1 ? p?.lastHandle==='' : validHandle(p?.lastHandle));
+  if (!singleComplete && !sharded)
     return 'cad_preflight_incomplete';
   const hashes = [m.sourceSha256Before,m.sourceSha256After,m.copySha256After]
     .filter(x => x != null).map(x => String(x).toLowerCase());
@@ -88,29 +100,27 @@ export async function verifyCadPreflightDigest(file, byteCount, sha256) {
 }
 
 async function readCadBytes(file, extension, allowLocalFs = false) {
-  const resolved = allowLocalFs ? await fs.realpath(file) : await permittedPath(file, { includePackageRoot: true });
-  if (path.extname(resolved).toLowerCase() !== extension) throw new Error(`Expected a ${extension} CAD extraction file.`);
-  const handle = await fs.open(resolved, 'r');
-  try {
-    const stat = await handle.stat();
-    if (!stat.isFile()) throw new Error('Input must be a regular local file.');
-    const { size } = stat;
-    if (size > MAX_INPUT_BYTES) throw new Error('Input is larger than the 20 MB import limit.');
-    const buffer = Buffer.alloc(size + 1);
-    let offset = 0;
-    while (offset < buffer.length) {
-      const { bytesRead } = await handle.read(buffer, offset, buffer.length - offset, offset);
-      if (bytesRead === 0) break;
-      offset += bytesRead;
-    }
-    if (offset !== size) throw new Error('The CAD extraction file changed while being read.');
-    const bytes = buffer.subarray(0, offset);
-    const sha256 = extension === '.jsonl' ? createHash('sha256').update(bytes).digest('hex') : null;
-    const manifest = sha256 ? await verifyCadPreflightDigest(resolved, offset, sha256) : null;
-    return { bytes, sha256, manifest };
-  } finally {
-    await handle.close();
+  const {resolved,bytes,sha256} = await readBoundedPlainFile(file, MAX_INPUT_BYTES, allowLocalFs, extension);
+  const manifest = extension === '.jsonl' ? await verifyCadPreflightDigest(resolved,bytes.length,sha256) : null;
+  return {bytes,sha256,manifest};
+}
+
+export function visitCadGeometryRows(bytes, visit) {
+  const fail = message => { throw Object.assign(new Error(message),{code:'cad_geometry_incomplete'}); };
+  let raw;
+  try { raw = new TextDecoder('utf-8', {fatal:true}).decode(bytes); }
+  catch { fail('Invalid UTF-8 CAD geometry file.'); }
+  let count = 0;
+  for (const [index,line] of raw.split('\n').entries()) {
+    const text = line.trim();
+    if (!text) continue;
+    let row;
+    try { row = JSON.parse(text); } catch { /* never echo private drawing text */ }
+    if (!row || typeof row !== 'object' || Array.isArray(row)) fail('Invalid CAD geometry record (line ' + (index+1) + ').');
+    visit(row,text);
+    count++;
   }
+  return count;
 }
 
 export async function readCadText(file, extension) {
@@ -131,29 +141,25 @@ export async function readCadGeometry(file, {allowLocalFs = false, expected = nu
         (expected.requireCopy && manifest.copySha256After?.toLowerCase() !== sourceSha256)))) {
     throw incomplete('CAD preflight evidence changed after lookup.');
   }
-  let raw;
-  try { raw = new TextDecoder('utf-8', {fatal:true}).decode(bytes); }
-  catch { throw incomplete('Invalid UTF-8 CAD geometry file.'); }
   const records = [];
-  for (const [index, line] of raw.split(/\r?\n/u).entries()) {
-    if (!line.trim()) continue;
-    let item;
-    try { item = JSON.parse(line); } catch { /* do not echo raw drawing text */ }
-    if (!item || typeof item !== 'object' || Array.isArray(item)) {
-      throw incomplete('Invalid CAD geometry record (line ' + (index + 1) + ').');
-    }
-    records.push(item);
-  }
+  const digest = createHash('sha256');
+  visitCadGeometryRows(bytes,(record,line) => {
+    records.push(record);
+    digest.update(line).update('\n');
+  });
   if (!records.length) throw incomplete('Empty CAD geometry file.');
-  const geometryDigest = createHash('sha256').update(raw.replace(/\r\n/g,'\n').trim()).digest('hex');
-  return { records, geometryDigest, geometrySha256: sha256, sourceSha256 };
+  return { records, geometryDigest:digest.digest('hex'), geometrySha256: sha256, sourceSha256 };
 }
 
-async function readBoundedPlainFile(file, maxBytes, allowLocalFs) {
+async function readBoundedPlainFile(file, maxBytes, allowLocalFs, extension = null) {
+  if (!extension && (await fs.lstat(file)).isSymbolicLink())
+    throw Object.assign(new Error('Linked CAD bundle file.'),{code:'cad_geometry_incomplete'});
   const resolved = allowLocalFs ? await fs.realpath(file) : await permittedPath(file, { includePackageRoot: true });
+  if (extension && path.extname(resolved).toLowerCase() !== extension) throw new Error('Expected a ' + extension + ' CAD extraction file.');
   const stat = await fs.lstat(resolved);
   if (!stat.isFile() || stat.isSymbolicLink()) throw Object.assign(new Error('Expected an ordinary local file.'), { code: 'cad_geometry_incomplete' });
-  if (stat.size <= 0 || stat.size > maxBytes) throw Object.assign(new Error('File is empty or exceeds size budget.'), { code: 'cad_geometry_incomplete' });
+  if (stat.size > maxBytes) throw Object.assign(new Error('Input exceeds the CAD size budget (20 MB import limit or smaller).'), { code: 'cad_geometry_incomplete' });
+  if (!extension && !stat.size) throw Object.assign(new Error('Empty CAD bundle file.'), {code:'cad_geometry_incomplete'});
   const handle = await fs.open(resolved, 'r');
   try {
     const buffer = Buffer.alloc(stat.size + 1);
@@ -182,7 +188,16 @@ export function computeShardedGeometryDigest(parts) {
 // Verify every contiguous volume in a sharded preflight bundle (source hashes,
 // boundary handles, preflight summary counts, per-part SHA-256 and exact JSONL
 // line counts) before exposing combined geometry to any downstream consumer.
-export async function readCadShardedGeometry(manifestPath, { allowLocalFs = false, expected = null } = {}) {
+export function readCadShardedGeometry(manifestPath, options) {
+  return verifyShardedBundle(manifestPath,options,false);
+}
+
+// Summary only. No geometry, model input or complete manifest is exposed.
+export function reviewCadUnreadableTail(manifestPath, options) {
+  return verifyShardedBundle(manifestPath,options,true);
+}
+
+async function verifyShardedBundle(manifestPath, { allowLocalFs = false, expected = null } = {}, reviewTail) {
   const incomplete = message => Object.assign(new Error(message), { code: 'cad_geometry_incomplete' });
   if (path.basename(manifestPath).toLowerCase() !== 'manifest.json') {
     throw incomplete('Sharded CAD preflight requires a manifest.json path.');
@@ -195,8 +210,8 @@ export async function readCadShardedGeometry(manifestPath, { allowLocalFs = fals
   } catch {
     throw incomplete('Invalid sharded CAD preflight manifest JSON.');
   }
-  const issue = cadPreflightIssue(manifest);
-  if (issue || manifest.status !== 'cad-preflight-sharded-complete-review-logs') {
+  const issue = manifestIssue(manifest,reviewTail);
+  if (issue || manifest.sharded !== true || (!reviewTail && manifest.status !== 'cad-preflight-sharded-complete-review-logs')) {
     throw incomplete(`Incomplete sharded CAD preflight manifest (${issue ?? manifest?.status ?? 'unknown'}).`);
   }
   const sourceSha256 = String(manifest.sourceSha256After ?? '').toLowerCase();
@@ -212,17 +227,34 @@ export async function readCadShardedGeometry(manifestPath, { allowLocalFs = fals
     throw incomplete('Sharded CAD preflight source digest changed after lookup.');
   }
   const parts = manifest.parts;
-  if (!Array.isArray(parts) || parts.length < 1 || manifest.partCount !== parts.length ||
+  if (!Array.isArray(parts) || parts.length < 1 || parts.length > 128 || manifest.partCount !== parts.length ||
       !Number.isSafeInteger(manifest.selectedTotal) || manifest.selectedTotal <= 0) {
     throw incomplete('Sharded CAD preflight part list or selectedTotal is invalid.');
   }
 
+  // The merge summary is an independent input to units, coordinates and
+  // coverage. Bind it to the same bundle rather than trusting a stored path.
+  const meta = manifest.artifacts?.['preflight.json'];
+  const merged = await readBoundedPlainFile(path.join(bundleDir,'preflight.json'),MAX_INPUT_BYTES,allowLocalFs)
+    .catch(()=>{throw incomplete('Missing or unreadable merged preflight.');});
+  if (merged.bytes.length !== meta?.bytes || merged.sha256 !== String(meta?.sha256).toLowerCase())
+    throw incomplete('Merged CAD preflight digest or size mismatch.');
+  let summary;
+  try { summary = JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(merged.bytes)); }
+  catch { throw incomplete('Invalid merged CAD preflight.'); }
+  if (summary?.status !== 'cad-preflight-readonly' || summary.readOnlyRequested !== true || summary.saveRequested !== false ||
+      summary.dbmodBefore !== 0 || summary.dbmodAfter !== 0 || summary.sharded !== true ||
+      summary.partCount !== parts.length || summary.geometryJsonlCount !== manifest.totalGeometryRows ||
+      summary.modelSpaceEntityCount !== manifest.selectedTotal || summary.modelWindow)
+    throw incomplete('Unsafe or inconsistent merged CAD preflight.');
   const records = [];
   const digestHash = createHash('sha256');
   let expectedStart = 0;
   let expectedPrevHandle = '';
   let sumModelEntities = 0;
   let sumRawRows = 0;
+  let unreadable = 0;
+  let proxies = 0;
   let deduplicatedXrefRows = 0;
   const seenXrefs = new Set();
 
@@ -273,7 +305,6 @@ export async function readCadShardedGeometry(manifestPath, { allowLocalFs = fals
     if (!w || w.start !== expectedStart || !Number.isSafeInteger(w.endExclusive) || w.endExclusive <= w.start ||
         w.endExclusive > manifest.selectedTotal || w.selectedTotal !== manifest.selectedTotal ||
         String(w.previousHandle ?? '') !== expectedPrevHandle ||
-        typeof w.lastHandle !== 'string' || !/^[0-9A-Fa-f]+$/u.test(w.lastHandle) ||
         part.start !== w.start || part.endExclusive !== w.endExclusive ||
         part.selectedTotal !== w.selectedTotal || part.previousHandle !== expectedPrevHandle ||
         part.lastHandle !== w.lastHandle) {
@@ -301,6 +332,8 @@ export async function readCadShardedGeometry(manifestPath, { allowLocalFs = fals
     }
     const expectedCount = w.endExclusive - w.start;
     if (pf.schemaVersion !== 1 || pf.status !== 'cad-preflight-readonly' ||
+        pf.readOnlyRequested !== true || pf.saveRequested !== false || pf.insunits !== summary.insunits ||
+        String(pf.modelWindow?.previousHandle ?? '') !== expectedPrevHandle ||
         pf.dbmodBefore !== 0 || pf.dbmodAfter !== 0 ||
         pf.modelSpaceEntityCount !== expectedCount || part.modelSpaceEntityCount !== expectedCount ||
         !Number.isSafeInteger(pf.geometryJsonlCount) || pf.geometryJsonlCount < 0 ||
@@ -308,6 +341,16 @@ export async function readCadShardedGeometry(manifestPath, { allowLocalFs = fals
         pf.modelWindow?.start !== w.start || pf.modelWindow?.endExclusive !== w.endExclusive ||
         pf.modelWindow?.selectedTotal !== w.selectedTotal || pf.modelWindow?.lastHandle !== w.lastHandle) {
       throw incomplete(`Part ${i} preflight.json summary counts or window metadata mismatch.`);
+    }
+
+    if (reviewTail) {
+      const missing = pf.countsByType?.UNREADABLE_ENTITY ?? 0;
+      const proxy = pf.countsByType?.ACAD_PROXY_ENTITY ?? 0;
+      if (![missing,proxy].every(n=>Number.isSafeInteger(n) && n>=0) || missing+proxy>expectedCount ||
+          (i===parts.length-1 && missing===0))
+        throw incomplete('The blank terminal handle is not supported by an unreadable entity in the final window.');
+      unreadable += missing;
+      proxies += proxy;
     }
 
     // 3. Verify part geometry.jsonl (<= 20 MB, SHA-256, UTF-8, valid JSON objects, exact row count)
@@ -320,34 +363,19 @@ export async function readCadShardedGeometry(manifestPath, { allowLocalFs = fals
         String(gmArtifact.sha256 ?? '').toLowerCase() !== gmRead.sha256) {
       throw incomplete(`Part ${i} geometry.jsonl size or SHA-256 mismatch.`);
     }
-    let raw;
-    try {
-      raw = new TextDecoder('utf-8', { fatal: true }).decode(gmRead.bytes);
-    } catch {
-      throw incomplete(`Part ${i} geometry.jsonl is not valid UTF-8.`);
-    }
-    let partRows = 0;
-    for (const [lineIdx, line] of raw.split(/\r?\n/u).entries()) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      let item;
-      try { item = JSON.parse(trimmed); } catch { /* do not echo raw drawing text */ }
-      if (!item || typeof item !== 'object' || Array.isArray(item)) {
-        throw incomplete(`Part ${i} invalid CAD geometry record (line ${lineIdx + 1}).`);
-      }
-      partRows++;
+    const partRows = visitCadGeometryRows(gmRead.bytes,(item,trimmed) => {
       if (item.t === 'XREF') {
         const xrefKey = `${item.blockName ?? ''}|${item.xrefPath ?? ''}|${item.flags ?? ''}`;
         if (seenXrefs.has(xrefKey)) {
           deduplicatedXrefRows++;
-          continue;
+          return;
         }
         seenXrefs.add(xrefKey);
       }
-      records.push(item);
+      if (!reviewTail) records.push(item);
       digestHash.update(trimmed);
       digestHash.update('\n');
-    }
+    });
     if (partRows !== pf.geometryJsonlCount) {
       throw incomplete(`Part ${i} geometry.jsonl row count (${partRows}) does not match preflight summary (${pf.geometryJsonlCount}).`);
     }
@@ -372,6 +400,14 @@ export async function readCadShardedGeometry(manifestPath, { allowLocalFs = fals
   if (expected?.geometrySha256 && expected.geometrySha256 !== compositeSha) {
     throw incomplete('Sharded CAD preflight composite digest changed after lookup.');
   }
+  if (reviewTail) {
+    if (unreadable!==summary.countsByType?.UNREADABLE_ENTITY || proxies!==(summary.countsByType?.ACAD_PROXY_ENTITY??0))
+      throw incomplete('Merged unreadable or proxy entity counts differ from the verified parts.');
+    return { reviewOnly:true, fullGeometryCertified:false, reason:'unreadable_terminal_handle',
+      partCount:parts.length, sourceSha256, selectedTotal:sumModelEntities, unreadable, proxies,
+      paperSpaceEntityCount:summary.paperSpaceEntityCount, totalGeometryRows:sumRawRows,
+      readableGeometryDigest:digestHash.digest('hex') };
+  }
   if (!records.length) throw incomplete('Empty sharded CAD geometry set.');
 
   return {
@@ -383,6 +419,7 @@ export async function readCadShardedGeometry(manifestPath, { allowLocalFs = fals
     totalGeometryRows: sumRawRows,
     deduplicatedXrefRows,
     selectedTotal: manifest.selectedTotal,
+    preflightData: summary,
     manifest
   };
 }

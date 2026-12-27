@@ -1,100 +1,21 @@
 using System.Diagnostics;
 using System.IO;
-using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Shell;
 using System.Windows.Shapes;
 using System.Windows.Threading;
+using static RevitAutoV27.ObsidianPrismTheme;
 
 namespace RevitAutoV27;
 
 internal sealed class ObsidianPrismStatusWindow : Window
 {
-    // Obsidian Prism design tokens
-    private static readonly Color Tonal0 = Color.FromRgb(0x08, 0x09, 0x0C);
-    private static readonly Color Tonal1 = Color.FromRgb(0x0D, 0x0F, 0x14);
-    private static readonly Color Tonal2 = Color.FromRgb(0x13, 0x16, 0x1E);
-    private static readonly Color Tonal3 = Color.FromRgb(0x1A, 0x1E, 0x29);
-    private static readonly Color Tonal4 = Color.FromRgb(0x22, 0x28, 0x38);
-
-    private static readonly Color ForegroundPrimary = Color.FromRgb(0xF2, 0xF2, 0xF5);
-    private static readonly Color ForegroundSecondary = Color.FromRgb(0xC4, 0xC4, 0xCE);
-    private static readonly Color ForegroundMuted = Color.FromRgb(0x8A, 0x8A, 0x98);
-
-    private static readonly Color PrismCobalt = Color.FromRgb(0x42, 0x85, 0xF4);
-    private static readonly Color PrismSky = Color.FromRgb(0x66, 0x9D, 0xF6);
-    private static readonly Color PrismIris = Color.FromRgb(0x9B, 0x72, 0xCB);
-    private static readonly Color PrismCoral = Color.FromRgb(0xEA, 0x43, 0x35);
-    private static readonly Color PrismAmber = Color.FromRgb(0xFB, 0xBC, 0x04);
-    private static readonly Color PrismEmerald = Color.FromRgb(0x50, 0xA3, 0x7B);
-
-    private static readonly SolidColorBrush BorderSubtle = FreezeBrush(Color.FromArgb(0x24, 0xDA, 0xE4, 0xFF));
-    private static readonly SolidColorBrush BorderCard = FreezeBrush(Color.FromArgb(0x18, 0xDA, 0xE4, 0xFF));
-    private static readonly SolidColorBrush BorderAccent = FreezeBrush(Color.FromArgb(0x68, PrismSky.R, PrismSky.G, PrismSky.B));
-    private static readonly SolidColorBrush SurfaceDeep = FreezeBrush(Tonal1);
-    private static readonly SolidColorBrush SurfaceCard = FreezeBrush(Tonal2);
-    private static readonly SolidColorBrush SurfacePill = FreezeBrush(Tonal3);
-    private static readonly SolidColorBrush SurfacePillHover = FreezeBrush(Tonal4);
-    private static readonly SolidColorBrush SurfaceTooltip = FreezeBrush(Color.FromRgb(0x17, 0x1B, 0x26));
-    private static readonly SolidColorBrush SurfaceAccentSoft = FreezeBrush(Color.FromArgb(0x2B, PrismCobalt.R, PrismCobalt.G, PrismCobalt.B));
-    private static readonly SolidColorBrush SurfaceInfoBadge = FreezeBrush(Color.FromArgb(0x1E, PrismSky.R, PrismSky.G, PrismSky.B));
-    private static readonly SolidColorBrush SurfaceInfoBadgeHover = FreezeBrush(Color.FromArgb(0x38, PrismSky.R, PrismSky.G, PrismSky.B));
-    private static readonly SolidColorBrush EmeraldBrush = FreezeBrush(PrismEmerald);
-    private static readonly SolidColorBrush AmberBrush = FreezeBrush(PrismAmber);
-    private static readonly SolidColorBrush CoralBrush = FreezeBrush(PrismCoral);
-    private static readonly SolidColorBrush TextPrimary = FreezeBrush(ForegroundPrimary);
-    private static readonly SolidColorBrush TextSecondary = FreezeBrush(ForegroundSecondary);
-    private static readonly SolidColorBrush TextMuted = FreezeBrush(ForegroundMuted);
-    private static readonly SolidColorBrush AccentBrush = FreezeBrush(PrismSky);
-
-    private static readonly FontFamily SansFont = new("Segoe UI Variable Text, Segoe UI, Microsoft YaHei UI");
-    private static readonly FontFamily MonoFont = new("Cascadia Code, Consolas, Microsoft YaHei UI");
-
-    private static readonly LinearGradientBrush ShellBrush = CreateShellBrush();
-    private static readonly LinearGradientBrush PrismSpectrumBrush = CreatePrismSpectrumBrush();
-    private static readonly RadialGradientBrush AmbientBrush = CreateAmbientBrush();
-
-    private static readonly Lazy<ControlTemplate> CloseButtonTemplate = new(() => BuildRoundedButtonTemplate(
-        Brushes.Transparent, SurfacePillHover, SurfacePill, Brushes.Transparent, 10));
-    private static readonly Lazy<ControlTemplate> SecondaryButtonTemplate = new(() => BuildRoundedButtonTemplate(
-        SurfacePill, SurfacePillHover, SurfaceCard, BorderCard, 10));
-    private static readonly Lazy<ControlTemplate> PrimaryButtonTemplate = new(() => BuildRoundedButtonTemplate(
-        FreezeBrush(Color.FromRgb(0x2B, 0x6C, 0xE6)), FreezeBrush(PrismCobalt), FreezeBrush(Color.FromRgb(0x1D, 0x4E, 0xD8)),
-        FreezeBrush(Color.FromArgb(0x55, PrismSky.R, PrismSky.G, PrismSky.B)), 10));
-    private static readonly Lazy<ControlTemplate> UpdatePillDefaultTemplate = new(() => BuildRoundedButtonTemplate(
-        SurfacePill, SurfacePillHover, SurfaceCard, BorderCard, 8));
-    private static readonly SolidColorBrush UpdatePillLightText = FreezeBrush(Color.FromRgb(0x1F, 0x29, 0x37));
-    private static readonly Lazy<ControlTemplate> UpdatePillLightTemplate = new(() => BuildRoundedButtonTemplate(
-        FreezeBrush(Color.FromRgb(0xD1, 0xD5, 0xDB)), FreezeBrush(Color.FromRgb(0xE5, 0xE7, 0xEB)),
-        FreezeBrush(Color.FromRgb(0xB8, 0xBE, 0xC7)), FreezeBrush(Color.FromRgb(0xE5, 0xE7, 0xEB)), 8));
-    private static readonly Lazy<ControlTemplate> UpdatePillPrimaryTemplate = new(() => BuildRoundedButtonTemplate(
-        FreezeBrush(Color.FromRgb(0x2B, 0x6C, 0xE6)), FreezeBrush(PrismCobalt), FreezeBrush(Color.FromRgb(0x1D, 0x4E, 0xD8)),
-        FreezeBrush(Color.FromArgb(0x55, PrismSky.R, PrismSky.G, PrismSky.B)), 8));
-    private static readonly Lazy<ControlTemplate> UpdatePillSuccessTemplate = new(() => BuildRoundedButtonTemplate(
-        FreezeBrush(Color.FromArgb(0x22, PrismEmerald.R, PrismEmerald.G, PrismEmerald.B)),
-        FreezeBrush(Color.FromArgb(0x34, PrismEmerald.R, PrismEmerald.G, PrismEmerald.B)),
-        FreezeBrush(Color.FromArgb(0x22, PrismEmerald.R, PrismEmerald.G, PrismEmerald.B)),
-        FreezeBrush(Color.FromArgb(0x55, PrismEmerald.R, PrismEmerald.G, PrismEmerald.B)), 8));
-    private static readonly Lazy<ControlTemplate> UpdatePillWarningTemplate = new(() => BuildRoundedButtonTemplate(
-        FreezeBrush(Color.FromArgb(0x22, PrismAmber.R, PrismAmber.G, PrismAmber.B)),
-        FreezeBrush(Color.FromArgb(0x36, PrismAmber.R, PrismAmber.G, PrismAmber.B)),
-        FreezeBrush(Color.FromArgb(0x22, PrismAmber.R, PrismAmber.G, PrismAmber.B)),
-        FreezeBrush(Color.FromArgb(0x58, PrismAmber.R, PrismAmber.G, PrismAmber.B)), 8));
-    private static readonly Lazy<ControlTemplate> UpdatePillErrorTemplate = new(() => BuildRoundedButtonTemplate(
-        FreezeBrush(Color.FromArgb(0x20, PrismCoral.R, PrismCoral.G, PrismCoral.B)),
-        FreezeBrush(Color.FromArgb(0x34, PrismCoral.R, PrismCoral.G, PrismCoral.B)),
-        FreezeBrush(Color.FromArgb(0x20, PrismCoral.R, PrismCoral.G, PrismCoral.B)),
-        FreezeBrush(Color.FromArgb(0x58, PrismCoral.R, PrismCoral.G, PrismCoral.B)), 8));
-    private static readonly Lazy<ControlTemplate> SegmentedRadioTemplate = new(BuildSegmentedRadioTemplate);
-    private static readonly Lazy<ControlTemplate> ToggleSwitchTemplate = new(BuildToggleSwitchTemplate);
-    private static readonly Lazy<Style> DarkListBoxItemStyle = new(BuildDarkListBoxItemStyle);
-    private static readonly Lazy<Style> MinimalDarkScrollBarStyle = new(BuildMinimalDarkScrollBarStyle);
-
     private readonly PluginStatusSnapshot snapshot;
     private UiLanguage currentLanguage;
     internal UiLanguage CurrentLanguage => currentLanguage;
@@ -103,10 +24,17 @@ internal sealed class ObsidianPrismStatusWindow : Window
     private string L(string zh, string en) => IsEn ? en : zh;
 
     private Button? copyButton;
+    private Button? confirmButton;
+    private bool preferencesDirty;
     private TextBlock? bridgeHealthValueText;
     private TextBlock? hotReloadReadyValueText;
-    private const double FullPanelWidth = 608;
-    private const double CompactPanelWidth = 348;
+    private const double FullPanelWidth = 740;
+    private const double FullPanelHeight = 588;
+    private const double CompactPanelWidth = 352;
+    private UIElement? prismBackdropElement;
+    private Action? stopBackdropMotion;
+    private Action? pauseBackdropMotion;
+    private Action? resumeBackdropMotion;
 
     internal sealed record BatchChoice(Guid Key, string Label);
     private ListBox? batchList;
@@ -158,7 +86,6 @@ internal sealed class ObsidianPrismStatusWindow : Window
     private TextBlock? compactLocateMessage;
     private UIElement? fullBodyContainer;
     private UIElement? compactBodyContainer;
-    private UIElement? ambientAuraElement;
     private bool isCompactMode;
     private double? savedFullLeft;
     private double? savedFullTop;
@@ -206,8 +133,9 @@ internal sealed class ObsidianPrismStatusWindow : Window
         ContentRendered += rendered;
 
         Title = "Revit-Auto";
-        Width = 608;
-        SizeToContent = SizeToContent.Height;
+        Width = FullPanelWidth;
+        Height = FullPanelHeight;
+        SizeToContent = SizeToContent.Manual;
         WindowStyle = WindowStyle.None;
         Background = ShellBrush;
         ResizeMode = ResizeMode.NoResize;
@@ -251,6 +179,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
 
         Closed += (_, _) =>
         {
+            stopBackdropMotion?.Invoke();
             modePollTimer?.Stop();
             copyResetTimer?.Stop();
             updateResetTimer?.Stop();
@@ -271,6 +200,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
 
     private void RebuildLayoutForLanguage()
     {
+        stopBackdropMotion?.Invoke();
         modePollTimer?.Stop();
         modePollTimer = null;
         copyResetTimer?.Stop();
@@ -318,91 +248,309 @@ internal sealed class ObsidianPrismStatusWindow : Window
         if (wasCompact)
         {
             if (fullBodyContainer is not null) fullBodyContainer.Visibility = Visibility.Collapsed;
-            if (ambientAuraElement is not null) ambientAuraElement.Visibility = Visibility.Collapsed;
+            if (prismBackdropElement is not null) prismBackdropElement.Visibility = Visibility.Collapsed;
+            pauseBackdropMotion?.Invoke();
             if (compactBodyContainer is not null) compactBodyContainer.Visibility = Visibility.Visible;
+            SizeToContent = SizeToContent.Height;
             Width = CompactPanelWidth;
+        }
+        else
+        {
+            SizeToContent = SizeToContent.Manual;
+            Width = FullPanelWidth;
+            Height = FullPanelHeight;
         }
         modePollTimer?.Start();
     }
 
-    private const int DwmWindowCornerPreference = 33;
-    private const int DwmRound = 2;
-
-    [DllImport("dwmapi.dll", ExactSpelling = true)]
-    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, in int value, int size);
-
-    private static void ApplyNativeCorners(IntPtr hwnd)
+    private void MarkPreferencesDirty()
     {
-        // Win10 and DWM policies that reject rounding retain the normal square system frame.
-        if (hwnd == IntPtr.Zero || !OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000)) return;
-        _ = DwmSetWindowAttribute(hwnd, DwmWindowCornerPreference, DwmRound, sizeof(int));
+        preferencesDirty = true;
+        UpdateConfirmButtonLabel();
+    }
+
+    private void UpdateConfirmButtonLabel()
+    {
+        if (confirmButton is null) return;
+        confirmButton.Content = preferencesDirty
+            ? L("保存设置", "Save Settings")
+            : L("完成", "Done");
+        // Primary emphasis only when there is something to commit; otherwise a quiet secondary close.
+        confirmButton.Template = preferencesDirty ? PrimaryButtonTemplate.Value : SecondaryButtonTemplate.Value;
+        confirmButton.Foreground = preferencesDirty ? Brushes.White : TextSecondary;
+        confirmButton.FontWeight = preferencesDirty ? FontWeights.SemiBold : FontWeights.Normal;
+    }
+
+    private UIElement BuildAnimatedAuroraBackdrop()
+    {
+        var root = new Grid { IsHitTestVisible = false, ClipToBounds = true };
+
+        // 1. Static rich twilight ambient depth behind lower cards (ZERO per-frame dirty rect over cards/text!)
+        var lowerGlowLeft = new RadialGradientBrush
+        {
+            Center = new Point(0.16, 0.88),
+            GradientOrigin = new Point(0.16, 0.88),
+            RadiusX = 0.52,
+            RadiusY = 0.36,
+            GradientStops = new GradientStopCollection
+            {
+                new(Color.FromArgb(0x30, 0x25, 0x63, 0xEB), 0.0),
+                new(Color.FromArgb(0x14, 0x06, 0xB6, 0xD4), 0.52),
+                new(Colors.Transparent, 1.0)
+            }
+        };
+        lowerGlowLeft.Freeze();
+        root.Children.Add(new Border { Background = lowerGlowLeft, IsHitTestVisible = false });
+
+        var lowerGlowRight = new RadialGradientBrush
+        {
+            Center = new Point(0.86, 0.82),
+            GradientOrigin = new Point(0.86, 0.82),
+            RadiusX = 0.48,
+            RadiusY = 0.36,
+            GradientStops = new GradientStopCollection
+            {
+                new(Color.FromArgb(0x28, 0x93, 0x33, 0xEA), 0.0),
+                new(Color.FromArgb(0x12, 0xEC, 0x48, 0x99), 0.52),
+                new(Colors.Transparent, 1.0)
+            }
+        };
+        lowerGlowRight.Freeze();
+        root.Children.Add(new Border { Background = lowerGlowRight, IsHitTestVisible = false });
+
+        // 2. Top-band-only animated aurora canvas (strictly clipped to y=0..150 so lower cards NEVER re-composite!)
+        const double bandHeight = 152;
+        var auroraBand = new Canvas
+        {
+            Width = FullPanelWidth,
+            Height = bandHeight,
+            VerticalAlignment = VerticalAlignment.Top,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            IsHitTestVisible = false,
+            ClipToBounds = true
+        };
+
+        var animatedTargets = new List<(IAnimatable Target, DependencyProperty Property)>();
+        var activeClocks = new List<AnimationClock>();
+
+        void RunLoop(IAnimatable target, DependencyProperty prop, double from, double to, double seconds)
+        {
+            var anim = new DoubleAnimation(from, to, TimeSpan.FromSeconds(seconds))
+            {
+                AutoReverse = true,
+                RepeatBehavior = RepeatBehavior.Forever,
+                EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut }
+            };
+            Timeline.SetDesiredFrameRate(anim, 30);
+            var clock = anim.CreateClock();
+            target.ApplyAnimationClock(prop, clock);
+            animatedTargets.Add((target, prop));
+            activeClocks.Add(clock);
+        }
+
+        const double waveDrawWidth = 1040;
+        const double waveDrawHeight = 160;
+
+        var waveATranslate = new TranslateTransform(-240, 2);
+        var waveAImg = new Image
+        {
+            Source = AuroraWaveASprite.Value,
+            Width = waveDrawWidth,
+            Height = waveDrawHeight,
+            Stretch = Stretch.Fill,
+            Opacity = 0.90,
+            IsHitTestVisible = false,
+            RenderTransform = waveATranslate
+        };
+        RenderOptions.SetBitmapScalingMode(waveAImg, BitmapScalingMode.Linear);
+        auroraBand.Children.Add(waveAImg);
+        RunLoop(waveATranslate, TranslateTransform.XProperty, -280, -20, 9.0);
+        RunLoop(waveATranslate, TranslateTransform.YProperty, -8, 12, 6.4);
+
+        var waveBTranslate = new TranslateTransform(-30, 8);
+        var waveBImg = new Image
+        {
+            Source = AuroraWaveBSprite.Value,
+            Width = waveDrawWidth,
+            Height = waveDrawHeight,
+            Stretch = Stretch.Fill,
+            Opacity = 0.78,
+            IsHitTestVisible = false,
+            RenderTransform = waveBTranslate
+        };
+        RenderOptions.SetBitmapScalingMode(waveBImg, BitmapScalingMode.Linear);
+        auroraBand.Children.Add(waveBImg);
+        RunLoop(waveBTranslate, TranslateTransform.XProperty, -20, -280, 10.8);
+        RunLoop(waveBTranslate, TranslateTransform.YProperty, 12, -8, 7.6);
+
+        root.Children.Add(auroraBand);
+
+        pauseBackdropMotion = () =>
+        {
+            foreach (var clock in activeClocks)
+                clock.Controller?.Pause();
+        };
+        resumeBackdropMotion = () =>
+        {
+            foreach (var clock in activeClocks)
+                clock.Controller?.Resume();
+        };
+        stopBackdropMotion = () =>
+        {
+            foreach (var clock in activeClocks)
+                clock.Controller?.Stop();
+            foreach (var (target, prop) in animatedTargets)
+                target.ApplyAnimationClock(prop, null);
+            activeClocks.Clear();
+            animatedTargets.Clear();
+        };
+
+        return root;
     }
 
     private UIElement BuildLayout()
     {
+        preferencesDirty = false;
         var shell = new Border
         {
-            BorderBrush = BorderSubtle,
+            BorderBrush = SpecularBorderBrush,
             BorderThickness = new Thickness(1),
             Background = ShellBrush,
             SnapsToDevicePixels = true
         };
 
-        var clipGrid = new Grid();
-        var bodyStack = new StackPanel { Margin = new Thickness(26, 22, 26, 22) };
+        var clipGrid = new Grid { Background = Brushes.Transparent };
+        var prismBackdrop = BuildAnimatedAuroraBackdrop();
+        prismBackdropElement = prismBackdrop;
 
-        // 1. Prismatic top light bar (signature Obsidian Prism accent)
-        var prismBar = new Border
-        {
-            Height = 2.5,
-            Margin = new Thickness(32, 0, 32, 0),
-            VerticalAlignment = VerticalAlignment.Top,
-            CornerRadius = new CornerRadius(0, 0, 2, 2),
-            Background = PrismSpectrumBrush
-        };
+        // Fixed-height 4-row grid so switching tabs never resizes the window or triggers DWM reflow
+        var bodyGrid = new Grid { Margin = new Thickness(Space6, 18, Space6, 18) };
+        bodyGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        bodyGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        bodyGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        bodyGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
-        // Subtle ambient horizon aura behind header
-        var ambientAura = new Border
-        {
-            Height = 144,
-            VerticalAlignment = VerticalAlignment.Top,
-            CornerRadius = new CornerRadius(20, 20, 0, 0),
-            IsHitTestVisible = false,
-            Background = AmbientBrush
-        };
+        var header = BuildHeader();
+        Grid.SetRow(header, 0);
+        bodyGrid.Children.Add(header);
 
-        bodyStack.Children.Add(BuildHeader());
-
-        // 2. Paginated 3-tab navigation bar (Overview / Settings / Batches)
+        // Monochrome Smoked-Glass Capsule Dock with hover-only GPU halftone spotlight
         var overviewPage = BuildOverviewPage();
         var settingsPage = BuildPreferencesCard();
         var batchesPage = BuildActivityCard();
         var pages = new UIElement[] { overviewPage, settingsPage, batchesPage };
 
-        var tabTrack = new Border
-        {
-            Background = SurfaceDeep,
-            BorderBrush = BorderCard,
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(11),
-            Padding = new Thickness(3.5),
-            Margin = new Thickness(0, 0, 0, 14)
-        };
-        var tabGrid = new Grid();
+        const double dockWidth = 372;
+        const double dockHeight = 44;
+        const double dockPad = 2;
         var tabLabels = new[] { L("概览", "Overview"), L("设置", "Settings"), L("批次", "Batches") };
-        var tabButtons = new RadioButton[tabLabels.Length];
+        var innerW = dockWidth - dockPad * 2 - 2;
+        var innerH = dockHeight - dockPad * 2 - 2;
+        var slotWidth = innerW / tabLabels.Length;
 
-        void SwitchTab(int index)
+        var dockBorder = new Border
         {
+            Width = dockWidth,
+            Height = dockHeight,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Background = SurfaceDock,
+            BorderBrush = DockSpecularBorderBrush,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(dockHeight * 0.5),
+            Padding = new Thickness(dockPad),
+            Margin = new Thickness(0, 0, 0, 14),
+            ClipToBounds = true
+        };
+
+        var innerRadius = innerH * 0.5;
+        var dockClip = new RectangleGeometry(new Rect(0, 0, innerW, innerH), innerRadius, innerRadius);
+        dockClip.Freeze();
+        var dockInner = new Grid { Clip = dockClip };
+
+        // Apple Liquid Glass stationary halftone dot-matrix spotlight:
+        // Dots are anchored to the glass capsule; only the periwinkle-white optical spotlight glides
+        // between option centers (making each fixed dot dynamically bloom and shrink as light passes)
+        // and returns smoothly home to the active tab when the mouse leaves — zero abrupt disappearance!
+        var initialCenterX = (activeTabIndex + 0.5) * slotWidth;
+        var dockSpotlight = new HalftoneDockSpotlight(innerW, innerH, initialCenterX, tabLabels.Length, IsEn);
+        dockInner.Children.Add(dockSpotlight);
+
+        var prevPauseBackdrop = pauseBackdropMotion;
+        pauseBackdropMotion = () =>
+        {
+            prevPauseBackdrop?.Invoke();
+            dockSpotlight.Pause();
+        };
+        var prevResumeBackdrop = resumeBackdropMotion;
+        resumeBackdropMotion = () =>
+        {
+            prevResumeBackdrop?.Invoke();
+            dockSpotlight.Resume();
+        };
+        var prevStopBackdrop = stopBackdropMotion;
+        stopBackdropMotion = () =>
+        {
+            prevStopBackdrop?.Invoke();
+            dockSpotlight.Dispose();
+        };
+
+        var dockHovered = false;
+        dockBorder.MouseMove += (_, e) =>
+        {
+            dockHovered = true;
+            var pos = e.GetPosition(dockInner);
+            var slotIndex = Math.Clamp((int)(pos.X / slotWidth), 0, tabLabels.Length - 1);
+            var slotCenter = (slotIndex + 0.5) * slotWidth;
+            // Magnetic option detent with gentle 16% organic pull toward cursor
+            dockSpotlight.SetTarget(slotCenter + (pos.X - slotCenter) * 0.16, isHovered: true);
+        };
+        dockBorder.MouseLeave += (_, _) =>
+        {
+            dockHovered = false;
+            // Smoothly glides back home to the active option instead of vanishing abruptly
+            dockSpotlight.SetTarget((activeTabIndex + 0.5) * slotWidth, isHovered: false);
+        };
+
+        var tabGrid = new Grid();
+        var tabButtons = new RadioButton[tabLabels.Length];
+        var transparentTabTemplate = BuildGlassDockTabTemplate();
+
+        var pageTransforms = new TranslateTransform[pages.Length];
+        for (var i = 0; i < pages.Length; i++)
+        {
+            pageTransforms[i] = new TranslateTransform(0, 0);
+            pages[i].RenderTransform = pageTransforms[i];
+        }
+
+        void SwitchTab(int index, bool animate = true)
+        {
+            var changed = activeTabIndex != index;
             activeTabIndex = index;
             for (var i = 0; i < pages.Length; i++)
             {
-                pages[i].Visibility = i == index ? Visibility.Visible : Visibility.Collapsed;
+                var visible = i == index;
+                pages[i].Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+                if (visible && animate && changed)
+                {
+                    var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+                    pageTransforms[i].BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(4.0, 0.0, TimeSpan.FromMilliseconds(120)) { EasingFunction = ease });
+                }
+                else if (visible)
+                {
+                    pageTransforms[i].BeginAnimation(TranslateTransform.YProperty, null);
+                    pageTransforms[i].Y = 0;
+                }
                 if (tabButtons[i] is not null)
-                    tabButtons[i].IsChecked = i == index;
+                    tabButtons[i].IsChecked = visible;
             }
+            var homeCenterX = (index + 0.5) * slotWidth;
+            if (animate)
+                dockSpotlight.SetTarget(homeCenterX, isHovered: dockHovered);
+            else
+                dockSpotlight.SnapTo(homeCenterX);
+            UpdateConfirmButtonLabel();
         }
-        selectTab = SwitchTab;
+        selectTab = idx => SwitchTab(idx, animate: true);
 
         for (var i = 0; i < tabLabels.Length; i++)
         {
@@ -412,51 +560,87 @@ internal sealed class ObsidianPrismStatusWindow : Window
             {
                 Content = tabLabels[i],
                 GroupName = "RevitAutoPanelPage",
+                FontFamily = SansFont,
                 Foreground = TextSecondary,
-                FontSize = 14,
-                Padding = new Thickness(14, 7, 14, 7),
-                Margin = new Thickness(i == 0 ? 0 : 3.5, 0, 0, 0),
+                FontSize = FontBase,
                 Cursor = Cursors.Hand,
-                Template = SegmentedRadioTemplate.Value
+                FocusVisualStyle = KeyboardFocusRingPillStyle.Value,
+                Template = transparentTabTemplate
             };
-            rb.Click += (_, _) => SwitchTab(idx);
+            rb.Click += (_, _) => SwitchTab(idx, animate: true);
             Grid.SetColumn(rb, i);
             tabGrid.Children.Add(rb);
             tabButtons[i] = rb;
         }
-        tabTrack.Child = tabGrid;
-        bodyStack.Children.Add(tabTrack);
+        dockInner.Children.Add(tabGrid);
+        dockBorder.Child = dockInner;
+        Grid.SetRow(dockBorder, 1);
+        bodyGrid.Children.Add(dockBorder);
 
-        var pageHost = new Grid { MinHeight = 336 };
+        var pageHost = new Grid { VerticalAlignment = VerticalAlignment.Stretch };
         foreach (var page in pages)
             pageHost.Children.Add(page);
-        SwitchTab(activeTabIndex);
-        bodyStack.Children.Add(pageHost);
+        SwitchTab(activeTabIndex, animate: false);
 
-        bodyStack.Children.Add(BuildFooter());
+        var pageScroll = new ScrollViewer
+        {
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            VerticalAlignment = VerticalAlignment.Stretch,
+            Content = pageHost
+        };
+        Grid.SetRow(pageScroll, 2);
+        bodyGrid.Children.Add(pageScroll);
+
+        var footer = BuildFooter();
+        Grid.SetRow(footer, 3);
+        bodyGrid.Children.Add(footer);
 
         var compactBody = BuildCompactPanel();
         compactBody.Visibility = Visibility.Collapsed;
 
-        fullBodyContainer = bodyStack;
+        fullBodyContainer = bodyGrid;
         compactBodyContainer = compactBody;
-        ambientAuraElement = ambientAura;
 
-        clipGrid.Children.Add(ambientAura);
-        clipGrid.Children.Add(prismBar);
-        clipGrid.Children.Add(bodyStack);
+        clipGrid.Children.Add(prismBackdrop);
+        clipGrid.Children.Add(bodyGrid);
         clipGrid.Children.Add(compactBody);
 
         shell.Child = clipGrid;
         return shell;
     }
 
+    private static ControlTemplate BuildGlassDockTabTemplate()
+    {
+        var template = new ControlTemplate(typeof(RadioButton));
+        var borderFactory = new FrameworkElementFactory(typeof(Border), "tabBg");
+        borderFactory.SetValue(Border.CornerRadiusProperty, new CornerRadius(17));
+        borderFactory.SetValue(Border.BackgroundProperty, Brushes.Transparent);
+
+        var presenterFactory = new FrameworkElementFactory(typeof(ContentPresenter));
+        presenterFactory.SetValue(ContentPresenter.HorizontalAlignmentProperty, HorizontalAlignment.Center);
+        presenterFactory.SetValue(ContentPresenter.VerticalAlignmentProperty, VerticalAlignment.Center);
+        borderFactory.AppendChild(presenterFactory);
+        template.VisualTree = borderFactory;
+
+        var hoverTrigger = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
+        hoverTrigger.Setters.Add(new Setter(Control.ForegroundProperty, Brushes.White));
+        template.Triggers.Add(hoverTrigger);
+
+        var checkedTrigger = new Trigger { Property = ToggleButton.IsCheckedProperty, Value = true };
+        checkedTrigger.Setters.Add(new Setter(Control.ForegroundProperty, Brushes.White));
+        checkedTrigger.Setters.Add(new Setter(Control.FontWeightProperty, FontWeights.SemiBold));
+        template.Triggers.Add(checkedTrigger);
+
+        return template;
+    }
+
     private UIElement BuildCompactPanel()
     {
-        var stack = new StackPanel { Margin = new Thickness(16, 14, 16, 14) };
+        var stack = new StackPanel { Margin = new Thickness(Space4) };
 
         // Draggable compact title bar
-        var header = new Grid { Margin = new Thickness(0, 0, 0, 10), Background = Brushes.Transparent, Cursor = Cursors.SizeAll };
+        var header = new Grid { Margin = new Thickness(0, 0, 0, Space3), Background = Brushes.Transparent, Cursor = Cursors.SizeAll };
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         header.MouseLeftButtonDown += (_, e) =>
@@ -476,28 +660,26 @@ internal sealed class ObsidianPrismStatusWindow : Window
         var titleRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         titleRow.Children.Add(new Ellipse
         {
-            Width = 7,
-            Height = 7,
+            Width = 8,
+            Height = 8,
             Fill = EmeraldBrush,
             VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 8, 0)
+            Margin = new Thickness(0, 0, Space2, 0)
         });
         titleRow.Children.Add(new TextBlock
         {
             Text = L("批次定位", "Batch Locator"),
             Foreground = TextPrimary,
-            FontSize = 14,
+            FontSize = FontBase,
             FontWeight = FontWeights.SemiBold,
             VerticalAlignment = VerticalAlignment.Center
         });
         Grid.SetColumn(titleRow, 0);
 
         var headerActions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        var expandButton = CreateActionButton(L("展开面板", "Expand"), primary: false);
-        expandButton.Height = 28;
-        expandButton.FontSize = 12;
-        expandButton.Padding = new Thickness(10, 0, 10, 0);
-        expandButton.Margin = new Thickness(0, 0, 6, 0);
+        var expandButton = CreateActionButton(L("展开面板", "Expand"), primary: false, height: ControlHeightSm);
+        expandButton.Padding = new Thickness(Space3, 0, Space3, 0);
+        expandButton.Margin = new Thickness(0, 0, Space2, 0);
         expandButton.ToolTip = CreatePrismToolTip(null, L("恢复完整的 Revit-Auto 状态面板", "Restore full Revit-Auto status panel"));
         expandButton.Click += (_, _) => ExitCompactMode();
         headerActions.Children.Add(expandButton);
@@ -505,10 +687,10 @@ internal sealed class ObsidianPrismStatusWindow : Window
         var miniClose = new Button
         {
             Content = "✕",
-            Width = 28,
-            Height = 28,
+            Width = ControlHeightSm,
+            Height = ControlHeightSm,
             Foreground = TextMuted,
-            FontSize = 12,
+            FontSize = FontXs,
             Cursor = Cursors.Hand,
             Template = CloseButtonTemplate.Value,
             ToolTip = CreatePrismToolTip(null, L("关闭", "Close"))
@@ -527,8 +709,8 @@ internal sealed class ObsidianPrismStatusWindow : Window
             Background = SurfaceDeep,
             BorderBrush = BorderCard,
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(10),
-            Padding = new Thickness(6),
+            CornerRadius = new CornerRadius(RadiusCard),
+            Padding = new Thickness(Space1),
             MinHeight = 72
         };
         var listContainer = new Grid();
@@ -540,7 +722,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
             Background = Brushes.Transparent,
             BorderThickness = new Thickness(0),
             Foreground = TextPrimary,
-            FontSize = 12.5,
+            FontSize = FontSm,
             ItemContainerStyle = DarkListBoxItemStyle.Value,
             Visibility = Visibility.Collapsed
         };
@@ -557,7 +739,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
         {
             Text = L("当前还没有 AI 执行记录", "No AI execution records yet"),
             Foreground = TextMuted,
-            FontSize = 12.5,
+            FontSize = FontXs,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center
         };
@@ -568,24 +750,21 @@ internal sealed class ObsidianPrismStatusWindow : Window
         stack.Children.Add(listFrame);
 
         // Compact action row
-        var actionRow = new Grid { Margin = new Thickness(0, 10, 0, 0) };
+        var actionRow = new Grid { Margin = new Thickness(0, Space3, 0, 0) };
         actionRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         actionRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-        compactLocateButton = CreateActionButton(L("高亮选中", "Highlight"), primary: true);
-        compactLocateButton.Height = 32;
-        compactLocateButton.FontSize = 12.5;
-        compactLocateButton.Padding = new Thickness(14, 0, 14, 0);
+        compactLocateButton = CreateActionButton(L("高亮选中", "Highlight"), primary: true, height: ControlHeightMd);
         compactLocateButton.Click += (_, _) => LocateRequested?.Invoke();
         Grid.SetColumn(compactLocateButton, 0);
 
         compactLocateMessage = new TextBlock
         {
             Foreground = TextMuted,
-            FontSize = 12,
+            FontSize = FontXs,
             TextWrapping = TextWrapping.Wrap,
             VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(10, 0, 0, 0)
+            Margin = new Thickness(Space3, 0, 0, 0)
         };
         Grid.SetColumn(compactLocateMessage, 1);
 
@@ -604,9 +783,11 @@ internal sealed class ObsidianPrismStatusWindow : Window
         isCompactMode = true;
 
         if (fullBodyContainer is not null) fullBodyContainer.Visibility = Visibility.Collapsed;
-        if (ambientAuraElement is not null) ambientAuraElement.Visibility = Visibility.Collapsed;
+        if (prismBackdropElement is not null) prismBackdropElement.Visibility = Visibility.Collapsed;
+        pauseBackdropMotion?.Invoke();
         if (compactBodyContainer is not null) compactBodyContainer.Visibility = Visibility.Visible;
 
+        SizeToContent = SizeToContent.Height;
         Width = CompactPanelWidth;
         UpdateLayout();
 
@@ -631,10 +812,13 @@ internal sealed class ObsidianPrismStatusWindow : Window
         isCompactMode = false;
 
         if (compactBodyContainer is not null) compactBodyContainer.Visibility = Visibility.Collapsed;
-        if (ambientAuraElement is not null) ambientAuraElement.Visibility = Visibility.Visible;
+        if (prismBackdropElement is not null) prismBackdropElement.Visibility = Visibility.Visible;
+        resumeBackdropMotion?.Invoke();
         if (fullBodyContainer is not null) fullBodyContainer.Visibility = Visibility.Visible;
 
+        SizeToContent = SizeToContent.Manual;
         Width = FullPanelWidth;
+        Height = FullPanelHeight;
         UpdateLayout();
 
         if (savedFullLeft.HasValue && savedFullTop.HasValue)
@@ -658,11 +842,23 @@ internal sealed class ObsidianPrismStatusWindow : Window
 
     private UIElement BuildPreferencesCard()
     {
-        var card = CreateSectionCard(L("建模与协作设置", "Modeling & Collaboration"));
-        var stack = (StackPanel)card.Child;
+        var pageStack = new StackPanel();
 
-        // 1. Modeling mode segmented control
-        var modeHeader = new Grid { Margin = new Thickness(0, 12, 0, 0) };
+        var error = new TextBlock
+        {
+            Foreground = CoralBrush,
+            FontSize = FontXs,
+            TextWrapping = TextWrapping.Wrap,
+            Visibility = Visibility.Collapsed,
+            Margin = new Thickness(0, 0, 0, Space3)
+        };
+        pageStack.Children.Add(error);
+
+        // Section 1: Modeling Behavior (preserves clear categorized grouping in compact 2-column layout)
+        var behaviorCard = CreateSectionCard(L("建模行为", "Modeling Behavior"), topMargin: 0, padding: new Thickness(Space4, Space3, Space4, Space3), accentDot: PrismSky);
+        var behaviorStack = (StackPanel)behaviorCard.Child;
+
+        var modeHeader = new Grid { Margin = new Thickness(0, Space2, 0, 0) };
         modeHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         modeHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
@@ -675,7 +871,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
         {
             Text = L("建模模式", "Modeling Mode"),
             Foreground = TextPrimary,
-            FontSize = 14,
+            FontSize = FontBase,
             FontWeight = FontWeights.Medium,
             VerticalAlignment = VerticalAlignment.Center
         });
@@ -705,8 +901,8 @@ internal sealed class ObsidianPrismStatusWindow : Window
             Background = SurfaceDeep,
             BorderBrush = BorderCard,
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(10),
-            Padding = new Thickness(3)
+            CornerRadius = new CornerRadius(RadiusCard),
+            Padding = new Thickness(Space1)
         };
         var segmentGrid = new Grid();
         segmentGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -717,9 +913,10 @@ internal sealed class ObsidianPrismStatusWindow : Window
             Content = L("快速出模", "Fast"),
             GroupName = "RevitAutoModelingMode",
             Foreground = TextSecondary,
-            FontSize = 13.5,
-            Padding = new Thickness(14, 6, 14, 6),
+            FontSize = FontSm,
+            Padding = new Thickness(Space3, Space1, Space3, Space1),
             Cursor = Cursors.Hand,
+            FocusVisualStyle = KeyboardFocusRingStyle.Value,
             Template = SegmentedRadioTemplate.Value
         };
         var precise = new RadioButton
@@ -727,10 +924,11 @@ internal sealed class ObsidianPrismStatusWindow : Window
             Content = L("精细建模", "Precision"),
             GroupName = "RevitAutoModelingMode",
             Foreground = TextSecondary,
-            FontSize = 13.5,
-            Padding = new Thickness(14, 6, 14, 6),
-            Margin = new Thickness(3, 0, 0, 0),
+            FontSize = FontSm,
+            Padding = new Thickness(Space3, Space1, Space3, Space1),
+            Margin = new Thickness(Space1, 0, 0, 0),
             Cursor = Cursors.Hand,
+            FocusVisualStyle = KeyboardFocusRingStyle.Value,
             Template = SegmentedRadioTemplate.Value
         };
         Grid.SetColumn(fast, 0);
@@ -742,27 +940,17 @@ internal sealed class ObsidianPrismStatusWindow : Window
 
         modeHeader.Children.Add(modeLeft);
         modeHeader.Children.Add(segmentTrack);
-        stack.Children.Add(modeHeader);
+        behaviorStack.Children.Add(modeHeader);
 
         var policy = new TextBlock
         {
             Foreground = TextMuted,
-            FontSize = 12.5,
-            LineHeight = 18,
-            TextWrapping = TextWrapping.Wrap,
-            Margin = new Thickness(0, 8, 0, 0)
+            FontSize = FontXs,
+            LineHeight = 16,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            Margin = new Thickness(0, Space1, 0, 0)
         };
-        stack.Children.Add(policy);
-
-        var error = new TextBlock
-        {
-            Foreground = CoralBrush,
-            FontSize = 12.5,
-            TextWrapping = TextWrapping.Wrap,
-            Visibility = Visibility.Collapsed,
-            Margin = new Thickness(0, 6, 0, 0)
-        };
-        stack.Children.Add(error);
+        behaviorStack.Children.Add(policy);
 
         var selectedMode = ModelingModeLocal.Session.Mode;
         var modeDirty = false;
@@ -775,9 +963,10 @@ internal sealed class ObsidianPrismStatusWindow : Window
             policy.Text = IsEn
                 ? $"Current: {modeLabel} · {modeSummary}"
                 : $"当前：{modeLabel} · {modeSummary}";
+            policy.ToolTip = policy.Text;
         }
-        fast.Click += (_, _) => { selectedMode = "fast"; modeDirty = true; error.Visibility = Visibility.Collapsed; UpdateDisplay(); };
-        precise.Click += (_, _) => { selectedMode = "precision"; modeDirty = true; error.Visibility = Visibility.Collapsed; UpdateDisplay(); };
+        fast.Click += (_, _) => { selectedMode = "fast"; modeDirty = true; MarkPreferencesDirty(); error.Visibility = Visibility.Collapsed; UpdateDisplay(); };
+        precise.Click += (_, _) => { selectedMode = "precision"; modeDirty = true; MarkPreferencesDirty(); error.Visibility = Visibility.Collapsed; UpdateDisplay(); };
         modePollTimer?.Stop();
         var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300) };
         timer.Tick += (_, _) =>
@@ -792,34 +981,51 @@ internal sealed class ObsidianPrismStatusWindow : Window
         Loaded += (_, _) => { if (ReferenceEquals(modePollTimer, timer)) { if (!modeDirty) selectedMode = ModelingModeLocal.Session.Mode; UpdateDisplay(); timer.Start(); } };
         UpdateDisplay();
 
-        // 2. Coordination mode independent toggle row
-        stack.Children.Add(CreateRowDivider());
+        static Grid BuildTwoColumnRow(UIElement left, UIElement right, double topMargin = 0)
+        {
+            var g = new Grid { Margin = new Thickness(0, topMargin, 0, 0) };
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            var leftCell = WrapInteractiveCell(left);
+            var rightCell = WrapInteractiveCell(right);
+            Grid.SetColumn(leftCell, 0);
+            var divider = CreateColumnDivider();
+            Grid.SetColumn(divider, 1);
+            Grid.SetColumn(rightCell, 2);
+            g.Children.Add(leftCell);
+            g.Children.Add(divider);
+            g.Children.Add(rightCell);
+            return g;
+        }
+
         var (coordRow, saveCoord) = BuildCoordinationRow(error);
-        stack.Children.Add(coordRow);
-
-        // 3. Autonomous family creation independent toggle row
-        stack.Children.Add(CreateRowDivider());
         var (familyRow, saveFamily) = BuildAutonomousFamilyRow(error);
-        stack.Children.Add(familyRow);
+        behaviorStack.Children.Add(CreateRowDivider(Space2));
+        behaviorStack.Children.Add(BuildTwoColumnRow(coordRow, familyRow));
+        pageStack.Children.Add(behaviorCard);
 
-        // 4. Stage checkpoint auto-save independent toggle row
-        stack.Children.Add(CreateRowDivider());
+        // Section 2: Safety & Dialogs
+        var safetyCard = CreateSectionCard(L("安全与弹窗", "Safety & Dialogs"), topMargin: 10, padding: new Thickness(Space4, Space3, Space4, Space3), accentDot: PrismEmerald);
+        var safetyStack = (StackPanel)safetyCard.Child;
         var (checkpointRow, saveStageCheckpoint) = BuildStageCheckpointSaveRow(error);
-        stack.Children.Add(checkpointRow);
-
-        stack.Children.Add(CreateRowDivider());
-        var (modalDialogRows, saveModalDialogs) = BuildModalDialogPolicyRows(error);
-        stack.Children.Add(modalDialogRows);
-
-        // 5. Standing execution authorization toggle row
-        stack.Children.Add(CreateRowDivider());
         var (approvalRow, saveApproval) = BuildExecutionApprovalRow();
-        stack.Children.Add(approvalRow);
+        var (reminderTile, failureTile, invalidModalBanner, saveModalDialogs) = BuildModalDialogPolicyTiles(error);
 
-        // 6. Hot-reload toggle row
-        stack.Children.Add(CreateRowDivider());
+        safetyStack.Children.Add(BuildTwoColumnRow(checkpointRow, approvalRow, topMargin: Space2));
+        safetyStack.Children.Add(CreateRowDivider(Space2));
+        safetyStack.Children.Add(BuildTwoColumnRow(reminderTile, failureTile));
+        if (invalidModalBanner is not null)
+            safetyStack.Children.Add(invalidModalBanner);
+        pageStack.Children.Add(safetyCard);
+
+        // Section 3: Developer & Hot Reload
+        var devCard = CreateSectionCard(L("开发与热重载", "Developer & Hot Reload"), topMargin: 10, padding: new Thickness(Space4, 10, Space4, 10), accentDot: PrismIris);
+        var devStack = (StackPanel)devCard.Child;
         var (hotReloadRow, saveHotReload) = BuildHotReloadRow();
-        stack.Children.Add(hotReloadRow);
+        var hotReloadWrap = new Border { Margin = new Thickness(0, Space2, 0, 0), Child = WrapInteractiveCell(hotReloadRow) };
+        devStack.Children.Add(hotReloadWrap);
+        pageStack.Children.Add(devCard);
 
         savePreferences = () =>
         {
@@ -870,10 +1076,12 @@ internal sealed class ObsidianPrismStatusWindow : Window
                 selectTab?.Invoke(1);
                 return false;
             }
+            preferencesDirty = false;
+            UpdateConfirmButtonLabel();
             return true;
         };
 
-        return card;
+        return pageStack;
     }
 
     private (UIElement Row, Func<bool> Save) BuildCoordinationRow(TextBlock sharedError)
@@ -926,10 +1134,10 @@ internal sealed class ObsidianPrismStatusWindow : Window
         };
         var stateText = new TextBlock
         {
-            FontSize = 12.5,
+            FontSize = FontXs,
             FontWeight = FontWeights.Medium,
             VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 10, 0)
+            Margin = new Thickness(0, 0, Space2, 0)
         };
         var toggle = new CheckBox
         {
@@ -937,6 +1145,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
             Cursor = Cursors.Hand,
             VerticalAlignment = VerticalAlignment.Center,
             Template = ToggleSwitchTemplate.Value,
+            FocusVisualStyle = KeyboardFocusRingPillStyle.Value,
             ToolTip = CreatePrismToolTip(null, L("开启或关闭全专业深化协调模式", "Toggle multi-discipline coordination mode"))
         };
         ToolTipService.SetInitialShowDelay(toggle, 0);
@@ -944,13 +1153,11 @@ internal sealed class ObsidianPrismStatusWindow : Window
 
         void UpdateStateLabel()
         {
-            var on = toggle.IsChecked == true;
-            stateText.Text = on ? L("已开启", "Enabled") : L("按图建模", "As Drawn");
-            stateText.Foreground = on ? EmeraldBrush : TextMuted;
+            SetStateLabel(stateText, null);
         }
         UpdateStateLabel();
-        toggle.Checked += (_, _) => { UpdateStateLabel(); sharedError.Visibility = Visibility.Collapsed; };
-        toggle.Unchecked += (_, _) => { UpdateStateLabel(); sharedError.Visibility = Visibility.Collapsed; };
+        toggle.Checked += (_, _) => { UpdateStateLabel(); MarkPreferencesDirty(); sharedError.Visibility = Visibility.Collapsed; };
+        toggle.Unchecked += (_, _) => { UpdateStateLabel(); MarkPreferencesDirty(); sharedError.Visibility = Visibility.Collapsed; };
 
         rightGroup.Children.Add(stateText);
         rightGroup.Children.Add(toggle);
@@ -1012,10 +1219,10 @@ internal sealed class ObsidianPrismStatusWindow : Window
         };
         var stateText = new TextBlock
         {
-            FontSize = 12.5,
+            FontSize = FontXs,
             FontWeight = FontWeights.Medium,
             VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 10, 0)
+            Margin = new Thickness(0, 0, Space2, 0)
         };
         var toggle = new CheckBox
         {
@@ -1023,6 +1230,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
             Cursor = Cursors.Hand,
             VerticalAlignment = VerticalAlignment.Center,
             Template = ToggleSwitchTemplate.Value,
+            FocusVisualStyle = KeyboardFocusRingPillStyle.Value,
             ToolTip = CreatePrismToolTip(null, L("开启或关闭缺失设备与族的自主参数化创建", "Toggle autonomous parametric family creation for missing families"))
         };
         ToolTipService.SetInitialShowDelay(toggle, 0);
@@ -1030,13 +1238,11 @@ internal sealed class ObsidianPrismStatusWindow : Window
 
         void UpdateStateLabel()
         {
-            var on = toggle.IsChecked == true;
-            stateText.Text = on ? L("已开启", "Enabled") : L("已关闭", "Disabled");
-            stateText.Foreground = on ? EmeraldBrush : TextMuted;
+            SetStateLabel(stateText, null);
         }
         UpdateStateLabel();
-        toggle.Checked += (_, _) => { UpdateStateLabel(); sharedError.Visibility = Visibility.Collapsed; };
-        toggle.Unchecked += (_, _) => { UpdateStateLabel(); sharedError.Visibility = Visibility.Collapsed; };
+        toggle.Checked += (_, _) => { UpdateStateLabel(); MarkPreferencesDirty(); sharedError.Visibility = Visibility.Collapsed; };
+        toggle.Unchecked += (_, _) => { UpdateStateLabel(); MarkPreferencesDirty(); sharedError.Visibility = Visibility.Collapsed; };
 
         rightGroup.Children.Add(stateText);
         rightGroup.Children.Add(toggle);
@@ -1098,10 +1304,10 @@ internal sealed class ObsidianPrismStatusWindow : Window
         };
         var stateText = new TextBlock
         {
-            FontSize = 12.5,
+            FontSize = FontXs,
             FontWeight = FontWeights.Medium,
             VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 10, 0)
+            Margin = new Thickness(0, 0, Space2, 0)
         };
         var toggle = new CheckBox
         {
@@ -1109,6 +1315,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
             Cursor = Cursors.Hand,
             VerticalAlignment = VerticalAlignment.Center,
             Template = ToggleSwitchTemplate.Value,
+            FocusVisualStyle = KeyboardFocusRingPillStyle.Value,
             ToolTip = CreatePrismToolTip(null, L("开启或关闭阶段门禁通过后的先备份再保存（Backup-Before-Save）", "Toggle Backup-Before-Save automatic stage checkpoints"))
         };
         ToolTipService.SetInitialShowDelay(toggle, 0);
@@ -1116,13 +1323,11 @@ internal sealed class ObsidianPrismStatusWindow : Window
 
         void UpdateStateLabel()
         {
-            var on = toggle.IsChecked == true;
-            stateText.Text = on ? L("已开启", "Enabled") : L("已关闭", "Disabled");
-            stateText.Foreground = on ? EmeraldBrush : TextMuted;
+            SetStateLabel(stateText, null);
         }
         UpdateStateLabel();
-        toggle.Checked += (_, _) => { UpdateStateLabel(); sharedError.Visibility = Visibility.Collapsed; };
-        toggle.Unchecked += (_, _) => { UpdateStateLabel(); sharedError.Visibility = Visibility.Collapsed; };
+        toggle.Checked += (_, _) => { UpdateStateLabel(); MarkPreferencesDirty(); sharedError.Visibility = Visibility.Collapsed; };
+        toggle.Unchecked += (_, _) => { UpdateStateLabel(); MarkPreferencesDirty(); sharedError.Visibility = Visibility.Collapsed; };
 
         rightGroup.Children.Add(stateText);
         rightGroup.Children.Add(toggle);
@@ -1136,9 +1341,10 @@ internal sealed class ObsidianPrismStatusWindow : Window
         {
             Text = StatusViewModel.FormatStageCheckpointSummary(initial, currentLanguage),
             Foreground = TextMuted,
-            FontSize = 11.5,
-            Margin = new Thickness(0, 6, 0, 0),
-            TextWrapping = TextWrapping.Wrap
+            FontSize = FontXs,
+            Margin = new Thickness(0, Space1, 0, 0),
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            ToolTip = StatusViewModel.FormatStageCheckpointSummary(initial, currentLanguage)
         });
 
         bool SaveStageCheckpoint()
@@ -1158,54 +1364,134 @@ internal sealed class ObsidianPrismStatusWindow : Window
     }
 
 
-    private (UIElement Row, Func<bool> Save) BuildModalDialogPolicyRows(TextBlock sharedError)
+    private (UIElement ReminderTile, UIElement FailureTile, UIElement? InvalidBanner, Func<bool> Save) BuildModalDialogPolicyTiles(TextBlock sharedError)
     {
         var runtime = RuntimeFiles.DirectoryPath;
         var initial = ModalDialogPolicyPreference.Read(runtime);
-        var wrapper = new StackPanel();
-        var reminder = AddToggle(L("自动取消保存提醒（永不保存）", "Cancel Save Reminders (Never Save)"),
+        var (reminderTile, reminder) = BuildSingleModalTile(
+            L("取消保存提醒", "Cancel Save Prompts"),
+            L("自动取消保存提醒（永不保存）", "Cancel Save Reminders (Never Save)"),
             L("只取消已识别的保存提醒。不会保存模型；测试副本生命周期租约期间不自动关闭任何弹窗。",
               "Cancels only recognized save reminders. Never saves models or dismisses dialogs during a test-copy lifecycle lease."),
-            initial.ConfiguredAutoCloseSaveReminder, initial.AllDisabledByEnvironment || initial.SaveReminderDisabledByEnvironment);
-        wrapper.Children.Add(CreateRowDivider());
-        var toolFailure = AddToggle(L("自动关闭外部工具失败通知", "Dismiss External Tool Failure Notices"),
+            initial.ConfiguredAutoCloseSaveReminder,
+            initial.AllDisabledByEnvironment || initial.SaveReminderDisabledByEnvironment,
+            L("Revit 的「长时间未保存」提醒会被自动取消，请记得手动 Ctrl+S。",
+              "Revit's \"not saved recently\" reminder is auto-dismissed. Remember to save manually (Ctrl+S)."));
+        var (failureTile, toolFailure) = BuildSingleModalTile(
+            L("关闭失败通知", "Dismiss Tool Failures"),
+            L("自动关闭外部工具失败通知", "Dismiss External Tool Failure Notices"),
             L("仅关闭已识别的失败通知。不确认未知错误，也不继续失败的操作。",
               "Dismisses only recognized failure notices. It does not acknowledge unknown errors or continue failed operations."),
-            initial.ConfiguredAutoCloseExternalToolFailure, initial.AllDisabledByEnvironment || initial.ExternalToolFailureDisabledByEnvironment);
+            initial.ConfiguredAutoCloseExternalToolFailure,
+            initial.AllDisabledByEnvironment || initial.ExternalToolFailureDisabledByEnvironment);
 
-        if (initial.ConfigStatus == "invalid_fail_closed")
-            wrapper.Children.Add(new TextBlock
+        UIElement? invalidBanner = initial.ConfigStatus == "invalid_fail_closed"
+            ? new TextBlock
             {
-                Text = L("本地策略无效，两项自动关闭均已停用。", "Invalid local policy. Both automatic dismissals are disabled."),
-                Foreground = TextMuted, FontSize = 11.5, TextWrapping = TextWrapping.Wrap,
-                Margin = new Thickness(0, 6, 0, 0)
-            });
+                Text = L("本地弹窗策略无效，两项自动关闭均已停用。", "Invalid local modal policy. Both automatic dismissals are disabled."),
+                Foreground = CoralBrush,
+                FontSize = FontXs,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 0, 0, Space2)
+            }
+            : null;
 
-        CheckBox AddToggle(string title, string description, bool enabled, bool environmentDisabled)
+        (UIElement Tile, CheckBox Toggle) BuildSingleModalTile(string shortTitle, string fullTitle, string description, bool enabled, bool environmentDisabled, string? warningCaption = null)
         {
+            var stack = new StackPanel();
             var row = new Grid();
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            var label = new TextBlock { Text = title, Foreground = TextPrimary, FontSize = 14,
-                FontWeight = FontWeights.Medium, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
-            ToolTipService.SetToolTip(label, description);
+
+            var leftGroup = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            leftGroup.Children.Add(new TextBlock
+            {
+                Text = shortTitle,
+                Foreground = TextPrimary,
+                FontSize = FontBase,
+                FontWeight = FontWeights.Medium,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            leftGroup.Children.Add(CreateInfoBadge(fullTitle, description));
+            Grid.SetColumn(leftGroup, 0);
+
+            var rightGroup = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            var stateText = new TextBlock
+            {
+                FontSize = FontXs,
+                FontWeight = FontWeights.Medium,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, Space2, 0)
+            };
             var toggle = new CheckBox
             {
-                IsChecked = enabled && !environmentDisabled, IsEnabled = !environmentDisabled, Cursor = Cursors.Hand,
-                Template = ToggleSwitchTemplate.Value, VerticalAlignment = VerticalAlignment.Center,
+                IsChecked = enabled && !environmentDisabled,
+                IsEnabled = !environmentDisabled,
+                Cursor = environmentDisabled ? Cursors.Arrow : Cursors.Hand,
+                Template = warningCaption is null ? ToggleSwitchTemplate.Value : ToggleSwitchWarningTemplate.Value,
+                FocusVisualStyle = KeyboardFocusRingPillStyle.Value,
+                VerticalAlignment = VerticalAlignment.Center,
                 ToolTip = CreatePrismToolTip(null, environmentDisabled
                     ? L("此项被环境变量强制禁用。", "Disabled by the environment.") : description)
             };
-            System.Windows.Automation.AutomationProperties.SetName(toggle, title);
+            System.Windows.Automation.AutomationProperties.SetName(toggle, fullTitle);
+            ToolTipService.SetInitialShowDelay(toggle, 0);
+            ToolTipService.SetBetweenShowDelay(toggle, 0);
             ToolTipService.SetShowOnDisabled(toggle, true);
-            Grid.SetColumn(toggle, 1);
-            row.Children.Add(label);
-            row.Children.Add(toggle);
-            wrapper.Children.Add(row);
+
+            var warningCaptionBlock = warningCaption is null || environmentDisabled
+                ? null
+                : new TextBlock
+                {
+                    Text = warningCaption,
+                    Foreground = AmberBrush,
+                    FontSize = FontXs,
+                    TextWrapping = TextWrapping.Wrap,
+                    Margin = new Thickness(0, Space1, 0, 0)
+                };
+
+            void UpdateStateLabel()
+            {
+                if (environmentDisabled)
+                {
+                    stateText.Text = L("环境禁用", "Env Off");
+                    stateText.Foreground = TextMuted;
+                    return;
+                }
+                SetStateLabel(stateText, null);
+                if (warningCaptionBlock is not null)
+                    warningCaptionBlock.Visibility = toggle.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+            }
+            UpdateStateLabel();
+            toggle.Checked += (_, _) => { UpdateStateLabel(); MarkPreferencesDirty(); sharedError.Visibility = Visibility.Collapsed; };
+            toggle.Unchecked += (_, _) => { UpdateStateLabel(); MarkPreferencesDirty(); sharedError.Visibility = Visibility.Collapsed; };
+
+            rightGroup.Children.Add(stateText);
+            rightGroup.Children.Add(toggle);
+            Grid.SetColumn(rightGroup, 1);
+
+            row.Children.Add(leftGroup);
+            row.Children.Add(rightGroup);
+            stack.Children.Add(row);
+            if (warningCaptionBlock is not null)
+                stack.Children.Add(warningCaptionBlock);
             if (environmentDisabled)
-                wrapper.Children.Add(new TextBlock { Text = L("被环境变量禁用", "Disabled by environment"),
-                    Foreground = TextMuted, FontSize = 11.5 });
-            return toggle;
+                stack.Children.Add(new TextBlock
+                {
+                    Text = L("此项被环境变量禁用", "Disabled by environment variable"),
+                    Foreground = TextMuted,
+                    FontSize = FontXs,
+                    Margin = new Thickness(0, Space1, 0, 0)
+                });
+            return (stack, toggle);
         }
 
         bool Save()
@@ -1229,52 +1515,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
             return true;
         }
 
-        return (wrapper, Save);
-    }
-
-
-    private static Border CreateRowDivider() => new()
-    {
-        Height = 1,
-        Background = BorderCard,
-        Margin = new Thickness(0, 12, 0, 12)
-    };
-
-    private static Border CreateInfoBadge(string title, string body)
-    {
-        var infoIcon = new TextBlock
-        {
-            Text = "ⓘ",
-            FontSize = 13.5,
-            Foreground = AccentBrush,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, -0.5, 0, 0)
-        };
-        var infoBadge = new Border
-        {
-            Width = 22,
-            Height = 22,
-            CornerRadius = new CornerRadius(999),
-            Background = SurfaceInfoBadge,
-            BorderBrush = BorderAccent,
-            BorderThickness = new Thickness(1),
-            Margin = new Thickness(8, 0, 0, 0),
-            VerticalAlignment = VerticalAlignment.Center,
-            Cursor = Cursors.Help,
-            Focusable = true,
-            Child = infoIcon,
-            ToolTip = CreatePrismToolTip(title, body)
-        };
-        ToolTipService.SetInitialShowDelay(infoBadge, 0);
-        ToolTipService.SetBetweenShowDelay(infoBadge, 0);
-        ToolTipService.SetShowDuration(infoBadge, 20000);
-        ToolTipService.SetPlacement(infoBadge, PlacementMode.Top);
-        ToolTipService.SetVerticalOffset(infoBadge, -6);
-        ToolTipService.SetShowsToolTipOnKeyboardFocus(infoBadge, true);
-        infoBadge.MouseEnter += (_, _) => infoBadge.Background = SurfaceInfoBadgeHover;
-        infoBadge.MouseLeave += (_, _) => infoBadge.Background = SurfaceInfoBadge;
-        return infoBadge;
+        return (reminderTile, failureTile, invalidBanner, Save);
     }
 
     private (UIElement Row, Func<bool> Save) BuildExecutionApprovalRow()
@@ -1313,10 +1554,10 @@ internal sealed class ObsidianPrismStatusWindow : Window
         };
         var stateText = new TextBlock
         {
-            FontSize = 12.5,
+            FontSize = FontXs,
             FontWeight = FontWeights.Medium,
             VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 10, 0)
+            Margin = new Thickness(0, 0, Space2, 0)
         };
         var toggle = new CheckBox
         {
@@ -1325,6 +1566,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
             Cursor = initial.CanToggle ? Cursors.Hand : Cursors.Arrow,
             VerticalAlignment = VerticalAlignment.Center,
             Template = ToggleSwitchTemplate.Value,
+            FocusVisualStyle = KeyboardFocusRingPillStyle.Value,
             ToolTip = CreatePrismToolTip(null, initial.CanToggle
                 ? L("开启或关闭本机 .rvt 长期免逐次批准（切换后需重载 MCP）", "Toggle standing local .rvt auto-approval (requires MCP reload)")
                 : initial.Reason ?? L("当前授权配置不可通过面板切换", "Current authorization config cannot be toggled from this panel"))
@@ -1335,10 +1577,10 @@ internal sealed class ObsidianPrismStatusWindow : Window
         var message = new TextBlock
         {
             Foreground = initial.CanToggle ? TextMuted : CoralBrush,
-            FontSize = 12.5,
+            FontSize = FontXs,
             LineHeight = 18,
             TextWrapping = TextWrapping.Wrap,
-            Margin = new Thickness(0, 6, 0, 0),
+            Margin = new Thickness(0, Space2, 0, 0),
             Visibility = initial.CanToggle ? Visibility.Collapsed : Visibility.Visible,
             Text = initial.CanToggle ? "" : (initial.Reason ?? "")
         };
@@ -1359,22 +1601,16 @@ internal sealed class ObsidianPrismStatusWindow : Window
                 return;
             }
             var on = toggle.IsChecked == true;
-            if (!on)
+            if (on && initial.DocumentScope == "listed-documents" && initial.AllowedDocumentCount > 0)
             {
-                stateText.Text = L("每次询问", "Ask Each Time");
-                stateText.Foreground = TextMuted;
-            }
-            else if (initial.DocumentScope == "listed-documents" && initial.AllowedDocumentCount > 0)
-            {
-                stateText.Text = IsEn
-                    ? $"Enabled ({initial.AllowedDocumentCount} {(initial.AllowedDocumentCount == 1 ? "file" : "files")})"
-                    : $"已开启（{initial.AllowedDocumentCount} 个文件）";
-                stateText.Foreground = EmeraldBrush;
+                // Scope restriction is real information the switch cannot express; plain ON/OFF stays label-free.
+                SetStateLabel(stateText, IsEn
+                    ? $"Only {initial.AllowedDocumentCount} {(initial.AllowedDocumentCount == 1 ? "file" : "files")}"
+                    : $"仅 {initial.AllowedDocumentCount} 个文件", TextMuted);
             }
             else
             {
-                stateText.Text = L("已开启", "Enabled");
-                stateText.Foreground = EmeraldBrush;
+                SetStateLabel(stateText, null);
             }
         }
         UpdateStateLabel();
@@ -1382,12 +1618,13 @@ internal sealed class ObsidianPrismStatusWindow : Window
         void OnToggleChanged()
         {
             approvalDirty = (toggle.IsChecked == true) != initial.Enabled;
+            MarkPreferencesDirty();
             UpdateStateLabel();
             if (approvalDirty)
             {
                 message.Text = L(
-                    "点击「确认」保存后，请重载一次 AI 客户端 MCP 生效（无需重启 Revit）。",
-                    "After clicking Confirm to save, reload your AI client MCP to apply (no Revit restart needed).");
+                    "点击「保存设置」后，请重载一次 AI 客户端 MCP 生效（无需重启 Revit）。",
+                    "After clicking Save Settings, reload your AI client MCP to apply (no Revit restart needed).");
                 message.Foreground = AmberBrush;
                 message.Visibility = Visibility.Visible;
             }
@@ -1469,10 +1706,10 @@ internal sealed class ObsidianPrismStatusWindow : Window
         };
         var stateText = new TextBlock
         {
-            FontSize = 12.5,
+            FontSize = FontXs,
             FontWeight = FontWeights.Medium,
             VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 10, 0)
+            Margin = new Thickness(0, 0, Space2, 0)
         };
         var toggle = new CheckBox
         {
@@ -1481,6 +1718,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
             Cursor = available ? Cursors.Hand : Cursors.Arrow,
             VerticalAlignment = VerticalAlignment.Center,
             Template = ToggleSwitchTemplate.Value,
+            FocusVisualStyle = KeyboardFocusRingPillStyle.Value,
             ToolTip = CreatePrismToolTip(null, available
                 ? L("开启或关闭 Agent 热重载", "Toggle Agent hot reload")
                 : L("当前为标准宿主，未启用热重载", "Standard host active; hot reload unavailable"))
@@ -1496,9 +1734,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
                 stateText.Foreground = TextMuted;
                 return;
             }
-            var on = toggle.IsChecked == true;
-            stateText.Text = on ? L("已开启", "Enabled") : L("已关闭", "Disabled");
-            stateText.Foreground = on ? EmeraldBrush : TextMuted;
+            SetStateLabel(stateText, null);
         }
         UpdateStateLabel();
 
@@ -1513,15 +1749,15 @@ internal sealed class ObsidianPrismStatusWindow : Window
         var message = new TextBlock
         {
             Foreground = TextMuted,
-            FontSize = 12.5,
+            FontSize = FontXs,
             TextWrapping = TextWrapping.Wrap,
-            Margin = new Thickness(0, 6, 0, 0),
+            Margin = new Thickness(0, Space2, 0, 0),
             Visibility = available ? Visibility.Collapsed : Visibility.Visible,
             Text = available ? "" : L("当前使用标准宿主；热重载需要安装热开发宿主。", "Running under the standard host; hot reload requires the hot-dev host.")
         };
         var hotReloadDirty = false;
-        toggle.Checked += (_, _) => { hotReloadDirty = true; UpdateStateLabel(); };
-        toggle.Unchecked += (_, _) => { hotReloadDirty = true; UpdateStateLabel(); };
+        toggle.Checked += (_, _) => { hotReloadDirty = true; MarkPreferencesDirty(); UpdateStateLabel(); };
+        toggle.Unchecked += (_, _) => { hotReloadDirty = true; MarkPreferencesDirty(); UpdateStateLabel(); };
         stack.Children.Add(message);
 
         bool SaveHotReload()
@@ -1542,7 +1778,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
     {
         var headerGrid = new Grid
         {
-            Margin = new Thickness(0, 2, 0, 18),
+            Margin = new Thickness(0, 0, 0, 14),
             Background = Brushes.Transparent,
             Cursor = Cursors.SizeAll
         };
@@ -1558,13 +1794,13 @@ internal sealed class ObsidianPrismStatusWindow : Window
 
         var avatarFrame = new Border
         {
-            Width = 64,
-            Height = 64,
-            CornerRadius = new CornerRadius(15),
+            Width = 56,
+            Height = 56,
+            CornerRadius = new CornerRadius(RadiusCard),
             Background = FreezeBrush(Tonal0),
-            BorderBrush = FreezeBrush(Color.FromArgb(0x55, PrismSky.R, PrismSky.G, PrismSky.B)),
+            BorderBrush = BorderSubtle,
             BorderThickness = new Thickness(1),
-            Margin = new Thickness(0, 0, 16, 0),
+            Margin = new Thickness(0, 0, Space4, 0),
             VerticalAlignment = VerticalAlignment.Center
         };
 
@@ -1585,7 +1821,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
             avatarFrame.Child = new TextBlock
             {
                 Text = "R",
-                FontSize = 26,
+                FontSize = 24,
                 FontWeight = FontWeights.Bold,
                 Foreground = AccentBrush,
                 HorizontalAlignment = HorizontalAlignment.Center,
@@ -1600,28 +1836,28 @@ internal sealed class ObsidianPrismStatusWindow : Window
         titleRow.Children.Add(new TextBlock
         {
             Text = "Revit-Auto",
-            FontSize = 22,
+            FontSize = FontXl,
             FontWeight = FontWeights.SemiBold,
             Foreground = TextPrimary,
             VerticalAlignment = VerticalAlignment.Center
         });
-        titleRow.Children.Add(CreatePill($"v{snapshot.Version}", SurfacePill, TextMuted, isMono: true, leftMargin: 10));
+        titleRow.Children.Add(CreatePill($"v{snapshot.Version}", SurfacePill, TextMuted, isMono: true, leftMargin: Space2));
         titleRow.Children.Add(CreateUpdateButton());
         titleStack.Children.Add(titleRow);
 
         var statusRow = new StackPanel
         {
             Orientation = Orientation.Horizontal,
-            Margin = new Thickness(0, 7, 0, 0),
+            Margin = new Thickness(0, Space2, 0, 0),
             VerticalAlignment = VerticalAlignment.Center
         };
         statusRow.Children.Add(CreateStatusBadge(snapshot.State, snapshot.GetStateLabel(currentLanguage)));
         statusRow.Children.Add(new TextBlock
         {
             Text = $"Revit {snapshot.RevitVersion} · {L("本地桥接", "Local Bridge")}",
-            FontSize = 14,
+            FontSize = FontSm,
             Foreground = TextMuted,
-            Margin = new Thickness(10, 0, 0, 0),
+            Margin = new Thickness(Space2, 0, 0, 0),
             VerticalAlignment = VerticalAlignment.Center
         });
         titleStack.Children.Add(statusRow);
@@ -1649,10 +1885,10 @@ internal sealed class ObsidianPrismStatusWindow : Window
             Background = SurfaceDeep,
             BorderBrush = BorderCard,
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(9),
-            Padding = new Thickness(2.5),
-            Margin = new Thickness(0, 3, 8, 0),
-            VerticalAlignment = VerticalAlignment.Top,
+            CornerRadius = new CornerRadius(RadiusCard),
+            Padding = new Thickness(Space1),
+            Margin = new Thickness(0, 0, Space2, 0),
+            VerticalAlignment = VerticalAlignment.Center,
             ToolTip = CreatePrismToolTip(
                 L("界面语言", "Interface Language"),
                 L("切换中英文界面（立即生效并自动记住）", "Switch between Chinese and English (applies immediately and is saved)"))
@@ -1669,9 +1905,10 @@ internal sealed class ObsidianPrismStatusWindow : Window
             GroupName = "RevitAutoUiLanguage",
             IsChecked = !IsEn,
             Foreground = TextSecondary,
-            FontSize = 12,
-            Padding = new Thickness(8, 3, 8, 3),
+            FontSize = FontXs,
+            Padding = new Thickness(Space2, Space1, Space2, Space1),
             Cursor = Cursors.Hand,
+            FocusVisualStyle = KeyboardFocusRingStyle.Value,
             Template = SegmentedRadioTemplate.Value
         };
         var enBtn = new RadioButton
@@ -1680,10 +1917,11 @@ internal sealed class ObsidianPrismStatusWindow : Window
             GroupName = "RevitAutoUiLanguage",
             IsChecked = IsEn,
             Foreground = TextSecondary,
-            FontSize = 12,
-            Padding = new Thickness(8, 3, 8, 3),
+            FontSize = FontXs,
+            Padding = new Thickness(Space2, Space1, Space2, Space1),
             Margin = new Thickness(2, 0, 0, 0),
             Cursor = Cursors.Hand,
+            FocusVisualStyle = KeyboardFocusRingStyle.Value,
             Template = SegmentedRadioTemplate.Value
         };
 
@@ -1702,10 +1940,11 @@ internal sealed class ObsidianPrismStatusWindow : Window
     {
         var btn = new Button
         {
-            Margin = new Thickness(8, 0, 0, 0),
-            Padding = new Thickness(10, 3, 10, 3),
+            Margin = new Thickness(Space2, 0, 0, 0),
+            Padding = new Thickness(Space2, 2, Space2, 2),
+            MinHeight = 24,
             FontFamily = SansFont,
-            FontSize = 12.5,
+            FontSize = FontXs,
             VerticalAlignment = VerticalAlignment.Center,
             Cursor = Cursors.Hand
         };
@@ -1729,8 +1968,8 @@ internal sealed class ObsidianPrismStatusWindow : Window
         {
             case UpdateButtonState.Idle:
                 updateButton.Content = L("检查更新", "Check Updates");
-                updateButton.Template = UpdatePillLightTemplate.Value;
-                updateButton.Foreground = UpdatePillLightText;
+                updateButton.Template = UpdatePillDefaultTemplate.Value;
+                updateButton.Foreground = TextSecondary;
                 updateButton.FontWeight = FontWeights.Medium;
                 updateButton.IsEnabled = true;
                 updateButton.Opacity = 1.0;
@@ -1744,11 +1983,11 @@ internal sealed class ObsidianPrismStatusWindow : Window
 
             case UpdateButtonState.Checking:
                 updateButton.Content = L("正在检查…", "Checking…");
-                updateButton.Template = UpdatePillLightTemplate.Value;
-                updateButton.Foreground = UpdatePillLightText;
+                updateButton.Template = UpdatePillDefaultTemplate.Value;
+                updateButton.Foreground = TextMuted;
                 updateButton.FontWeight = FontWeights.Normal;
                 updateButton.IsEnabled = false;
-                updateButton.Opacity = 0.55;
+                updateButton.Opacity = 0.72;
                 updateButton.Cursor = Cursors.Arrow;
                 updateButton.ToolTip = CreatePrismToolTip(
                     L("正在检查更新", "Checking for Updates"),
@@ -1816,11 +2055,11 @@ internal sealed class ObsidianPrismStatusWindow : Window
                     ? L("正在热更…", "Updating…")
                     : StatusViewModel.TranslateUpdateStage(detail, currentLanguage);
                 updateButton.Content = stageDisplay;
-                updateButton.Template = UpdatePillLightTemplate.Value;
-                updateButton.Foreground = UpdatePillLightText;
+                updateButton.Template = UpdatePillDefaultTemplate.Value;
+                updateButton.Foreground = TextMuted;
                 updateButton.FontWeight = FontWeights.Normal;
                 updateButton.IsEnabled = false;
-                updateButton.Opacity = 0.55;
+                updateButton.Opacity = 0.72;
                 updateButton.Cursor = Cursors.Arrow;
                 updateButton.ToolTip = CreatePrismToolTip(
                     L("正在热重载更新", "Applying Hot Update"),
@@ -1994,20 +2233,20 @@ internal sealed class ObsidianPrismStatusWindow : Window
 
     private UIElement BuildBridgeCard()
     {
-        var card = CreateSectionCard(L("桥接服务", "Bridge Service"));
-        var grid = new Grid { Margin = new Thickness(0, 12, 0, 0) };
+        var card = CreateSectionCard(L("桥接服务", "Bridge Service"), accentDot: PrismSky);
+        var grid = new Grid { Margin = new Thickness(0, Space3, 0, 0) };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
         AddMetricCell(grid, 0, 0, L("监听地址", "Endpoint"), snapshot.GetEndpointDisplay(currentLanguage), AccentBrush, isMono: true);
         AddMetricCell(grid, 0, 1, L("构建版本", "Build"), snapshot.VersionDisplay, TextSecondary, isMono: true);
-        AddMetricCell(grid, 1, 0, L("通信协议", "Protocol"), snapshot.Protocol, TextSecondary, isMono: true, topMargin: 12);
-        AddMetricCell(grid, 1, 1, L("宿主进程", "Host Process"), $"PID {snapshot.ProcessId}", TextMuted, isMono: true, topMargin: 12);
-        bridgeHealthValueText = AddMetricCell(grid, 2, 0, L("运行统计", "Runtime Stats"), L("暂无请求", "No requests yet"), TextMuted, isMono: true, topMargin: 12, wrap: true);
-        hotReloadReadyValueText = AddMetricCell(grid, 2, 1, L("热重载", "Hot Reload"), L("未由热重载宿主启动", "Not launched by hot-reload host"), TextMuted, isMono: false, topMargin: 12);
+        AddMetricCell(grid, 0, 2, L("通信协议", "Protocol"), snapshot.Protocol, TextSecondary, isMono: true);
+        AddMetricCell(grid, 1, 0, L("宿主进程", "Host Process"), $"PID {snapshot.ProcessId}", TextMuted, isMono: true, topMargin: Space3);
+        bridgeHealthValueText = AddMetricCell(grid, 1, 1, L("运行统计", "Runtime Stats"), L("暂无请求", "No requests yet"), TextMuted, isMono: true, topMargin: Space3, wrap: true);
+        hotReloadReadyValueText = AddMetricCell(grid, 1, 2, L("热重载", "Hot Reload"), L("未由热重载宿主启动", "Not launched by hot-reload host"), TextMuted, isMono: false, topMargin: Space3);
 
         RefreshBridgeHealth();
         ((StackPanel)card.Child).Children.Add(grid);
@@ -2040,7 +2279,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
 
     private UIElement BuildDocumentCard()
     {
-        var card = CreateSectionCard(L("当前工作区", "Workspace"), topMargin: 12);
+        var card = CreateSectionCard(L("当前工作区", "Workspace"), topMargin: 12, accentDot: PrismCyan);
         var stack = (StackPanel)card.Child;
 
         var docRow = new Grid { Margin = new Thickness(0, 10, 0, 0) };
@@ -2052,18 +2291,18 @@ internal sealed class ObsidianPrismStatusWindow : Window
         docInfo.Children.Add(new TextBlock
         {
             Text = L("活动文档", "Active Document"),
-            FontSize = 13.5,
+            FontSize = FontXs,
             Foreground = TextMuted
         });
         docInfo.Children.Add(new TextBlock
         {
             Text = docDisplay,
-            FontSize = 17,
+            FontSize = FontLg,
             FontWeight = FontWeights.Medium,
             Foreground = snapshot.DocumentTitle is null ? TextMuted : TextPrimary,
             TextTrimming = TextTrimming.CharacterEllipsis,
             ToolTip = docDisplay,
-            Margin = new Thickness(0, 3, 10, 0)
+            Margin = new Thickness(0, Space1, Space3, 0)
         });
         Grid.SetColumn(docInfo, 0);
         docRow.Children.Add(docInfo);
@@ -2082,36 +2321,74 @@ internal sealed class ObsidianPrismStatusWindow : Window
             {
                 var color = saved ? PrismEmerald : PrismAmber;
                 var bg = FreezeBrush(Color.FromArgb(0x22, color.R, color.G, color.B));
-                badgeStack.Children.Add(CreatePill(saved ? L("已保存", "Saved") : L("未保存", "Unsaved"), bg, FreezeBrush(color), isMono: false, leftMargin: 8));
+                badgeStack.Children.Add(CreatePill(saved ? L("已保存", "Saved") : L("未保存", "Unsaved"), bg, FreezeBrush(color), isMono: false, leftMargin: Space2));
             }
             Grid.SetColumn(badgeStack, 1);
             docRow.Children.Add(badgeStack);
         }
         stack.Children.Add(docRow);
 
-        stack.Children.Add(new Border
-        {
-            Height = 1,
-            Background = BorderCard,
-            Margin = new Thickness(0, 12, 0, 11)
-        });
+        stack.Children.Add(CreateRowDivider());
 
         stack.Children.Add(new TextBlock
         {
             Text = L("运行目录", "Runtime Directory"),
-            FontSize = 13.5,
+            FontSize = FontXs,
             Foreground = TextMuted
         });
-        stack.Children.Add(new TextBlock
+        var pathRow = new Grid { Margin = new Thickness(0, Space1, 0, 0) };
+        pathRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        pathRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var pathText = new TextBlock
         {
-            Text = snapshot.RuntimeDirectory,
+            Text = CompactPath(snapshot.RuntimeDirectory),
             FontFamily = MonoFont,
-            FontSize = 14,
+            FontSize = FontSm,
             Foreground = TextSecondary,
             TextTrimming = TextTrimming.CharacterEllipsis,
-            ToolTip = snapshot.RuntimeDirectory,
-            Margin = new Thickness(0, 3, 0, 0)
-        });
+            VerticalAlignment = VerticalAlignment.Center,
+            ToolTip = CreatePrismToolTip(null, snapshot.RuntimeDirectory)
+        };
+        ToolTipService.SetInitialShowDelay(pathText, 200);
+        Grid.SetColumn(pathText, 0);
+        pathRow.Children.Add(pathText);
+
+        const string CopyGlyph = "\uE8C8";
+        const string CheckGlyph = "\uE73E";
+        var copyPathBtn = new Button
+        {
+            Content = CopyGlyph,
+            FontFamily = IconFont,
+            Width = ControlHeightSm,
+            Height = ControlHeightSm,
+            FontSize = FontSm,
+            Foreground = TextMuted,
+            Background = Brushes.Transparent,
+            BorderThickness = new Thickness(0),
+            Cursor = Cursors.Hand,
+            Margin = new Thickness(Space2, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            FocusVisualStyle = KeyboardFocusRingStyle.Value,
+            Template = CloseButtonTemplate.Value,
+            ToolTip = CreatePrismToolTip(null, L("复制完整路径", "Copy full path"))
+        };
+        System.Windows.Automation.AutomationProperties.SetName(copyPathBtn, L("复制完整路径", "Copy full path"));
+        ToolTipService.SetInitialShowDelay(copyPathBtn, 0);
+        copyPathBtn.Click += (_, _) =>
+        {
+            try
+            {
+                Clipboard.SetText(snapshot.RuntimeDirectory);
+                FlashButtonLabel(copyPathBtn, CheckGlyph, CopyGlyph);
+            }
+            catch (Exception ex)
+            {
+                Log.Write("Failed to copy runtime directory: " + ex.Message);
+            }
+        };
+        Grid.SetColumn(copyPathBtn, 1);
+        pathRow.Children.Add(copyPathBtn);
+        stack.Children.Add(pathRow);
 
         return card;
     }
@@ -2120,9 +2397,9 @@ internal sealed class ObsidianPrismStatusWindow : Window
     {
         var border = new Border
         {
-            Margin = new Thickness(0, 12, 0, 0),
-            Padding = new Thickness(16, 12, 16, 12),
-            CornerRadius = new CornerRadius(12),
+            Margin = new Thickness(0, Space3, 0, 0),
+            Padding = new Thickness(Space4, Space3, Space4, Space3),
+            CornerRadius = new CornerRadius(RadiusCard),
             Background = FreezeBrush(Color.FromArgb(0x1E, PrismCoral.R, PrismCoral.G, PrismCoral.B)),
             BorderBrush = FreezeBrush(Color.FromArgb(0x55, PrismCoral.R, PrismCoral.G, PrismCoral.B)),
             BorderThickness = new Thickness(1)
@@ -2130,7 +2407,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
         border.Child = new TextBlock
         {
             Text = errorMessage,
-            FontSize = 14.5,
+            FontSize = FontBase,
             Foreground = FreezeBrush(Color.FromRgb(0xFF, 0xB4, 0xAD)),
             TextWrapping = TextWrapping.Wrap
         };
@@ -2139,58 +2416,78 @@ internal sealed class ObsidianPrismStatusWindow : Window
 
     private UIElement BuildActivityCard()
     {
-        var card = CreateSectionCard(L("近期执行记录", "Recent Activity"));
-        var stack = (StackPanel)card.Child;
+        var layout = new Grid { VerticalAlignment = VerticalAlignment.Stretch };
+        layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+        var topStack = new StackPanel();
+        var actTitleRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        actTitleRow.Children.Add(new Ellipse
+        {
+            Width = 6,
+            Height = 6,
+            Fill = FreezeBrush(PrismIris),
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, Space2, 0)
+        });
+        actTitleRow.Children.Add(new TextBlock
+        {
+            Text = L("近期执行记录", "Recent Activity"),
+            FontSize = FontSm,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = TextSecondary,
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        topStack.Children.Add(actTitleRow);
 
         activityText = new TextBlock
         {
             Foreground = TextPrimary,
-            FontSize = 14.5,
+            FontSize = FontBase,
             FontWeight = FontWeights.Medium,
             TextWrapping = TextWrapping.Wrap,
-            Margin = new Thickness(0, 12, 0, 0)
+            Margin = new Thickness(0, Space3, 0, 0)
         };
         undoText = new TextBlock
         {
             Foreground = TextMuted,
-            FontSize = 13,
+            FontSize = FontXs,
             TextWrapping = TextWrapping.Wrap,
-            Margin = new Thickness(0, 5, 0, 0)
+            Margin = new Thickness(0, Space1, 0, 0)
         };
-        stack.Children.Add(activityText);
-        stack.Children.Add(undoText);
-
-        stack.Children.Add(CreateRowDivider());
-
-        var batchHeader = new TextBlock
+        topStack.Children.Add(activityText);
+        topStack.Children.Add(undoText);
+        topStack.Children.Add(CreateRowDivider(Space3));
+        topStack.Children.Add(new TextBlock
         {
             Text = L("近期 AI 执行批次", "Recent AI Batches"),
             Foreground = TextMuted,
-            FontSize = 13,
-            Margin = new Thickness(0, 0, 0, 8)
-        };
-        stack.Children.Add(batchHeader);
+            FontSize = FontXs,
+            Margin = new Thickness(0, 0, 0, Space2)
+        });
+        Grid.SetRow(topStack, 0);
+        layout.Children.Add(topStack);
 
-        // Dark rounded container replacing native white ComboBox
+        // Dark rounded container filling the remaining viewport height cleanly
         var listFrame = new Border
         {
             Background = SurfaceDeep,
             BorderBrush = BorderCard,
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(10),
-            Padding = new Thickness(8),
-            MinHeight = 128
+            CornerRadius = new CornerRadius(RadiusCard),
+            Padding = new Thickness(Space1),
+            MinHeight = 148
         };
         var listContainer = new Grid();
 
         batchList = new ListBox
         {
             DisplayMemberPath = "Label",
-            MaxHeight = 156,
             Background = Brushes.Transparent,
             BorderThickness = new Thickness(0),
             Foreground = TextPrimary,
-            FontSize = 13.5,
+            FontSize = FontSm,
             ItemContainerStyle = DarkListBoxItemStyle.Value,
             Visibility = Visibility.Collapsed
         };
@@ -2207,7 +2504,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
         {
             Text = L("当前还没有 AI 执行记录", "No AI execution records yet"),
             Foreground = TextMuted,
-            FontSize = 13,
+            FontSize = FontSm,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center
         };
@@ -2215,33 +2512,34 @@ internal sealed class ObsidianPrismStatusWindow : Window
         listContainer.Children.Add(batchList);
         listContainer.Children.Add(batchEmptyHint);
         listFrame.Child = listContainer;
-        stack.Children.Add(listFrame);
+        Grid.SetRow(listFrame, 1);
+        layout.Children.Add(listFrame);
 
-        var actionRow = new Grid { Margin = new Thickness(0, 12, 0, 0) };
+        var actionRow = new Grid { Margin = new Thickness(0, Space3, 0, 0) };
         actionRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         actionRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-        locateButton = CreateActionButton(L("在模型中高亮选中", "Highlight in Model"), primary: false);
-        locateButton.Height = 36;
-        locateButton.FontSize = 13.5;
-        locateButton.Padding = new Thickness(16, 0, 16, 0);
+        locateButton = CreateActionButton(L("在模型中高亮选中", "Highlight in Model"), primary: false, height: ControlHeightMd);
         locateButton.Click += (_, _) => LocateRequested?.Invoke();
         Grid.SetColumn(locateButton, 0);
 
         locateMessage = new TextBlock
         {
             Foreground = TextMuted,
-            FontSize = 12.5,
+            FontSize = FontXs,
             TextWrapping = TextWrapping.Wrap,
             VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(12, 0, 0, 0)
+            Margin = new Thickness(Space3, 0, 0, 0)
         };
         Grid.SetColumn(locateMessage, 1);
 
         actionRow.Children.Add(locateButton);
         actionRow.Children.Add(locateMessage);
-        stack.Children.Add(actionRow);
+        Grid.SetRow(actionRow, 2);
+        layout.Children.Add(actionRow);
 
+        var card = CreateCard(layout, new Thickness(0), new Thickness(Space4));
+        card.VerticalAlignment = VerticalAlignment.Stretch;
         return card;
     }
 
@@ -2291,40 +2589,45 @@ internal sealed class ObsidianPrismStatusWindow : Window
 
     private UIElement BuildFooter()
     {
-        var grid = new Grid { Margin = new Thickness(0, 18, 0, 0) };
+        var grid = new Grid { Margin = new Thickness(0, 14, 0, 0) };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
         var leftActions = new StackPanel { Orientation = Orientation.Horizontal };
 
         var openDirBtn = CreateActionButton(L("打开日志目录", "Open Logs"), primary: false);
-        openDirBtn.Click += (_, _) => OpenRuntimeDirectory();
+        openDirBtn.Click += (_, _) =>
+        {
+            var opened = OpenRuntimeDirectory();
+            FlashButtonLabel(openDirBtn, opened ? L("已打开 ✓", "Opened ✓") : L("打开失败", "Failed"), L("打开日志目录", "Open Logs"));
+        };
         leftActions.Children.Add(openDirBtn);
 
         copyButton = CreateActionButton(L("复制状态", "Copy Status"), primary: false);
-        copyButton.Margin = new Thickness(10, 0, 0, 0);
+        copyButton.Margin = new Thickness(Space2, 0, 0, 0);
         copyButton.Click += (_, _) => CopyStatusToClipboard();
         leftActions.Children.Add(copyButton);
 
 
         Grid.SetColumn(leftActions, 0);
 
-        var confirmBtn = CreateActionButton(L("确认", "Confirm"), primary: true);
-        confirmBtn.IsDefault = true;
-        confirmBtn.MinWidth = 96;
-        confirmBtn.Click += (_, _) =>
+        // Starts as a quiet secondary button; UpdateConfirmButtonLabel promotes it to primary only when settings are dirty.
+        confirmButton = CreateActionButton(L("完成", "Done"), primary: false, minWidth: 96);
+        confirmButton.IsDefault = true;
+        confirmButton.Click += (_, _) =>
         {
             if (savePreferences is null || savePreferences())
                 Close();
         };
-        Grid.SetColumn(confirmBtn, 1);
+        Grid.SetColumn(confirmButton, 1);
 
         grid.Children.Add(leftActions);
-        grid.Children.Add(confirmBtn);
+        grid.Children.Add(confirmButton);
+        UpdateConfirmButtonLabel();
         return grid;
     }
 
-    private void OpenRuntimeDirectory()
+    private bool OpenRuntimeDirectory()
     {
         try
         {
@@ -2334,10 +2637,12 @@ internal sealed class ObsidianPrismStatusWindow : Window
                 FileName = snapshot.RuntimeDirectory,
                 UseShellExecute = true
             });
+            return true;
         }
         catch (Exception ex)
         {
             Log.Write("Failed to open runtime directory: " + ex.Message);
+            return false;
         }
     }
 
@@ -2351,7 +2656,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
             if (copyButton is null) return;
             copyButton.Content = L("已复制 ✓", "Copied ✓");
             copyResetTimer?.Stop();
-            copyResetTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1600) };
+            copyResetTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1200) };
             copyResetTimer.Tick += (_, _) =>
             {
                 copyResetTimer.Stop();
@@ -2365,48 +2670,60 @@ internal sealed class ObsidianPrismStatusWindow : Window
         }
     }
 
-    private static Border CreateSectionCard(string heading, double topMargin = 0)
+    /// <summary>Shows a state label only when it carries information the toggle itself cannot express.</summary>
+    private static void SetStateLabel(TextBlock label, string? text, Brush? brush = null)
     {
-        var stack = new StackPanel();
-        stack.Children.Add(new TextBlock
-        {
-            Text = heading,
-            FontSize = 14,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = TextMuted
-        });
+        label.Text = text ?? "";
+        label.Visibility = string.IsNullOrEmpty(text) ? Visibility.Collapsed : Visibility.Visible;
+        if (brush is not null) label.Foreground = brush;
+    }
 
-        return new Border
+    /// <summary>Temporarily swaps a button's content to confirm an action, then restores it.</summary>
+    private static void FlashButtonLabel(Button button, object flashContent, object restoreContent, int milliseconds = 1200)
+    {
+        if (button.Tag is DispatcherTimer previous) previous.Stop();
+        button.Content = flashContent;
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(milliseconds) };
+        timer.Tick += (_, _) =>
         {
-            Margin = new Thickness(0, topMargin, 0, 0),
-            Padding = new Thickness(18, 15, 18, 15),
-            CornerRadius = new CornerRadius(14),
-            Background = SurfaceCard,
-            BorderBrush = BorderCard,
-            BorderThickness = new Thickness(1),
-            Child = stack
+            timer.Stop();
+            button.Content = restoreContent;
+            if (ReferenceEquals(button.Tag, timer)) button.Tag = null;
         };
+        button.Tag = timer;
+        timer.Start();
+    }
+
+    /// <summary>Middle-ellipsis path: keeps the drive root and the last two segments (D:\…\revit-auto\runtime).</summary>
+    internal static string CompactPath(string path)
+    {
+        if (string.IsNullOrEmpty(path)) return path;
+        var root = System.IO.Path.GetPathRoot(path) ?? "";
+        var parts = path.Substring(root.Length).Split(new[] { '\\', '/' }, StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length <= 3) return path;
+        var sep = System.IO.Path.DirectorySeparatorChar;
+        return root + "…" + sep + parts[^2] + sep + parts[^1];
     }
 
     private static TextBlock AddMetricCell(Grid grid, int row, int col, string label, string value, Brush valueBrush, bool isMono, double topMargin = 0, bool wrap = false)
     {
-        var panel = new StackPanel { Margin = new Thickness(col == 1 ? 14 : 0, topMargin, 0, 0) };
+        var panel = new StackPanel { Margin = new Thickness(col > 0 ? Space4 : 0, topMargin, 0, 0) };
         panel.Children.Add(new TextBlock
         {
             Text = label,
-            FontSize = 13.5,
+            FontSize = FontXs,
             Foreground = TextMuted
         });
         var valueBlock = new TextBlock
         {
             Text = value,
             FontFamily = isMono ? MonoFont : SansFont,
-            FontSize = wrap ? 13.5 : 15.5,
+            FontSize = wrap ? FontSm : FontBase,
             FontWeight = FontWeights.Medium,
             Foreground = valueBrush,
             TextTrimming = wrap ? TextTrimming.None : TextTrimming.CharacterEllipsis,
             TextWrapping = wrap ? TextWrapping.Wrap : TextWrapping.NoWrap,
-            Margin = new Thickness(0, 3, 0, 0)
+            Margin = new Thickness(0, Space1, 0, 0)
         };
         panel.Children.Add(valueBlock);
         Grid.SetRow(panel, row);
@@ -2427,16 +2744,16 @@ internal sealed class ObsidianPrismStatusWindow : Window
         var panel = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         panel.Children.Add(new Ellipse
         {
-            Width = 8.5,
-            Height = 8.5,
+            Width = 8,
+            Height = 8,
             Fill = FreezeBrush(color),
-            Margin = new Thickness(0, 0, 7, 0),
+            Margin = new Thickness(0, 0, Space2, 0),
             VerticalAlignment = VerticalAlignment.Center
         });
         panel.Children.Add(new TextBlock
         {
             Text = label,
-            FontSize = 13.5,
+            FontSize = FontXs,
             FontWeight = FontWeights.Medium,
             Foreground = FreezeBrush(color),
             VerticalAlignment = VerticalAlignment.Center
@@ -2444,8 +2761,8 @@ internal sealed class ObsidianPrismStatusWindow : Window
 
         return new Border
         {
-            Padding = new Thickness(10, 3, 10, 3),
-            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(Space2, 2, Space2, 2),
+            CornerRadius = new CornerRadius(RadiusSm),
             Background = FreezeBrush(Color.FromArgb(0x22, color.R, color.G, color.B)),
             BorderBrush = FreezeBrush(Color.FromArgb(0x40, color.R, color.G, color.B)),
             BorderThickness = new Thickness(1),
@@ -2453,35 +2770,19 @@ internal sealed class ObsidianPrismStatusWindow : Window
         };
     }
 
-    private static Border CreatePill(string text, Brush background, Brush foreground, bool isMono, double leftMargin = 0) => new()
-    {
-        Margin = new Thickness(leftMargin, 0, 0, 0),
-        Padding = new Thickness(10, 3, 10, 3),
-        CornerRadius = new CornerRadius(8),
-        Background = background,
-        VerticalAlignment = VerticalAlignment.Center,
-        Child = new TextBlock
-        {
-            Text = text,
-            FontFamily = isMono ? MonoFont : SansFont,
-            FontSize = 13,
-            Foreground = foreground
-        }
-    };
-
     private Button CreateIconCloseButton()
     {
         var btn = new Button
         {
             Content = "✕",
-            Width = 36,
-            Height = 36,
-            FontSize = 15,
+            Width = ControlHeightMd,
+            Height = ControlHeightMd,
+            FontSize = FontBase,
             Foreground = TextMuted,
             Background = Brushes.Transparent,
             BorderThickness = new Thickness(0),
             Cursor = Cursors.Hand,
-            VerticalAlignment = VerticalAlignment.Top,
+            VerticalAlignment = VerticalAlignment.Center,
             ToolTip = CreatePrismToolTip(null, L("关闭且不保存 (Esc)", "Close without saving (Esc)"))
         };
         ToolTipService.SetInitialShowDelay(btn, 0);
@@ -2490,348 +2791,267 @@ internal sealed class ObsidianPrismStatusWindow : Window
         return btn;
     }
 
-    private static Button CreateActionButton(string text, bool primary)
+    /// <summary>
+    /// Zero-allocation custom DrawingContext visual replicating the Apple Liquid Glass halftone dock:
+    /// dots remain physically fixed to the capsule's micro-grid while a spring-eased periwinkle-white
+    /// optical spotlight glides between options, making each stationary dot smoothly grow and shrink
+    /// as the light sweeps across it, with a subtle continuous optical breathing ripple.
+    /// </summary>
+    private sealed class HalftoneDockSpotlight : FrameworkElement, IDisposable
     {
-        var btn = new Button
+        private const double DotPitch = 5.5;
+        private const double LightRadiusX = 76.0;
+        private const double LightRadiusY = 30.0;
+        private const double GlowWidth = 176.0;
+        private const double TextClearInner = 0.85;
+        private const double TextClearOuter = 1.60;
+        private const double TextClearInnerSq = TextClearInner * TextClearInner;
+        private const double TextClearOuterSq = TextClearOuter * TextClearOuter;
+
+        private static readonly SolidColorBrush[] DotAlphaPalette = BuildDotAlphaPalette();
+        private static readonly RadialGradientBrush BottomBloomBrush = BuildBottomBloomBrush();
+        private static readonly RadialGradientBrush CoreAuraBrush = BuildCoreAuraBrush();
+
+        private readonly double panelWidth;
+        private readonly double panelHeight;
+        private readonly int slotCount;
+        private readonly double slotWidth;
+        private readonly double textRx;
+        private readonly double textRy;
+        private readonly Stopwatch clock = Stopwatch.StartNew();
+
+        private double currentX;
+        private double targetX;
+        private double velocityX;
+        private double hoverBoost;
+        private double targetHoverBoost;
+        private double lastTickSeconds;
+        private double lastRenderSeconds;
+        private bool subscribed;
+        private bool paused;
+        private bool disposed;
+
+        public HalftoneDockSpotlight(double width, double height, double initialX, int slotCount, bool isEnglish)
         {
-            Content = text,
-            Height = 40,
-            Padding = new Thickness(18, 0, 18, 0),
-            FontSize = 14.5,
-            FontWeight = primary ? FontWeights.SemiBold : FontWeights.Normal,
-            Foreground = primary ? Brushes.White : TextSecondary,
-            Cursor = Cursors.Hand
-        };
-        btn.Template = primary ? PrimaryButtonTemplate.Value : SecondaryButtonTemplate.Value;
-        return btn;
-    }
-
-    private static ControlTemplate BuildRoundedButtonTemplate(
-        Brush normalBg, Brush hoverBg, Brush pressedBg, Brush borderBrush, double cornerRadius)
-    {
-        var template = new ControlTemplate(typeof(Button));
-        var borderFactory = new FrameworkElementFactory(typeof(Border), "chrome");
-        borderFactory.SetValue(Border.CornerRadiusProperty, new CornerRadius(cornerRadius));
-        borderFactory.SetValue(Border.BackgroundProperty, normalBg);
-        borderFactory.SetValue(Border.BorderBrushProperty, borderBrush);
-        borderFactory.SetValue(Border.BorderThicknessProperty, new Thickness(1));
-        borderFactory.SetValue(Border.SnapsToDevicePixelsProperty, true);
-
-        var presenterFactory = new FrameworkElementFactory(typeof(ContentPresenter));
-        presenterFactory.SetValue(ContentPresenter.HorizontalAlignmentProperty, HorizontalAlignment.Center);
-        presenterFactory.SetValue(ContentPresenter.VerticalAlignmentProperty, VerticalAlignment.Center);
-        presenterFactory.SetValue(FrameworkElement.MarginProperty, new TemplateBindingExtension(Control.PaddingProperty));
-        borderFactory.AppendChild(presenterFactory);
-
-        template.VisualTree = borderFactory;
-
-        var hoverTrigger = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
-        hoverTrigger.Setters.Add(new Setter(Border.BackgroundProperty, hoverBg, "chrome"));
-        template.Triggers.Add(hoverTrigger);
-
-        var pressedTrigger = new Trigger { Property = Button.IsPressedProperty, Value = true };
-        pressedTrigger.Setters.Add(new Setter(Border.BackgroundProperty, pressedBg, "chrome"));
-        template.Triggers.Add(pressedTrigger);
-
-        return template;
-    }
-
-    private static Style BuildDarkListBoxItemStyle()
-    {
-        var style = new Style(typeof(ListBoxItem));
-        style.Setters.Add(new Setter(Control.ForegroundProperty, TextSecondary));
-        style.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(10, 7, 10, 7)));
-        style.Setters.Add(new Setter(FrameworkElement.MarginProperty, new Thickness(0, 1.5, 0, 1.5)));
-        style.Setters.Add(new Setter(FrameworkElement.CursorProperty, Cursors.Hand));
-
-        var template = new ControlTemplate(typeof(ListBoxItem));
-        var borderFactory = new FrameworkElementFactory(typeof(Border), "itemBg");
-        borderFactory.SetValue(Border.CornerRadiusProperty, new CornerRadius(8));
-        borderFactory.SetValue(Border.BackgroundProperty, Brushes.Transparent);
-        borderFactory.SetValue(Border.BorderBrushProperty, Brushes.Transparent);
-        borderFactory.SetValue(Border.BorderThicknessProperty, new Thickness(1));
-        borderFactory.SetValue(Border.SnapsToDevicePixelsProperty, true);
-
-        var presenterFactory = new FrameworkElementFactory(typeof(ContentPresenter));
-        presenterFactory.SetValue(FrameworkElement.MarginProperty, new TemplateBindingExtension(Control.PaddingProperty));
-        presenterFactory.SetValue(ContentPresenter.VerticalAlignmentProperty, VerticalAlignment.Center);
-        borderFactory.AppendChild(presenterFactory);
-
-        template.VisualTree = borderFactory;
-
-        var hoverTrigger = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
-        hoverTrigger.Setters.Add(new Setter(Border.BackgroundProperty, SurfacePill, "itemBg"));
-        template.Triggers.Add(hoverTrigger);
-
-        var selectedTrigger = new Trigger { Property = ListBoxItem.IsSelectedProperty, Value = true };
-        selectedTrigger.Setters.Add(new Setter(Border.BackgroundProperty, SurfaceAccentSoft, "itemBg"));
-        selectedTrigger.Setters.Add(new Setter(Border.BorderBrushProperty, BorderAccent, "itemBg"));
-        selectedTrigger.Setters.Add(new Setter(Control.ForegroundProperty, TextPrimary));
-        template.Triggers.Add(selectedTrigger);
-
-        style.Setters.Add(new Setter(Control.TemplateProperty, template));
-        return style;
-    }
-
-    private static ToolTip CreatePrismToolTip(string? title, string body)
-    {
-        var contentStack = new StackPanel();
-        if (!string.IsNullOrWhiteSpace(title))
-        {
-            var titleRow = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                Margin = new Thickness(0, 0, 0, 4)
-            };
-            titleRow.Children.Add(new Ellipse
-            {
-                Width = 6,
-                Height = 6,
-                Fill = AccentBrush,
-                VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(0, 0, 6, 0)
-            });
-            titleRow.Children.Add(new TextBlock
-            {
-                Text = title,
-                FontFamily = SansFont,
-                FontSize = 12,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = AccentBrush,
-                VerticalAlignment = VerticalAlignment.Center
-            });
-            contentStack.Children.Add(titleRow);
+            panelWidth = width;
+            panelHeight = height;
+            this.slotCount = Math.Max(1, slotCount);
+            slotWidth = width / this.slotCount;
+            textRx = isEnglish ? 34.0 : 21.0;
+            textRy = 9.5;
+            Width = width;
+            Height = height;
+            IsHitTestVisible = false;
+            currentX = initialX;
+            targetX = initialX;
+            Subscribe();
         }
 
-        contentStack.Children.Add(new TextBlock
+        public void SetTarget(double x, bool isHovered)
         {
-            Text = body,
-            FontFamily = SansFont,
-            FontSize = 12.5,
-            LineHeight = 18.5,
-            Foreground = TextPrimary,
-            TextWrapping = TextWrapping.Wrap
-        });
+            targetX = Math.Clamp(x, 20.0, panelWidth - 20.0);
+            targetHoverBoost = isHovered ? 1.0 : 0.0;
+        }
 
-        var bubble = new Border
+        public void SnapTo(double x)
         {
-            MaxWidth = 300,
-            Padding = new Thickness(12, 9, 12, 9),
-            CornerRadius = new CornerRadius(10),
-            Background = SurfaceTooltip,
-            BorderBrush = BorderAccent,
-            BorderThickness = new Thickness(1),
-            SnapsToDevicePixels = true,
-            Child = contentStack
-        };
+            currentX = targetX = Math.Clamp(x, 20.0, panelWidth - 20.0);
+            velocityX = 0;
+            InvalidateVisual();
+        }
 
-        return new ToolTip
+        public void Pause()
         {
-            Background = Brushes.Transparent,
-            BorderBrush = Brushes.Transparent,
-            BorderThickness = new Thickness(0),
-            Padding = new Thickness(0),
-            HasDropShadow = false,
-            Content = bubble
-        };
-    }
+            paused = true;
+            Unsubscribe();
+        }
 
-    private static ControlTemplate BuildSegmentedRadioTemplate()
-    {
-        var template = new ControlTemplate(typeof(RadioButton));
-        var borderFactory = new FrameworkElementFactory(typeof(Border), "seg");
-        borderFactory.SetValue(Border.CornerRadiusProperty, new CornerRadius(7));
-        borderFactory.SetValue(Border.BackgroundProperty, Brushes.Transparent);
-        borderFactory.SetValue(Border.BorderBrushProperty, Brushes.Transparent);
-        borderFactory.SetValue(Border.BorderThicknessProperty, new Thickness(1));
-        borderFactory.SetValue(Border.SnapsToDevicePixelsProperty, true);
-
-        var presenterFactory = new FrameworkElementFactory(typeof(ContentPresenter));
-        presenterFactory.SetValue(ContentPresenter.HorizontalAlignmentProperty, HorizontalAlignment.Center);
-        presenterFactory.SetValue(ContentPresenter.VerticalAlignmentProperty, VerticalAlignment.Center);
-        presenterFactory.SetValue(FrameworkElement.MarginProperty, new TemplateBindingExtension(Control.PaddingProperty));
-        borderFactory.AppendChild(presenterFactory);
-
-        template.VisualTree = borderFactory;
-
-        var hoverTrigger = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
-        hoverTrigger.Setters.Add(new Setter(Border.BackgroundProperty, SurfacePill, "seg"));
-        template.Triggers.Add(hoverTrigger);
-
-        var checkedTrigger = new Trigger { Property = ToggleButton.IsCheckedProperty, Value = true };
-        checkedTrigger.Setters.Add(new Setter(Border.BackgroundProperty, SurfaceAccentSoft, "seg"));
-        checkedTrigger.Setters.Add(new Setter(Border.BorderBrushProperty, BorderAccent, "seg"));
-        checkedTrigger.Setters.Add(new Setter(Control.ForegroundProperty, TextPrimary));
-        checkedTrigger.Setters.Add(new Setter(Control.FontWeightProperty, FontWeights.SemiBold));
-        template.Triggers.Add(checkedTrigger);
-
-        return template;
-    }
-
-    private static ControlTemplate BuildToggleSwitchTemplate()
-    {
-        var template = new ControlTemplate(typeof(CheckBox));
-        var trackFactory = new FrameworkElementFactory(typeof(Border), "track");
-        trackFactory.SetValue(FrameworkElement.WidthProperty, 42.0);
-        trackFactory.SetValue(FrameworkElement.HeightProperty, 24.0);
-        trackFactory.SetValue(Border.CornerRadiusProperty, new CornerRadius(12));
-        trackFactory.SetValue(Border.BackgroundProperty, SurfacePill);
-        trackFactory.SetValue(Border.BorderBrushProperty, BorderSubtle);
-        trackFactory.SetValue(Border.BorderThicknessProperty, new Thickness(1));
-        trackFactory.SetValue(Border.PaddingProperty, new Thickness(2));
-        trackFactory.SetValue(Border.SnapsToDevicePixelsProperty, true);
-
-        var thumbFactory = new FrameworkElementFactory(typeof(Border), "thumb");
-        thumbFactory.SetValue(FrameworkElement.WidthProperty, 18.0);
-        thumbFactory.SetValue(FrameworkElement.HeightProperty, 18.0);
-        thumbFactory.SetValue(Border.CornerRadiusProperty, new CornerRadius(9));
-        thumbFactory.SetValue(Border.BackgroundProperty, TextSecondary);
-        thumbFactory.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Left);
-        thumbFactory.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
-        trackFactory.AppendChild(thumbFactory);
-
-        template.VisualTree = trackFactory;
-
-        var hoverTrigger = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
-        hoverTrigger.Setters.Add(new Setter(Border.BackgroundProperty, SurfacePillHover, "track"));
-        template.Triggers.Add(hoverTrigger);
-
-        var checkedTrigger = new Trigger { Property = ToggleButton.IsCheckedProperty, Value = true };
-        checkedTrigger.Setters.Add(new Setter(Border.BackgroundProperty, EmeraldBrush, "track"));
-        checkedTrigger.Setters.Add(new Setter(Border.BorderBrushProperty, EmeraldBrush, "track"));
-        checkedTrigger.Setters.Add(new Setter(Border.BackgroundProperty, Brushes.White, "thumb"));
-        checkedTrigger.Setters.Add(new Setter(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Right, "thumb"));
-        template.Triggers.Add(checkedTrigger);
-
-        var disabledTrigger = new Trigger { Property = UIElement.IsEnabledProperty, Value = false };
-        disabledTrigger.Setters.Add(new Setter(UIElement.OpacityProperty, 0.45, "track"));
-        template.Triggers.Add(disabledTrigger);
-
-        return template;
-    }
-
-    private static LinearGradientBrush CreateShellBrush()
-    {
-        var brush = new LinearGradientBrush
+        public void Resume()
         {
-            StartPoint = new Point(0, 0),
-            EndPoint = new Point(0, 1),
-            GradientStops = new GradientStopCollection
+            if (disposed) return;
+            paused = false;
+            lastTickSeconds = clock.Elapsed.TotalSeconds;
+            Subscribe();
+        }
+
+        public void Dispose()
+        {
+            disposed = true;
+            Unsubscribe();
+        }
+
+        private void Subscribe()
+        {
+            if (subscribed || disposed || paused) return;
+            subscribed = true;
+            lastTickSeconds = clock.Elapsed.TotalSeconds;
+            CompositionTarget.Rendering += OnRendering;
+        }
+
+        private void Unsubscribe()
+        {
+            if (!subscribed) return;
+            subscribed = false;
+            CompositionTarget.Rendering -= OnRendering;
+        }
+
+        private void OnRendering(object? sender, EventArgs e)
+        {
+            if (disposed || paused) return;
+
+            var now = clock.Elapsed.TotalSeconds;
+            var dt = Math.Clamp(now - lastTickSeconds, 0.001, 0.05);
+            lastTickSeconds = now;
+
+            // Critically-damped spring physics for silky Apple-style magnetic glide & settle
+            const double stiffness = 135.0;
+            const double damping = 22.5;
+            var displacement = targetX - currentX;
+            var accel = stiffness * displacement - damping * velocityX;
+            velocityX += accel * dt;
+            currentX += velocityX * dt;
+
+            var isMoving = Math.Abs(displacement) > 0.25 || Math.Abs(velocityX) > 0.6;
+            if (!isMoving)
             {
-                new(Color.FromRgb(0x14, 0x17, 0x20), 0.0),
-                new(Tonal1, 0.28),
-                new(Color.FromRgb(0x0A, 0x0C, 0x10), 1.0)
+                currentX = targetX;
+                velocityX = 0;
             }
-        };
-        brush.Freeze();
-        return brush;
-    }
 
-    private static LinearGradientBrush CreatePrismSpectrumBrush()
-    {
-        var brush = new LinearGradientBrush
+            var boostDelta = targetHoverBoost - hoverBoost;
+            if (Math.Abs(boostDelta) > 0.005)
+                hoverBoost += boostDelta * Math.Min(1.0, dt * 8.5);
+            else
+                hoverBoost = targetHoverBoost;
+
+            // Full 60 FPS while gliding between options; smooth 24 FPS while peacefully breathing at rest
+            var minInterval = (isMoving || Math.Abs(boostDelta) > 0.01) ? 0.014 : 0.042;
+            if (now - lastRenderSeconds < minInterval) return;
+            lastRenderSeconds = now;
+
+            InvalidateVisual();
+        }
+
+        protected override void OnRender(DrawingContext dc)
         {
-            StartPoint = new Point(0, 0.5),
-            EndPoint = new Point(1, 0.5),
-            GradientStops = new GradientStopCollection
-            {
-                new(Colors.Transparent, 0.0),
-                new(PrismCobalt, 0.20),
-                new(PrismIris, 0.48),
-                new(PrismCoral, 0.72),
-                new(PrismAmber, 0.88),
-                new(Colors.Transparent, 1.0)
-            }
-        };
-        brush.Freeze();
-        return brush;
-    }
+            var t = clock.Elapsed.TotalSeconds;
+            var breath = 0.5 + 0.5 * Math.Sin(t * 2.1); // gentle continuous breathing [0..1]
+            var boost = 0.86 + 0.14 * hoverBoost + 0.06 * breath;
 
-    private static RadialGradientBrush CreateAmbientBrush()
-    {
-        var brush = new RadialGradientBrush
+            // 1. Periwinkle-white optical refraction bloom anchored near the bottom glass bevel (1:1 video match)
+            var glowLeft = currentX - GlowWidth * 0.5;
+            dc.DrawRectangle(CoreAuraBrush, null, new Rect(glowLeft, -4, GlowWidth, panelHeight + 8));
+            dc.DrawRectangle(BottomBloomBrush, null, new Rect(glowLeft + 10, panelHeight * 0.22, GlowWidth - 20, panelHeight * 0.92));
+
+            // 2. Physically stationary halftone dot matrix with smooth elliptical text-safe avoidance around tab labels
+            var minCol = Math.Max(0, (int)Math.Floor((currentX - LightRadiusX) / DotPitch));
+            var maxCol = Math.Min((int)Math.Floor(panelWidth / DotPitch), (int)Math.Ceiling((currentX + LightRadiusX) / DotPitch));
+            var centerY = panelHeight * 0.56;
+            var textCenterY = panelHeight * 0.5;
+            var startY = (panelHeight % DotPitch) * 0.5;
+            var maxPaletteIdx = DotAlphaPalette.Length - 1;
+
+            for (var col = minCol; col <= maxCol; col++)
+            {
+                var gx = col * DotPitch + 2.75;
+                var dx = gx - currentX;
+                var nx = dx / LightRadiusX;
+                var nx2 = nx * nx;
+                if (nx2 >= 1.0) continue;
+
+                var slotIdx = Math.Clamp((int)(gx / slotWidth), 0, slotCount - 1);
+                var tx = (gx - (slotIdx + 0.5) * slotWidth) / textRx;
+                var tx2 = tx * tx;
+
+                for (var gy = startY + 2.0; gy < panelHeight - 1.0; gy += DotPitch)
+                {
+                    var dy = gy - centerY;
+                    var ny = dy / LightRadiusY;
+                    var distSq = nx2 + ny * ny;
+                    if (distSq >= 1.0) continue;
+
+                    // Optical text-safe cushion: clear behind character strokes, smoothly feathering into surrounding dots
+                    var ty = (gy - textCenterY) / textRy;
+                    var tdSq = tx2 + ty * ty;
+                    if (tdSq <= TextClearInnerSq) continue;
+
+                    double textMask;
+                    if (tdSq < TextClearOuterSq)
+                    {
+                        var s = (Math.Sqrt(tdSq) - TextClearInner) / (TextClearOuter - TextClearInner);
+                        textMask = s * s * (3.0 - 2.0 * s);
+                    }
+                    else
+                    {
+                        textMask = 1.0;
+                    }
+
+                    var dist = Math.Sqrt(distSq);
+                    // Subtle radial optical ripple so stationary dots gently breathe & shimmer alive
+                    var ripple = 0.88 + 0.12 * Math.Sin(t * 2.6 - dist * 4.4 + col * 0.22);
+                    var falloff = Math.Pow(1.0 - dist, 1.38) * boost * ripple * textMask;
+                    if (falloff <= 0.05) continue;
+
+                    var radius = 0.36 + 1.34 * Math.Min(1.0, falloff);
+                    var paletteIdx = Math.Clamp((int)(falloff * maxPaletteIdx), 0, maxPaletteIdx);
+                    dc.DrawEllipse(DotAlphaPalette[paletteIdx], null, new Point(gx, gy), radius, radius);
+                }
+            }
+        }
+
+        private static SolidColorBrush[] BuildDotAlphaPalette()
         {
-            Center = new Point(0.18, 0.0),
-            GradientOrigin = new Point(0.18, 0.0),
-            RadiusX = 0.72,
-            RadiusY = 0.95,
-            GradientStops = new GradientStopCollection
+            const int steps = 20;
+            var palette = new SolidColorBrush[steps];
+            for (var i = 0; i < steps; i++)
             {
-                new(Color.FromArgb(0x22, PrismCobalt.R, PrismCobalt.G, PrismCobalt.B), 0.0),
-                new(Color.FromArgb(0x10, PrismIris.R, PrismIris.G, PrismIris.B), 0.48),
-                new(Color.FromArgb(0x00, Tonal1.R, Tonal1.G, Tonal1.B), 1.0)
+                var frac = (i + 1.0) / steps;
+                var alpha = (byte)Math.Clamp((int)(frac * 245), 10, 245);
+                var r = (byte)(0xB2 + (int)((0xF5 - 0xB2) * frac));
+                var g = (byte)(0xC8 + (int)((0xF8 - 0xC8) * frac));
+                var b = (byte)0xFF;
+                palette[i] = FreezeBrush(Color.FromArgb(alpha, r, g, b));
             }
-        };
-        brush.Freeze();
-        return brush;
-    }
+            return palette;
+        }
 
-    private static SolidColorBrush FreezeBrush(Color color)
-    {
-        var brush = new SolidColorBrush(color);
-        brush.Freeze();
-        return brush;
-    }
+        private static RadialGradientBrush BuildCoreAuraBrush()
+        {
+            var brush = new RadialGradientBrush
+            {
+                Center = new Point(0.5, 0.62),
+                GradientOrigin = new Point(0.5, 0.62),
+                RadiusX = 0.50,
+                RadiusY = 0.56,
+                GradientStops = new GradientStopCollection
+                {
+                    new(Color.FromArgb(0x6E, 0x6B, 0x8A, 0xF5), 0.0),
+                    new(Color.FromArgb(0x36, 0x4E, 0x72, 0xDC), 0.48),
+                    new(Color.FromArgb(0x12, 0x38, 0xBD, 0xF8), 0.78),
+                    new(Colors.Transparent, 1.0)
+                }
+            };
+            brush.Freeze();
+            return brush;
+        }
 
-    private static Style BuildMinimalDarkScrollBarStyle()
-    {
-        const string xaml = """
-            <Style xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-                   xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-                   TargetType="{x:Type ScrollBar}">
-                <Setter Property="Background" Value="Transparent"/>
-                <Setter Property="BorderThickness" Value="0"/>
-                <Setter Property="Width" Value="8"/>
-                <Setter Property="MinWidth" Value="8"/>
-                <Setter Property="Template">
-                    <Setter.Value>
-                        <ControlTemplate TargetType="{x:Type ScrollBar}">
-                            <Grid Background="Transparent" SnapsToDevicePixels="True">
-                                <Track x:Name="PART_Track" IsDirectionReversed="True" Focusable="False">
-                                    <Track.DecreaseRepeatButton>
-                                        <RepeatButton Command="ScrollBar.PageUpCommand" Focusable="False" IsTabStop="False">
-                                            <RepeatButton.Template>
-                                                <ControlTemplate TargetType="{x:Type RepeatButton}">
-                                                    <Border Background="Transparent"/>
-                                                </ControlTemplate>
-                                            </RepeatButton.Template>
-                                        </RepeatButton>
-                                    </Track.DecreaseRepeatButton>
-                                    <Track.Thumb>
-                                        <Thumb MinHeight="24">
-                                            <Thumb.Template>
-                                                <ControlTemplate TargetType="{x:Type Thumb}">
-                                                    <Border x:Name="pill" CornerRadius="3" Margin="1,2,1,2" Background="#5894A3B8" SnapsToDevicePixels="True"/>
-                                                    <ControlTemplate.Triggers>
-                                                        <Trigger Property="IsMouseOver" Value="True">
-                                                            <Setter TargetName="pill" Property="Background" Value="#8CCBD5E1"/>
-                                                        </Trigger>
-                                                        <Trigger Property="IsDragging" Value="True">
-                                                            <Setter TargetName="pill" Property="Background" Value="#B8E2E8F0"/>
-                                                        </Trigger>
-                                                    </ControlTemplate.Triggers>
-                                                </ControlTemplate>
-                                            </Thumb.Template>
-                                        </Thumb>
-                                    </Track.Thumb>
-                                    <Track.IncreaseRepeatButton>
-                                        <RepeatButton Command="ScrollBar.PageDownCommand" Focusable="False" IsTabStop="False">
-                                            <RepeatButton.Template>
-                                                <ControlTemplate TargetType="{x:Type RepeatButton}">
-                                                    <Border Background="Transparent"/>
-                                                </ControlTemplate>
-                                            </RepeatButton.Template>
-                                        </RepeatButton>
-                                    </Track.IncreaseRepeatButton>
-                                </Track>
-                            </Grid>
-                        </ControlTemplate>
-                    </Setter.Value>
-                </Setter>
-            </Style>
-            """;
-        var style = (Style)System.Windows.Markup.XamlReader.Parse(xaml);
-        style.Seal();
-        return style;
+        private static RadialGradientBrush BuildBottomBloomBrush()
+        {
+            var brush = new RadialGradientBrush
+            {
+                Center = new Point(0.5, 0.88),
+                GradientOrigin = new Point(0.5, 0.88),
+                RadiusX = 0.48,
+                RadiusY = 0.55,
+                GradientStops = new GradientStopCollection
+                {
+                    new(Color.FromArgb(0xA8, 0xC8, 0xDA, 0xFF), 0.0),
+                    new(Color.FromArgb(0x5A, 0x7A, 0x98, 0xFF), 0.42),
+                    new(Colors.Transparent, 1.0)
+                }
+            };
+            brush.Freeze();
+            return brush;
+        }
     }
 }

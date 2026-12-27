@@ -49,38 +49,41 @@ internal static class ViewRegionInspectService
         return new(RevitCommandRouter.Identity(doc), RevitCommandRouter.Revision(doc), doc.PathName,
             doc.IsModified, view.UniqueId, view.CropBoxActive, view.CropBoxVisible,
             annotationCrop,
-            Point(box.Min), Point(box.Max), Point(frame.Origin), Point(frame.BasisX), Point(frame.BasisY), Point(frame.BasisZ), insets);
+            Point(box.Min), Point(box.Max), Point(frame.Origin), Point(frame.BasisX), Point(frame.BasisY), Point(frame.BasisZ), insets, view.Scale);
     }
 
     private const string TransactionName = "Revit-Auto Region Snapshot";
 
-    private static void TemporaryExport(Document doc, View view, Rules.Request request,
-        Rules.State before, Rules.Crop crop, string folder)
+    private static Rules.State TemporaryExport(Document doc, View view, Rules.Request request,
+        Rules.State before, Rules.Crop crop, string folder, ref bool restored)
     {
         using var tx = new Transaction(doc, TransactionName);
         if (tx.Start() != TransactionStatus.Started) throw Unsupported("Temporary crop transaction could not start.");
         try
         {
             tx.SetFailureHandlingOptions(tx.GetFailureHandlingOptions().SetClearAfterRollback(true));
+            if (request.TemporaryScale is int scale && scale != before.Scale) view.Scale = scale;
             if (!view.CropBoxActive) view.CropBoxActive = true;
             if (view.CropBoxVisible) view.CropBoxVisible = false;
-            // Keep distant annotations from forcing the export back to full-view extents.
-            if (before.AnnotationCrop == 0)
-            {
-                var annotation = view.get_Parameter(BuiltInParameter.VIEWER_ANNOTATION_CROP_ACTIVE);
-                if (annotation is null || annotation.IsReadOnly || !annotation.Set(1))
-                    throw Unsupported("Cannot restrict annotation extents for this view.");
-            }
+            doc.Regenerate();
+            var active = Capture(doc, view);
+            var local = Rules.ToActiveFrame(before, active, crop);
             using var target = new BoundingBoxXYZ
             {
-                Min = new XYZ(crop.MinX, crop.MinY, before.Min.Z),
-                Max = new XYZ(crop.MaxX, crop.MaxY, before.Max.Z)
+                Min = new XYZ(local.MinX, local.MinY, active.Min.Z),
+                Max = new XYZ(local.MaxX, local.MaxY, active.Max.Z)
             };
             view.CropBox = target;
-            if (before.AnnotationInsets != null)
+            // An uncropped plan can expose its annotation controls only after
+            // CropBoxActive is enabled. Preserve the original snapshot for rollback.
+            if (Rules.NeedsAnnotationCrop(before, active))
             {
                 doc.Regenerate();
                 using var manager = view.GetCropRegionShapeManager();
+                var annotation = view.get_Parameter(BuiltInParameter.VIEWER_ANNOTATION_CROP_ACTIVE);
+                if (annotation?.AsInteger() != 1 &&
+                    (annotation is null || annotation.IsReadOnly || !annotation.Set(1)))
+                    throw Unsupported("Cannot restrict annotation extents for this view.");
                 manager.LeftAnnotationCropOffset = Rules.AnnotationPadding;
                 manager.RightAnnotationCropOffset = Rules.AnnotationPadding;
                 manager.TopAnnotationCropOffset = Rules.AnnotationPadding;
@@ -89,8 +92,12 @@ internal static class ViewRegionInspectService
             doc.Regenerate();
             // A template, scope box or unsupported crop must never yield a mislabeled full-frame PNG.
             var actual = Capture(doc, view);
-            if (!Rules.MatchesCrop(before, actual, crop))
-                throw Unsupported("Native crop readback differs from the requested region.");
+            if (actual.Scale != (request.TemporaryScale ?? before.Scale))
+                throw Unsupported("The requested scale was overridden by Revit or a view template.");
+            if (!Rules.MatchesCrop(before, active, actual, crop))
+                throw Unsupported($"Native crop readback differs from the requested region. Target {crop}, " +
+                    $"active {local}, returned {actual.Min} .. {actual.Max}, origin {before.Origin} -> {actual.Origin}, " +
+                    $"active={actual.Active}, visible={actual.Visible}, annotation={before.AnnotationCrop}->{active.AnnotationCrop}->{actual.AnnotationCrop}, insets={actual.AnnotationInsets}.");
 
             Directory.CreateDirectory(folder);
             using var options = new ImageExportOptions
@@ -108,6 +115,7 @@ internal static class ViewRegionInspectService
             };
             options.SetViewsAndSheets([view.Id]);
             doc.ExportImage(options);
+            return actual;
         }
         finally
         {
@@ -120,6 +128,7 @@ internal static class ViewRegionInspectService
                 DocumentChangeJournal.ProvesSingleEmptyRollback(
                     RevitCommandRouter.ChangeDetails(doc, before.Revision, 2), TransactionName);
             Rules.VerifyRollback(before, after, true, emptyRollback);
+            restored = true;
         }
     }
 
@@ -130,15 +139,25 @@ internal static class ViewRegionInspectService
         if (doc.IsFamilyDocument || doc.IsReadOnly || doc.IsModifiable)
             throw Unsupported("Region inspection requires an idle project supporting temporary changes.");
         var folder = Path.Combine(RuntimeFiles.Root, "exports", Guid.NewGuid().ToString("N"));
+        var restored = false;
         try
         {
             var view = ReadView(doc, request.ViewId);
             var name = view.Name;
             var before = Capture(doc, view);
-            var crop = Rules.ComputeSubCrop(before.Min.X, before.Min.Y, before.Max.X, before.Max.Y, request.Region);
+            var crop = Rules.ResolveCrop(request, before);
+            if (request.CropBoundsMm != null)
+            {
+                using var box = view.CropBox;
+                using var frame = box.Transform;
+                foreach (var x in new[] { crop.MinX, crop.MaxX })
+                    foreach (var y in new[] { crop.MinY, crop.MaxY })
+                        if (!XYZ.IsWithinLengthLimits(frame.OfPoint(new XYZ(x, y, 0))))
+                            throw Unsupported("The requested crop exceeds Revit design limits.");
+            }
             if (Math.Min(crop.MaxX - crop.MinX, crop.MaxY - crop.MinY) <= doc.Application.ShortCurveTolerance)
                 throw Unsupported("Region is too small for a native crop.");
-            TemporaryExport(doc, view, request, before, crop, folder);
+            var exported = TemporaryExport(doc, view, request, before, crop, folder, ref restored);
 
             var files = Directory.GetFiles(folder, "*.png");
             if (files.Length != 1) throw new BridgeException("export_failed", "Expected exactly one PNG.");
@@ -148,21 +167,24 @@ internal static class ViewRegionInspectService
             var (width, height) = Rules.ReadPngSize(header);
             var mapped = new Rules.Crop(JsonDefaults.InternalToMm(crop.MinX), JsonDefaults.InternalToMm(crop.MinY),
                 JsonDefaults.InternalToMm(crop.MaxX), JsonDefaults.InternalToMm(crop.MaxY));
+            var revisionAfter = RevitCommandRouter.Revision(doc);
             return new
             {
-                documentIdentity = before.Identity, documentRevision = before.Revision,
+                documentIdentity = before.Identity, documentRevision = before.Revision, documentRevisionAfter = revisionAfter,
                 viewId = request.ViewId, viewName = name, region = request.Region,
-                mappedCropBoundsMm = mapped, coordinateFrame = "crop-local-lower-left",
-                annotationPaddingPaperMm = before.AnnotationInsets == null ? 0 : JsonDefaults.InternalToMm(Rules.AnnotationPadding),
+                mappedCropBoundsMm = mapped, coordinateFrame = "crop-local-lower-left", viewScale = exported.Scale,
+                annotationPaddingPaperMm = exported.AnnotationInsets == null ? 0 : JsonDefaults.InternalToMm(Rules.AnnotationPadding),
                 file = files[0], widthPixels = width, heightPixels = height, fileBytes = image.Length,
-                viewRestored = true, modelRevisionUnchanged = true, savedModel = false, stateVerified = true
+                viewRestored = true, modelStateUnchanged = true, modelRevisionUnchanged = revisionAfter == before.Revision,
+                emptyRollbackVerified = revisionAfter != before.Revision, savedModel = false, stateVerified = true
             };
         }
         catch (Exception error)
         {
             throw new BridgeException((error as BridgeException)?.Code ?? "region_inspection_failed", error.Message,
-                new { stateVerified = false, viewId = request.ViewId, outputDirectory = folder,
-                    partialFilesMayExist = true, retryAutomatically = false, savedModel = false });
+                new { stateVerified = restored, viewRestored = restored, viewId = request.ViewId, outputDirectory = folder,
+                    documentRevisionAfter = RevitCommandRouter.Revision(doc), partialFilesMayExist = Directory.Exists(folder),
+                    retryAutomatically = false, savedModel = false });
         }
     }
 }

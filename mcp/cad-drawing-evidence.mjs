@@ -49,24 +49,23 @@ function normalizeTextValue(raw) {
 
 function indexRecords(structRecords) {
   const byHandle = new Map();
+  const sources = new Set();
   const textsBySource = new Map();
   const openCapsBySource = new Map();
   const axesBySource = new Map();
-  const insertsBySourceHandle = new Map();
 
   for (const r of structRecords) {
     if (!r || typeof r !== 'object') continue;
     const src = r.cadSourceIndex ?? 0;
+    sources.add(src);
     const h = typeof r.h === 'string' ? r.h.toUpperCase() : '';
     const t = String(r.t ?? '').toUpperCase();
     const l = String(r.l ?? '');
-    if (h) {
+    if (h && ['LINE','TEXT','MTEXT','CIRCLE','LWPOLYLINE','POLYLINE','INSERT'].includes(t)) {
       const key = `${src}:${h}:${t}`;
-      if (!byHandle.has(key)) byHandle.set(key, []);
-      byHandle.get(key).push(r);
-      const anyKey = `${h}:${t}`;
-      if (!byHandle.has(anyKey)) byHandle.set(anyKey, []);
-      byHandle.get(anyKey).push(r);
+      // An expanded block may repeat its parent handle. Never select the
+      // first child as though the handle located a unique edge or annotation.
+      byHandle.set(key, byHandle.has(key) ? null : r);
     }
     if ((t === 'TEXT' || t === 'MTEXT') && Array.isArray(r.p) && r.p.length >= 2 && Number.isFinite(r.p[0]) && Number.isFinite(r.p[1])) {
       if (!textsBySource.has(src)) textsBySource.set(src, []);
@@ -82,22 +81,22 @@ function indexRecords(structRecords) {
       if (!axesBySource.has(src)) axesBySource.set(src, []);
       axesBySource.get(src).push(r);
     }
-    if (t === 'INSERT' && h) {
-      insertsBySourceHandle.set(`${src}:${h}`, r);
-      if (!insertsBySourceHandle.has(h)) insertsBySourceHandle.set(h, r);
-    }
   }
-  return { byHandle, textsBySource, openCapsBySource, axesBySource, insertsBySourceHandle };
+  const soleSource = sources.size === 1 ? sources.values().next().value : null;
+  return { byHandle, textsBySource, openCapsBySource, axesBySource, soleSource };
 }
 
 function lookupRaw(index, src, handle, type) {
   if (!handle) return null;
   const h = String(handle).toUpperCase();
-  const exact = src != null ? index.byHandle.get(`${src}:${h}:${type}`) : null;
-  if (exact?.length === 1) return exact[0];
-  const fallback = index.byHandle.get(`${h}:${type}`);
-  if (fallback?.length === 1) return fallback[0];
-  return exact?.[0] ?? fallback?.[0] ?? null;
+  const source = src ?? index.soleSource;
+  if (source == null) return null;
+  const row = index.byHandle.get(`${source}:${h}:${type}`);
+  if (!row) return null;
+  const point = p => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]);
+  if (type === 'LINE' && (!point(row.p1) || !point(row.p2))) return null;
+  if ((type === 'TEXT' || type === 'MTEXT') && !point(row.p)) return null;
+  return row;
 }
 
 function verifyBeamSectionEvidence(index, elementMatching, memberEndpoints) {
@@ -114,7 +113,7 @@ function verifyBeamSectionEvidence(index, elementMatching, memberEndpoints) {
     const rawLines = edgeHandles
       .map(h => lookupRaw(index, b.sourceIndex, h, 'LINE'))
       .filter(Boolean);
-    const src = rawLines[0]?.cadSourceIndex ?? b.sourceIndex ?? 0;
+    const src = b.sourceIndex ?? index.soleSource;
 
     const edgeLines = rawLines.map(ln => {
       const dx = ln.p2[0] - ln.p1[0];
@@ -267,6 +266,7 @@ function verifyBeamSectionEvidence(index, elementMatching, memberEndpoints) {
 
     results.push({
       elementId: b.elementId,
+      sourceIndex: src,
       floorKey: b.floorKey,
       sectionStatus: b.sectionStatus,
       cadSection: b.cadSection,
@@ -321,7 +321,7 @@ function verifyFoundationEvidence(index, foundationMatching) {
       const minY = Math.min(...ys), maxY = Math.max(...ys);
       const enclosed = cadOnlyPiles.filter(({ row, idx }) => {
         if (explained.has(idx)) return false;
-        if ((row.sourceIndex ?? 0) !== src && src !== 0 && row.sourceIndex != null) return false;
+        if ((row.sourceIndex ?? index.soleSource) !== src) return false;
         const [x, y] = row.cadXYMm;
         return x >= minX - 50 && x <= maxX + 50 && y >= minY - 50 && y <= maxY + 50;
       });
@@ -548,7 +548,7 @@ function verifyFoundationEvidence(index, foundationMatching) {
         const groupAnchors = cl.members.map(m => {
           usedAnchorKeys.add(m.key);
           for (const idx of m.rowIndices) explained.add(idx);
-          const rawIns = index.insertsBySourceHandle.get(`${src}:${m.handle}`) ?? index.insertsBySourceHandle.get(m.handle) ?? null;
+          const rawIns = lookupRaw(index,src,m.handle,'INSERT');
           const capItem = m.items.find(it => it.kind === 'cap');
           const pileItem = m.items.find(it => it.kind === 'pile');
           return {

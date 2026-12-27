@@ -7,7 +7,8 @@ internal readonly record struct AuditWallGeometry(
     double StartXMm, double StartYMm, double EndXMm, double EndYMm, string TypeName = "",
     bool IsCurtainWall = false, int CurtainPanelCount = 0, int CurtainMullionCount = 0,
     (double X, double Y, double NormalX, double NormalY)? ExteriorFace = null,
-    bool? IsFacadeCandidate = null, bool IsInteriorFunction = false, bool IsFinishedExteriorType = false);
+    bool? IsFacadeCandidate = null, bool IsInteriorFunction = false, bool IsFinishedExteriorType = false,
+    long? RectangularStructuralTypeId = null);
 
 internal readonly record struct CurtainWallAxisPoint(double XMm, double YMm, double ZMm);
 internal sealed record CurtainWallAuditGeometry(
@@ -995,6 +996,27 @@ internal static class ArchitecturalGeometryAuditRules
             unjoinedWallRoofOverlaps.Count, steelGeometry);
     }
 
+    // A deliberately unjoined shear-wall return can be supported across its
+    // entire end face, even though the two location lines never intersect.
+    internal static bool StructuralButtContact(AuditWallGeometry a, AuditWallGeometry b)
+    {
+        const double tol = 0.1;
+        if (a.RectangularStructuralTypeId is not > 0 || a.RectangularStructuralTypeId != b.RectangularStructuralTypeId ||
+            a.ElementId == b.ElementId || a.BaseLevelId != b.BaseLevelId ||
+            Math.Abs(a.BaseZMm - b.BaseZMm) > tol || Math.Abs(a.TopZMm - b.TopZMm) > tol ||
+            !(a.ThicknessMm > 0 && b.ThicknessMm > 0)) return false;
+        var ax = a.EndXMm - a.StartXMm; var ay = a.EndYMm - a.StartYMm;
+        var bx = b.EndXMm - b.StartXMm; var by = b.EndYMm - b.StartYMm;
+        var la = Math.Sqrt(ax*ax + ay*ay); var lb = Math.Sqrt(bx*bx + by*by);
+        if (!(la > 0 && lb > 0) || Math.Abs(ax*bx + ay*by) > 1e-6 * la * lb) return false;
+        var x = (b.StartXMm + b.EndXMm - a.StartXMm - a.EndXMm) / 2;
+        var y = (b.StartYMm + b.EndYMm - a.StartYMm - a.EndYMm) / 2;
+        var alongA = Math.Abs(ax*x + ay*y) / la;
+        var alongB = Math.Abs(bx*x + by*y) / lb;
+        return (Math.Abs(2*alongA - la - b.ThicknessMm) <= 2*tol && 2*alongB + a.ThicknessMm <= lb + 2*tol) ||
+               (Math.Abs(2*alongB - lb - a.ThicknessMm) <= 2*tol && 2*alongA + b.ThicknessMm <= la + 2*tol);
+    }
+
     private static List<WallToWallEndpointGapFinding> CheckWallToWallEndpointGaps(
         IReadOnlyList<AuditWallGeometry> walls,
         IReadOnlyList<AuditColumnGeometry> columns)
@@ -1024,6 +1046,8 @@ internal static class ArchitecturalGeometryAuditRules
                     var dist = PointToSegmentDistMm(px, py, ow.StartXMm, ow.StartYMm, ow.EndXMm, ow.EndYMm);
                     var halfOther = (double.IsFinite(ow.ThicknessMm) && ow.ThicknessMm > 0 ? ow.ThicknessMm : 200.0) / 2.0;
                     var clear = Math.Max(0.0, dist - halfOther);
+                    if (clear >= MinWallToWallClearGapMm && clear <= MaxWallToWallClearGapMm &&
+                        StructuralButtContact(w, ow)) continue;
                     if (clear < minClear)
                     {
                         minClear = clear;
@@ -1076,7 +1100,8 @@ internal static class ArchitecturalGeometryAuditRules
             if (len > 1200.0 || len < 1.0) continue;
             var sc = EndpointConnected(w, w.StartXMm, w.StartYMm);
             var ec = EndpointConnected(w, w.EndXMm, w.EndYMm);
-            if ((!sc && !ec) || ((!sc || !ec) && len <= 850.0 && !hostedWallIds.Contains(w.ElementId)))
+            if (((!sc && !ec) || ((!sc || !ec) && len <= 850.0 && !hostedWallIds.Contains(w.ElementId))) &&
+                !(w.RectangularStructuralTypeId.HasValue && fullWalls.Any(other => StructuralButtContact(w, other))))
                 stubs.Add(new IsolatedShortWallStubFinding(w.ElementId, Math.Round(len, 1), sc, ec));
         }
 

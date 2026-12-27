@@ -356,18 +356,20 @@ export function parseSlabCallout(rawText) {
 // 2. Built-in Fallback Grid Extractor (used when called standalone)
 // ---------------------------------------------------------------------------
 
-function normalizeGridLabel(raw) {
-  const s = cleanStructCadText(raw).toUpperCase().replace(/\s+/g, '');
-  if (!s || s.length > 6) return null;
-  if (/^(?:[1-9]\d?|[A-Z]|[1-9]\d?\/[1-9A-Z]|[A-Z]\/[1-9])$/.test(s)) return s;
-  return null;
+const NON_GRID_CODES = new Set('WC EL UP DN FL RL GL OK NO ID AC DC PE TV AV FM MQ KZ KL LL GZ JL QL XL DL ML BY PM BG CAD CL EQ IN ON OF TO MM CM KM'.split(' '));
+
+export function normalizeGridLabel(raw, allowBuilding = false) {
+  const name = cleanStructCadText(raw).normalize('NFKC').toUpperCase().replace(/\s+/g,'');
+  if (!name || name.length > 10) return null;
+  const tail = allowBuilding ? name.replace(/^\d{1,3}[-－]/,'') : name;
+  if (NON_GRID_CODES.has(tail)) return null;
+  return /^(?:[1-9]\d?|[A-Z]{1,2}|\d{1,2}\/[A-Z0-9]{1,2}|[A-Z]\/\d{1,2}|0[A-Z0-9])$/.test(tail) ? name : null;
 }
 
-function classifyGridAxis(label) {
-  if (/^\d+(?:\/\d+)?$/.test(label)) return 'vertical';
-  if (/^[A-Z](?:\/\d+)?$/.test(label)) return 'horizontal';
-  if (/^\d+\/[A-Z]$/.test(label)) return 'horizontal';
-  return 'unknown';
+export function classifyGridAxis(label) {
+  const suffix = label.replace(/^\d{1,3}-/,'');
+  if (/^\d+(?:\/\d+)?$/.test(suffix)) return 'vertical';
+  return /^(?:(?:\d+\/)?[A-Z]{1,2}|0[A-Z]|[A-Z]\/\d+)$/.test(suffix) ? 'horizontal' : null;
 }
 
 function defaultExtractGridSystem(frameRecords) {
@@ -383,7 +385,7 @@ function defaultExtractGridSystem(frameRecords) {
     if (!pt) continue;
     if (!/AXIS|AXISO|GRID|DOTE/i.test(bn) && !/AXIS|轴号/i.test(normalizeLayer(r))) continue;
     for (const attr of r.a) {
-      const lbl = normalizeGridLabel(attr?.val);
+      const lbl = normalizeGridLabel(attr?.val ?? attr?.value, true);
       if (!lbl) continue;
       const axis = classifyGridAxis(lbl);
       if (axis === 'vertical') {
@@ -409,7 +411,7 @@ function defaultExtractGridSystem(frameRecords) {
       if (t === 'CIRCLE' && Number.isFinite(r.r) && r.r >= 100 && r.r <= 2500) {
         circles.push({ x: pt[0], y: pt[1], r: r.r });
       } else if (t === 'TEXT' || t === 'MTEXT') {
-        const lbl = normalizeGridLabel(r.v ?? r.text);
+        const lbl = normalizeGridLabel(r.v ?? r.text, /axis|grid|轴/i.test(normalizeLayer(r)));
         if (lbl) texts.push({ x: pt[0], y: pt[1], lbl });
       }
     }
@@ -457,7 +459,7 @@ function defaultExtractGridSystem(frameRecords) {
 
 const CN_NUM = { 零: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 首: 1, 底: 1 };
 
-function parseCnNum(tok) {
+export function parseCnNum(tok) {
   const s = String(tok || '').trim();
   if (/^\d+$/.test(s)) return Number(s);
   if (s === '十') return 10;
@@ -475,10 +477,94 @@ function basementFloorKey(text) {
   return number > 0 ? `B${number}` : null;
 }
 
+// "三、二十三" names two storeys. A range separator expands only its
+// endpoints, even in a mixed title such as "四~二十二、二十四层".
+export function planStoreys(text) {
+  const normalized = text.normalize('NFKC').replace(/\s+/gu,'');
+  const m = /(?<![B\d.地下负])([首底一二三四五六七八九十两\d]+(?:(?:层|F)?[、,~－—–至到-][首底一二三四五六七八九十两\d]+)+)(?:层|F\b)/iu.exec(normalized);
+  if (!m) return null;
+  const ids = new Set(), keys = [];
+  for (const part of m[1].replace(/[层F]/giu,'').split(/[、,]/u)) {
+    const pair = part.split(/[~－—–至到-]/u).map(parseCnNum);
+    const [a,b=a] = pair;
+    if (pair.length > 2 || !a || !b || b < a || b > 99) return null;
+    keys.push(a===b ? a+'F' : a+'F-'+b+'F');
+    for (let i=a;i<=b;i++) ids.add(i);
+  }
+  return { floorKey:keys.join(','), floors:[...ids].map(n=>n+'F'), sortOrder:Math.min(...ids) };
+}
+
+// Some title fonts export the left endpoint and the range mark as separate
+// TEXT entities. Only use unambiguous neighbours on the same drawn baseline.
+export function planCaptionReader(records) {
+  const rows = new Map();
+  const key = r => [r.cadSourceIndex ?? r.__src ?? '',r.l ?? r.layer,r.p[1],r.ht].join('|');
+  const eligible = r => r?.t==='TEXT' && Array.isArray(r.p) && r.ht>0 && !r.fb && Math.abs(r.r ?? 0)<0.01;
+  for (const r of records) {
+    if (!eligible(r) || !/^(?:[首一二三四五六七八九十两\d]{1,3}|[~～至到－—–-]|\d{1,3}#)$/u.test(r.v?.trim?.() ?? '')) continue;
+    const k=key(r);
+    if (!rows.has(k)) rows.set(k,[]);
+    rows.get(k).push(r);
+  }
+  return r => {
+    const text=r.v ?? r.text ?? '';
+    if (!eligible(r) || !/平面|布置图|配筋图|平法/.test(text)) return text;
+    const near = rows.get(key(r));
+    if (!near) return text;
+    const left = x => near.filter(a=>a.p[0]<x && x-a.p[0]<=1.8*r.ht).sort((a,b)=>b.p[0]-a.p[0]);
+    const [sep,other] = left(r.p[0]);
+    if (!sep || other?.p[0]===sep.p[0]) return text;
+    if (/^\d+#$/.test(sep.v) && /^楼/.test(text)) return sep.v+text;
+    if (!/^[~～至到－—–-]$/u.test(sep.v) || !/^[一二三四五六七八九十两\d]/u.test(text)) return text;
+    const [start,alt] = left(sep.p[0]);
+    return start && alt?.p[0]!==start.p[0] && parseCnNum(start.v) ? start.v+sep.v+text : text;
+  };
+}
+
+// Storey schedules embedded as INSERT text keep a shared parent handle.
+// Read each separately, requiring independent floor, level and height columns.
+// Do not infer a structural datum from a nearby stair or finished-floor note.
+export function structuralStoreyTables(records) {
+  const tables=[],groups=new Map();
+  for (const r of records) {
+    if (!r.fb || !r.h || !['TEXT','MTEXT'].includes(r.t) || !Array.isArray(r.p) || !r.p.slice(0,2).every(Number.isFinite)) continue;
+    const k=JSON.stringify([r.cadSourceIndex??r.__src??0,r.h,r.fb]);
+    if (!groups.has(k)) groups.set(k,[]);
+    groups.get(k).push({v:cleanStructCadText(r.v??r.text).normalize('NFKC').replace(/\s/g,''),x:r.p[0],y:r.p[1],ht:r.ht,id:r.childHandle});
+  }
+  for (const [key,items] of groups) {
+    const headers=[/^层号$/, /^结构标高(?:\(m\))?$/i, /^层高\(m\)$/i].map(re=>items.filter(t=>re.test(t.v)));
+    if (!headers.every(h=>h.length===1)) continue;
+    const [f,z,h]=headers.map(g=>g[0]), pitch=Math.min(z.x-f.x,h.x-z.x);
+    if (!(pitch>0) || !(f.ht>0) || [z,h].some(t=>Math.abs(t.y-f.y)>f.ht)) continue;
+    const rows=[],issues=[];
+    const names=items.filter(t=>Math.abs(t.x-f.x)<pitch*.47 && /^(?:-?[1-9]\d?|屋面层?|楼梯屋面)$/.test(t.v));
+    for (const n of names) {
+      const cells=col=>items.filter(t=>Math.abs(t.x-col.x)<pitch*.47 && Math.abs(t.y-n.y)<f.ht*.6 &&
+        /^(?:[-+±])?\d{1,3}\.\d{2,3}$/.test(t.v));
+      const level=cells(z),height=cells(h);
+      if (level.length!==1 || height.length>1) {issues.push('ambiguous_cells'); continue;}
+      const mm=t=>Math.round(Number(t.v.replace('±',''))*1000);
+      const floorKey=n.v.startsWith('屋面')?'RF':n.v==='楼梯屋面'?'STAIR_RF':n.v.startsWith('-')?'B'+n.v.slice(1):n.v+'F';
+      rows.push({floorKey,elevationMm:mm(level[0]),heightMm:height.length?mm(height[0]):null,
+        handles:[n.id,level[0].id,height[0]?.id].filter(Boolean)});
+    }
+    rows.sort((a,b)=>a.elevationMm-b.elevationMm);
+    if (rows.length<2 || new Set(rows.map(r=>r.floorKey)).size!==rows.length) issues.push('missing_or_repeated_storey');
+    for(let i=1;i<rows.length;i++){
+      const prev=rows[i-1];
+      if (!(prev.heightMm>0) || rows[i].elevationMm-prev.elevationMm!==prev.heightMm) issues.push('height_mismatch');
+    }
+    const [sourceIndex,handle,block]=JSON.parse(key);
+    tables.push({sourceIndex,handle,block,rows,verified:!issues.length,issues:[...new Set(issues)]});
+  }
+  return tables;
+}
+
 export function parseStructuralTitle(rawText) {
   const text = cleanStructCadText(rawText);
   if (!text || text.length < 3 || text.length > 60) return null;
-  if (/[。；]|总说明|设计说明|专篇|目录|详图汇总|修改|移动/u.test(text)) return null;
+  if (/[。；]|总说明|设计说明|专篇|目录|详图汇总|修改|移动|配筋同|同底板|兼作过梁|板厚(?:度)?\s*\d|按.*配筋$|未注明|柱平面定位[：:]/u.test(text)) return null;
 
   // Require an explicit drawing/plan/schedule keyword so stray revision notes ("悬挑楼梯h=250mm", "加梁加柱") never masquerade as plan titles.
   const hasDrawingKeyword = /平面|配筋|施工图|布置图|模板|结构图|剖面|柱表|平法|PLAN|SECTION|FRAMING|SLAB|COLUMN|FOUNDATION|PILE|FOOTING/i.test(text);
@@ -514,15 +600,8 @@ export function parseStructuralTitle(rawText) {
     minElevationMm = Math.round(Number(above[1]) * 1000);
   }
 
-  // Floor range: 一~二层, 3-6层, 3F~5F
-  let m = /([一二三四五六七八九十首\d]+)\s*[~～\-至到]\s*([一二三四五六七八九十\d]+)\s*[层F]/iu.exec(text);
-  if (m) {
-    const a = parseCnNum(m[1]), b = parseCnNum(m[2]);
-    if (a && b && b >= a && b - a <= 40) {
-      for (let i = a; i <= b; i++) floors.push(`${i}F`);
-      floorKey = `${a}F-${b}F`;
-    }
-  }
+  const listed=planStoreys(text);
+  if (listed) ({floors,floorKey}=listed);
   if (!floorKey) {
     const basementKey = basementFloorKey(text);
     if (basementKey) {
@@ -608,6 +687,7 @@ function detectDrawingFrames(records, options) {
   const boxes = [];
   const sheetTitleBlocks = [];
   const captionCandidates = [];
+  const caption = planCaptionReader(records);
 
   for (const r of records) {
     const t = getType(r);
@@ -631,7 +711,7 @@ function detectDrawingFrames(records, options) {
 
     if ((t === 'TEXT' || t === 'MTEXT') && !/修改|修订|REV|CLOUD/i.test(l)) {
       const pt = getRecordPoint(r);
-      const parsed = parseStructuralTitle(r.v ?? r.text);
+      const parsed = parseStructuralTitle(caption(r));
       if (pt && parsed) {
         captionCandidates.push({ ...parsed, x: pt[0], y: pt[1], layer: l, ht: Number(r.ht ?? r.h ?? 0) });
       }

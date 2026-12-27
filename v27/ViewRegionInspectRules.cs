@@ -9,7 +9,7 @@ internal static class ViewRegionInspectRules
     internal sealed record Region(double MinU, double MinV, double MaxU, double MaxV);
     internal sealed record Crop(double MinX, double MinY, double MaxX, double MaxY);
     internal sealed record Request(string DocumentIdentity, long ExpectedRevision, long ViewId,
-        Region Region, int PixelSize, int ResolutionDpi);
+        Region? Region, int PixelSize, int ResolutionDpi, Crop? CropBoundsMm, int? TemporaryScale);
 
     // Value snapshots only: native geometry wrappers can become invalid after rollback.
     internal readonly record struct Point(double X, double Y, double Z);
@@ -17,7 +17,8 @@ internal static class ViewRegionInspectRules
     // Revit minimum on each side, in paper feet (1/8 inch), not model feet.
     internal const double AnnotationPadding = 1d / 96;
     internal sealed record State(string Identity, long Revision, string Path, bool Modified, string ViewUid,
-        bool Active, bool Visible, int? AnnotationCrop, Point Min, Point Max, Point Origin, Point BasisX, Point BasisY, Point BasisZ, Insets? AnnotationInsets = null);
+        bool Active, bool Visible, int? AnnotationCrop, Point Min, Point Max, Point Origin, Point BasisX, Point BasisY, Point BasisZ,
+        Insets? AnnotationInsets = null, int Scale = 100);
 
     internal static void VerifyRollback(State before, State after, bool rolledBack, bool emptyRollback = false)
     {
@@ -31,9 +32,24 @@ internal static class ViewRegionInspectRules
 
     // Revit may recenter the (view-local) frame while setting the crop. Compare the
     // projected corners in the original frame, not unrelated local coordinates.
-    internal static bool MatchesCrop(State before, State actual, Crop expected)
+    internal static Crop ToActiveFrame(State before, State active, Crop expected)
     {
-        if (before.AnnotationInsets != null)
+        if (active.BasisX != before.BasisX || active.BasisY != before.BasisY || active.BasisZ != before.BasisZ)
+            throw Invalid("View orientation changed while activating the crop.");
+        double Shift(Point axis) =>
+            (before.Origin.X - active.Origin.X) * axis.X +
+            (before.Origin.Y - active.Origin.Y) * axis.Y +
+            (before.Origin.Z - active.Origin.Z) * axis.Z;
+        var dx = Shift(before.BasisX); var dy = Shift(before.BasisY);
+        return new(expected.MinX+dx, expected.MinY+dy, expected.MaxX+dx, expected.MaxY+dy);
+    }
+
+    internal static bool NeedsAnnotationCrop(State before, State active) =>
+        before.AnnotationInsets != null || active.AnnotationInsets != null;
+
+    internal static bool MatchesCrop(State before, State active, State actual, Crop expected)
+    {
+        if (NeedsAnnotationCrop(before, active))
         {
             if (actual.AnnotationCrop != 1 || actual.AnnotationInsets is not { } offsets ||
                 new[] { offsets.Left, offsets.Right, offsets.Bottom, offsets.Top }
@@ -44,16 +60,12 @@ internal static class ViewRegionInspectRules
         if (!actual.Active || actual.Visible ||
             actual.BasisX != before.BasisX || actual.BasisY != before.BasisY || actual.BasisZ != before.BasisZ)
             return false;
-        double Shift(Point axis) =>
-            (actual.Origin.X - before.Origin.X) * axis.X +
-            (actual.Origin.Y - before.Origin.Y) * axis.Y +
-            (actual.Origin.Z - before.Origin.Z) * axis.Z;
-        double dx = Shift(before.BasisX), dy = Shift(before.BasisY);
+        var local = ToActiveFrame(before, actual, expected);
         const double toleranceFeet = 1e-7;
-        return Math.Abs(actual.Min.X + dx - expected.MinX) <= toleranceFeet &&
-            Math.Abs(actual.Min.Y + dy - expected.MinY) <= toleranceFeet &&
-            Math.Abs(actual.Max.X + dx - expected.MaxX) <= toleranceFeet &&
-            Math.Abs(actual.Max.Y + dy - expected.MaxY) <= toleranceFeet;
+        return Math.Abs(actual.Min.X - local.MinX) <= toleranceFeet &&
+            Math.Abs(actual.Min.Y - local.MinY) <= toleranceFeet &&
+            Math.Abs(actual.Max.X - local.MaxX) <= toleranceFeet &&
+            Math.Abs(actual.Max.Y - local.MaxY) <= toleranceFeet;
     }
 
     private static BridgeException Invalid(string message) => new("invalid_view_region", message);
@@ -69,17 +81,31 @@ internal static class ViewRegionInspectRules
 
     internal static Request Parse(JsonElement args)
     {
-        Strict(args, "documentIdentity", "expectedRevision", "viewId", "region", "pixelSize", "resolutionDpi");
+        Strict(args, "documentIdentity", "expectedRevision", "viewId", "region", "cropBoundsMm", "temporaryScale", "pixelSize", "resolutionDpi");
         var identity = JsonDefaults.String(args, "documentIdentity");
         if (string.IsNullOrWhiteSpace(identity) || identity.Length > 200 || identity.Trim() != identity ||
             JsonDefaults.Int64(args, "expectedRevision") is not long revision || revision is < 0 or > MaxSafeInteger ||
             JsonDefaults.Int64(args, "viewId") is not long viewId || viewId is <= 0 or > MaxSafeInteger)
             throw Invalid("Specify the exact document identity, nonnegative revision and positive view id.");
-        var values = JsonDefaults.Get(args, "region");
-        Strict(values, "minU", "minV", "maxU", "maxV");
-        double Read(string key) => JsonDefaults.Double(values, key) ?? throw Invalid("Specify four finite region coordinates.");
-        var region = new Region(Read("minU"), Read("minV"), Read("maxU"), Read("maxV"));
-        Check(region);
+        if (args.TryGetProperty("region", out var uv) == args.TryGetProperty("cropBoundsMm", out var mm))
+            throw Invalid("Specify either region or cropBoundsMm.");
+        Region? region = null;
+        Crop? bounds = null;
+        if (uv.ValueKind != JsonValueKind.Undefined)
+        {
+            Strict(uv, "minU", "minV", "maxU", "maxV");
+            region = new(Read(uv, "minU"), Read(uv, "minV"), Read(uv, "maxU"), Read(uv, "maxV"));
+            Check(region);
+        }
+        else
+        {
+            Strict(mm, "minX", "minY", "maxX", "maxY");
+            bounds = new(Read(mm, "minX"), Read(mm, "minY"), Read(mm, "maxX"), Read(mm, "maxY"));
+            if (bounds.MinX >= bounds.MaxX || bounds.MinY >= bounds.MaxY ||
+                !double.IsFinite(bounds.MaxX - bounds.MinX) || !double.IsFinite(bounds.MaxY - bounds.MinY))
+                throw Invalid("Use increasing finite crop-local bounds in model millimetres.");
+        }
+        static double Read(JsonElement values, string key) => JsonDefaults.Double(values, key) ?? throw Invalid("Specify four finite region coordinates.");
         long Optional(string key, int fallback) => args.TryGetProperty(key, out _)
             ? JsonDefaults.Int64(args, key) ?? throw Invalid(key + " must be an integer.")
             : fallback;
@@ -87,8 +113,16 @@ internal static class ViewRegionInspectRules
         var dpi = Optional("resolutionDpi", 300);
         if (pixels is < 600 or > 4096 || dpi is not (72 or 150 or 300 or 600))
             throw Invalid("Use pixelSize 600..4096 and resolutionDpi 72, 150, 300 or 600.");
-        return new(identity, revision, viewId, region, (int)pixels, (int)dpi);
+        var scale = JsonDefaults.Int64(args, "temporaryScale");
+        if (args.TryGetProperty("temporaryScale", out _) && scale is not (>= 1 and <= 24000))
+            throw Invalid("temporaryScale must be an integer from 1 to 24000.");
+        return new(identity, revision, viewId, region, (int)pixels, (int)dpi, bounds, (int?)scale);
     }
+
+    internal static Crop ResolveCrop(Request request, State before) =>
+        request.CropBoundsMm is { } mm
+            ? new(mm.MinX / 304.8, mm.MinY / 304.8, mm.MaxX / 304.8, mm.MaxY / 304.8)
+            : ComputeSubCrop(before.Min.X, before.Min.Y, before.Max.X, before.Max.Y, request.Region!);
 
     private static void Check(Region region)
     {

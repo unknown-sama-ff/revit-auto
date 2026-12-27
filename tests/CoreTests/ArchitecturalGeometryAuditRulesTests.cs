@@ -4,6 +4,23 @@ internal static class ArchitecturalGeometryAuditRulesTests
 {
     public static void Run(Action<string, Action> test)
     {
+        test("structural wall tee requires full end bearing, equal levels, material type and verified rectangular solids", () =>
+        {
+            var web = new AuditWallGeometry(101,1,-60,2840,200,0,0,0,1700,RectangularStructuralTypeId:71);
+            var cap = new AuditWallGeometry(102,1,-60,2840,200,-200,1800,200,1800,RectangularStructuralTypeId:71);
+            var check = ArchitecturalGeometryAuditRules.Analyze([web,cap],[],[],[],0,0);
+            if (check.IsolatedShortWallStubTotalCount != 0 || check.WallToWallEndpointGapTotalCount != 0)
+                throw new Exception("Flush tee was classified as a detached stub or gap.");
+            foreach (var miss in new[] { cap with { StartYMm=1801,EndYMm=1801 }, cap with { StartXMm=0 },
+                     cap with { BaseZMm=0 }, cap with { RectangularStructuralTypeId=72 },
+                     cap with { RectangularStructuralTypeId=null },cap with { StartYMm=1700,EndYMm=1700 } })
+                if (ArchitecturalGeometryAuditRules.StructuralButtContact(web,miss))
+                    throw new Exception("An unproven joint was accepted.");
+            var isolated = cap with { StartYMm=2050, EndYMm=2050 };
+            var gap = ArchitecturalGeometryAuditRules.Analyze([web,isolated],[],[],[],0,0);
+            if (gap.IsolatedShortWallStubTotalCount==0 || gap.WallToWallEndpointGapTotalCount==0)
+                throw new Exception("True gap was hidden.");
+        });
         test("same-host nominal openings detect overlap without mistaking touching, vertical separation or unknown geometry", () =>
         {
             var host = new AuditWallGeometry(10, 1, 0, 6000, 200, 10000, 5000, 10000, 15000);

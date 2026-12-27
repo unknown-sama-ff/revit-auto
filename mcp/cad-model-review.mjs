@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { buildBoqScopeComparison } from './boq-export.mjs';
-import { writeNewArtifact, readCadGeometry, readCadShardedGeometry, cadPreflightIssue } from './local-files.mjs';
+import { writeNewArtifact, readCadGeometrySource, cadPreflightIssue } from './local-files.mjs';
 import { buildCadDrawingEvidence } from './cad-drawing-evidence.mjs';
 import { extractCadSemantics } from './cad-semantic-extractor.mjs';
 import { buildXlsxWorkbookBuffer } from './xlsx-writer.mjs';
@@ -2711,7 +2711,7 @@ async function cachedDrawing({dwgPath,cacheRoots,workRoot=path.join(REPO_ROOT,'w
       }
       if (isSharded) {
         try {
-          const drawing = await readCadShardedGeometry(manifestPath, {
+          const drawing = await readCadGeometrySource(manifestPath, {
             allowLocalFs,
             expected: { sourceSha256: sha, geometrySha256: m.geometryPartsDigest?.toLowerCase() }
           });
@@ -2742,7 +2742,7 @@ async function cachedDrawing({dwgPath,cacheRoots,workRoot=path.join(REPO_ROOT,'w
             continue;
           }
           const expected = {native,requireCopy:!custom,sourceSha256:sha,geometrySha256:meta?.sha256?.toLowerCase()};
-          const drawing = await readCadGeometry(file,{allowLocalFs,expected});
+          const drawing = await readCadGeometrySource(file,{allowLocalFs,expected});
           if (await sha256FileHex(resolved) !== sha) return {reason:'cad_source_changed'};
           const hit = {geometryJsonlPath:file,manifestPath,sourceSha256:sha,geometrySha256:drawing.geometrySha256};
           return {hit,drawing};
@@ -2859,15 +2859,13 @@ export async function loadCadTakeoffFromPaths({
         };
         jsonlPath = geoPath;
       }
-    } else if (ext !== '.jsonl') {
+    } else if (ext !== '.jsonl' && path.basename(file).toLowerCase() !== 'manifest.json') {
       skippedFiles.push({ file, reason: 'unsupported_extension' });
       continue;
     }
 
     try {
-      drawing ??= expected?.sharded
-        ? await readCadShardedGeometry(jsonlPath, { allowLocalFs, expected })
-        : await readCadGeometry(jsonlPath, { allowLocalFs, expected });
+      drawing ??= await readCadGeometrySource(jsonlPath, {allowLocalFs,expected});
       if (expected && await sha256FileHex(file) !== expected.sourceSha256) {
         skippedFiles.push({file,reason:'cad_source_changed'});
         continue;
@@ -2877,7 +2875,7 @@ export async function loadCadTakeoffFromPaths({
       continue;
     }
     const {records,geometryDigest,geometrySha256,sourceSha256} = drawing;
-    const sharded = Boolean(cached?.sharded || expected?.sharded);
+    const sharded = Boolean(drawing.partCount);
     const partCount = cached?.partCount ?? drawing.partCount;
     if (cached) cacheHits.push({file,...cached});
     if (geometryInputs.has(geometryDigest)) {
@@ -3013,7 +3011,7 @@ export const cadModelReviewSchema = z.object({
   documentIdentity: z.string().min(1).optional(),
   expectedRevision: z.number().int().nonnegative().optional(),
   cadFiles: z.array(z.string().min(1).max(1024)).max(32).optional()
-    .describe('原始 DWG、几何 JSONL 或图纸目录。按文件摘要复用完整预检，叠合板布置图的背景梁柱不重复计量。'),
+    .describe('原始 DWG、几何 JSONL、分卷 manifest.json 或图纸目录。按文件摘要复用完整预检，叠合板布置图的背景梁柱不重复计量。'),
   cadInputDir: z.string().min(1).max(1024).optional().describe('读取该目录直属的图纸，重复路径与重复几何只计一次。'),
   extractDwg: z.boolean().optional().describe('仅在没有可用缓存时启动 DWG 预检。默认关闭。未读取的图纸列入 cadInputs。'),
   dwgTimeoutSeconds: z.number().int().min(30).max(900).optional(),

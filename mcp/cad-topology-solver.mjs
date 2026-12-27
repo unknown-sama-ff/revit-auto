@@ -11,6 +11,64 @@ const doorCategories = new Set(['door', 'double_leaf_door', 'fire_door', 'steel_
   'fire_shutter', 'door_window_combo']);
 const windowCategories = new Set(['window', 'fixed_window', 'casement_window', 'fire_window', 'louver', 'curtain_wall']);
 
+// Tile a closed measured outline with non-overlapping wall strips. The next
+// rectangle must start at the first empty cell. Never return a partial tiling.
+export function decomposeWallOutline(row, {widthMm,origin=[0,0],snapMm=1,toleranceMm=0.15}={}) {
+  const reject=reason=>({segments:[],reason});
+  const points=row?.pts, xy=p=>Array.isArray(p)&&Number.isFinite(p[0])&&Number.isFinite(p[1]);
+  if (!Array.isArray(points)||points.length<4||points.length>64||!points.every(xy)||!xy(origin)
+    || ![widthMm,snapMm,toleranceMm].every(Number.isFinite)||widthMm<=0||snapMm<=0||
+    toleranceMm<0||toleranceMm>Math.min(2,snapMm/2)) return reject('invalid_input');
+  if (row.b?.some?.(n=>n!==0)) return reject('curved_edge');
+  const [a,b]=[points[0],points.at(-1)];
+  if (!(row.c||row.closed)&&Math.hypot(a[0]-b[0],a[1]-b[1])>toleranceMm) return reject('open_outline');
+  let maxSnapMm=0;
+  const pts=points.map(p=>[0,1].map(i=>{
+    const d=p[i]-origin[i],s=Math.round(d/snapMm)*snapMm;
+    maxSnapMm=Math.max(maxSnapMm,Math.abs(d-s));
+    return s;
+  }));
+  if (maxSnapMm>toleranceMm+1e-6) return reject('outside_tolerance');
+  const edges=pts.map((p,i)=>[p,pts[(i+1)%pts.length]]);
+  if (edges.some(([p,q])=>p[0]!==q[0]&&p[1]!==q[1])) return reject('non_orthogonal');
+  const coords=i=>[...new Set(pts.map(p=>p[i]))].sort((l,r)=>l-r);
+  const xs=coords(0),ys=coords(1), nx=xs.length-1, ny=ys.length-1;
+  const area=Math.abs(edges.reduce((sum,[p,q])=>sum+(p[0]-q[0])*p[1],0));
+  if (!area||nx*ny>512) return reject('degenerate_or_complex');
+  const grid=new Uint8Array(nx*ny),segments=[];
+  let filled=0,budget=4096;
+  for (let j=0;j<ny;j++) for (let i=0;i<nx;i++) {
+    if (edges.filter(([p,q])=>p[0]>xs[i]&&(p[1]>ys[j])!==(q[1]>ys[j])).length%2) {
+      grid[j*nx+i]=1;
+      filled+=(xs[i+1]-xs[i])*(ys[j+1]-ys[j]);
+    }
+  }
+  if (Math.abs(filled-area)>0.01) return reject('inconsistent_area');
+  function tile() {
+    const k=grid.indexOf(1);
+    if(k<0) return true;
+    if(--budget<0) return false;
+    const i=k%nx,j=Math.floor(k/nx),x=xs[i],y=ys[j],options=[];
+    for(let u=i+1;u<=nx;u++) for(let v=j+1;v<=ny;v++) {
+      const dx=xs[u]-x,dy=ys[v]-y;
+      if(Math.min(dx,dy)!==widthMm) continue;
+      const cells=[];
+      for(let r=j;r<v;r++) for(let c=i;c<u;c++) cells.push(r*nx+c);
+      if(cells.every(id=>grid[id])) options.push({dx,dy,cells});
+    }
+    for(const {dx,dy,cells} of options.sort((a,b)=>b.dx*b.dy-a.dx*a.dy)) {
+      const [start,end]=dx>=dy?[[x,y+dy/2],[x+dx,y+dy/2]]:[[x+dx/2,y],[x+dx/2,y+dy]];
+      for(const id of cells) grid[id]=0;
+      segments.push({start,end,widthMm,lengthMm:Math.max(dx,dy)});
+      if(tile()) return true;
+      segments.pop();
+      for(const id of cells) grid[id]=1;
+    }
+    return false;
+  }
+  return tile()?{segments,areaMm2:area,maxSnapMm:round3(maxSnapMm),reason:null}:reject('no_exact_cover');
+}
+
 function round2(v) {
   return Math.round(v * 100) / 100;
 }

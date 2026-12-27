@@ -4,7 +4,8 @@ import fs from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
 import { createInterface } from 'node:readline';
 import path from 'node:path';
-import { computeShardedGeometryDigest, permittedPath, readCadShardedGeometry, readCadText } from './local-files.mjs';
+import { computeShardedGeometryDigest, permittedPath, readCadShardedGeometry, readCadText,
+  reviewCadUnreadableTail, visitCadGeometryRows } from './local-files.mjs';
 import { z } from 'zod';
 import { buildStallReceipt, CircuitBreaker, classifyCadConsoleLog } from './stall-recovery.mjs';
 import { reviewGbCadMep } from './cad-gb-mep.mjs';
@@ -1236,7 +1237,8 @@ export async function runShardedCadPreflight({
   const partSummaries = [];
   const seenXrefs = new Set();
   let lastAcceptedManifestPath;
-  let currentWindowLimit = Math.max(1, Math.min(10000, Math.floor(initialWindowLimit)));
+  const windowCeiling = Math.max(1, Math.min(10000, Math.floor(initialWindowLimit)));
+  let currentWindowLimit = windowCeiling, lightWindows = 0;
   let expectedStart = 0;
   let expectedPrevHandle = '';
   let selectedTotal = null;
@@ -1272,6 +1274,7 @@ export async function runShardedCadPreflight({
       const hitRowLimit = await detectGeometryRowLimitFailure(errManifestPath, errManifest, err);
       const hitSizeLimit = /exceeds the 50 MB budget/i.test(`${err?.message || ''}\n${errManifest?.failure || ''}`);
       if ((hitRowLimit || hitSizeLimit) && currentWindowLimit > 1) {
+        lightWindows = 0;
         currentWindowLimit = Math.max(1, Math.floor(currentWindowLimit / 2));
         continue;
       }
@@ -1301,6 +1304,7 @@ export async function runShardedCadPreflight({
     }
     if (gmStat.size > maxPartBytes) {
       if (currentWindowLimit > 1) {
+        lightWindows = 0;
         currentWindowLimit = Math.max(1, Math.floor(currentWindowLimit / 2));
         continue;
       }
@@ -1335,29 +1339,27 @@ export async function runShardedCadPreflight({
         bundleDir, partManifestPath
       });
     }
-    if (w.start !== expectedStart || w.endExclusive <= w.start || w.endExclusive > selectedTotal ||
+    const unreadableTail = w.lastHandle === '' && w.endExclusive === selectedTotal &&
+      pm.selectionEndReached === true && pf.countsByType?.UNREADABLE_ENTITY > 0;
+    if ((!unreadableTail && (typeof w.lastHandle !== 'string' || !/^[0-9A-Fa-f]+$/u.test(w.lastHandle))) ||
+        w.start !== expectedStart || w.endExclusive <= w.start || w.endExclusive > selectedTotal ||
         String(w.previousHandle ?? '') !== expectedPrevHandle || pf.modelSpaceEntityCount !== (w.endExclusive - w.start)) {
       fail('cad_sharded_preflight_continuity_error', `Part ${acceptedParts.length} window continuity or entity count mismatch.`, {
         bundleDir, partManifestPath, expectedStart, expectedPrevHandle, modelWindow: w
       });
     }
 
-    let partRows = 0;
-    const rawGeom = new TextDecoder('utf-8', { fatal: true }).decode(gmBytes);
-    for (const [lineIdx, line] of rawGeom.split(/\r?\n/u).entries()) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      let parsed;
-      try { parsed = JSON.parse(trimmed); } catch { /* do not echo raw text */ }
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        fail('cad_sharded_preflight_invalid_jsonl', `Part ${acceptedParts.length} has invalid JSONL at line ${lineIdx + 1}.`, { bundleDir, partManifestPath });
-      }
-      partRows++;
-      if (parsed.t === 'XREF') {
+    let partRows;
+    try {
+      partRows = visitCadGeometryRows(gmBytes, parsed => {
+        if (parsed.t !== 'XREF') return;
         const key = `${parsed.blockName ?? ''}|${parsed.xrefPath ?? ''}|${parsed.flags ?? ''}`;
         if (seenXrefs.has(key)) deduplicatedXrefRows++;
         else seenXrefs.add(key);
-      }
+      });
+    } catch (err) {
+      if (err.code !== 'cad_geometry_incomplete') throw err;
+      fail('cad_sharded_preflight_invalid_jsonl', `Part ${acceptedParts.length}: ${err.message}`, { bundleDir, partManifestPath });
     }
     if (partRows !== pf.geometryJsonlCount) {
       fail('cad_sharded_preflight_row_mismatch', `Part ${acceptedParts.length} geometry.jsonl row count (${partRows}) differs from preflight.json (${pf.geometryJsonlCount}).`, {
@@ -1388,6 +1390,13 @@ export async function runShardedCadPreflight({
     lastAcceptedManifestPath = partManifestPath;
 
     if (pm.selectionEndReached) break;
+    // A single expanded INSERT can force a tiny window. Regain throughput
+    // only after two small accepted windows. Never change the resume offset.
+    lightWindows = partRows < 30000 && gmBytes.length < maxPartBytes / 5 ? lightWindows + 1 : 0;
+    if (lightWindows >= 2 && currentWindowLimit < windowCeiling && selectedTotal - expectedStart > currentWindowLimit) {
+      currentWindowLimit = Math.min(windowCeiling, currentWindowLimit * (partRows < 3000 ? 4 : 2));
+      lightWindows = 0;
+    }
   }
 
   if (!acceptedParts.length || expectedStart !== selectedTotal) {
@@ -1408,12 +1417,13 @@ export async function runShardedCadPreflight({
   const mergedPreflightSha = createHash('sha256').update(mergedPreflightJson, 'utf8').digest('hex');
 
   const geometryPartsDigest = computeShardedGeometryDigest(acceptedParts);
+  const reviewOnly = acceptedParts.at(-1).lastHandle === '';
   const bundleManifest = {
     schemaVersion: 1,
-    status: 'cad-preflight-sharded-complete-review-logs',
+    status: reviewOnly ? 'cad-preflight-sharded-review-only' : 'cad-preflight-sharded-complete-review-logs',
     sharded: true,
-    coverage: 'model-selection-sharded-complete',
-    fullGeometryCertified: true,
+    coverage: reviewOnly ? 'model-selection-unreadable-tail' : 'model-selection-sharded-complete',
+    fullGeometryCertified: !reviewOnly,
     selectionEndReached: true,
     source: resolvedSource,
     sourceSha256Before: sourceSha256,
@@ -1447,10 +1457,16 @@ export async function runShardedCadPreflight({
   const bundleManifestPath = path.join(bundleDir, 'manifest.json');
   await fs.writeFile(bundleManifestPath, JSON.stringify(bundleManifest, null, 2), 'utf8');
 
-  const verification = await readCadShardedGeometry(bundleManifestPath, {
+  const verifyOptions = {
     allowLocalFs: true,
     expected: { sourceSha256, geometrySha256: geometryPartsDigest }
-  });
+  };
+  if (reviewOnly) {
+    const review = await reviewCadUnreadableTail(bundleManifestPath, verifyOptions);
+    fail('cad_sharded_review_only', '末卷缺少末尾句柄且存在不可读对象。已核对分卷摘要，仅可用于比对，禁止作为完整建模或计量依据。',
+      { manifestPath:bundleManifestPath, review });
+  }
+  const verification = await readCadShardedGeometry(bundleManifestPath, verifyOptions);
   return {
     manifestPath: bundleManifestPath,
     manifest: bundleManifest,
@@ -1460,6 +1476,8 @@ export async function runShardedCadPreflight({
 }
 
 function classifyPreflightFailure(err, manifest) {
+  if (['drawing-already-modified-on-open','drawing-modified-during-extraction'].includes(manifest?.preflightError))
+    return {stallDetected:false,stallReason:manifest.preflightError,recoverableWithDegradedRetry:false};
   const message = `${err?.message || ''}\n${err?.details?.stderr || ''}\n${manifest?.failure || ''}`;
   const logHit = classifyCadConsoleLog(message);
   let stallReason = manifest?.stallReason || null;
@@ -1493,6 +1511,10 @@ function classifyPreflightFailure(err, manifest) {
 function nextActionForPreflightStall(stallReason, manifestPath) {
   const ref = manifestPath ? ` Inspect manifest at ${manifestPath}.` : '';
   switch (stallReason) {
+    case 'drawing-already-modified-on-open':
+      return 'AutoCAD 打开隔离副本时 DBMOD 已非零。未提取或保存，请核对原图版本、代理对象与外部依赖。' + ref;
+    case 'drawing-modified-during-extraction':
+      return '提取期间隔离副本的 DBMOD 已改变，结果不可采用。请核对原图和只读提取环境。' + ref;
     case 'interactive_prompt_hang':
       return `AutoCAD Core Console stalled waiting for interactive input (unclosed prompt/font/dialog).${ref} Verify DWG integrity and fonts before retrying.`;
     case 'drawing_recovery_prompt':
@@ -1905,7 +1927,7 @@ export async function runCadPreflight(args = {}, signal, dependencies = {}) {
     const embedded = rawData?.entities;
     const data = sidecar ?? { entities: Array.isArray(embedded) ? embedded.slice(0, 150000) : [],
           invalidRows: 0, geometryTruncated: Array.isArray(embedded) && embedded.length > 150000 };
-    const hasGeometry = Boolean(sourceEvidence?.geometryJsonlPath || Array.isArray(embedded));
+    const hasGeometry = Boolean(sidecar || Array.isArray(embedded));
     const incomplete = !hasGeometry || data.geometryTruncated || data.invalidRows !== 0;
     const settings = args.gbMepReview;
     const review = reviewGbCadMep({ ...settings, entities: data.entities,

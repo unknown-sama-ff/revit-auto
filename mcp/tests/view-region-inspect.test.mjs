@@ -13,6 +13,24 @@ const nativeReceipt={documentIdentity:'fixture-doc',documentRevision:4,viewId:12
   mappedCropBoundsMm:{minX:0,minY:100,maxX:200,maxY:600},widthPixels:2048,heightPixels:1024,
   file:'exports/fixture/region.png',fileBytes:128,stateVerified:true,viewRestored:true,modelRevisionUnchanged:true,savedModel:false};
 const toData=res=>JSON.parse(res.content[0].text);
+const {region:normalizedRegion,...pin}=args;
+const metric={...pin,cropBoundsMm:{minX:30500,minY:-1600,maxX:44800,maxY:15800},temporaryScale:25};
+const metricReceipt={...nativeReceipt,region:undefined,mappedCropBoundsMm:metric.cropBoundsMm,
+  coordinateFrame:'crop-local-lower-left',viewScale:25,documentRevisionAfter:5,
+  modelStateUnchanged:true,emptyRollbackVerified:true,modelRevisionUnchanged:false};
+
+test('metric inspection validates bounds, verified scale and an empty rollback only',async()=>{
+  for(const input of [pin,{...metric,region:normalizedRegion},{...metric,temporaryScale:24001},{...metric,temporaryScale:1.25},
+    {...metric,cropBoundsMm:{...metric.cropBoundsMm,maxX:30500}},{...metric,cropBoundsMm:{...metric.cropBoundsMm,foo:0}},
+    {...metric,cropBoundsMm:{...metric.cropBoundsMm,minY:-Infinity}}])
+    assert.equal(viewRegionInspectSchema.safeParse(input).success,false);
+  assert.equal(await inspectVisualQaRegion(metric,async()=>metricReceipt),metricReceipt);
+  for(const patch of [{documentRevisionAfter:6},{documentRevisionAfter:4},{documentRevisionAfter:3},{viewScale:50},
+    {region:normalizedRegion},{emptyRollbackVerified:false},{modelStateUnchanged:false},{modelRevisionUnchanged:true},
+    {mappedCropBoundsMm:{...metric.cropBoundsMm,minX:30499}},{coordinateFrame:'project'}])
+    await assert.rejects(inspectVisualQaRegion(metric,async()=>({...metricReceipt,...patch})),{code:'view_region_state_unverified'});
+  await assert.rejects(inspectVisualQaRegion(args,async()=>({...nativeReceipt,documentRevisionAfter:5})),{code:'view_region_state_unverified'});
+});
 
 test('normalized crop validates both dimensions, document pin and nested strict fields',()=>{
   assert.deepEqual(viewRegionInspectSchema.parse(args),args);
@@ -42,10 +60,10 @@ async function fixture(mode,fn){
       const request=JSON.parse(input.slice(0,end)); input=input.slice(end+1);
       assert.equal(request.token,token);calls.push(request);
       let result;
-      if(request.method==='revit.bridge.info')result={protocol:'revit-auto-2027-v2',confirmationMode:'chat',features:mode==='old'?[]:['view-region-inspect-v1','architecture-finish-site-v1','legend-from-families-v1']};
+      if(request.method==='revit.bridge.info')result={protocol:'revit-auto-2027-v2',confirmationMode:'chat',features:mode==='old'?[]:['view-region-inspect-v1','architecture-finish-site-v1','legend-from-families-v1',...(mode==='v2'?['view-region-inspect-v2']:[])]};
       else if(request.method==='revit.view.inspect_region'){
         if(mode==='dropped'){socket.destroy();return;}
-        result=nativeReceipt;
+        result=request.params.cropBoundsMm?metricReceipt:nativeReceipt;
       }else if(request.method==='revit.plan.create')result={status:'pending',planId:'synthetic-preview'};else result={document:{identity:'fixture-doc',revision:4}};
       socket.end(JSON.stringify({protocol:'revit-auto-2027-v2',ok:true,result})+'\n');
     });
@@ -77,6 +95,19 @@ test('real stdio lists non-idempotent region evidence; old plugins reject before
     assert.equal(toData(answer).code,'feature_not_loaded');
     assert(toData(answer).details.requiredFeatures.includes('view-region-inspect-v1'));
     assert(!calls.some(row=>row.method==='revit.view.inspect_region'));
+  });
+});
+test('metric region requires v2 before dispatch and returns the new revision',async()=>{
+  for(const mode of ['new','v2']) await fixture(mode,async(client,calls)=>{
+    const result=await client.callTool({name:'revit_view_inspect_region',arguments:metric});
+    const sent=calls.filter(row=>row.method==='revit.view.inspect_region');
+    if(mode==='new'){
+      assert.equal(toData(result).code,'feature_not_loaded');
+      assert.equal(sent.length,0);
+    }else{
+      assert.deepEqual(sent.map(row=>row.params),[metric]);
+      assert.equal(toData(result).documentRevisionAfter,5);
+    }
   });
 });
 test('real stdio forwards pinned exact crop once and returns the verified receipt',async()=>{

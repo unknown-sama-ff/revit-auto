@@ -131,6 +131,8 @@ test('PowerShell watchdog helpers classify interactive hangs and strictly verify
     `$ast=[System.Management.Automation.Language.Parser]::ParseFile(${quote(psScript)},[ref]$tokens,[ref]$errors)`,
     `if($errors.Count){throw ($errors|Out-String)}`,
     `$ast.FindAll({param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst]},$true)|ForEach-Object{Invoke-Expression $_.Extent.Text}`,
+    `if((Get-PreflightReadOnlyFailure 'CAD_PREFLIGHT_ERROR: drawing-already-modified-on-open#<%catch-all-apply-error%>') -ne 'drawing-already-modified-on-open'){throw 'Missed terminal DBMOD marker'}`,
+    `if($null -ne (Get-PreflightReadOnlyFailure 'Command: (princ "CAD_PREFLIGHT_ERROR: drawing-already-modified-on-open")')){throw 'LISP echo is not a failure'}`,
     `if((Test-PreflightInteractiveHangText "Command:\`n((_>\`n") -ne 'interactive_prompt_hang'){throw 'Failed to detect unclosed LISP prompt'}`,
     `if((Test-PreflightInteractiveHangText "Press ENTER to continue") -ne 'interactive_prompt_hang'){throw 'Failed to detect ENTER prompt'}`,
     `if($null -ne (Test-PreflightInteractiveHangText "CAD_PREFLIGHT_SUCCESS modelSpace=10")){throw 'False positive hang detection'}`,
@@ -144,6 +146,26 @@ test('PowerShell watchdog helpers classify interactive hangs and strictly verify
   const res = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', cmd], { encoding: 'utf8', timeout: 20000 });
   assert.equal(res.status, 0, res.stderr || res.error?.message);
   assert.equal(res.stdout.trim(), 'ok');
+});
+
+test('a native read-only rejection preempts the watchdog and never retries as summary-only',async()=>{
+  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'cad-dbmod-'));
+  try{
+    const filePath=path.join(dir,'input.dwg'),consolePath=path.join(dir,'accoreconsole.exe'),manifestPath=path.join(dir,'manifest.json');
+    await fs.writeFile(filePath,'AC1021-test');await fs.writeFile(consolePath,'mock');
+    for(const reason of ['drawing-already-modified-on-open','drawing-modified-during-extraction']){
+      resetCadPreflightCircuitBreaker();
+      await fs.writeFile(manifestPath,JSON.stringify({preflightError:reason,status:'failed-unaccepted',timedOut:true,stallReason:'total_timeout'}));
+      let attempts=0;
+      const runner=async()=>{attempts++;throw Object.assign(Error('Terminated'),{code:'cad_preflight_extraction_failed',details:{manifestPath}})};
+      await assert.rejects(runCadPreflight({filePath,consolePath,outputDirectory:dir},undefined,{runPreflightScript:runner}),e=>{
+        const r=e.details.stallReceipt;
+        assert.deepEqual([r.stallReason,r.autoRecoveryAttempted,r.automaticRetryAllowed],[reason,false,false]);
+        assert.match(r.nextSafeAction,/DBMOD/); return true;
+      });
+      assert.equal(attempts,1);
+    }
+  }finally{resetCadPreflightCircuitBreaker();await fs.rm(dir,{recursive:true,force:true});}
 });
 
 test('runCadPreflight auto-recovers once with degraded summary-only fallback after no_progress_timeout stall', async () => {

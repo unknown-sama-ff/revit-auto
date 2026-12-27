@@ -133,6 +133,7 @@ function projectedCoverage(c, cx, cy, rows) {
 
 function cadEvidence(c, cal) {
   return {
+    sourceIndex: c.sourceIndex,
     registeredAxisMm: axisAngle(c.axisMm) === null ? undefined :
       c.axisMm.map((value,i) => round1(value + (i % 2 ? cal.offsetYMm : cal.offsetXMm))),
     topOffsetMm: c.topOffsetMm,

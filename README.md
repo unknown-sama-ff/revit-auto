@@ -30,6 +30,8 @@ Use `install-v27.ps1 -RevitYear <year> -DryRun` for read-only install/bridge dia
 
 These are build checks, not live validation. Portable CI runs contracts without Autodesk SDKs.
 
+## [v6.5.1](docs/release-v6.5.1.md) · Metric region inspection, CAD preflight guards, shear-wall audit, panel theme & agent hot-reload instructions
+
 ## [v6.5.0](docs/release-v6.5.0.md) · CAD drawing evidence, BOQ dashboards and regional cost adjustments
 
 ## v6.4.0: Pro-parity BIM capabilities, safety guards, and CAD/MEP/BOQ engine upgrades

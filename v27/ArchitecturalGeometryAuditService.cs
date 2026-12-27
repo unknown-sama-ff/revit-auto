@@ -85,7 +85,8 @@ internal static class ArchitecturalGeometryAuditService
                 Mm(start.X), Mm(start.Y), Mm(end.X), Mm(end.Y),
                 typeName, isCurtain, ExteriorFace: exteriorFace, IsFacadeCandidate: exteriorFace.HasValue,
                 IsInteriorFunction: type is { Kind: WallKind.Basic, Function: WallFunction.Interior },
-                IsFinishedExteriorType: isFinishedExteriorType && type is { Function: WallFunction.Exterior });
+                IsFinishedExteriorType: isFinishedExteriorType && type is { Function: WallFunction.Exterior },
+                RectangularStructuralTypeId: RectangularStructuralType(wall, line, bb));
             walls.Add(wallGeom);
             if (!isCurtain && type is not null &&
                 (finishedFacadeTypeIds.Contains(type.Id) || (wallGeom.TopZMm - wallGeom.BaseZMm) <= ArchitecturalGeometryAuditRules.MaxParapetWallHeightMm))
@@ -928,6 +929,18 @@ internal static class ArchitecturalGeometryAuditService
         {
             return null;
         }
+    }
+
+    private static long? RectangularStructuralType(Wall wall, Line axis, BoundingBoxXYZ box)
+    {
+        if (wall.WallType?.Kind != WallKind.Basic || wall.CrossSection != WallCrossSection.Vertical ||
+            wall.get_Parameter(BuiltInParameter.WALL_STRUCTURAL_SIGNIFICANT)?.AsInteger() != 1 ||
+            wall.get_Parameter(BuiltInParameter.WALL_KEY_REF_PARAM)?.AsInteger() != 0 ||
+            WallUtils.IsWallJoinAllowedAtEnd(wall, 0) || WallUtils.IsWallJoinAllowedAtEnd(wall, 1)) return null;
+        var expected = axis.Length * wall.Width * (box.Max.Z - box.Min.Z);
+        var actual = wall.get_Parameter(BuiltInParameter.HOST_VOLUME_COMPUTED)?.AsDouble();
+        return expected > 0 && actual is double v && Math.Abs(expected-v) <= expected*1e-6
+            ? wall.GetTypeId().Value : null;
     }
 
     private static List<AuditWallRoofPair> CollectWallRoofOverlapPairs(

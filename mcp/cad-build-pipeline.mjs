@@ -162,6 +162,7 @@ export function classifyCadSourceRecords(records, meta = {}) {
   let insertCount = 0;
 
   let archFloorTitleHits = 0;
+  let openingInserts = 0;
   let elevSecTitleHits = 0;
   let scheduleNoteHits = 0;
   let stairDetailTitleHits = 0;
@@ -190,6 +191,7 @@ export function classifyCadSourceRecords(records, meta = {}) {
       if (mepLayer) mepCurveCount++;
     } else if (t === 'INSERT') {
       insertCount++;
+      if (!r.fb && /WINDOW|DOOR|门窗|门洞|窗洞/i.test(l)) openingInserts++;
       if (Array.isArray(r.a)) {
         for (const a of r.a) {
           const val = cleanCadText(String(a?.val ?? a?.value ?? ''));
@@ -263,6 +265,10 @@ export function classifyCadSourceRecords(records, meta = {}) {
 
   const wallRatio = wallEnts / total;
   const stairRatio = stairEnts / total;
+  // Many architectural plans also show concrete beam backgrounds. A large
+  // absolute beam count alone must not suppress strong plan evidence.
+  const architectural = beamEnts < 200 || (archFloorTitleHits >= 3 &&
+    structTitleHits === 0 && wallEnts >= 5*beamEnts && openingInserts >= 8);
 
   // Architectural stair & toilet detail sheets (supports both multi-stair sheets and single-stair detail DWGs)
   if ((stairDetailTitleHits >= 6 || (stairDetailTitleHits >= 2 && stairEnts >= 8 && archFloorTitleHits === 0)) && beamEnts < 200) {
@@ -274,13 +280,13 @@ export function classifyCadSourceRecords(records, meta = {}) {
   if (archFloorTitleHits >= 6 && insertCount >= 500) scores.arch_stair_detail -= 35;
 
   // Architectural floor plans (supports both large multi-floor sheets and compact single-building plans)
-  if ((wallEnts >= 50 || (wallEnts >= 8 && wallRatio >= 0.15)) && beamEnts < 200 && elevLayerRatio < 0.20) {
+  if ((wallEnts >= 50 || (wallEnts >= 8 && wallRatio >= 0.15)) && architectural && elevLayerRatio < 0.20) {
     scores.arch_plan += 45;
   }
-  if (archFloorTitleHits >= 1 && wallEnts >= 8 && beamEnts < 200) {
+  if (archFloorTitleHits >= 1 && wallEnts >= 8 && architectural) {
     scores.arch_plan += Math.min(45, archFloorTitleHits * 10);
   }
-  if (insertCount >= 200 && wallEnts >= 200 && beamEnts < 200) scores.arch_plan += 25;
+  if (insertCount >= 200 && wallEnts >= 200 && architectural) scores.arch_plan += 25;
   if (stairToWallRatio >= 0.55 && stairDetailTitleHits >= 2 && insertCount < wallEnts * 0.3 && archFloorTitleHits === 0) {
     scores.arch_plan -= 35;
   }

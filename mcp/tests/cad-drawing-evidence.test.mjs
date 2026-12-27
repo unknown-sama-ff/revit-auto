@@ -8,13 +8,27 @@ import { unzipSync, strFromU8 } from 'fflate';
 import { buildCadDrawingEvidence } from '../cad-drawing-evidence.mjs';
 import { analyzeCadModelReview, buildCadModelReviewXlsxBuffer, findCachedCadGeometryBySha256, loadCadTakeoffFromPaths } from '../cad-model-review.mjs';
 import { runCadPreflight, runShardedCadPreflight, resetCadPreflightCircuitBreaker } from '../cad-preflight.mjs';
-import { readCadShardedGeometry, readCadGeometrySource, cadPreflightIssue } from '../local-files.mjs';
+import { readCadShardedGeometry, readCadGeometrySource, cadPreflightIssue, reviewCadUnreadableTail } from '../local-files.mjs';
 import { buildDrawingProfile, queryCadSpatial, clusterCadText } from '../cad-spatial-query.mjs';
 import { extractCadSemantics } from '../cad-semantic-extractor.mjs';
 import { scopeFloorKey, buildExpectedScopeLedger } from '../cad-expected-scope.mjs';
 import { buildBoqScopeComparison } from '../boq-export.mjs';
 
 const sha = data => createHash('sha256').update(data).digest('hex');
+
+test('beam evidence never borrows a handle from another drawing or an ambiguous block', () => {
+  const line=(s,y,h)=>({t:'LINE',l:'BEAM',h,p1:[0,y],p2:[5000,y],cadSourceIndex:s});
+  const mark=(s,v)=>({t:'TEXT',l:'BEAM_TEXT',h:'C',p:[1200,400],v,r:0,cadSourceIndex:s});
+  const rows=[line(1,0,'A'),line(1,500,'B'),mark(1,'500×900'),line(2,0,'A'),line(2,200,'B')];
+  const get=sourceIndex=>buildCadDrawingEvidence({structRecords:rows,elementMatching:{beams:{sectionMismatches:[
+    {floorKey:'2F',elementId:7,sourceIndex,edgeHandles:['A','B'],calloutHandle:'C'}]}}}).beams[0];
+  assert.equal(get(2).drawnWidthMm,200);
+  assert.equal(get(2).primaryCallout,null);
+  assert.equal(get(3).edgeLines.length,0);
+  assert.equal(get(undefined).edgeLines.length,0);
+  rows.push(mark(2,'200×600'),mark(2,'200×650'));
+  assert.equal(get(2).primaryCallout,null);
+});
 
 test('buildCadDrawingEvidence verifies beam edges, aligned callout, orthogonal competing callout and elevation guard', () => {
   const structRecords = [
@@ -164,6 +178,7 @@ test('sharded preflight adapts window limit on row limit, deduplicates XREFs, ve
   }));
   let seq = 0;
 
+  let unreadableAt = -1;
   const mockRunner = async ({ outputDirectory, modelWindowLimit, resumeManifestPath }) => {
     seq++;
     const runDir = path.join(outputDirectory, `cad-preflight-${seq.toString(16).padStart(32, '0')}`);
@@ -196,8 +211,9 @@ test('sharded preflight adapts window limit on row limit, deduplicates XREFs, ve
     }
 
     const endExclusive = Math.min(handles.length, start + modelWindowLimit);
-    const lastHandle = handles[endExclusive - 1];
-    const rows = [xrefRow, ...entityRows.slice(start, endExclusive)];
+    const missing = Number(endExclusive-1===unreadableAt);
+    const lastHandle = missing ? '' : handles[endExclusive - 1];
+    const rows = [xrefRow, ...entityRows.slice(start, endExclusive-missing)];
     const geomText = rows.map(r => JSON.stringify(r)).join('\n') + '\n';
     const geomPath = path.join(runDir, 'geometry.jsonl');
     await fs.writeFile(geomPath, geomText, 'utf8');
@@ -209,10 +225,10 @@ test('sharded preflight adapts window limit on row limit, deduplicates XREFs, ve
       layers: [{ name: 'WALL', flags: 0, color: 7, frozen: false, locked: false, off: false }],
       layerCount: 1, layersTruncated: false, xrefs: [xrefRow],
       modelWindow: { start, endExclusive, selectedTotal: handles.length, previousHandle: prevHandle, lastHandle },
-      modelSpaceEntityCount: endExclusive - start, paperSpaceEntityCount: 0, proxyEntityCount: 0,
+      modelSpaceEntityCount: endExclusive - start, paperSpaceEntityCount: 0, proxyEntityCount: missing,
       geometryJsonlCount: rows.length,
       geometrySummary: { line: endExclusive - start, polyline: 0, circle: 0, arc: 0, text: 0, dimension: 0, insert: 0, proxy: 0, other: 0 },
-      countsByType: { LINE: endExclusive - start }, countsByLayer: { WALL: endExclusive - start },
+      countsByType: { LINE: endExclusive - start-missing, UNREADABLE_ENTITY:missing }, countsByLayer: { WALL: endExclusive - start-missing },
       paperSpaceCountsByType: {}, textsTruncated: false, texts: [], dimensionsTruncated: false, dimensions: [],
       blocksTruncated: false, blocks: [], paperSpaceTextsTruncated: false, paperSpaceTexts: []
     };
@@ -270,6 +286,18 @@ test('sharded preflight adapts window limit on row limit, deduplicates XREFs, ve
   assert.equal(loaded.sources[0].partCount, 3);
   assert.equal(loaded.sources[0].recordCount, 7);
 
+  const combined=path.join(root,'combined.jsonl');
+  await fs.writeFile(combined,verified.records.map(row=>JSON.stringify(row)).join('\r\n')+'\r\n');
+  const mixed=await loadCadTakeoffFromPaths({cadFiles:[combined,preflight.sourceEvidence.manifestPath,dwgPath],workRoot,allowLocalFs:true});
+  assert.equal(mixed.skippedFiles.length,0);
+  assert.equal(mixed.sources.length,1);
+  assert.equal(mixed.duplicateFiles.length,2);
+  const mergedPath=path.join(path.dirname(preflight.sourceEvidence.manifestPath),'preflight.json');
+  const saved=await fs.readFile(mergedPath);
+  await fs.writeFile(mergedPath,'{}');
+  await assert.rejects(readCadGeometrySource(preflight.sourceEvidence.manifestPath,{allowLocalFs:true}),{code:'cad_geometry_incomplete'});
+  await fs.writeFile(mergedPath,saved);
+
   // Verify tampering a single line in part 1 fails verification and cache lookup rejects it!
   const part1Geom = path.join(path.dirname(preflight.sourceEvidence.manifestPath), verified.manifest.parts[1].runDir, 'geometry.jsonl');
   await fs.appendFile(part1Geom, '{"t":"LINE","h":"FF","l":"WALL","p1":[0,0],"p2":[1,0]}\n');
@@ -278,6 +306,34 @@ test('sharded preflight adapts window limit on row limit, deduplicates XREFs, ve
     { code: 'cad_geometry_incomplete' }
   );
   assert.equal(await findCachedCadGeometryBySha256({ dwgPath, workRoot }), null);
+
+  await t.test('a blank terminal handle yields only verified counts, never geometry or a cache hit', async()=>{
+    const run=()=>runShardedCadPreflight({sourcePath:dwgPath,consolePath:'fake.exe',outputDirectory:outRoot,initialWindowLimit:2,runner:mockRunner});
+    unreadableAt=handles.length-1;
+    const failure=await run().then(()=>assert.fail('Unexpected full certification.'),e=>e);
+    assert.equal(failure.code,'cad_sharded_review_only');
+    const {manifestPath,review}=failure.details;
+    const opts={allowLocalFs:true};
+    const m=JSON.parse(await fs.readFile(manifestPath,'utf8'));
+    assert.equal(m.fullGeometryCertified,false);
+    assert.equal(cadPreflightIssue(m),'cad_preflight_incomplete');
+    assert.deepEqual([review.unreadable,review.selectedTotal,review.partCount,review.reviewOnly],[1,6,3,true]);
+    assert(!review.records && !review.preflightData && !review.manifest);
+    await assert.rejects(readCadGeometrySource(manifestPath,opts),{code:'cad_geometry_incomplete'});
+    assert.equal(await findCachedCadGeometryBySha256({dwgPath,workRoot}),null);
+    // Retain summary access to earlier failed bundles without trusting their completion flag.
+    const legacy={...m,status:'cad-preflight-sharded-complete-review-logs',coverage:'model-selection-sharded-complete',fullGeometryCertified:true};
+    await fs.writeFile(manifestPath,JSON.stringify(legacy));
+    assert.equal(cadPreflightIssue(legacy),'cad_preflight_incomplete');
+    assert.deepEqual(await reviewCadUnreadableTail(manifestPath,opts),review);
+    await assert.rejects(readCadGeometrySource(manifestPath,opts),{code:'cad_geometry_incomplete'});
+    const terminal=path.join(path.dirname(manifestPath),m.parts.at(-1).runDir,'geometry.jsonl');
+    await fs.appendFile(terminal,'{}\n');
+    await assert.rejects(reviewCadUnreadableTail(manifestPath,opts),{code:'cad_geometry_incomplete'});
+    unreadableAt=1;
+    await assert.rejects(run(),{code:'cad_sharded_preflight_continuity_error'});
+    unreadableAt=-1;
+  });
 
   // Verify runShardedCadPreflight rejects incomplete coverage directly if a part drops out
   const partialBundle = path.join(root, 'partial-bundle');
