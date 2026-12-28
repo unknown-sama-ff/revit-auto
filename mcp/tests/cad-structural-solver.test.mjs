@@ -3,6 +3,40 @@ import assert from 'node:assert/strict';
 import { alignAndSolveStructuralCad, matchStructuralFrameToFloors, classifySteelMemberCode, parseStructuralBeamCallout, parseStructuralColumnCallout, deduplicateBeams, detectStructuralFrames, parseStructuralTitle, extractStructuralBeams, extractStructuralColumns, snapBeamEndpoints } from '../cad-structural-solver.mjs';
 import { validateOperations } from '../workflows.mjs';
 import { estimateStructuralConcreteFromCad } from '../cad-concrete-takeoff.mjs';
+import { structuralStoreyTables } from '../cad-structural-solver.mjs';
+
+test('split structural slab headers keep staggered storeys and variable roof elevations review-only',async()=>{
+  const cells=[
+    ['主楼层号',0,0],['结构板面',1500,260],['标高H（m）',1500,-350],['层高（m）',3000,0],
+    ['1',0,1900],['-0.600',1500,1580],['5.100',3000,1900],
+    ['2',0,2700],['4.500',1500,2380],['4.200',3000,2700],
+    ['屋面',0,3500],['8.700',1500,3180],['按实',3000,3500],
+    ['屋顶',0,4300],['9.700~11.700',1500,3980]
+  ].map(([v,x,y],i)=>({t:'TEXT',fb:'SCHED',h:'BA',ht:320,v,p:[x,y],childHandle:String(i)}));
+  const report=await alignAndSolveStructuralCad({primitives:cells});
+  const [table]=report.structuralStoreyTables;
+  assert.deepEqual(table.rows.map(r=>[r.floorKey,r.elevationMm,r.heightMm]),
+    [['1F',-600,5100],['2F',4500,4200],['RF',8700,null]]);
+  assert.equal(table.verified,false);
+  assert.deepEqual(table.issues,['variable_roof_elevation']);
+  assert.deepEqual(table.unresolved,[{label:'屋顶',value:'9.700~11.700',handles:['13','14']}]);
+  assert.equal(report.summary.fusedFloorCount,0);
+  const flat=cells.slice(0,13);
+  assert.equal(structuralStoreyTables(flat)[0].verified,true);
+  assert.equal(structuralStoreyTables(flat.slice(1)).length,0);
+  assert.equal(structuralStoreyTables(flat.map((r,i)=>i===1?{...r,cadSourceIndex:2}:r)).length,0);
+  assert.equal(structuralStoreyTables([...flat,{...flat[8],v:'4.600'}])[0].verified,false);
+  assert.equal(structuralStoreyTables(flat.map((r,i)=>i===6?{...r,v:'5.000'}:r))[0].verified,false);
+  assert.equal(structuralStoreyTables(flat.map((r,i)=>i===1?{...r,p:[3200,260]}:r)).length,0);
+});
+
+test('single-line structural schedules still bind the original height and elevation columns',()=>{
+  const rows=[['层号','结构标高(m)','层高(m)'],['1','0.000','3.600'],['2','3.600','']];
+  const [table]=structuralStoreyTables(rows.flatMap((row,y)=>row.map((v,x)=>({
+    t:'TEXT',p:[1000*x,700*y],v,ht:250,h:'DA',fb:'TABLE'}))));
+  assert.equal(table.verified,true);
+  assert.equal(table.rows[1].elevationMm,3600);
+});
 
 function beam(start, end, layer = 'BEAM') {
   const dx = end[0] - start[0], dy = end[1] - start[1];
@@ -12,6 +46,47 @@ function beam(start, end, layer = 'BEAM') {
     return { t: 'LINE', l: layer, p1: shift(start), p2: shift(end) };
   });
 }
+
+test('a directional section leader binds only to the indicated span, even across a closer edge',()=>{
+  const tag={t:'TEXT',l:'S-PJ-SBeamText-X',p:[1060,340],ht:300,r:0,v:'KL7(1) 240x450'};
+  const leader={t:'LINE',l:tag.l,h:'AB',p1:[1000,0],p2:[1000,1300]};
+  const rows=[...beam([0,0],[3000,0]),...beam([0,800],[3000,800]),tag,leader];
+  const result=extractStructuralBeams(rows);
+  assert.equal(result.beams.length,2);
+  const bound=result.beams.filter(b=>b.code==='KL7');
+  assert.equal(bound.length,1);
+  assert.equal(bound[0].y1,0);
+  assert.equal(bound[0].calloutProjection.leaderHandle,'AB');
+  assert.equal(bound[0].sectionEvidenceSource,'direct_callout');
+  const swap=([x,y])=>[y,x];
+  const rotated=extractStructuralBeams(rows.map(r=>({...r,l:r.l.replace('Text-X','Text-Y'),
+    p:r.p&&swap(r.p),p1:r.p2&&swap(r.p2),p2:r.p1&&swap(r.p1)})));
+  assert.deepEqual(rotated.beams.filter(b=>b.code==='KL7').map(b=>Math.abs(b.x1)),[0]);
+  const ambiguous=extractStructuralBeams([...rows,{...leader,p2:[1000,800]}]);
+  assert.ok(ambiguous.beams.every(b=>!b.code));
+  const missed=extractStructuralBeams([...beam([0,800],[3000,800]),tag,leader]);
+  assert.equal(missed.beams[0].code,null,'a dangling leader cannot lend its size to the nearest beam');
+});
+
+test('a plain Chinese beam layer pairs with its structural edge without accepting reinforcement lines',()=>{
+  const [a,b]=beam([0,0],[4200,0],'BEAM_SE');
+  const rows=[a,{...b,l:'梁'},...beam([0,2000],[4200,2000],'次梁箍筋'),
+    {t:'TEXT',l:'SBeamText-X',p:[360,500],ht:300,v:'LL6(1) 240x550'},
+    {t:'LINE',l:'SBeamText-X',h:'DA',p1:[300,1000],p2:[300,0]}];
+  const {beams}=extractStructuralBeams(rows);
+  assert.deepEqual(beams.map(t=>[t.sourceKind,t.geometricWidthMm,t.depthMm,t.calloutProjection?.leaderHandle]),
+    [['double_line',240,550,'DA']]);
+  assert.equal(extractStructuralBeams(rows,{beamLayerRegex:/^BEAM_SE$/}).beams[0]?.geometricWidthMm??null,null);
+});
+
+test('a long neighbouring line cannot take an edge from a complete double-line span',()=>{
+  const rows=[{t:'LINE',l:'梁',p1:[0,-720],p2:[6000,-720]},
+    ...beam([300,0],[2400,0],'BEAM_SE'),...beam([3400,0],[5500,0],'BEAM_SE')];
+  for (const records of [rows,[...rows].reverse()]) {
+    const {beams}=extractStructuralBeams(records);
+    assert.deepEqual(beams.map(t=>[t.spanMm,t.geometricWidthMm,Math.abs(t.y1)]),[[2100,240,0],[2100,240,0]]);
+  }
+});
 
 function column(x, y, size = 600) {
   const half = size / 2;
@@ -56,6 +131,60 @@ async function solve(primitives, overrides = {}) {
 
 const beamOps = floor => floor.operations.filter(op => op.operationType === 'create_structural_beam');
 const xy = ({ xMm, yMm }) => [xMm, yMm];
+
+test('separate plot borders preserve stacked structural captions at the same X',()=>{
+  const sheets=Array.from({length:6},(_,i)=>{
+    const x=i*40000;
+    const title=(i+1)+'层'+(i%2?'板':'梁')+'平面布置图';
+    const records=framingSheet(title,[]).map(r=>r.p?{...r,p:[20000,r.p[1]+x]}:
+      {...r,p1:[r.p1[0],r.p1[1]+x],p2:[r.p2[0],r.p2[1]+x]});
+    return [...records,{t:'TEXT',p:[21000,x-3500],v:title},
+      {t:'LWPOLYLINE',h:'A'+i,fb:'yct-A1',l:'yichutu',c:true,
+        pts:[[-5000,x-5000],[25000,x-5000],[25000,x+35000],[-5000,x+35000]]}];
+  });
+  const found=detectStructuralFrames(sheets.flat());
+  assert.equal(found.length,6);
+  for(const f of found){
+    const i=f.cadBounds.minY/40000;
+    assert.equal(f.plotBorderHandle,'A'+i);
+    assert.equal(f.floorKey,(i+1)+'F');
+    assert.equal(f.planKind,i%2?'slab_plan':'beam_plan');
+  }
+  const conflicting=detectStructuralFrames([...sheets[0],...beam([0,500],[9000,500]),...beam([0,5500],[9000,5500]),
+    {t:'TEXT',p:[22000,-1000],v:'二层梁平面布置图'}]);
+  assert.equal(conflicting[0].captionConflict,true);
+  assert.deepEqual(conflicting[0].conflictingTitles,['1层梁平面布置图','二层梁平面布置图']);
+  assert.equal(conflicting[0].floorKey,null);
+  assert.deepEqual(matchStructuralFrameToFloors({...conflicting[0],inferredElevationMm:0},[groundLevel]).floorKeys,[]);
+});
+
+test('unparenthesized structural column ranges do not become foundation drawings',()=>{
+  assert.equal(parseStructuralTitle('基础~4.700柱平面布置图').planKind,'column_plan');
+  assert.deepEqual(parseStructuralTitle('4.70~9.250柱平面布置图').elevRangeMm,[4700,9250]);
+  assert.equal(parseStructuralTitle('9.250以上柱平面布置图').minElevationMm,9250);
+  assert.equal(parseStructuralTitle('二层叠合板平面布置图').planKind,'precast_layout');
+  assert.equal(parseStructuralTitle('楼层梁,见梁平面图'),null);
+  assert.equal(parseStructuralTitle('基础梁见平面'),null);
+});
+
+test('a conflicting grid keeps its diagnostic residual but cannot emit framing',async()=>{
+  const sheet=framingSheet('一层梁平面图',[...beam([0,0],[9000,0]),...beam([0,5000],[9000,5000])]);
+  const run=offset=>solve(sheet,{
+    referenceGrids:{vertical:{1:0,2:4500,3:9000},horizontal:{A:0,B:5000}},
+    extractFrameGridSystem:()=>({vertical:{1:{coord:0},2:{coord:4500+offset},3:{coord:9000}},
+      horizontal:{A:{coord:0},B:{coord:5000}}})
+  });
+  const rejected=await run(800);
+  assert.equal(rejected.frames[0].registration.residualMaxMm,800);
+  assert.equal(rejected.frames[0].registration.confidence,'low');
+  assert.equal(rejected.summary.alignedFrameCount,0);
+  assert.equal(rejected.frames[0].calibration,null);
+  assert.equal(rejected.summary.totalBeamsEmitted,0);
+  assert.equal(rejected.summary.fusedFloorCount,0);
+  const accepted=await run(0);
+  assert.equal(accepted.summary.alignedFrameCount,1);
+  assert.equal(accepted.summary.totalBeamsEmitted,2);
+});
 
 test('precast layouts retain drawing evidence without emitting or estimating background framing', async () => {
   const lines = Array.from({length:12}, (_,i) => beam([0,i*900], [9000,i*900])).flat();

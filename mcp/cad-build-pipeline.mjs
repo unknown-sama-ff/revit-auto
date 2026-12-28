@@ -355,6 +355,7 @@ export function extractLevelTableFromElevations(records, options = {}) {
   const maxDx = options.maxPairDxUnits ?? 6000;
   const floorLabels = [];
   const elevValues = [];
+  const ambiguousPairs = [];
   const votesByFloor = new Map(); // floorKey -> { sortOrder, votes: Map<elevMm, count> }
 
   const addVote = (norm, elevMm, weight = 1) => {
@@ -393,12 +394,12 @@ export function extractLevelTableFromElevations(records, options = {}) {
     if (!p) continue;
     const norm = normalizeFloorLabelToken(cleaned);
     if (norm) {
-      floorLabels.push({ ...norm, x: p[0], y: p[1], raw: cleaned });
+      floorLabels.push({ ...norm, x: p[0], y: p[1], raw: cleaned, layer:r.l??r.layer, handle:r.h });
       continue;
     }
     const valM = parseElevationNumberM(cleaned);
     if (valM !== null) {
-      elevValues.push({ valM, elevMm: Math.round(valM * 1000), x: p[0], y: p[1], raw: cleaned });
+      elevValues.push({ valM, elevMm: Math.round(valM * 1000), x: p[0], y: p[1], raw: cleaned, layer:r.l??r.layer, handle:r.h });
     }
   }
 
@@ -417,6 +418,14 @@ export function extractLevelTableFromElevations(records, options = {}) {
       }
     }
     if (best) {
+      // Bare B-codes are also material grades and detail references. An
+      // unsigned positive number nearby is insufficient basement evidence.
+      if (/^B\d{1,2}$/i.test(fl.raw) && best.elevMm >= 0 && !/^[+±]/.test(best.raw) &&
+          !/标高|立面|剖面|ELEV|LEVEL|SECT/i.test([fl.layer,best.layer].join(' '))) {
+        ambiguousPairs.push({floorKey:fl.floorKey,elevationMm:best.elevMm,
+          labelHandle:fl.handle,valueHandle:best.handle,reason:'ambiguous_basement_code'});
+        continue;
+      }
       addVote(fl, best.elevMm, 1);
     }
   }
@@ -490,6 +499,7 @@ export function extractLevelTableFromElevations(records, options = {}) {
       : (levels.length >= 2 ? round2(levels[levels.length - 1].elevationMm - levels[0].elevationMm) : null),
     floorLabelHits: floorLabels.length,
     elevationValueHits: elevValues.length,
+    ...(ambiguousPairs.length ? {ambiguousPairs} : {}),
     conflicts,
     levels
   };
@@ -1638,7 +1648,9 @@ export async function runCadBuildPipeline(input = {}, internalOptions = {}) {
       includeOperations: false
     });
     const probeFloors = (probe.floors || []).map(f => f.floorKey);
+    const {ambiguousPairs} = levelTable;
     levelTable = synthesizeFallbackLevels(probeFloors.length > 0 ? probeFloors : ['1F'], input.defaultFloorHeightMm ?? 3600);
+    if (ambiguousPairs) levelTable.ambiguousPairs = ambiguousPairs;
     blockers.push({
       severity: 'P0',
       category: 'missing_elevation_drawings',

@@ -1,7 +1,7 @@
 import { readCadText, writeNewArtifact } from './local-files.mjs';
 import { extractCadSemantics, classifyOpeningCode } from './cad-semantic-extractor.mjs';
 import { solveCadTopology } from './cad-topology-solver.mjs';
-import { alignAndSolveStructuralCad, classifyGridAxis, normalizeGridLabel, parseCnNum as parseChineseOrArabicNumber, planCaptionReader, planStoreys } from './cad-structural-solver.mjs';
+import { alignAndSolveStructuralCad, classifyGridAxis, normalizeGridLabel, parseCnNum as parseChineseOrArabicNumber, planCaptionReader, planStoreys, plotBorderBounds } from './cad-structural-solver.mjs';
 import { solveStairDetails } from './cad-stair-solver.mjs';
 
 function round2(v) {
@@ -271,6 +271,28 @@ function deduplicateTitleAnchors(candidates) {
   return kept;
 }
 
+// A plot border is stronger than a midpoint estimate when every caption is
+// inside a distinct sheet. Never mix partial borders with inferred partitions.
+function plotBorders(records, anchors) {
+  if (anchors.length < 2) return null;
+  const found = new Map();
+  for (const r of records) {
+    if (r.fb) continue;
+    const b = plotBorderBounds(r);
+    if (!b) continue;
+    const inside = anchors.filter(a=>a.x>b.minX && a.x<b.maxX && a.y>b.minY && a.y<b.maxY);
+    if (inside.length!==1) continue;
+    const anchor=inside[0], prev=found.get(anchor);
+    if (prev && Object.keys(b).some(k=>prev.bounds[k]!==b[k])) return null;
+    found.set(anchor,{bounds:b,handle:r.h??null});
+  }
+  if (found.size!==anchors.length) return null;
+  const sheets=[...found.values()].map(s=>s.bounds);
+  if (sheets.some((a,i)=>sheets.slice(i+1).some(b=>
+    a.minX<b.maxX && a.maxX>b.minX && a.minY<b.maxY && a.maxY>b.minY))) return null;
+  return found;
+}
+
 export function detectDrawingFrames(records, options = {}) {
   const disciplineFilter = options.discipline || 'all';
   const includeDetails = options.includeDetails === true;
@@ -508,6 +530,9 @@ export function detectDrawingFrames(records, options = {}) {
     }
   }
 
+  const borders = plotBorders(records, anchors);
+  if (borders) for (const fd of frameDefs) fd.partitionBounds = borders.get(fd.anchor).bounds;
+
   // Assign every positioned record to its containing partition box.
   for (const rec of records) {
     const pos = recordPosition(rec);
@@ -558,6 +583,7 @@ export function detectDrawingFrames(records, options = {}) {
       planKind: fd.anchor.planKind,
       titleAnchor: { x: round2(fd.anchor.x), y: round2(fd.anchor.y), layer: fd.anchor.layer },
       partitionBounds: fd.partitionBounds,
+      ...(borders ? { plotBorderHandle:borders.get(fd.anchor).handle } : {}),
       cadBounds: { minX: round2(minX), maxX: round2(maxX), minY: round2(minY), maxY: round2(maxY) },
       records: fd.records
     });
@@ -577,11 +603,46 @@ export function detectDrawingFrames(records, options = {}) {
 const AXIS_LAYER_REGEX = /轴|axis|grid|dote/i;
 const AXIS_BLOCK_REGEX = /axis|grid|bubb|轴号/i;
 
+// Expanded blocks share the outer INSERT handle, but fb names the immediate
+// block (e.g. the symbol for a circle and its parent for the attribute).
+function gridContext(rec) {
+  if (rec.fb && !rec.h) return null;
+  return JSON.stringify([rec.cadSourceIndex ?? rec.__src ?? 0, rec.fb ? rec.h : null]);
+}
+
+// A jogged axis label is displaced from the grid. Follow a radial 45° stub
+// from the symbol rim to an exact, unique orthogonal axis endpoint.
+function resolveGridJog(b, stubs, lines) {
+  if (!b.rim || !b.context) return;
+  let match;
+  const dist = p => Math.hypot(p[0] - b.x, p[1] - b.y);
+  for (const stub of stubs) {
+    if (b.context !== stub.context) continue;
+    const [near, far] = dist(stub.p1) < dist(stub.p2) ? [stub.p1, stub.p2] : [stub.p2, stub.p1];
+    if (Math.abs(dist(near) - b.rim) > 1 ||
+        Math.abs((far[0]-near[0])*b.rim/stub.len - (near[0]-b.x)) > 1 ||
+        Math.abs((far[1]-near[1])*b.rim/stub.len - (near[1]-b.y)) > 1) continue;
+    // null means a jog exists but has no unique continuation. Do not use
+    // the displaced centre as a fallback in this case.
+    if (match !== undefined) return null;
+    match = null;
+    for (const ln of lines) {
+      if (ln.context !== b.context || ln.len < 2 * b.rim) continue;
+      if (Math.min(Math.hypot(ln.x1-far[0], ln.y1-far[1]), Math.hypot(ln.x2-far[0], ln.y2-far[1])) > 1) continue;
+      if (match && (match.orientation !== ln.orientation || match.coord !== ln.coord)) return null;
+      match = ln;
+    }
+  }
+  return match;
+}
+
 export function extractFrameGridSystem(frameRecords, options = {}) {
   const bubbles = [];
   const axisLines = [];
+  const stubs = [];
   const circles = [];
   const shortTexts = [];
+  const nestedLabels = new Map();
   const tierCounts = { insertAttr: 0, circleText: 0, axisLineText: 0 };
 
   for (const rec of frameRecords) {
@@ -593,6 +654,8 @@ export function extractFrameGridSystem(frameRecords, options = {}) {
       const dx = rec.p2[0] - rec.p1[0];
       const dy = rec.p2[1] - rec.p1[1];
       const len = Math.hypot(dx, dy);
+      if (isAxisLayer && len >= 20 && len <= 1500 && Math.abs(Math.abs(dx)-Math.abs(dy)) <= 1)
+        stubs.push({p1:rec.p1, p2:rec.p2, len, context:gridContext(rec)});
       if (len >= 200 && (isAxisLayer || len >= 1500)) {
         const horiz = Math.abs(dy) <= Math.max(25, len * 0.01);
         const vert = Math.abs(dx) <= Math.max(25, len * 0.01);
@@ -600,6 +663,7 @@ export function extractFrameGridSystem(frameRecords, options = {}) {
           axisLines.push({
             layer,
             isAxisLayer,
+            context: isAxisLayer ? gridContext(rec) : null,
             orientation: horiz ? 'horizontal' : 'vertical',
             x1: rec.p1[0],
             y1: rec.p1[1],
@@ -625,6 +689,8 @@ export function extractFrameGridSystem(frameRecords, options = {}) {
             x: rec.p[0],
             y: rec.p[1],
             radius,
+            rim: /^_AXISO$/i.test(blockName) ? Math.abs(rec.s?.[0]) / 2 : null,
+            context: gridContext(rec),
             source: 'insert_attr',
             layer,
             orientation: null
@@ -638,7 +704,17 @@ export function extractFrameGridSystem(frameRecords, options = {}) {
     // Collect CIRCLEs and short grid TEXTs for Tier 2 & Tier 3
     if (t === 'CIRCLE' && Array.isArray(rec.p) && Number.isFinite(rec.r) && rec.r >= 100 && rec.r <= 1500) {
       if (isAxisLayer || /dim|标注|符号|0/i.test(layer)) {
-        circles.push({ x: rec.p[0], y: rec.p[1], r: rec.r, layer, isAxisLayer });
+        const insertKey = isAxisLayer && rec.fb && AXIS_BLOCK_REGEX.test(rec.fb) ? gridContext(rec) : null;
+        circles.push({ x: rec.p[0], y: rec.p[1], r: rec.r, layer, isAxisLayer, insertKey });
+      }
+    }
+    // Never let a detached ATTRIB participate in the loose text-only fallback.
+    if (t === 'ATTRIB' && isAxisLayer && rec.visible !== false && Array.isArray(rec.p)) {
+      const key = rec.fb && gridContext(rec);
+      const name = normalizeGridLabel(rec.v, true);
+      if (key && name) {
+        if (!nestedLabels.has(key)) nestedLabels.set(key, []);
+        nestedLabels.get(key).push({ name, x: rec.p[0], y: rec.p[1] });
       }
     }
     if ((t === 'TEXT' || t === 'MTEXT') && Array.isArray(rec.p) && Number.isFinite(rec.p[0]) && Number.isFinite(rec.p[1])) {
@@ -650,19 +726,34 @@ export function extractFrameGridSystem(frameRecords, options = {}) {
   }
 
   // Tier 2: CIRCLE + enclosed grid TEXT (PKPM/YJK/AutoCAD convention).
-  // Skip Tier 2 when Tier 1 (dedicated axis INSERT blocks) already provided clean grid bubbles,
-  // preventing stray detail/section circles from polluting clean grid tables.
+  // Mixed drawings can use attributed blocks on one axis and exploded
+  // circle/text on the other. In that case require dedicated axis layers.
   const usedTexts = new Set();
-  if (tierCounts.insertAttr < 4) {
+  const mixed = tierCounts.insertAttr >= 4;
+  if (!mixed || circles.some(c=>c.isAxisLayer)) {
+    const attributed = new Set(bubbles.map(b=>b.name));
     for (const c of circles) {
+      if (mixed && !c.isAxisLayer) continue;
       // Skip if already captured by Tier 1 INSERT at same center
       if (bubbles.some(b => Math.hypot(b.x - c.x, b.y - c.y) <= Math.max(c.r, 300))) continue;
+      const labels = nestedLabels.get(c.insertKey);
+      if (labels) {
+        const inside = labels.filter(a => Math.hypot(a.x - c.x, a.y - c.y) <= c.r);
+        if (inside.length > 1) continue;
+        if (inside.length === 1) {
+          bubbles.push({ name: inside[0].name, x: c.x, y: c.y, radius: c.r, source: 'circle_text',
+            layer: c.layer, context: c.insertKey, rim: c.r, nested: true, orientation: null });
+          tierCounts.circleText++;
+          continue;
+        }
+      }
       let bestIdx = -1;
       let bestDist = Math.max(c.r * 1.4, 350);
       for (let i = 0; i < shortTexts.length; i++) {
         if (usedTexts.has(i)) continue;
         const st = shortTexts[i];
         const d = Math.hypot(st.x - c.x, st.y - c.y);
+        if (mixed && (!st.isAxisLayer || d > c.r || attributed.has(st.name))) continue;
         if (d <= bestDist) {
           bestDist = d;
           bestIdx = i;
@@ -723,10 +814,21 @@ export function extractFrameGridSystem(frameRecords, options = {}) {
   const leaderCandidates = axisLines.filter(l => l.isAxisLayer || /dim|标注/i.test(l.layer));
   for (const b of bubbles) {
     if (b.orientation) continue;
+    const jog = resolveGridJog(b, stubs, leaderCandidates);
+    if (jog === null) {
+      b.unresolvedJog = true;
+      continue;
+    }
+    if (jog) {
+      b.orientation = jog.orientation;
+      b[jog.orientation === 'horizontal' ? 'y' : 'x'] = jog.coord;
+      continue;
+    }
     const reach = Math.max(1800, b.radius * 3.5);
     let bestLine = null;
     let bestDist = reach;
     for (const ln of leaderCandidates) {
+      if (b.nested && b.context !== ln.context) continue;
       const d1 = Math.hypot(b.x - ln.x1, b.y - ln.y1);
       const d2 = Math.hypot(b.x - ln.x2, b.y - ln.y2);
       const dEnd = Math.min(d1, d2);
@@ -737,7 +839,16 @@ export function extractFrameGridSystem(frameRecords, options = {}) {
         bestLine = ln;
       }
     }
-    if (bestLine) b.orientation = bestLine.orientation;
+    if (bestLine && (!mixed || b.source!=='circle_text' || bestLine.isAxisLayer)) b.orientation = bestLine.orientation;
+  }
+  // Do not turn a detail reference into a grid merely by its label.
+  for (let i=bubbles.length-1;i>=0;i--) {
+    const b=bubbles[i];
+    if (b.unresolvedJog || ((mixed || b.nested) && b.source==='circle_text' && !b.orientation)) {
+      bubbles.splice(i,1);
+      if (b.source === 'insert_attr') tierCounts.insertAttr--;
+      else tierCounts.circleText--;
+    }
   }
 
   // B. Opposite-side same-label pairing proof (same X -> vertical; same Y -> horizontal).
@@ -1666,6 +1777,7 @@ export async function orchestrateMultiStoryCad(input = {}) {
     ...(structuralReport ? {
       structuralAlignment: {
         sources: structuralReport.sources,
+        structuralStoreyTables: structuralReport.structuralStoreyTables,
         summary: structuralReport.summary,
         frames: structuralReport.frames,
         foundationInventory: structuralReport.foundationInventory || null

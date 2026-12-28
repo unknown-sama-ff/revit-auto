@@ -125,6 +125,7 @@ internal sealed class ObsidianPrismStatusWindow : Window
         rendered = (_, _) =>
         {
             ContentRendered -= rendered;
+            if (!IsVisible) return;
             var elapsed = Stopwatch.GetElapsedTime(openedAt).TotalMilliseconds;
             var tier = RenderCapability.Tier >> 16;
             Dispatcher.BeginInvoke(DispatcherPriority.Background,

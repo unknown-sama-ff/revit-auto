@@ -4,6 +4,40 @@ static class StatusViewModelTests
 {
     public static void Run(Action<string, Action> test)
     {
+        test("status startup closes a failed WPF window before one font fallback", () =>
+        {
+            var calls = new List<string>();
+            // Simulate the DirectWrite frame even on a console-only test runner.
+            var missing = System.Runtime.ExceptionServices.ExceptionDispatchInfo.SetRemoteStackTrace(
+                new FileNotFoundException("font"), "   at MS.Internal.Text.TextInterface.Font.GetFontFace()");
+            StatusPanelStartup.Open(() =>
+            {
+                calls.Add("show");
+                if (calls.Count == 1) throw new InvalidOperationException("layout", missing);
+            }, () => calls.Add("close"), () => { calls.Add("fonts"); return true; }, _ => calls.Add("log"));
+            if (string.Join(",", calls) != "show,close,fonts,log,show")
+                throw new Exception("Wrong recovery order or more than one retry.");
+        });
+        test("status startup never retries a missing dependency or swallows a persistent failure", () =>
+        {
+            void Reject(Exception failure, bool allow, int attempts)
+            {
+                var count = 0;
+                try
+                {
+                    StatusPanelStartup.Open(() => { count++; throw failure; }, () => { }, () => allow, _ => { });
+                }
+                catch (Exception actual) when (ReferenceEquals(failure, actual) && count == attempts) { return; }
+                throw new Exception("Expected the original startup failure.");
+            }
+            Reject(new FileNotFoundException("missing dependency", "RevitAPIUI.dll"), true, 1);
+            Reject(System.Runtime.ExceptionServices.ExceptionDispatchInfo.SetRemoteStackTrace(
+                new FileNotFoundException(), "   at MS.Internal.Text.TextInterface.FontFamily.GetFirstMatchingFont()"), true, 2);
+            Reject(System.Runtime.ExceptionServices.ExceptionDispatchInfo.SetRemoteStackTrace(
+                new IOException(), "   at System.Windows.Media.GlyphTypeface..ctor(Font font)"), false, 1);
+            Reject(System.Runtime.ExceptionServices.ExceptionDispatchInfo.SetRemoteStackTrace(
+                new FileNotFoundException(), "   at MS.Internal.Text.TextInterface.Font.AddFontFaceToCache()"), true, 2);
+        });
         test("StatusViewModel parses semver and truncates long build hash to 7 chars", () =>
         {
             var (version, hash) = StatusViewModel.ParseBuildVersion("0.4.0+87f30e41121eb53ad78f3accb918273b3abcde");

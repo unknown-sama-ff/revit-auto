@@ -145,7 +145,10 @@ internal sealed class TcpCommandServer(RevitCommandHandler handler) : IDisposabl
     private readonly SemaphoreSlim capacity = new(16);
     private BridgeSettings settings = RuntimeFiles.ReadSettings();
     private BridgeInstanceRegistration? registration;
-    internal static BridgeInstanceIdentity Identity { get; } = CurrentIdentity();
+    // Reading the status panel's counters must not resolve native API types.
+    // The bridge still validates the actual loaded host before registration.
+    private static readonly Lazy<BridgeInstanceIdentity> HostIdentity = new(CurrentIdentity);
+    internal static BridgeInstanceIdentity Identity => HostIdentity.Value;
     private static BridgeInstanceIdentity CurrentIdentity()
     {
         using var process = Process.GetCurrentProcess();

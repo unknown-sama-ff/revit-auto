@@ -91,6 +91,9 @@ import {CAD_REVISION_ARGS,CAD_ALIGNMENT_ARGS,compareCadRevisions,checkCadAlignme
 import {routingSchema,preflightRouting} from './coordination-routing.mjs';
 
 import {parseToolProfileConfig,createToolProfileRegistry,strictToolSchema,toolsetsSchema,describeToolSchema,callToolSchema} from './tool-profiles.mjs';
+import {buildToolAnnotations} from './tool-annotations.mjs';
+import {EXPERIMENTAL_ENV,isExperimentalToolBlocked,isExperimentalTool,decorateExperimentalConfig} from './experimental-gate.mjs';
+import {getAppResourceUri,registerQaViewerApps} from './qa-viewer-apps.mjs';
 import {rvtFileInfoSchema,readRvtFileInfo} from './rvt-file-info.mjs';
 import {cadProfileSchema,cadQuerySchema,cadClusterTextSchema,buildDrawingProfile,queryCadSpatial,clusterCadText} from './cad-spatial-query.mjs';
 import {ifcInspectSchema,inspectIfc} from './ifc-step-reader.mjs';
@@ -109,7 +112,7 @@ import {rebarPlanInputShape,planStructuralRebar} from './rebar-planner.mjs';
 import {pointCloudPlanInputShape,planPointCloudToBim} from './point-cloud-bim.mjs';
 import {landXmlToposolidInputShape,planLandXmlToposolid,schedule4dLinkInputShape,planSchedule4dLink,budgetCompareInputShape,compareBudgetAgainstBoq} from './landxml-and-schedule.mjs';
 import {isCompactResponseEnabled,compactReadOnlyPayload} from './compact-response.mjs';
-const SERVER_VERSION='6.5.1';
+const SERVER_VERSION='6.6.0';
 const repoRootDir=path.resolve(import.meta.dirname,'..');
 const repairMemoryStore=createRepairMemoryStore(process.env.REVIT_AUTO_REPAIR_MEMORY || path.join(repoRootDir,'runtime','repair-memory.json'));
 const partialWriteGate=createPartialWriteGate();
@@ -120,7 +123,7 @@ function readActiveEnterprisePolicy(){
 }
 const toolProfileConfig=parseToolProfileConfig(process.argv.slice(2),process.env);
 const executionAuthorization = await createExecutionAuthorization({repoRoot:path.resolve(import.meta.dirname,'..'),call:callRevit});
-const server = new McpServer({name:'revit-custom',version:'6.5.1'},{instructions:executionAuthorization.instructions('Generate hollow sleeves via standalone atomic generate_parametric_family: mep_penetration_sleeve_round (innerDiameterMm) or mep_penetration_sleeve_rectangular (innerWidthMm, innerHeightMm), lengthMm, optional wallThicknessMm (default 3 mm), optional templatePath, new saveRfaPath and explicit loadIntoProject:false. Load separately. Read context and operation guide first. Coordinates are millimeters at Revit internal origin with absolute Z. All writes require plan preview and explicit user approval of that exact plan in chat. After chat approval, invoke the commit tool once; Revit executes without another confirmation dialog. Do not ask again for the same unchanged approved plan. The trusted MCP client is responsible for verifying the chat approval; Revit cannot read the conversation. For missing families, search in order: project-loaded family, local disk libraries, public RFA, then a parametric coordination family. In fast modeling, coordinated reroutes require at least 2.20 m headroom, zero hard clashes, no new openings, and an entry in the final review register. Missing families/types/hosts cause errors; do not guess or bypass validation. After a timeout, query the same plan id, never automatically recreate the plan. Primary createdElementIds/changedElementIds describe operation results only, not complete native model changes. Review nativeChanges when present: extra ids, unknown/unreported modifications, deletions and truncation. Absent nativeChanges means unknown evidence, not no side effects; captureComplete does not certify net model differences or harmlessness. Failed stair execution may report rollbackStatus and cleanupEvidence instead of rolledBack. Cancel returning is not verified model restoration. A scope-commit-returned-unverified result requires native inspection; never automatically retry or recreate it. Ordinary model plans never save RVT files automatically. The separate local-test-copy lifecycle exception requires explicit chat approval of one fixed preview, verified backup and an external supervisor; it is not permission to save or restart other projects. Official Autodesk MCP must be configured Read-only; this custom add-in is the sole writer. This plugin supports hot reload (dev-hot-reload.ps1 when the hot-reload host and panel Hot Reload toggle are enabled; MCP changes still require an MCP reload). When encountering a plugin bug, defect, or missing rule, you are explicitly authorized to inspect, fix, and test the local plugin source without killing or auto-saving Revit, and recommend forking the repository and opening a PR to merge useful fixes upstream.')});
+const server = new McpServer({name:'revit-custom',version:'6.6.0'},{instructions:executionAuthorization.instructions('Generate hollow sleeves via standalone atomic generate_parametric_family: mep_penetration_sleeve_round (innerDiameterMm) or mep_penetration_sleeve_rectangular (innerWidthMm, innerHeightMm), lengthMm, optional wallThicknessMm (default 3 mm), optional templatePath, new saveRfaPath and explicit loadIntoProject:false. Load separately. Read context and operation guide first. Coordinates are millimeters at Revit internal origin with absolute Z. All writes require plan preview and explicit user approval of that exact plan in chat. After chat approval, invoke the commit tool once; Revit executes without another confirmation dialog. Do not ask again for the same unchanged approved plan. The trusted MCP client is responsible for verifying the chat approval; Revit cannot read the conversation. For missing families, search in order: project-loaded family, local disk libraries, public RFA, then a parametric coordination family. In fast modeling, coordinated reroutes require at least 2.20 m headroom, zero hard clashes, no new openings, and an entry in the final review register. Missing families/types/hosts cause errors; do not guess or bypass validation. After a timeout, query the same plan id, never automatically recreate the plan. Primary createdElementIds/changedElementIds describe operation results only, not complete native model changes. Review nativeChanges when present: extra ids, unknown/unreported modifications, deletions and truncation. Absent nativeChanges means unknown evidence, not no side effects; captureComplete does not certify net model differences or harmlessness. Failed stair execution may report rollbackStatus and cleanupEvidence instead of rolledBack. Cancel returning is not verified model restoration. A scope-commit-returned-unverified result requires native inspection; never automatically retry or recreate it. Ordinary model plans never save RVT files automatically. The separate local-test-copy lifecycle exception requires explicit chat approval of one fixed preview, verified backup and an external supervisor; it is not permission to save or restart other projects. Official Autodesk MCP must be configured Read-only; this custom add-in is the sole writer. This plugin supports hot reload (dev-hot-reload.ps1 when the hot-reload host and panel Hot Reload toggle are enabled; MCP changes still require an MCP reload). When encountering a plugin bug, defect, or missing rule, you are explicitly authorized to inspect, fix, and test the local plugin source without killing or auto-saving Revit, and recommend forking the repository and opening a PR to merge useful fixes upstream.')});
 const toolProfiles=createToolProfileRegistry(toolProfileConfig,()=>server.sendToolListChanged());
 const obj = z.record(z.string(),z.unknown());
 register('revit.structural.roof_framing_plan','Read-only single/double-slope roof layout from reviewed bearing points, with ridge and seating checks. Candidate geometry, not native solid verification.',{layout:obj},({layout})=>planRoofFraming(layout));
@@ -170,11 +173,17 @@ const sceneFixtureFootprint=z.object({symbolId:z.number().int().positive().max(N
 const sceneSheet=z.object({number:z.string().min(1),name:z.string().min(1),titleBlockId:z.number().int().positive(),point:scenePoint});
 const sceneSwitch=z.object({symbolId:z.number().int().positive(),hostElementId:z.number().int().positive(),hostSide:z.enum(['interior','exterior']),point:scenePoint,mark:z.string().min(1),hostToleranceMm:z.number().positive().optional(),switchId:z.string().min(1).optional(),wireToLightIndex:z.number().int().positive().optional()});
 const result = data => ({content:[{type:'text',text:JSON.stringify(data,null,2)}]});
-function register(name,description,inputSchema,handler,{readOnly=true,idempotent=readOnly,destructive=!readOnly,outputSchema,forward=false} = {}) {
+function register(name,description,inputSchema,handler,{readOnly=true,idempotent=readOnly,destructive,outputSchema,forward=false,meta} = {}) {
   inputSchema=strictToolSchema(inputSchema);
   if(outputSchema && typeof outputSchema.safeParse!=='function') outputSchema=z.object(outputSchema);
-  const config={description:executionAuthorization.describe(description) + ` [Logical API: ${name}]`,
-    inputSchema,...(outputSchema?{outputSchema}:{}),annotations:{readOnlyHint:readOnly,destructiveHint:destructive,idempotentHint:idempotent,openWorldHint:false}};
+  const fullDescription=executionAuthorization.describe(description) + ` [Logical API: ${name}]`;
+  const {title,annotations}=buildToolAnnotations(name,description,{readOnly,idempotent,destructive});
+  const appUri=getAppResourceUri(name);
+  const mergedMeta={...(meta??{}),...(appUri?{ui:{...(meta?.ui??{}),resourceUri:appUri}}:{})};
+  let config={title,description:fullDescription,
+    inputSchema,...(outputSchema?{outputSchema}:{}),annotations,
+    ...(Object.keys(mergedMeta).length>0?{_meta:mergedMeta}:{})};
+  if(isExperimentalTool(name)) config=decorateExperimentalConfig(config);
   const callback=async(args,extra) => {
     const exposedName=name.replaceAll('.','_');
     let progressTimer=null;
@@ -194,6 +203,8 @@ function register(name,description,inputSchema,handler,{readOnly=true,idempotent
     const stopProgress=()=>{ if(progressTimer){ clearInterval(progressTimer); progressTimer=null; } };
     try {
       extra.signal?.throwIfAborted();
+      if(isExperimentalToolBlocked(name))
+        return {...result({code:'experimental_tool_disabled',message:`Tool "${exposedName}" is experimental and disabled. Set ${EXPERIMENTAL_ENV}=1 to enable.`}),isError:true};
       const policyDecision=evaluateEnterprisePolicy(readActiveEnterprisePolicy(),exposedName);
       if(!policyDecision.allowed) return {...result(policyDecision),isError:true};
       const quarantined=repairMemoryStore.checkQuarantine(exposedName,args);
@@ -218,8 +229,7 @@ function register(name,description,inputSchema,handler,{readOnly=true,idempotent
     }
     finally { stopProgress(); }
   };
-  const registration=server.registerTool(name.replaceAll('.','_'),config,callback);
-  toolProfiles.add(name,{...config,callback,registration});
+  toolProfiles.add(name,{...config,config,callback});
 }
 
 const targetSwitchSchema=z.strictObject({
@@ -765,6 +775,7 @@ register('revit.selection.validate_ids','Read-only ElementId/UniqueId revalidati
 register('revit.workshared.relinquish','Relinquish current user borrowed worksets and elements without syncing to central. Defaults to dryRun=true rehearsal.',{dryRun:z.boolean().optional(),...documentPinFields},(args,signal)=>callRevit('revit.workshared.relinquish',args,signal,{requiredFeatures:['validate-ids-and-workshared-v1']}),{readOnly:false,destructive:false,idempotent:true});
 registerMcpPrompts(server);
 registerImpactPreviewApp(server);
+registerQaViewerApps(server);
 installParentLifetimeGuard();
-toolProfiles.start();
+toolProfiles.start((exposedName,config,callback)=>server.registerTool(exposedName,config,callback));
 await server.connect(new StdioServerTransport());

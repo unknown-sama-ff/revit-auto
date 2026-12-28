@@ -68,7 +68,7 @@ internal static class SurfaceAndShapeService
                 if (htl is not null)
                 {
                     if (htl is not HostObjAttributes host) throw Invalid("set_compound_layers typeId must be a WallType, FloorType, RoofType, or CeilingType.");
-                    RequireSimpleCompoundStructure(host);
+                    using var existing = RequireSimpleCompoundStructure(host);
                 }
                 foreach (var l in JsonDefaults.Array(op, "layers"))
                 {
@@ -498,18 +498,26 @@ internal static class SurfaceAndShapeService
     internal static bool IsSimpleCompoundStructure(CompoundStructure structure)
         => !structure.IsVerticallyCompound && !structure.GetLayers().Any(layer => layer.Function == MaterialFunctionAssignment.StructuralDeck);
 
-    private static void RequireSimpleCompoundStructure(HostObjAttributes host)
+    private static CompoundStructure RequireSimpleCompoundStructure(HostObjAttributes host)
     {
         var existing = host.GetCompoundStructure();
         if (existing is null || !IsSimpleCompoundStructure(existing))
+        {
+            existing?.Dispose();
             throw Invalid($"Type '{host.Name}' must have a simple compound structure without structural decking.");
+        }
+        return existing;
     }
 
     private static OperationReceipt ExecuteSetCompoundLayers(Document doc, JsonElement op, Func<JsonElement, ElementId> resolveId)
     {
         var typeId = resolveId(JsonDefaults.Get(op, "typeId"));
         var host = doc.GetElement(typeId) as HostObjAttributes ?? throw Invalid($"HostObjAttributes {typeId.Value} was not found.");
-        RequireSimpleCompoundStructure(host);
+        // Work on the host's native copy. A new generic structure can carry
+        // wall wrapping settings that floor and roof types reject.
+        using var cs = RequireSimpleCompoundStructure(host);
+        var endCap = cs.EndCap;
+        var openingWrapping = cs.OpeningWrapping;
 
         var rawLayers = JsonDefaults.Array(op, "layers").ToList();
         var compoundLayers = new List<CompoundStructureLayer>(rawLayers.Count);
@@ -558,7 +566,7 @@ internal static class SurfaceAndShapeService
             coreEnd = compoundLayers.Count - 1;
         }
 
-        var cs = CompoundStructure.CreateSimpleCompoundStructure(compoundLayers);
+        cs.SetLayers(compoundLayers);
         var extCount = coreStart;
         var intCount = compoundLayers.Count - 1 - coreEnd;
         cs.SetNumberOfShellLayers(ShellLayerType.Exterior, extCount);
@@ -576,9 +584,10 @@ internal static class SurfaceAndShapeService
         host.SetCompoundStructure(cs);
         doc.Regenerate();
 
-        var actual = host.GetCompoundStructure() ?? throw Invalid("Native compound structure is unavailable after assignment.");
+        using var actual = host.GetCompoundStructure() ?? throw Invalid("Native compound structure is unavailable after assignment.");
         var actualLayers = actual.GetLayers();
-        if (actual.GetNumberOfShellLayers(ShellLayerType.Exterior) != extCount ||
+        if (actual.EndCap != endCap || actual.OpeningWrapping != openingWrapping ||
+            actual.GetNumberOfShellLayers(ShellLayerType.Exterior) != extCount ||
             actual.GetNumberOfShellLayers(ShellLayerType.Interior) != intCount ||
             actual.StructuralMaterialIndex != cs.StructuralMaterialIndex ||
             actualLayers.Count != compoundLayers.Count ||

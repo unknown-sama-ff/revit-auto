@@ -30,6 +30,7 @@ flowchart LR
 
 隔离编译不等于实机验收。公开 CI 在没有 Autodesk SDK 的环境中执行便携契约测试。
 
+## [v6.6.0](docs/release-v6.6.0.md) · 局部视口毫米级裁剪、CAD 预检只读拦截、剪力墙审计、面板主题与 Agent 热重载指引
 ## [v6.5.1](docs/release-v6.5.1.md) · 局部视口毫米级裁剪、CAD 预检只读拦截、剪力墙审计、面板主题与 Agent 热重载指引
 
 ## [v6.5.0](docs/release-v6.5.0.md) · CAD 图纸证据、工程量看板与地区调差

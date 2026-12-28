@@ -16,7 +16,7 @@ export function classifySteelMemberCode(value) {
 }
 
 const nonMemberLayer = /TEXT|DIM|(?:^|[_\s-])(?:DETAIL|AUX|STIFFENER)(?:$|[_\s-])|详图|大样|辅助|加劲/i;
-const defaultBeamLayer = /(?:^|[_ -])(?:GJL|GL|WJ)(?:-?\d+[A-Z]?)?(?:$|[_ -])|BEAM|结构梁|框架梁|基础梁|地梁/i;
+const defaultBeamLayer = /(?:^|[_ -])(?:GJL|GL|WJ)(?:-?\d+[A-Z]?)?(?:$|[_ -])|BEAM|^梁$|结构梁|框架梁|基础梁|地梁/i;
 
 const pileLayer = /(?:^|[-_ ])PILE(?:$|[-_ ])|桩/i;
 const capLayer = /^BASE(?:[-_](?:DE|DASH))?$|承台|独基|基础|foundation|footing|pile[-_ ]cap/i;
@@ -533,17 +533,36 @@ export function structuralStoreyTables(records) {
     groups.get(k).push({v:cleanStructCadText(r.v??r.text).normalize('NFKC').replace(/\s/g,''),x:r.p[0],y:r.p[1],ht:r.ht,id:r.childHandle});
   }
   for (const [key,items] of groups) {
-    const headers=[/^层号$/, /^结构标高(?:\(m\))?$/i, /^层高\(m\)$/i].map(re=>items.filter(t=>re.test(t.v)));
+    const split=items.some(t=>t.v==='主楼层号');
+    const headers=(split
+      ? [/^主楼层号$/, /^标高H\(m\)$/i, /^层高\(m\)$/i, /^结构板面$/]
+      : [/^层号$/, /^结构标高(?:\(m\))?$/i, /^层高\(m\)$/i]).map(re=>items.filter(t=>re.test(t.v)));
     if (!headers.every(h=>h.length===1)) continue;
-    const [f,z,h]=headers.map(g=>g[0]), pitch=Math.min(z.x-f.x,h.x-z.x);
-    if (!(pitch>0) || !(f.ht>0) || [z,h].some(t=>Math.abs(t.y-f.y)>f.ht)) continue;
-    const rows=[],issues=[];
-    const names=items.filter(t=>Math.abs(t.x-f.x)<pitch*.47 && /^(?:-?[1-9]\d?|屋面层?|楼梯屋面)$/.test(t.v));
+    const [f,z,h,slab]=headers.map(g=>g[0]), pitch=Math.min(z.x-f.x,h.x-z.x);
+    if (!(pitch>0) || !(f.ht>0) || Math.abs(h.y-f.y)>f.ht) continue;
+    if (split ? Math.abs(slab.x-z.x)>pitch*.35 || !(z.y<f.y && f.y<slab.y && slab.y-z.y<=f.ht*2.5)
+              : Math.abs(z.y-f.y)>f.ht) continue;
+    const rows=[],issues=[],unresolved=[],used=new Set();
+    const names=items.filter(t=>Math.abs(t.x-f.x)<pitch*.47 && /^(?:-?[1-9]\d?|屋面层?|楼梯屋面|屋顶)$/.test(t.v));
     for (const n of names) {
-      const cells=col=>items.filter(t=>Math.abs(t.x-col.x)<pitch*.47 && Math.abs(t.y-n.y)<f.ht*.6 &&
-        /^(?:[-+±])?\d{1,3}\.\d{2,3}$/.test(t.v));
-      const level=cells(z),height=cells(h);
-      if (level.length!==1 || height.length>1) {issues.push('ambiguous_cells'); continue;}
+      // Split headers denote a slab boundary below the storey label. Heights
+      // remain centred on the storey; a range must never become a single RF.
+      const inColumn=(t,col)=>Math.abs(t.x-col.x)<pitch*.47 && (split && col===z
+        ? t.y>=n.y-f.ht*1.25 && t.y<=n.y+f.ht*.4 : Math.abs(t.y-n.y)<f.ht*.6);
+      const values=items.filter(t=>inColumn(t,z) && /\d/.test(t.v));
+      const variable=values.some(t=>/[~～至]/.test(t.v));
+      if (n.v==='屋顶' || variable) {
+        issues.push(!variable?'unresolved_roof':/屋/.test(n.v)?'variable_roof_elevation':'variable_storey_elevation');
+        unresolved.push({label:n.v,value:values.map(t=>t.v).join(' / '),handles:[n.id,...values.map(t=>t.id)].filter(Boolean)});
+        continue;
+      }
+      const numeric=t=>/^[-+±]?\d{1,3}\.\d{2,3}$/.test(t.v);
+      const level=values.filter(numeric),height=items.filter(t=>inColumn(t,h) && numeric(t));
+      if (values.length!==1 || level.length!==1 || height.length>1 || used.has(level[0]) || used.has(height[0])) {
+        issues.push('ambiguous_cells'); continue;
+      }
+      used.add(level[0]);
+      if (height.length) used.add(height[0]);
       const mm=t=>Math.round(Number(t.v.replace('±',''))*1000);
       const floorKey=n.v.startsWith('屋面')?'RF':n.v==='楼梯屋面'?'STAIR_RF':n.v.startsWith('-')?'B'+n.v.slice(1):n.v+'F';
       rows.push({floorKey,elevationMm:mm(level[0]),heightMm:height.length?mm(height[0]):null,
@@ -556,14 +575,34 @@ export function structuralStoreyTables(records) {
       if (!(prev.heightMm>0) || rows[i].elevationMm-prev.elevationMm!==prev.heightMm) issues.push('height_mismatch');
     }
     const [sourceIndex,handle,block]=JSON.parse(key);
-    tables.push({sourceIndex,handle,block,rows,verified:!issues.length,issues:[...new Set(issues)]});
+    tables.push({sourceIndex,handle,block,rows,verified:!issues.length,issues:[...new Set(issues)],
+      ...(unresolved.length ? {unresolved} : {})});
   }
   return tables;
+}
+
+// Both disciplines can use a dedicated printed rectangle. For expanded
+// geometry only trust a plot block on the matching plotting layer.
+export function plotBorderBounds(r) {
+  if (!/^(?:LW)?POLYLINE$/i.test(r.t || r.type) || (r.c!==true && r.closed!==true)) return null;
+  const layer=normalizeLayer(r);
+  if (r.fb ? !(/^yichutu$/i.test(layer) && /^yct-/i.test(r.fb))
+           : !/图框|图幅|(?:^|[-_ ])(?:PLOT|BORDER|FRAME)(?:$|[-_ ])/i.test(layer)) return null;
+  if (!Array.isArray(r.pts) || r.pts.length!==4 || !r.pts.every(p=>Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1])) ||
+      (r.bulges!=null && (!Array.isArray(r.bulges) || r.bulges.some(b=>b!==0)))) return null;
+  const [minX,minY,maxX,maxY]=getRecordBBox(r);
+  if (Math.min(maxX-minX,maxY-minY)<15000 || new Set(r.pts.map(([x,y])=>x+','+y)).size!==4) return null;
+  if (!r.pts.every(([x,y],i)=>{
+    const [u,v]=r.pts[(i+1)%4];
+    return (x===minX || x===maxX) && (y===minY || y===maxY) && ((x===u)!==(y===v));
+  })) return null;
+  return {minX,minY,maxX,maxY};
 }
 
 export function parseStructuralTitle(rawText) {
   const text = cleanStructCadText(rawText);
   if (!text || text.length < 3 || text.length > 60) return null;
+  if (/(?:^|[，,、]|梁|板|柱)\s*(?:详见|参见|见)(?:梁|板|柱|基础)?平面/.test(text)) return null;
   if (/[。；]|总说明|设计说明|专篇|目录|详图汇总|修改|移动|配筋同|同底板|兼作过梁|板厚(?:度)?\s*\d|按.*配筋$|未注明|柱平面定位[：:]/u.test(text)) return null;
 
   // Require an explicit drawing/plan/schedule keyword so stray revision notes ("悬挑楼梯h=250mm", "加梁加柱") never masquerade as plan titles.
@@ -578,10 +617,11 @@ export function parseStructuralTitle(rawText) {
   // note or a combined primary reinforcement drawing.
   else if (!/详见|参见|见图|说明|注[:：]|梁平法|梁配筋|梁平面|柱平法|结构平面|基础|桩位|FRAMING|BEAM/i.test(text) &&
     /(?:叠合(?:楼|底)?板|预制(?:混凝土)?(?:叠合)?(?:楼板|底板|板|构件))\s*(?:平面(?:布置)?|布置)图|PRECAST[\s_-]+(?:FLOOR[\s_-]+)?SLAB[\s_-]+(?:LAYOUT|PLAN)/i.test(text)) planKind = 'precast_layout';
-  else if (/桩位|承台|基础|底板|FOUNDATION|PILE|FOOTING/i.test(text)) planKind = 'foundation_plan';
+  else if (/柱平面布置图$/.test(text)) planKind = 'column_plan';
+  else if (/桩位|桩基|承台|基础|底板|FOUNDATION|PILE|FOOTING/i.test(text)) planKind = 'foundation_plan';
   else if (/柱平法|柱布置|柱表|墙柱平法|COLUMN/i.test(text)) planKind = 'column_plan';
   else if (/梁平法|梁配筋|梁(?:结构)?(?:平面|布置)|FRAMING|BEAM/i.test(text)) planKind = 'beam_plan';
-  else if (/板配筋|模板|结构平面布置|SLAB/i.test(text)) planKind = 'slab_plan';
+  else if (/板配筋|模板|结构平面布置|板平面布置图$|SLAB/i.test(text)) planKind = 'slab_plan';
   else if (/结构平面/u.test(text)) planKind = 'framing_plan';
   else return null;
 
@@ -591,11 +631,12 @@ export function parseStructuralTitle(rawText) {
   let minElevationMm = null;
 
   // Elevation range like (-0.050~9.850) or 9.850标高以上
-  const rng = /[（(]([+-]?\d+\.\d{2,3})\s*[~～-]\s*([+-]?\d+\.\d{2,3})[）)]/.exec(text);
+  const rng = /[（(]([+-]?\d+\.\d{2,3})\s*[~～-]\s*([+-]?\d+\.\d{2,3})[）)]/.exec(text)
+    ?? /^([+-]?\d+\.\d{2,3})\s*[~～]\s*([+-]?\d+\.\d{2,3})\s*柱平面布置图$/.exec(text);
   if (rng) {
     elevRangeMm = [Math.round(Number(rng[1]) * 1000), Math.round(Number(rng[2]) * 1000)];
   }
-  const above = /([+-]?\d+\.\d{2,3})\s*标高以上/u.exec(text);
+  const above = /([+-]?\d+\.\d{2,3})\s*(?:标高以上|以上(?=柱平面布置图$))/u.exec(text);
   if (above) {
     minElevationMm = Math.round(Number(above[1]) * 1000);
   }
@@ -686,12 +727,18 @@ function detectDrawingFrames(records, options) {
   // 1. Seed 2D spatial clusters from structural geometry (AXIS lines, BEAM lines, COLU polylines)
   const boxes = [];
   const sheetTitleBlocks = [];
+  const borders = [];
   const captionCandidates = [];
   const caption = planCaptionReader(records);
 
   for (const r of records) {
     const t = getType(r);
     const l = normalizeLayer(r);
+
+    if (t==='LWPOLYLINE' || t==='POLYLINE') {
+      const bounds=plotBorderBounds(r);
+      if (bounds) borders.push({...bounds,handle:r.h});
+    }
 
     // Collect titleblock INSERTs carrying drawing titles (图名 / TITLE / DRAWING_NAME)
     if (t === 'INSERT' && Array.isArray(r.a)) {
@@ -713,7 +760,7 @@ function detectDrawingFrames(records, options) {
       const pt = getRecordPoint(r);
       const parsed = parseStructuralTitle(caption(r));
       if (pt && parsed) {
-        captionCandidates.push({ ...parsed, x: pt[0], y: pt[1], layer: l, ht: Number(r.ht ?? r.h ?? 0) });
+        captionCandidates.push({ ...parsed, x: pt[0], y: pt[1], layer: l, nested:!!r.fb, ht: Number(r.ht ?? r.h ?? 0) });
       }
     }
 
@@ -790,6 +837,30 @@ function detectDrawingFrames(records, options) {
   const frames = [];
   const usedSheetIdx = new Set();
 
+  // Catalogues and vertically stacked plans can have identical title Xs.
+  // A single substantial cluster and one distinct caption within its own
+  // closed sheet take precedence over the global catalogue heuristic.
+  const sheetByCluster=new Map();
+  for (const b of borders) {
+    if (borders.some(o=>o!==b && b.minX<o.maxX && b.maxX>o.minX && b.minY<o.maxY && b.maxY>o.minY)) continue;
+    const inside=planClusters.filter(c=>c.minX>=b.minX && c.maxX<=b.maxX && c.minY>=b.minY && c.maxY<=b.maxY &&
+      c.count>=15 && Math.min(c.maxX-c.minX,c.maxY-c.minY)>=6000);
+    if (inside.length!==1) continue;
+    const contains=(x,y)=>x>b.minX && x<b.maxX && y>b.minY && y<b.maxY;
+    const titles=captionCandidates.filter(c=>!c.nested && contains(c.x,c.y) &&
+      /平面布置图$/.test(c.rawTitle) && !/详见|参见|见图|说明|注[:：]/.test(c.rawTitle));
+    if (!titles.length) continue;
+    for (let i=0;i<sheetTitleBlocks.length;i++) {
+      const block=sheetTitleBlocks[i];
+      if (!contains(block.tx,block.ty)) continue;
+      usedSheetIdx.add(i);
+      titles.push(block);
+    }
+    const unique=titles.every(c=>c.rawTitle===titles[0].rawTitle);
+    sheetByCluster.set(inside[0],{border:b,title:unique?titles[0]:null,
+      ...(unique?{}:{conflictingTitles:[...new Set(titles.map(c=>c.rawTitle))]})});
+  }
+
   // Precompute clipped bounds per cluster and compute each record's bbox center ONCE
   // instead of rescanning all records × planClusters times.
   const clusterMeta = planClusters.map((cl, idx) => {
@@ -800,6 +871,13 @@ function detectDrawingFrames(records, options) {
       maxY: round2(cl.maxY + pad)
     };
     let clipMinX = bounds.minX, clipMaxX = bounds.maxX, clipMinY = bounds.minY, clipMaxY = bounds.maxY;
+    const border=sheetByCluster.get(cl)?.border;
+    if (border) {
+      clipMinX=Math.max(clipMinX,border.minX);
+      clipMinY=Math.max(clipMinY,border.minY);
+      clipMaxX=Math.min(clipMaxX,border.maxX);
+      clipMaxY=Math.min(clipMaxY,border.maxY);
+    }
     for (let j = 0; j < planClusters.length; j++) {
       if (j === idx) continue;
       const o = planClusters[j];
@@ -860,11 +938,12 @@ function detectDrawingFrames(records, options) {
     // Bind best titleblock INSERT (invariant to top-left vs bottom-left sheet origin using title attribute anchor + kind affinity)
     const cx = (cl.minX + cl.maxX) * 0.5;
     const cy = (cl.minY + cl.maxY) * 0.5;
-    let bestTitle = null;
+    const sheet=sheetByCluster.get(cl);
+    let bestTitle = sheet?.title ?? null;
     let bestSheetIdx = -1;
     let bestScore = Infinity;
 
-    for (let si = 0; si < sheetTitleBlocks.length; si++) {
+    for (let si = 0; !sheet && si < sheetTitleBlocks.length; si++) {
       if (usedSheetIdx.has(si)) continue;
       const sb = sheetTitleBlocks[si];
       const wSpan = 950 * sb.scale;
@@ -895,7 +974,7 @@ function detectDrawingFrames(records, options) {
     if (bestSheetIdx >= 0) usedSheetIdx.add(bestSheetIdx);
 
     // Fallback: bind nearest filtered caption inside clipped bounds
-    if (!bestTitle) {
+    if (!sheet && !bestTitle) {
       let bestCapDist = Infinity;
       for (const cap of filteredCaptions) {
         if (cap.x >= clipMinX && cap.x <= clipMaxX && cap.y >= clipMinY && cap.y <= clipMaxY) {
@@ -930,6 +1009,8 @@ function detectDrawingFrames(records, options) {
 
     frames.push({
       frameId: `struct_${idx + 1}_${planKind}`,
+      ...(sheet ? {plotBorderHandle:sheet.border.handle,captionConflict:!sheet.title} : {}),
+      ...(sheet?.conflictingTitles ? {conflictingTitles:sheet.conflictingTitles} : {}),
       planKind,
       rawTitle: bestTitle?.rawTitle || null,
       floorKey: bestTitle?.floorKey || null,
@@ -1054,14 +1135,16 @@ export function alignStructuralFrameToGridTable(frame, referenceGrids, options =
     ? 'high'
     : (totalMatched >= 2 && maxResMm <= 100 ? 'medium' : 'low');
 
+  // Retain diagnostic matches without offering a transform for model writes.
+  const aligned = confidence !== 'low' && Number.isFinite(scaleMmPerUnit) && scaleMmPerUnit > 0;
   return {
-    aligned: true,
+    aligned,
     gridSystem,
-    calibration: {
+    calibration: aligned ? {
       origin: { x: round2(ox), y: round2(oy) },
       scaleMmPerUnit,
       offsetMm: { x: 0, y: 0 }
-    },
+    } : null,
     registration: {
       matchedVerticalCount: matchedVPairs.length,
       matchedHorizontalCount: matchedHPairs.length,
@@ -1085,6 +1168,7 @@ export function alignStructuralFrameToGridTable(frame, referenceGrids, options =
  * 3) Dominant structural spot elevation matched against archLevels (allowing standard -50..-200 mm finish drop)
  */
 export function matchStructuralFrameToFloors(frame, archLevels = []) {
+  if (frame.captionConflict) return {floorKeys:[],primaryFloorKey:null,matchMethod:'conflicting_captions',elevationDiffMm:null};
   const levels = [...archLevels]
     .filter(l => l && l.floorKey && Number.isFinite(l.elevationMm))
     .sort((a, b) => a.elevationMm - b.elevationMm);
@@ -1199,6 +1283,47 @@ export function matchStructuralFrameToFloors(frame, archLevels = []) {
 // 6. Double-Line Beam Collapse, Callout Binding, Columns & Slabs
 // ---------------------------------------------------------------------------
 
+// On dedicated X/Y beam annotation layers the transverse line by the text
+// starts or ends on the intended centreline. Never share it with a neighbour.
+function beamLeaderTargets(records, labels, beams, scale) {
+  const lines=new Map(), targets=new Map();
+  for (const row of records) {
+    if (getType(row)!=='LINE') continue;
+    const layer=normalizeLayer(row);
+    if (!/BeamText[-_][XY]$/i.test(layer)) continue;
+    const ep=getLineEndpoints(row);
+    if (!ep) continue;
+    if (!lines.has(layer)) lines.set(layer,[]);
+    lines.get(layer).push({ep,handle:row.h??row.handle});
+  }
+  for (const [label,height] of labels) {
+    const candidates=lines.get(label.layer);
+    if (!candidates) continue;
+    const horizontal=/X$/i.test(label.layer);
+    const [u,v]=horizontal?[label.x,label.y]:[label.y,label.x];
+    const hits=[];
+    let leaderCount=0;
+    for (const {ep,handle} of candidates) {
+      const [a,b,c,d]=horizontal?ep:[ep[1],ep[0],ep[3],ep[2]];
+      if (Math.abs(a-c)*scale>2 || Math.abs(b-d)<height ||
+          Math.abs(u-a)>height*.4 || v<Math.min(b,d) || v>Math.max(b,d)) continue;
+      leaderCount++;
+      for (const beam of beams) {
+        if (Math.abs(horizontal?beam.ux:beam.uy)<.999) continue;
+        for (const [x,y] of [[ep[0],ep[1]],[ep[2],ep[3]]]) {
+          const along=x*beam.ux+y*beam.uy;
+          if (along<beam.tMin || along>beam.tMax) continue;
+          if (Math.abs(x*beam.nx+y*beam.ny-beam.pCoord)*scale<=2) hits.push({beam,handle});
+        }
+      }
+    }
+    // A visible leader that misses the extracted spans is still evidence
+    // against assigning that label to another member by proximity.
+    if (leaderCount) targets.set(label,leaderCount===1 && hits.length===1?hits[0]:null);
+  }
+  return targets;
+}
+
 /**
  * Collapse double-line structural beam segments into centerlines with measured widths,
  * merge collinear touching spans, and bind nearby beam callouts / section sizes.
@@ -1214,6 +1339,7 @@ export function extractStructuralBeams(frameRecords, options = {}) {
   // 1. Collect raw beam edge segments
   const rawSegs = [];
   const callouts = [];
+  const directionalLabels = new Map();
 
   for (const r of frameRecords) {
     const t = getType(r);
@@ -1233,6 +1359,8 @@ export function extractStructuralBeams(frameRecords, options = {}) {
           handle: r.h ?? r.handle ?? undefined,
           layer: l
         });
+        if (parsed.code && Number.isFinite(r.ht) && r.ht>0 && /BeamText[-_][XY]$/i.test(l))
+          directionalLabels.set(callouts.at(-1),r.ht);
       }
       continue;
     }
@@ -1326,7 +1454,11 @@ export function extractStructuralBeams(frameRecords, options = {}) {
     angleBins[bin].push(idx);
   }
 
-  for (const i of order) {
+  // Reserve pairs whose preferred edges agree at both ends before a longer
+  // neighbouring line can take one side of a shorter span. Still rank all
+  // widths first, so a distant coextensive edge cannot displace a nearer one.
+  const deferred = [];
+  for (const pass of [order, deferred]) for (const i of pass) {
     if (used.has(i)) continue;
     const a = segs[i];
     let bestJ = -1;
@@ -1370,6 +1502,14 @@ export function extractStructuralBeams(frameRecords, options = {}) {
     }
 
     if (bestJ >= 0) {
+      // Closed shafts also have coextensive sides. Leave their edges in
+      // the original longest-first pass so adjacent side beams take priority.
+      const pairedLength=(bestGeometry.tEnd-bestGeometry.tStart)*scale;
+      if (pass===order && (rawSegs[i].outline || rawSegs[bestJ].outline ||
+          Math.max(a.len,segs[bestJ].len)-pairedLength>2)) {
+        deferred.push(i);
+        continue;
+      }
       used.add(i);
       used.add(bestJ);
       const b = segs[bestJ];
@@ -1454,6 +1594,7 @@ export function extractStructuralBeams(frameRecords, options = {}) {
 
   // 4. Bind beam callouts (code + WxD + topOffsetMm) to nearest matching beam centerline
   const maxBindDistMm = options.maxCalloutDistMm ?? 1800;
+  const targets = directionalLabels.size ? beamLeaderTargets(frameRecords,directionalLabels,merged,scale) : new Map();
   let boundCalloutCount = 0;
   // A drawing can use horizontal lettering for every member. Trust direction
   // only for plain section layers that actually use both axial orientations.
@@ -1471,6 +1612,9 @@ export function extractStructuralBeams(frameRecords, options = {}) {
     let bestScore = Infinity;
 
     for (const c of callouts) {
+      const target=targets.get(c);
+      if (target===null || (target && target.beam!==beam)) continue;
+      if (directionalLabels.has(c) && Math.abs(/X$/i.test(c.layer)?beam.ux:beam.uy)<.999) continue;
       const tProj = c.x * beam.ux + c.y * beam.uy;
       const pProj = c.x * beam.nx + c.y * beam.ny;
       const alongOutMm = Math.max(0, beam.tMin - tProj, tProj - beam.tMax) * scale;
@@ -1491,11 +1635,12 @@ export function extractStructuralBeams(frameRecords, options = {}) {
       }
       // Prefer callouts carrying a code + size over plain section-only text
       const richBonus = (c.code ? -120 : 0) + (c.widthMm && c.depthMm ? -100 : 0);
-      const score = distMm + widthPenalty + richBonus;
+      const score = distMm + widthPenalty + richBonus - (target ? maxBindDistMm+500 : 0);
       if (score < bestScore) {
         bestScore = score;
         bestCallout = c;
-        projection = { alongOutsideMm:round2(alongOutMm), transverseMm:round2(perpDistMm) };
+        projection = { alongOutsideMm:round2(alongOutMm), transverseMm:round2(perpDistMm),
+          ...(target ? {leaderHandle:target.handle} : {}) };
       }
     }
 
@@ -2431,6 +2576,8 @@ export async function alignAndSolveStructuralCad(input = {}) {
     frameReports.push({
       frameId: frame.frameId,
       sourceIndex: frame.cadSourceIndex,
+      ...(frame.plotBorderHandle ? {plotBorderHandle:frame.plotBorderHandle} : {}),
+      ...(frame.captionConflict ? {captionConflict:true,conflictingTitles:frame.conflictingTitles} : {}),
       planKind: frame.planKind,
       rawTitle: frame.rawTitle,
       inferredElevationMm: frame.inferredElevationMm,
@@ -2549,6 +2696,8 @@ export async function alignAndSolveStructuralCad(input = {}) {
     status: 'cad_structural_aligned',
     sources,
     referenceLayouts,
+    // Evidence only. Structural slab elevations do not define finished levels.
+    structuralStoreyTables: structuralStoreyTables(primaryRecords),
     summary: {
       detectedFrameCount: detectedFrames.length,
       alignedFrameCount: alignedCount,

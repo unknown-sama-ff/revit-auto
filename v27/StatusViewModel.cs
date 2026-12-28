@@ -3,6 +3,35 @@ using System.Text.Json;
 
 namespace RevitAutoV27;
 
+internal static class StatusPanelStartup
+{
+    // A missing assembly or another file must not trigger a font retry.
+    private static bool IsFontFailure(Exception error)
+    {
+        for (Exception? e = error; e != null; e = e.InnerException)
+        {
+            if (e is not (IOException or FormatException) || e.StackTrace is not { } trace) continue;
+            // DirectWrite may fail on either FontFamily lookup or a cached Font face.
+            if (trace.Contains("MS.Internal.Text.TextInterface.Font", StringComparison.Ordinal) ||
+                trace.Contains("System.Windows.Media.GlyphTypeface.", StringComparison.Ordinal))
+                return true;
+        }
+        return false;
+    }
+
+    internal static void Open(Action show, Action close, Func<bool> switchFonts, Action<Exception> logRecovery)
+    {
+        try { show(); }
+        catch (Exception error) when (IsFontFailure(error))
+        {
+            close();
+            if (!switchFonts()) throw;
+            logRecovery(error);
+            show();
+        }
+    }
+}
+
 public enum UiLanguage
 {
     ZhCn,

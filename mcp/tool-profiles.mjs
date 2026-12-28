@@ -1,5 +1,14 @@
 
 import {z} from 'zod';
+import {compareToolNames} from './tool-annotations.mjs';
+import {
+  EXPERIMENTAL_ENV,
+  EXPERIMENTAL_TOOL_NAMES,
+  assertNoExperimentalOverlap,
+  decorateExperimentalConfig,
+  isExperimentalEnabled,
+  isExperimentalToolBlocked,
+} from './experimental-gate.mjs';
 
 // Each logical name is deliberately assigned once. Registration and the stdio
 // contract tests reject drift in either direction.
@@ -75,14 +84,18 @@ export function strictToolSchema(shape) {
   return typeof shape?.safeParse==='function' ? (typeof shape.strict==='function' ? shape.strict() : shape) : z.strictObject(shape);
 }
 
-export function createToolProfileRegistry({initial,mode},onChanged) {
+export function createToolProfileRegistry({initial,mode,env=process.env},onChanged) {
   const entries=new Map(), aliases=new Map();
   let active=new Set(initial);
+  const experimentalList=new Set(EXPERIMENTAL_TOOL_NAMES);
   function add(name,tool) {
-    if (!Object.hasOwn(TOOL_GROUP_BY_NAME,name)) fail('tool_group_missing','No explicit group for '+name);
+    const isExp=experimentalList.has(name);
+    if (!isExp && !Object.hasOwn(TOOL_GROUP_BY_NAME,name)) fail('tool_group_missing','No explicit group for '+name);
     const exposedName=name.replaceAll('.','_');
     if (entries.has(name) || aliases.has(exposedName)) fail('duplicate_tool_name','Duplicate tool: '+name);
-    entries.set(name,{...tool,name,exposedName,group:TOOL_GROUP_BY_NAME[name]});
+    const finalTool=isExp ? decorateExperimentalConfig(tool) : tool;
+    const finalConfig=isExp && tool.config ? decorateExperimentalConfig(tool.config) : tool.config;
+    entries.set(name,{...finalTool,...(finalConfig?{config:finalConfig}:{}),name,exposedName,experimental:isExp,group:isExp?'experimental':TOOL_GROUP_BY_NAME[name]});
     aliases.set(exposedName,name);
   }
   function entry(name) {
@@ -92,9 +105,12 @@ export function createToolProfileRegistry({initial,mode},onChanged) {
   }
   function sync(notify) {
     let changed=false;
+    const expOn=isExperimentalEnabled(env);
     for(const t of entries.values()) {
-      const enabled=controls.has(t.name) || (mode==='facade' ? t.group==='core' : active.has(t.group));
-      if (t.registration.enabled!==enabled) {
+      const enabled=t.experimental
+        ? (expOn && mode!=='facade')
+        : (controls.has(t.name) || (mode==='facade' ? t.group==='core' : active.has(t.group)));
+      if (t.registration && t.registration.enabled!==enabled) {
         // RegisteredTool.enabled is a public SDK field. Batch toggles and notify once.
         t.registration.enabled=enabled;
         changed=true;
@@ -103,16 +119,25 @@ export function createToolProfileRegistry({initial,mode},onChanged) {
     if(changed && notify) onChanged();
   }
   function snapshot() {
-    const visible=[...entries.values()].filter(t=>t.registration.enabled);
+    const visible=[...entries.values()].filter(t=>t.registration?.enabled);
     return {schemaMode:mode,activeGroups:[...active],profiles:TOOL_PROFILES,
+      experimentalEnabled:isExperimentalEnabled(env),
+      experimentalToolCount:EXPERIMENTAL_TOOL_NAMES.length,
       groups:TOOL_GROUPS.map(name=>({name,count:[...entries.values()].filter(t=>t.group===name).length})),
       visibleToolCount:visible.length};
   }
   return {
     add,
-    start(){
+    start(registerWithServer){
+      assertNoExperimentalOverlap(Object.keys(TOOL_GROUP_BY_NAME), EXPERIMENTAL_TOOL_NAMES);
       for(const name of Object.keys(TOOL_GROUP_BY_NAME))
         if(!entries.has(name)) fail('tool_registration_missing','Tool group lists unregistered tool '+name);
+      if(typeof registerWithServer==='function'){
+        const ordered=[...entries.values()].sort((a,b)=>compareToolNames(a.exposedName,b.exposedName));
+        for(const t of ordered){
+          t.registration=registerWithServer(t.exposedName,t.config,t.callback);
+        }
+      }
       sync(false);
     },
     manage(args){
@@ -130,13 +155,19 @@ export function createToolProfileRegistry({initial,mode},onChanged) {
     },
     describe(name){
       const t=entry(name);
-      return {logicalName:t.name,name:t.exposedName,group:t.group,visible:t.registration.enabled,
+      return {logicalName:t.name,name:t.exposedName,group:t.group,visible:Boolean(t.registration?.enabled),
+        ...(t.title?{title:t.title}:{}),
+        ...(t.experimental?{experimental:true}:{}),
         description:t.description,annotations:t.annotations,
         inputSchema:z.toJSONSchema(t.inputSchema,{io:'input'}),
         ...(t.outputSchema?{outputSchema:z.toJSONSchema(t.outputSchema,{io:'output'})}:{})};
     },
     async invoke(name,args,extra){
+      if(isExperimentalToolBlocked(name,env))
+        fail('experimental_tool_disabled',`Tool "${name}" is experimental and disabled. Set ${EXPERIMENTAL_ENV}=1 to enable.`);
       const t=entry(name);
+      if(isExperimentalToolBlocked(t.name,env))
+        fail('experimental_tool_disabled',`Tool "${t.name}" is experimental and disabled. Set ${EXPERIMENTAL_ENV}=1 to enable.`);
       if(controls.has(t.name)) fail('nested_tool_control_denied','Call tool controls directly, not through the facade.');
       const parsed=await t.inputSchema.safeParseAsync(args??{});
       if(!parsed.success) fail('invalid_tool_arguments',parsed.error.message);

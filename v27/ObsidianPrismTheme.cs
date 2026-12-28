@@ -82,9 +82,22 @@ internal static class ObsidianPrismTheme
     internal static readonly SolidColorBrush FocusRingBrush = FreezeBrush(Color.FromArgb(0xE6, PrismCyan.R, PrismCyan.G, PrismCyan.B));
 
     // Typography tokens (5 clean integer steps, >= 12px)
-    internal static readonly FontFamily SansFont = new("Segoe UI Variable Text, Segoe UI, Microsoft YaHei UI");
-    internal static readonly FontFamily MonoFont = new("Cascadia Code, Consolas, Microsoft YaHei UI");
-    internal static readonly FontFamily IconFont = new("Segoe Fluent Icons, Segoe MDL2 Assets");
+    internal static FontFamily SansFont { get; private set; } = new("Segoe UI Variable Text, Segoe UI, Microsoft YaHei UI");
+    // The Cascadia font bundled with Terminal can disappear from a versioned
+    // WindowsApps folder while Revit still holds the old DirectWrite face.
+    internal static FontFamily MonoFont { get; private set; } = new("Consolas, Microsoft YaHei UI");
+    internal static FontFamily IconFont { get; private set; } = new("Segoe Fluent Icons, Segoe MDL2 Assets");
+
+    private static bool fallbackFonts;
+    internal static bool TryUseFallbackFonts()
+    {
+        if (fallbackFonts) return false;
+        SansFont = new("Microsoft YaHei UI, Segoe UI");
+        MonoFont = new("Courier New, Microsoft YaHei UI");
+        IconFont = new("Segoe MDL2 Assets");
+        fallbackFonts = true;
+        return true;
+    }
     internal const double FontXs = 12;
     internal const double FontSm = 13;
     internal const double FontBase = 14;

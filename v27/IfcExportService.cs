@@ -11,14 +11,13 @@ internal static class IfcExportService
 {
     private const string InventoryName="RevitAuto_InventoryCode";
     internal static readonly Guid InventoryGuid=new("e836f493-7b9c-46f3-b2b8-55d85b597fc8");
-    private static readonly BuiltInCategory[] LegacyCategories=[
+    private static BuiltInCategory[] LegacyCategories => new List<BuiltInCategory>{
         BuiltInCategory.OST_DuctCurves,BuiltInCategory.OST_DuctFitting,BuiltInCategory.OST_DuctAccessory,BuiltInCategory.OST_DuctTerminal,
         BuiltInCategory.OST_PipeCurves,BuiltInCategory.OST_PipeFitting,BuiltInCategory.OST_PipeAccessory,BuiltInCategory.OST_Sprinklers,
         BuiltInCategory.OST_CableTray,BuiltInCategory.OST_CableTrayFitting,BuiltInCategory.OST_ElectricalEquipment,BuiltInCategory.OST_LightingFixtures,
         BuiltInCategory.OST_MechanicalEquipment,BuiltInCategory.OST_PlumbingFixtures,BuiltInCategory.OST_FireAlarmDevices,
-        BuiltInCategory.OST_DuctInsulations,BuiltInCategory.OST_PipeInsulations,BuiltInCategory.OST_GenericModel];
-    internal static readonly BuiltInCategory[] InventoryCategories=[
-        ..LegacyCategories,
+        BuiltInCategory.OST_DuctInsulations,BuiltInCategory.OST_PipeInsulations,BuiltInCategory.OST_GenericModel}.ToArray();
+    internal static BuiltInCategory[] InventoryCategories => LegacyCategories.Concat(new List<BuiltInCategory>{
         BuiltInCategory.OST_Walls, BuiltInCategory.OST_Doors, BuiltInCategory.OST_Windows,
         BuiltInCategory.OST_Floors, BuiltInCategory.OST_Roofs, BuiltInCategory.OST_Ceilings,
         BuiltInCategory.OST_CurtainWallPanels, BuiltInCategory.OST_CurtainWallMullions,
@@ -26,7 +25,7 @@ internal static class IfcExportService
         BuiltInCategory.OST_Columns, BuiltInCategory.OST_StructuralColumns, BuiltInCategory.OST_StructuralFraming,
         BuiltInCategory.OST_StructuralFoundation, BuiltInCategory.OST_Truss, BuiltInCategory.OST_StructuralTruss,
         BuiltInCategory.OST_Rebar, BuiltInCategory.OST_FlexPipeCurves, BuiltInCategory.OST_FlexDuctCurves,
-        BuiltInCategory.OST_Conduit, BuiltInCategory.OST_ConduitFitting, BuiltInCategory.OST_ElectricalFixtures];
+        BuiltInCategory.OST_Conduit, BuiltInCategory.OST_ConduitFitting, BuiltInCategory.OST_ElectricalFixtures}).ToArray();
     private static string InventoryCode(Element e)=>IfcExportRules.InventoryCode(e.UniqueId);
     private static Element[] Inventory(Document doc,bool allDisciplines)
     {

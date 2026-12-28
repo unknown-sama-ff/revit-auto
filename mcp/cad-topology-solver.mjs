@@ -19,7 +19,7 @@ export function decomposeWallOutline(row, {widthMm,origin=[0,0],snapMm=1,toleran
   if (!Array.isArray(points)||points.length<4||points.length>64||!points.every(xy)||!xy(origin)
     || ![widthMm,snapMm,toleranceMm].every(Number.isFinite)||widthMm<=0||snapMm<=0||
     toleranceMm<0||toleranceMm>Math.min(2,snapMm/2)) return reject('invalid_input');
-  if (row.b?.some?.(n=>n!==0)) return reject('curved_edge');
+  if ([row.b,row.bulges].some(values=>values?.some?.(n=>n!==0))) return reject('curved_edge');
   const [a,b]=[points[0],points.at(-1)];
   if (!(row.c||row.closed)&&Math.hypot(a[0]-b[0],a[1]-b[1])>toleranceMm) return reject('open_outline');
   let maxSnapMm=0;
@@ -67,6 +67,31 @@ export function decomposeWallOutline(row, {widthMm,origin=[0,0],snapMm=1,toleran
     return false;
   }
   return tile()?{segments,areaMm2:area,maxSnapMm:round3(maxSnapMm),reason:null}:reject('no_exact_cover');
+}
+
+// Compare the occupied area, not the vertex list: a T junction may have
+// different collinear break points or a different partition into strips.
+export function compareWallOutlines(row, other, {otherOrigin, ...options}={}) {
+  const a=decomposeWallOutline(row,options);
+  const b=decomposeWallOutline(other,{...options,origin:otherOrigin ?? options.origin});
+  if (a.reason || b.reason) return {relation:'unresolved',reason:a.reason || b.reason};
+  const bounds=({start:[x,y],end:[u,v],widthMm})=>{
+    const dx=x===u?widthMm/2:0, dy=y===v?widthMm/2:0;
+    return [x-dx,y-dy,u+dx,v+dy];
+  };
+  // Each successful decomposition has disjoint interiors, so intersections
+  // of strip pairs can be added without double counting.
+  const right=b.segments.map(bounds);
+  let overlapMm2=0;
+  for (const [x,y,u,v] of a.segments.map(bounds)) {
+    for (const [l,d,r,t] of right) {
+      overlapMm2+=Math.max(0,Math.min(u,r)-Math.max(x,l))*Math.max(0,Math.min(v,t)-Math.max(y,d));
+    }
+  }
+  const onlyMm2=round3(Math.max(0,a.areaMm2-overlapMm2));
+  const otherOnlyMm2=round3(Math.max(0,b.areaMm2-overlapMm2));
+  const relation=!overlapMm2?'disjoint':!onlyMm2?(otherOnlyMm2?'contained':'equal'):!otherOnlyMm2?'contains':'partial';
+  return {relation,onlyMm2,otherOnlyMm2,overlapMm2:round3(overlapMm2),maxSnapMm:Math.max(a.maxSnapMm,b.maxSnapMm)};
 }
 
 function round2(v) {

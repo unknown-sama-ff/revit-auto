@@ -88,6 +88,12 @@ function Test-PreflightInteractiveHangText([string]$Text) {
     return $null
 }
 
+function Open-PreflightLogWriter([string]$Path) {
+    # CopyToAsync already buffers the pipe. A second FileStream buffer can
+    # hide the terminal marker until after a stalled QUIT is terminated.
+    return [IO.FileStream]::new($Path,[IO.FileMode]::Create,[IO.FileAccess]::Write,[IO.FileShare]::ReadWrite,1)
+}
+
 function Read-PreflightLogTail([string]$Path, [int]$MaxBytes=4096) {
     if (-not [IO.File]::Exists($Path)) { return '' }
     $fs=$null
@@ -268,11 +274,8 @@ try {
     $info.EnvironmentVariables['CAD_PREFLIGHT_WINDOW_START']=[string]$windowStart
     $info.EnvironmentVariables['CAD_PREFLIGHT_WINDOW_PREV']=$windowPrev
     $proc=New-Object Diagnostics.Process; $proc.StartInfo=$info
-    # Keep the last partial 4 KiB visible to the watchdog while QUIT waits.
-    # CopyToAsync already buffers the pipe. A second FileStream buffer can
-    # otherwise hide the terminal marker until after process termination.
-    $outStream=[IO.FileStream]::new($stdout,[IO.FileMode]::Create,[IO.FileAccess]::Write,[IO.FileShare]::ReadWrite,1)
-    $errStream=[IO.FileStream]::new($stderr,[IO.FileMode]::Create,[IO.FileAccess]::Write,[IO.FileShare]::ReadWrite,1)
+    $outStream=Open-PreflightLogWriter $stdout
+    $errStream=Open-PreflightLogWriter $stderr
     if (-not $proc.Start()) { throw 'Core Console did not start.' }
     $manifest.ownedPid=$proc.Id; $ownedStart=$proc.StartTime.ToUniversalTime(); $manifest.ownedStartTimeUtc=$ownedStart.ToString('o'); $manifest.status='running'
     $manifest|ConvertTo-Json -Depth 8|Set-Content -LiteralPath (Join-Path $run 'manifest.json') -Encoding UTF8

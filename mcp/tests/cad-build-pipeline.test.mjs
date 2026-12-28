@@ -21,6 +21,92 @@ import {
 import { parseCliArgs, runCli } from '../cad-build-cli.mjs';
 import { extractStructuralColumns, extractStructuralFoundations } from '../cad-structural-solver.mjs';
 import { validateOperations } from '../workflows.mjs';
+import { detectDrawingFrames, extractFrameGridSystem } from '../cad-multistory-orchestrator.mjs';
+
+test('dedicated rectangular plot borders prevent off-centre captions from clipping axes or stealing adjacent floors',()=>{
+  const sheet=(v,y,h)=>[
+    {t:'LWPOLYLINE',l:'A_PLOT',h,c:true,pts:[[0,y],[120000,y],[120000,y+95000],[0,y+95000]]},
+    {t:'TEXT',l:'T',v,p:[1000,y+2000]},
+    {t:'INSERT',l:'AXIS',b:'_AXISO',p:[110000,y+90000],a:[{value:'2-C'}]}
+  ];
+  const r=[...sheet('一层平面图',105000,'AA'),...sheet('二层平面图',0,'AB')];
+  const frames=()=>detectDrawingFrames(r,{discipline:'arch',minRecordsPerFrame:1});
+  assert.deepEqual(frames().map(f=>[f.plotBorderHandle,f.records.filter(e=>e.t==='INSERT').map(e=>e.p[1])]),
+    [['AA',[195000]],['AB',[90000]]]);
+  r[0].pts[0][0]=999;
+  assert.ok(frames().every(f=>!f.plotBorderHandle));
+  r[0].pts[0][0]=0;
+  r[0].pts[0][1]=r[0].pts[1][1]=92500;
+  assert.ok(frames().every(f=>!f.plotBorderHandle));
+});
+
+test('mixed grids accept connected exploded axis tags and reject incidental detail circles',()=>{
+  const blocks=['A','B','C','D'].map((v,i)=>({t:'INSERT',l:'AXIS',p:[0,i*4000],a:[{value:'2-'+v}]}));
+  const pair=(v,x,l='AXIS')=>[
+    {t:'CIRCLE',l,p:[x,25000],r:480},{t:'TEXT',l:l+'_TEXT',v,p:[x-250,24900]}];
+  const g=extractFrameGridSystem([...blocks,...pair('2-1',12000),...pair('2-2',18000),...pair('2-3',24000,'DIM'),
+    {t:'LINE',l:'AXIS',p1:[12000,24520],p2:[12000,500]}]);
+  assert.deepEqual(Object.keys(g.vertical),['2-1']);
+  assert.equal(g.vertical['2-1'].coord,12000);
+  assert.equal(g.horizontalCount,4);
+  assert.equal(g.tierCounts.circleText,1);
+});
+
+test('nested grid attributes require one label, an axis bubble and a leader from the same source and insert',()=>{
+  const part={h:'FA',cadSourceIndex:1,fb:'PLAN'};
+  const tag={...part,t:'ATTRIB',v:'2-C',l:'AXIS_TEXT',p:[-310,4790]};
+  const circle={...part,t:'CIRCLE',l:'AXIS',fb:'_AXISO',p:[0,4900],r:480};
+  const line={...part,t:'LINE',l:'AXIS',p1:[480,4900],p2:[12000,4900]};
+  const read=(...rs)=>extractFrameGridSystem(rs);
+  const opposite=[{...tag,p:[12170,4790]},{...circle,p:[12480,4900]}];
+  const grid=read(tag,line,circle,...opposite);
+  assert.deepEqual(grid.horizontal['2-C'],{coord:4900,count:2,spreadMm:0});
+  assert.equal(grid.bubbleCount,2);
+  for (const invalid of [
+    [tag,line], [tag,circle], [tag,circle,{...line,l:'DIM'}],
+    [tag,circle,{...line,h:'FB'}], [tag,circle,{...line,cadSourceIndex:0}],
+    [{...tag,h:'FB'},circle,line], [tag,{...circle,cadSourceIndex:2},line],
+    [{...tag,p:[-500,4900]},circle,line], [{...tag,l:'DOOR'},circle,line],
+    [tag,circle,line,{...tag,v:'2-D'}], [tag,{...circle,fb:'DETAIL'},line],
+    [{...tag,t:'ATTDEF'},circle,line], [{...tag,visible:false},circle,line]
+  ]) assert.equal(read(...invalid).bubbleCount,0,JSON.stringify(invalid));
+  const direct={t:'INSERT',l:'AXIS',p:circle.p,a:[{value:'2-C'}]};
+  assert.equal(read(direct,tag,circle,line).bubbleCount,1);
+});
+
+test('offset axis bubbles use the connected orthogonal leader, never the displaced circle centre',()=>{
+  const parts=[
+    {t:'CIRCLE',l:'AXIS',fb:'_AXISO',r:500,p:[10000,8500]},
+    {t:'ATTRIB',l:'AXIS_TEXT',fb:'PLAN',v:'2-K',p:[9700,8400]},
+    {t:'LINE',l:'AXIS',fb:'PLAN',p1:[9500,8000],p2:[9646.45,8146.45]},
+    {t:'LINE',l:'AXIS',fb:'PLAN',p1:[9500,8000],p2:[3000,8000]}
+  ].map(r=>({...r,h:'DA'}));
+  const [circle,label,bend,line]=parts;
+  const grid=(...rows)=>extractFrameGridSystem(rows);
+  assert.equal(grid(...parts).horizontal['2-K'].coord,8000);
+  const direct={t:'INSERT',b:'_AXISO',l:'AXIS',s:[1000,1000],p:circle.p,a:[{value:'2-K'}]};
+  const top=r=>({...r,fb:undefined});
+  assert.equal(grid(direct,top(line),top(bend)).horizontal['2-K'].coord,8000);
+  assert.equal(grid(direct,top(bend)).bubbleCount,0);
+  assert.equal(grid(direct,top(bend),{...top(line),cadSourceIndex:3}).bubbleCount,0);
+  const swap=p=>[p[1],p[0]];
+  assert.equal(grid(...parts.map(r=>({...r,p:r.p&&swap(r.p),p1:r.p2&&swap(r.p2),p2:r.p1&&swap(r.p1),
+    v:r.v?'2-5':undefined}))).vertical['2-5'].coord,8000);
+  for (const bad of [{h:'DB'},{cadSourceIndex:2},{l:'DIM'},{p2:[9700,8200]},{p1:[9540,8040]}])
+    assert.equal(grid(circle,label,{...bend,...bad},line).bubbleCount,0);
+  assert.equal(grid(...parts,{...line,p2:[9500,2000]}).bubbleCount,0);
+});
+
+test('detail numbers next to bare material codes stay out of basement elevations',()=>{
+  const pair=(v,l='PUB_TEXT')=>extractLevelTableFromElevations([
+    {h:'C1',t:'TEXT',l,p:[10,5],v:'B6'},{h:'E2',t:'TEXT',l,p:[3000,5],v}]);
+  const detail=pair('15.000');
+  assert.equal(detail.levelCount,0);
+  assert.equal(detail.ambiguousPairs[0].valueHandle,'E2');
+  assert.equal(pair('0.25').levelCount,0);
+  assert.equal(pair('-3.800').levels[0].elevationMm,-3800);
+  assert.equal(pair('15.000','A-ELEV').levels[0].elevationMm,15000);
+});
 
 test('native CAD sidecars require a completed run and matching bytes even when the last line is valid', async t => {
   const dir = path.join(import.meta.dirname, '../../exports', 'cad-preflight-' + randomUUID().replaceAll('-', ''));

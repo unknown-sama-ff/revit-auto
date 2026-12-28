@@ -129,20 +129,23 @@ public sealed class ConnectionStatus : IExternalCommand
         catch (Exception ex) { Log.Write("Status panel refresh failed: " + ex.Message); }
     }
 
+    private static void CloseStatusWindow()
+    {
+        var previous = window;
+        window = null;
+        try { previous?.Close(); }
+        catch (Exception ex) { Log.Write("Status panel close failed: " + ex.Message); }
+    }
+
     internal static void Shutdown()
     {
-        try { window?.Close(); }
-        catch (Exception ex) { Log.Write("Status panel close failed: " + ex.Message); }
-        finally
-        {
-            window = null;
-            try { locateEvent?.Dispose(); }
-            catch (Exception ex) { Log.Write("Status panel external event cleanup failed: " + ex.Message); }
-            locateEvent = null;
-            recent = null;
-            history.Clear();
-            requestedBatch = null;
-        }
+        CloseStatusWindow();
+        try { locateEvent?.Dispose(); }
+        catch (Exception ex) { Log.Write("Status panel external event cleanup failed: " + ex.Message); }
+        locateEvent = null;
+        recent = null;
+        history.Clear();
+        requestedBatch = null;
     }
 
     private sealed class LocateRecent : IExternalEventHandler
@@ -241,7 +244,21 @@ public sealed class ConnectionStatus : IExternalCommand
         try
         {
             locateEvent ??= ExternalEvent.Create(new LocateRecent());
-            window?.Close();
+            CloseStatusWindow();
+            StatusPanelStartup.Open(ShowWindow, CloseStatusWindow, ObsidianPrismTheme.TryUseFallbackFonts,
+                e => Log.Write($"[StatusPanel] Font load failed ({e.GetType().Name}, 0x{e.HResult:X8}). Rebuilding with fallback fonts."));
+            return Result.Succeeded;
+        }
+        catch (Exception ex)
+        {
+            CloseStatusWindow();
+            Log.Write("Status panel could not open: " + ex);
+            message = "Revit-Auto: " + ex.Message;
+            return Result.Failed;
+        }
+
+        void ShowWindow()
+        {
             var opened = new ObsidianPrismStatusWindow(snapshot, uiApp.MainWindowHandle);
             window = opened;
             opened.Closed += (_, _) => { if (ReferenceEquals(window, opened)) window = null; };
@@ -274,12 +291,7 @@ public sealed class ConnectionStatus : IExternalCommand
             ObserveDocument(uiApp);
             Refresh();
             opened.Show();
+            if (!opened.IsVisible) throw new InvalidOperationException("Revit-Auto status window is not visible.");
         }
-        catch (Exception ex)
-        {
-            Log.Write("Status panel could not open: " + ex);
-        }
-
-        return Result.Succeeded;
     }
 }
