@@ -689,6 +689,8 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                 _ = PreviewBimOperation(op, bimKind); break;
             case string hKind when HorizunInspiredOpsRules.IsWriteOperation(hKind):
                 HorizunInspiredOpsService.Validate(Doc, op, hKind); break;
+            case string fKind when FramingAndDetailingOpsRules.IsWriteOperation(fKind):
+                FramingAndDetailingOpsService.Validate(Doc, op, fKind); break;
             case FamilyEditRules.EditOperation:
                 FamilyEditService.Validate(Doc, op); break;
             case FederationAndCoordRules.CopyFromLinkOperation:
@@ -1145,6 +1147,8 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                 return ExecuteBimOperation(op, bimKind);
             case string hKind when HorizunInspiredOpsRules.IsWriteOperation(hKind):
                 return HorizunInspiredOpsService.Execute(Doc, op, hKind);
+            case string fKind when FramingAndDetailingOpsRules.IsWriteOperation(fKind):
+                return FramingAndDetailingOpsService.Execute(Doc, op, fKind);
             case FamilyEditRules.EditOperation:
                 return FamilyEditService.Execute(Doc, op);
             case FederationAndCoordRules.CopyFromLinkOperation:
@@ -2081,6 +2085,12 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
         {
             var matches = element.GetParameters(name);
             p = matches.Count == 1 ? matches[0] : null;
+            if (p is null && matches.Count == 0 &&
+                BilingualRevitNameMap.TryResolveBuiltInParameterName(name, out var mappedBip) &&
+                Enum.TryParse<BuiltInParameter>(mappedBip, out var resolvedBip) && Enum.IsDefined(resolvedBip))
+            {
+                p = element.get_Parameter(resolvedBip);
+            }
         }
         if (p is null || p.IsReadOnly) throw Invalid($"Parameter '{name}' is missing, ambiguous or read-only on element {element.Id.Value}.");
         return p;

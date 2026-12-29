@@ -30,6 +30,10 @@ export const TITLE_OVERRIDES = Object.freeze({
   'revit.call_tool': 'Invoke Named Tool via Facade',
   'revit.target.list': 'List Local Revit Instances',
   'revit.target.switch': 'Switch Target Revit Instance',
+  'revit.geometry.inspect': 'Inspect Relations & Solid Geometry',
+  'revit.gb.code_check': 'Check Chinese GB Building Codes',
+  'revit.excel.table': 'Read/Write Excel Workbook (No COM)',
+  'revit.model.snapshot_diff': 'Compare Model Snapshots & Trends',
 });
 
 /**
@@ -48,6 +52,8 @@ export const DESTRUCTIVE_OVERRIDES = Object.freeze({
   'revit.target.switch': false,
   'revit.repair_memory': false,
   'revit.bcf.exchange': false,
+  'revit.excel.table': false,
+  'revit.model.snapshot_diff': false,
   'revit.workshared.relinquish': false,
 });
 

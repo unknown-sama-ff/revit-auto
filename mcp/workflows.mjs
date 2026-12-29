@@ -46,7 +46,8 @@ export const OPERATIONS = new Set([
   'create_sheet','create_schedule',
   'create_panel_schedule','configure_view','place_viewport','move_drawing_placement','move_viewport_label','change_titleblock_type','move_datum_bubble','change_hosted_opening_type','create_pipe','create_duct','connect_elements','create_fitting','create_tag','create_dimension','create_text_note','create_detail_line',
   'set_wall_curve','repair_sheet_viewports_outside','copy_view_graphics','rectangularize_walls','split_by_level','split_floor_loops','embed_floors_in_toposolid',
-  'edit_family_and_reload','copy_elements_from_link','grade_toposolid_around_floors','copy_slab_elevations','ungroup_and_mark','regroup_by_param'
+  'edit_family_and_reload','copy_elements_from_link','grade_toposolid_around_floors','copy_slab_elevations','ungroup_and_mark','regroup_by_param',
+  'attach_wall_top_base','fix_wall_corners','set_polygonal_view_crop','resolve_annotation_overlaps','create_wall_stud_framing','create_ceiling_grid_framing'
 ]);
 
 function requireField(value, field) {
@@ -338,6 +339,25 @@ export function validateOperations(operations, {mepRouteGate=false}={}) {
         if (!Array.isArray(op.elementIds) || op.elementIds.length < 1 || op.elementIds.length > 500)
           throw new Error('regroup_by_param requires 1..500 elementIds.');
         requireField(op, 'parameter'); break;
+      case 'attach_wall_top_base':
+        commercialId(op, 'wallId'); commercialId(op, 'targetId');
+        if (!['top','base'].includes(String(op.location ?? '').toLowerCase())) throw new Error('attach_wall_top_base requires location="top" or "base".');
+        break;
+      case 'fix_wall_corners':
+        if ((!Array.isArray(op.wallIds) || op.wallIds.length < 2 || op.wallIds.length > 200) && !(Number.isSafeInteger(op.levelId) && op.levelId > 0))
+          throw new Error('fix_wall_corners requires wallIds (2..200) or positive levelId.');
+        break;
+      case 'set_polygonal_view_crop':
+        commercialId(op, 'viewId');
+        if (op.reset !== true && (!Array.isArray(op.boundary) || op.boundary.length < 3 || op.boundary.length > 128))
+          throw new Error('set_polygonal_view_crop requires boundary (3..128 points) or reset=true.');
+        break;
+      case 'resolve_annotation_overlaps':
+        commercialId(op, 'viewId'); break;
+      case 'create_wall_stud_framing':
+        commercialId(op, 'wallId'); break;
+      case 'create_ceiling_grid_framing':
+        commercialId(op, 'ceilingId'); break;
       case 'generate_parametric_family':
         if(Object.hasOwn(op,'sourceFamilyId')&&!isLightingRetrofit(op))throw Error('sourceFamilyId belongs only to a lighting retrofit.');
         if(isLightingRetrofit(op)){validateLightingRetrofit(op);break;}

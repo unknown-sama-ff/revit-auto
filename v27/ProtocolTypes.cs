@@ -194,6 +194,7 @@ internal static class PlanRules
     };
     private static bool IsExtendedSupportedOperation(string type) =>
         HorizunInspiredOpsRules.IsWriteOperation(type)
+        || FramingAndDetailingOpsRules.IsWriteOperation(type)
         || type == FamilyEditRules.EditOperation
         || type == FederationAndCoordRules.CopyFromLinkOperation
         || WorksharedAndValidateRules.IsExtendedOp(type);
@@ -228,6 +229,7 @@ internal static class PlanRules
                 throw new BridgeException("invalid_operation_id", $"Duplicate or invalid operation id '{key}'.");
             if (BimOperationRules.IsOperation(type)) { BimOperationRules.Validate(op, type); continue; }
             if (HorizunInspiredOpsRules.IsWriteOperation(type)) { HorizunInspiredOpsRules.ValidateOperationJson(type, op); continue; }
+            if (FramingAndDetailingOpsRules.IsWriteOperation(type)) { FramingAndDetailingOpsRules.ValidateOperationJson(type, op); continue; }
             if (type == FamilyEditRules.EditOperation) { _ = FamilyEditRules.Parse(op); continue; }
             if (type == FederationAndCoordRules.CopyFromLinkOperation) { _ = FederationAndCoordRules.ParseCopyFromLink(op); continue; }
             if (WorksharedAndValidateRules.IsExtendedOp(type)) { WorksharedAndValidateRules.ValidateExtendedOp(type, op); continue; }

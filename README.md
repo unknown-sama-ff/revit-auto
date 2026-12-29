@@ -30,6 +30,7 @@ Use `install-v27.ps1 -RevitYear <year> -DryRun` for read-only install/bridge dia
 
 These are build checks, not live validation. Portable CI runs contracts without Autodesk SDKs.
 
+## [v6.7.0](docs/release-v6.7.0.md) · Anti-bloat `local`/`compact` MCP modes, Named Pipe ACL transport, durable idempotency, bilingual Revit names, GB code check & native geometry/framing upgrades
 ## [v6.6.0](docs/release-v6.6.0.md) · Metric region inspection, CAD preflight guards, shear-wall audit, panel theme & agent hot-reload instructions
 ## [v6.5.1](docs/release-v6.5.1.md) · Metric region inspection, CAD preflight guards, shear-wall audit, panel theme & agent hot-reload instructions
 

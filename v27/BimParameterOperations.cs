@@ -19,8 +19,13 @@ internal static class BimParameterOperations
                 ? e.get_Parameter(bip) ?? throw Invalid($"Element {e.Id.Value}: parameter {name} is missing.")
                 : throw Invalid($"Invalid built-in parameter name {name}.");
         var matches = e.GetParameters(name).Where(p => p.Definition.Name == name).ToArray();
-        return matches.Length == 1 ? matches[0]
-            : throw Invalid($"Element {e.Id.Value}: parameter {name} is {(matches.Length == 0 ? "missing" : "ambiguous")}.");
+        if (matches.Length == 1) return matches[0];
+        if (matches.Length == 0 && BilingualRevitNameMap.TryResolveBuiltInParameterName(name, out var mappedBip) &&
+            Enum.TryParse<BuiltInParameter>(mappedBip, false, out var resolvedBip) && Enum.IsDefined(resolvedBip))
+        {
+            if (e.get_Parameter(resolvedBip) is { } fallbackParam) return fallbackParam;
+        }
+        throw Invalid($"Element {e.Id.Value}: parameter {name} is {(matches.Length == 0 ? "missing" : "ambiguous")}.");
     }
 
     private static object? Value(Parameter p) => !p.HasValue ? null : p.StorageType switch

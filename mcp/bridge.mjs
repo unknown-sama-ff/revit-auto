@@ -1,7 +1,7 @@
 import {validateWave2HeatmapView, wave2Feature} from './wave2-compliance.mjs';
 import net from 'node:net';
 import {validateDrawingProjection} from './drawing-040-input.mjs';
-import { createTargetRouter } from './bridge-targets.mjs';
+import { createTargetRouter, parseTransportMode } from './bridge-targets.mjs';
 import { inspectPlanStepReferences, stepRefFeature } from './plan-step-ref.mjs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -26,7 +26,7 @@ const READONLY_NATIVE_METHODS = new Set([
   'revit.view.selection_filter', 'revit.parameter_table.resolve', 'revit.coordination.route_preflight',
   'revit.audit.run', 'revit.changes.get', 'revit.collision.check', 'revit.connector.resolve',
   'revit.coordination.continuity_corridor', 'revit.coordination.wave2_audit', 'revit.ai.batch.list', 'revit.context.get', 'revit.electrical.audit', 'revit.element.dependencies', 'revit.element.storage_schemas', 'revit.document.version_diff',
-  'revit.family.library.get', 'revit.family.text_notes', 'revit.flow.diagnose', 'revit.inspect', 'revit.room.get', 'revit.material.quantities', 'revit.cad.facade_catalog',
+  'revit.family.library.get', 'revit.family.text_notes', 'revit.flow.diagnose', 'revit.inspect', 'revit.geometry.inspect', 'revit.room.get', 'revit.material.quantities', 'revit.cad.facade_catalog',
   'revit.links.list', 'revit.links.elements', 'revit.links.vertical_probe', 'revit.links.cad_geometry', 'revit.schedule.data', 'revit.mep.disconnects',
   'revit.structural.analytical_audit', 'revit.mep.system_balance', 'revit.cad.trace_index', 'revit.boq.extract',
   'revit.saved.verify', 'revit.search', 'revit.sheet.layout', 'revit.drawing.source', 'revit.stairs.connections', 'revit.type.resolve', 'revit.view.get'
@@ -507,7 +507,14 @@ async function executeWithStallRecovery(route,method, params, signal, { observed
   }
 }
 
-async function exchange({port,token,targetIdentity},method,params = {},signal,{timeoutOverrideMs=null,skipGrace=false}={}) {
+async function exchange({port,pipeName,token,targetIdentity},method,params = {},signal,{timeoutOverrideMs=null,skipGrace=false}={}) {
+  const transportMode = parseTransportMode();
+  const useNamedPipe = Boolean(pipeName) && process.platform === 'win32' && transportMode !== 'tcp_only';
+  if (transportMode === 'pipe_only' && !useNamedPipe) {
+    throw Object.assign(new Error('REVIT_AUTO_TRANSPORT=pipe_only requires a verified Windows Named Pipe descriptor (pipe-<year>-<pid>.json) from the running Revit add-in.'), {
+      code: 'named_pipe_required',
+    });
+  }
   const requestedTimeout=timeoutOverrideMs !== null ? Number(timeoutOverrideMs) : Number(process.env.REVIT_AI_TIMEOUT_MS || 180000);
   if (!Number.isFinite(requestedTimeout)) throw new Error('REVIT_AI_TIMEOUT_MS must be a finite number.');
   const minTimeout = timeoutOverrideMs !== null ? 100 : 1000;
@@ -529,7 +536,9 @@ async function exchange({port,token,targetIdentity},method,params = {},signal,{t
       }});
     };
     if (signal?.aborted) {reject(transportError('bridge_cancelled','MCP request was cancelled before sending.')); return;}
-    const socket = net.createConnection({host:'127.0.0.1',port});
+    const socket = useNamedPipe
+      ? net.createConnection(`\\\\.\\pipe\\${pipeName}`)
+      : net.createConnection({host:'127.0.0.1',port});
     const decoder = new StringDecoder('utf8'); let buffer = ''; let settled = false;
     const cancelled = () => finish(reject,transportError('bridge_cancelled','MCP request cancelled. Query the existing plan to establish its outcome; cancellation is not proof of rollback.'));
     const timer = setTimeout(() => finish(reject,transportError('bridge_timeout',`Revit bridge timed out. Check whether Revit is busy. Do not recreate/retry a write automatically; query revit.plan.get for its status.`)),transportBudget);

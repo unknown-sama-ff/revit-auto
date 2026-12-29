@@ -11,9 +11,11 @@ public sealed class App : IExternalApplication
     private bool houseGenerationAttempted;
     private RevitCommandHandler? handler;
     private TcpCommandServer? server;
+    private NamedPipeCommandServer? pipeServer;
     private ExternalEvent? externalEvent;
     public static EngineState CurrentEngineState { get; private set; } = EngineState.Initializing;
     public static int? BridgePort { get; private set; }
+    public static string? BridgePipeName { get; private set; }
     public static string? InformationalVersion { get; private set; }
     public static string? LastError { get; private set; }
     public static string ConnectionMessage { get; private set; } = "等待 Revit 初始化";
@@ -64,12 +66,31 @@ public sealed class App : IExternalApplication
             handler.Attach(externalEvent);
             server = new TcpCommandServer(handler);
             server.Start();
+            try
+            {
+                var transportMode = NamedPipeBridgeRules.ParseTransportMode(Environment.GetEnvironmentVariable("REVIT_AUTO_TRANSPORT"));
+                if (transportMode != NamedPipeBridgeRules.TransportTcpOnly)
+                {
+                    pipeServer = new NamedPipeCommandServer(handler, server.Token);
+                    pipeServer.Start();
+                    BridgePipeName = pipeServer.PipeName;
+                }
+            }
+            catch (Exception pipeEx)
+            {
+                BridgePipeName = null;
+                pipeServer?.Dispose();
+                pipeServer = null;
+                Log.Write("NamedPipe listener unavailable (falling back to loopback TCP): " + pipeEx.Message);
+            }
             InformationalVersion = Assembly.GetExecutingAssembly()
                 .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
             BridgePort = server.Port;
             LastError = null;
             CurrentEngineState = EngineState.Running;
-            ConnectionMessage = $"Revit-Auto 已就绪 (127.0.0.1:{server.Port})";
+            ConnectionMessage = BridgePipeName is not null
+                ? $"Revit-Auto 已就绪 (NamedPipe + 127.0.0.1:{server.Port})"
+                : $"Revit-Auto 已就绪 (127.0.0.1:{server.Port})";
         }
         catch (Exception ex)
         {
@@ -78,8 +99,10 @@ public sealed class App : IExternalApplication
             LastError = ex.Message;
             ConnectionMessage = "连接失败：" + ex.Message;
             handler?.Dispose();
+            pipeServer?.Dispose();
             server?.Dispose();
             externalEvent?.Dispose();
+            BridgePipeName = null;
             Log.Write("Initialization failed: " + ex);
         }
     }
@@ -118,6 +141,8 @@ public sealed class App : IExternalApplication
     {
         ConnectionStatus.Shutdown();
         DocumentLifecycleService.Shutdown();
+        pipeServer?.Dispose(); pipeServer = null;
+        BridgePipeName = null;
         server?.Dispose(); server = null;
         ModalDialogPolicyService.Reset();
         handler?.Dispose(); handler = null;
@@ -131,8 +156,13 @@ public sealed class App : IExternalApplication
     public void HotShutdown()
     {
         var finalInstance = server;
+        var finalPipe = pipeServer;
         try { HotStop(); }
-        finally { finalInstance?.RemoveInstanceRegistration(); }
+        finally
+        {
+            finalPipe?.RemoveInstanceRegistration();
+            finalInstance?.RemoveInstanceRegistration();
+        }
     }
     public void HotDocumentChanged(object? sender, DocumentChangedEventArgs e) => DocumentChanged(sender, e);
     public void HotDocumentClosed(object? sender, DocumentClosedEventArgs e) => DocumentClosed(sender, e);
@@ -175,6 +205,9 @@ public sealed class App : IExternalApplication
         // Prevent new work and close connections first. Keep lifecycle event
         // listeners installed until their final durable record has been flushed.
         DocumentLifecycleService.Shutdown();
+        pipeServer?.Dispose();
+        pipeServer?.RemoveInstanceRegistration();
+        BridgePipeName = null;
         server?.Dispose();
         server?.RemoveInstanceRegistration();
         ModalDialogPolicyService.Reset();

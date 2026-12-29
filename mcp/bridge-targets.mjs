@@ -2,6 +2,14 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 
 const instance = /^bridge-(20\d\d)-([1-9]\d{0,9})\.json$/;
+const pipeInstance = /^pipe-(20\d\d)-([1-9]\d{0,9})\.json$/;
+const validPipeName = name => typeof name==='string' && /^revit-auto-20\d\d-[1-9]\d{0,9}-[a-f0-9]{16}$/.test(name);
+export function parseTransportMode(raw = process.env.REVIT_AUTO_TRANSPORT) {
+  if (raw === undefined || raw === null || String(raw).trim() === '') return 'pipe_preferred';
+  const mode = String(raw).trim().toLowerCase();
+  if (['pipe_preferred', 'pipe_only', 'tcp_only'].includes(mode)) return mode;
+  throw failure('invalid_transport_mode', `Unsupported REVIT_AUTO_TRANSPORT "${raw}". Expected pipe_preferred, pipe_only, or tcp_only.`);
+}
 const validPid = pid => Number.isInteger(pid) && pid > 0 && pid <= 2147483647;
 const validYear = year => Number.isInteger(year) && year >= 2025 && year <= 2099;
 const targetId = (year,pid) => 'revit-'+year+'-'+pid;
@@ -95,7 +103,37 @@ function verify(route, info) {
   route.revitYear=year;
 }
 
-const publicTarget = route => ({...route.targetIdentity,revitYear:route.revitYear,port:route.port});
+function validatePipeDescriptor(settings, fileName, raw) {
+  if (!settings || typeof settings.token!=='string' || !validPipeName(settings.pipeName)) throw invalid();
+  const {token,pipeName,pid,revitYear,startedUtc,processStartUtc} = settings;
+  const keys=['schemaVersion','targetId','pipeName','token','pid','processStartUtc','revitYear','startedUtc'];
+  const separators=raw.replace(/"(?:[^"\\]|\\.)*"/g,'').split(':').length-1;
+  if (separators!==keys.length || Object.keys(settings).length!==keys.length || !keys.every(key=>Object.hasOwn(settings,key)) ||
+      settings.schemaVersion!==1 || !validPid(pid) || !validYear(revitYear) ||
+      (fileName && fileName!=='pipe-'+revitYear+'-'+pid+'.json') ||
+      settings.targetId!==targetId(revitYear,pid) ||
+      !pipeName.startsWith(`revit-auto-${revitYear}-${pid}-`) ||
+      !/^[!-~]{40,512}$/.test(token) || !utc(startedUtc) || !utc(processStartUtc) ||
+      utc(startedUtc)<utc(processStartUtc)) throw invalid();
+  return {token,pipeName,targetIdentity:identity(settings),revitYear};
+}
+
+async function readPipeDescriptor(file, fileName) {
+  let handle;
+  try {
+    await checkDirectory(path.dirname(file));
+    const stats=await fs.lstat(file);
+    if (!stats.isFile() || stats.size>65536) return null;
+    handle=await fs.open(file,'r');
+    const opened=await handle.stat();
+    if (!opened.isFile() || opened.ino!==stats.ino || opened.dev!==stats.dev || opened.size>65536) return null;
+    const content=(await handle.readFile('utf8')).replace(/^\uFEFF/,'');
+    return validatePipeDescriptor(JSON.parse(content),fileName,content);
+  } catch { return null; }
+  finally { await handle?.close(); }
+}
+
+const publicTarget = route => ({...route.targetIdentity,revitYear:route.revitYear,port:route.port,...(route.pipeName?{transport:parseTransportMode()==='tcp_only'?'tcp':'named_pipe'}:{})});
 const unavailable = () => failure('target_unavailable','No verified Revit bridge matches the selection. Check revit_target_list.');
 
 // One coordinator per MCP session. probe is the authenticated, bounded bridge.info transport.
@@ -124,6 +162,16 @@ export function createTargetRouter(runtimeDirectory,probe) {
     try {
       if (name && !instance.test(name)) throw invalid();
       route=await readConfig(file,name);
+      const transportMode=parseTransportMode();
+      if (name && transportMode!=='tcp_only' && process.platform==='win32') {
+        const pipeFileName=name.replace(/^bridge-/,'pipe-');
+        if (pipeInstance.test(pipeFileName)) {
+          const pipeDesc=await readPipeDescriptor(path.join(path.dirname(file),pipeFileName),pipeFileName);
+          if (pipeDesc && route.targetIdentity && same(pipeDesc.targetIdentity,route.targetIdentity) && pipeDesc.token===route.token) {
+            route.pipeName=pipeDesc.pipeName;
+          }
+        }
+      }
       const info=await probe(route,signal);
       if (route.targetIdentity || info?.targetId || info?.processStartUtc) verify(route,info);
       else if (info?.protocol!=='revit-auto-2027-v2') throw mismatch();

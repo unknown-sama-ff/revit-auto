@@ -54,7 +54,7 @@ export function computeCallFingerprint(toolName, args) {
 }
 
 export const repairMemoryInputShape = {
-  operation: z.enum(['list', 'advice', 'observe', 'remedy', 'quarantine', 'release']),
+  operation: z.enum(['list', 'advice', 'observe', 'remedy', 'quarantine', 'release', 'idempotency_status', 'idempotency_resolve', 'idempotency_prune']),
   toolName: z.string().min(1).max(120).optional(),
   errorCode: z.string().min(1).max(120).optional(),
   message: z.string().min(1).max(1000).optional(),
@@ -63,10 +63,13 @@ export const repairMemoryInputShape = {
   remedy: z.string().min(1).max(600).optional(),
   reason: z.string().min(1).max(400).optional(),
   author: z.string().min(1).max(80).optional(),
+  idempotencyKey: z.string().trim().min(1).max(160).optional(),
+  resolution: z.enum(['confirmed_committed', 'confirmed_not_applied', 'abandoned']).optional(),
+  note: z.string().max(500).optional(),
   limit: z.number().int().min(1).max(100).optional()
 };
 
-export function createRepairMemoryStore(filePath) {
+export function createRepairMemoryStore(filePath, { idempotencyLedger = null } = {}) {
   let cacheStatKey = null;
   let cacheEntries = [];
 
@@ -250,6 +253,38 @@ export function createRepairMemoryStore(filePath) {
       entry.releasedUtc = now;
       saveEntries(entries);
       return { schemaVersion: 1, hostResident: true, released: true, entry };
+    }
+
+    if (parsed.operation === 'idempotency_status') {
+      if (!idempotencyLedger) {
+        return { schemaVersion: 1, hostResident: true, configured: false, inDoubtCount: 0, totalCount: 0 };
+      }
+      if (parsed.idempotencyKey) {
+        const record = idempotencyLedger.inspect(parsed.idempotencyKey);
+        return { schemaVersion: 1, hostResident: true, configured: true, found: Boolean(record), record };
+      }
+      return { schemaVersion: 1, hostResident: true, configured: true, ...idempotencyLedger.summary() };
+    }
+
+    if (parsed.operation === 'idempotency_resolve') {
+      if (!idempotencyLedger) {
+        throw Object.assign(new Error('Idempotency ledger is not configured.'), { code: 'idempotency_not_configured' });
+      }
+      if (!parsed.idempotencyKey || !parsed.resolution) {
+        throw Object.assign(new Error('idempotency_resolve requires idempotencyKey and resolution.'), { code: 'invalid_repair_memory_request' });
+      }
+      return {
+        schemaVersion: 1,
+        hostResident: true,
+        ...idempotencyLedger.resolveInDoubt(parsed.idempotencyKey, { resolution: parsed.resolution, note: parsed.note }),
+      };
+    }
+
+    if (parsed.operation === 'idempotency_prune') {
+      if (!idempotencyLedger) {
+        return { schemaVersion: 1, hostResident: true, configured: false, removedCount: 0, freedBytes: 0 };
+      }
+      return { schemaVersion: 1, hostResident: true, configured: true, ...idempotencyLedger.prune() };
     }
 
     throw Object.assign(new Error(`Unsupported repair memory operation '${parsed.operation}'.`), { code: 'invalid_repair_memory_request' });

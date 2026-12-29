@@ -159,6 +159,7 @@ internal sealed class TcpCommandServer(RevitCommandHandler handler) : IDisposabl
     internal static BridgeHealthCounters Health { get; } = new();
     private int connectionId;
     public int Port => settings.Port;
+    internal string Token => settings.Token;
     private static string RegistrationPath => Path.Combine(RuntimeFiles.DirectoryPath, Identity.FileName);
     private static BridgeInstanceRegistration? ReadRegistration()
     {

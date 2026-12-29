@@ -80,3 +80,27 @@
   - `mcp/landxml-and-schedule.mjs`：`revit_landxml_toposolid_plan`（LandXML TIN 表面转凸包边界 + `create_toposolid`）、`revit_schedule_4d_link`（MS Project MSPDI XML / CSV 4D 进度关联）、`revit_budget_compare`（BOQ 与预算偏差对账，拒收 partial BOQ）；
   - `v27/WorksharedAndValidateRules.cs`、`v27/WorksharedAndValidateService.cs`：`revit_selection_validate_ids`（防调包 `holderUniqueId` 铁律）、`revit_workshared_relinquish`（安全释放本用户借用）、以及 `grade_toposolid_around_floors` / `copy_slab_elevations` / `ungroup_and_mark` / `regroup_by_param`；
   - `mcp/parent-lifetime.mjs` 新增 `inspectWerCrashDumps`（检测 `%LOCALAPPDATA%\CrashDumps\Revit.exe*.dmp`），`mcp/compact-response.mjs` 新增可选只读紧凑输出模式（`REVIT_AUTO_COMPACT_RESPONSE=1`）。
+
+---
+
+## 8. Phase 3：极致安全纵深、防 MCP/Token 膨胀与国内最强工程能力闭环
+
+在排除打包分发改动的前提下，进一步补齐 Horizun 剩余全部高价值底层工程能力，并叠加中国国标规范与严苛防 Token 膨胀机制（总公开工具严格克制为 **168 个**，通过合并入口与精简模式实现大幅减负）：
+
+- **内容安全防注入清洗（`mcp/content-safety.mjs`）**：对来自 Revit 模型、CAD/DWG、PDF、IFC、Excel、BCF 等外部数据的所有工具返回值自动执行不可见/Bidi/Unicode Tag/C0C1 控制字符可逆中和（`[U+XXXX]`，保留 `elementId`/`uniqueId`/数值结构）与中英双语 Prompt 注入检测，自动附加 `_meta['revit-auto/untrusted_content']` 并在命中威胁时内联输出 `contentSafety` 告警；同步写入 MCP `instructions` 不可信数据声明。
+- **跨重启持久化幂等账本（`mcp/idempotency-ledger.mjs`）**：`revit_plan_confirm` / `revit_import_commit` 落盘 `claimed -> terminal` 追加式账本；写入中途断连、超时或 Revit 崩溃重启后严格锁定为 `in_doubt` 拒绝自动重放，并复用 `revit_repair_memory`（`idempotency_status` / `idempotency_resolve` / `idempotency_prune`）与 `revit_bridge_health` 管理，零新增顶层工具。
+- **Windows Named Pipe 双栈本地桥接（`v27/NamedPipeBridgeRules.cs`、`v27/NamedPipeCommandServer.cs`、`mcp/bridge-targets.mjs`、`mcp/bridge.mjs`）**：使用 `NamedPipeServerStreamAcl` 显式当前用户 SID DACL（拒绝 Everyone/Users/NETWORK）+ 256-bit 常量时间 Token，支持 `REVIT_AUTO_TRANSPORT=pipe_preferred|pipe_only|tcp_only`，默认优先 Named Pipe 且 100% 向下兼容既有 Loopback TCP 与 `BridgeInstanceRules` v1。
+- **防 MCP 与 Token 膨胀架构（`mcp/tool-profiles.mjs`、`mcp/tool-finder.mjs`、`mcp/compact-response.mjs`）**：
+  - 新增 **`local` 小模型模式**（`REVIT_AUTO_SCHEMA_MODE=local` 或 `--profile local`）：仅暴露 11 个极简核心工具，实测 **`~1,550` 估算 tokens**（压降 **98.5%**，低于 Horizun 的 2,753 tokens），自动开启紧凑只读响应与非美化 JSON 序列化，同时运行时 100% 保留完整严格 Zod 校验；
+  - 新增 **`compact` 全量防膨胀模式**（`REVIT_AUTO_SCHEMA_MODE=compact`）：保留全部 168 个工具直接可见，将全量 `tools/list` 压降 **~71%**；
+  - 内置中英双语工具检索 `revit_toolsets(action="search", query="...")` + 按需契约资源 `revit-custom://contract/tools/{name}` + 校验失败自动附带 `schemaHelpUri`；
+  - 新增 `mcp/tests/token-budget-ledger.test.mjs` CI 守门测试锁死各模式工具数与 Token 上限。
+- **中英文 Revit 跨语言映射 + 关系图谱与几何实测**：
+  - `v27/BilingualRevitNameMap.cs`（100+ 类别与参数中英文别名规范映射），接入查询与参数写入并在摘要中统一输出 `builtInCategory`；
+  - `v27/ModelRelationsAndMeasureRules.cs` / `ModelRelationsAndMeasureService.cs`（单工具 `revit_geometry_inspect` 承载 `relations` 连接/剪切/宿主/邻近图谱 + `measure` 精确体积/表面积/包围盒/端点/面法向，不可读构件显式标注绝不伪造 0）。
+- **6 项高频建筑/龙骨/出图原生写入 + 国标规范体检 + 无 COM 双向 Excel + 快照对比**：
+  - `v27/FramingAndDetailingOpsRules.cs` / `FramingAndDetailingOpsService.cs`：`attach_wall_top_base`、`fix_wall_corners`、`set_polygonal_view_crop`、`resolve_annotation_overlaps`、`create_wall_stud_framing`、`create_ceiling_grid_framing`；
+  - `mcp/gb-code-check.mjs`（`revit_gb_code_check`：GB 50096/55031/55019/50016 三态 `pass/fail/not_decidable` 合规检查）；
+  - `mcp/xlsx-reader.mjs`（`revit_excel_table`：纯 Node 无 COM 双向读写 + 自动日期备份 + 强制回读校验）；
+  - `mcp/model-snapshot-diff.mjs`（`revit_model_snapshot_diff`：跨交付快照新增/删除/参数差异、质量趋势与差异着色计划）；
+  - `docs/benchmarks/cn-bim-30-tasks.json` + `scripts/benchmark-suite.mjs` + `docs/BENCHMARK-REPORT.md` 可复现公开评测套件。

@@ -95,5 +95,9 @@
     <Compile Include="../../v27/FamilyEditRules.cs" Link="FamilyEditRules.cs" />
     <Compile Include="../../v27/FederationAndCoordRules.cs" Link="FederationAndCoordRules.cs" />
     <Compile Include="../../v27/WorksharedAndValidateRules.cs" Link="WorksharedAndValidateRules.cs" />
+    <Compile Include="../../v27/NamedPipeBridgeRules.cs" Link="NamedPipeBridgeRules.cs" />
+    <Compile Include="../../v27/BilingualRevitNameMap.cs" Link="BilingualRevitNameMap.cs" />
+    <Compile Include="../../v27/ModelRelationsAndMeasureRules.cs" Link="ModelRelationsAndMeasureRules.cs" />
+    <Compile Include="../../v27/FramingAndDetailingOpsRules.cs" Link="FramingAndDetailingOpsRules.cs" />
   </ItemGroup>
 </Project>
