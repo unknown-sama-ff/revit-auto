@@ -149,12 +149,14 @@ internal static class ModelRelationsAndMeasureService
             if (bb is not null && req.NearRadiusMm > 0)
             {
                 var padFt = req.NearRadiusMm * FeetPerMm;
-                var outline = new Outline(
+                using var outline = new Outline(
                     new XYZ(bb.Min.X - padFt, bb.Min.Y - padFt, bb.Min.Z - padFt),
                     new XYZ(bb.Max.X + padFt, bb.Max.Y + padFt, bb.Max.Z + padFt));
-                var candidates = new FilteredElementCollector(doc)
+                using var bbFilter = new BoundingBoxIntersectsFilter(outline);
+                using var candidateCollector = new FilteredElementCollector(doc);
+                var candidates = candidateCollector
                     .WhereElementIsNotElementType()
-                    .WherePasses(new BoundingBoxIntersectsFilter(outline))
+                    .WherePasses(bbFilter)
                     .ToElements();
 
                 var nearScored = new List<(double GapMm, Element Peer)>();
@@ -226,7 +228,7 @@ internal static class ModelRelationsAndMeasureService
 
     private static object MeasureGeometry(Document doc, ModelRelationsAndMeasureRules.Request req)
     {
-        var opts = new Options
+        using var opts = new Options
         {
             ComputeReferences = false,
             DetailLevel = ViewDetailLevel.Fine,

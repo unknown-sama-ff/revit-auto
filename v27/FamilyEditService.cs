@@ -140,7 +140,7 @@ internal static class FamilyEditService
 
             using (var tx = new Transaction(famDoc, "RevitAuto Edit Family"))
             {
-                tx.Start();
+                RevitTransactionRunner.Start(tx, FailurePolicyMode.GuardedCommit);
                 foreach (var typeName in req.NewTypeNames)
                 {
                     if (FindType(mgr, typeName) is null)

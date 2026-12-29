@@ -46,12 +46,17 @@ internal static class StageCheckpointSaveService
     {
         if (method == "revit.lifecycle.checkpoint_preference_set")
         {
-            DocumentLifecycleRules.Exact(input, "enabled", "maxBackups");
+            var hasScope = input.TryGetProperty("modeScope", out _);
+            if (hasScope) DocumentLifecycleRules.Exact(input, "enabled", "maxBackups", "modeScope");
+            else DocumentLifecycleRules.Exact(input, "enabled", "maxBackups");
+            var scope = hasScope ? DocumentLifecycleRules.Text(input, "modeScope", 32) : StageCheckpointSavePreference.FastOnly;
+            if (!StageCheckpointSavePreference.ValidScope(scope))
+                throw Blocked("checkpoint_preference_invalid", "Unsupported checkpoint mode scope.");
             var enabled = input.GetProperty("enabled");
             var cap = (int)DocumentLifecycleRules.Integer(input, "maxBackups", 50);
             if (enabled.ValueKind is not (JsonValueKind.True or JsonValueKind.False) || cap < 1)
                 throw Blocked("checkpoint_preference_invalid", "Use a Boolean enabled and maxBackups from 1 to 50.");
-            if (!StageCheckpointSavePreference.Write(Runtime, enabled.GetBoolean(), cap))
+            if (!StageCheckpointSavePreference.Write(Runtime, enabled.GetBoolean(), cap, scope))
                 throw Blocked("checkpoint_preference_write_failed", "The preference could not be stored atomically.");
             return Context(app.ActiveUIDocument?.Document);
         }
@@ -112,9 +117,15 @@ internal static class StageCheckpointSaveService
         var doc=RequireDocument(app);
         RequirePin(doc,pin.DocumentIdentity,pin.Revision);
         RequireLive(pin);
-        var settings=StageCheckpointSavePreference.Read(Runtime,doc.PathName);
-        if (!StageCheckpointSaveRules.Authorized(settings.Enabled && pin.ModelingMode=="fast",authorization))
-            throw Blocked("checkpoint_disabled","Checkpoint saving is off. Enable the independent preference or explicitly authorize this exact preview.");
+        StageCheckpointSaveSettings RequirePermission()
+        {
+            var latest = StageCheckpointSavePreference.Read(Runtime);
+            if (!StageCheckpointSaveRules.Authorized(latest, pin.ModelingMode, authorization))
+                throw Blocked("checkpoint_disabled","The current preference does not authorize a checkpoint in this mode. Use an authorized matching preference or expressly approve this exact preview.");
+            return latest;
+        }
+        var settings = RequirePermission();
+        var authorizationSource = authorization is null ? "stage_checkpoint_preference" : "explicit_once";
         RequireIdle();
         var clock=Stopwatch.StartNew();
         StageCheckpointHealth health;
@@ -135,7 +146,7 @@ internal static class StageCheckpointSaveService
         if (!doc.IsModified)
             return state.Receipt=new { status="noop_already_saved", state.OperationId, state.RequestSha256,
                 documentIdentity=pin.DocumentIdentity, documentRevision=pin.Revision, pin.StageId,
-                saved=false, health, elapsedMs=clock.ElapsedMilliseconds };
+                saved=false, authorizationSource, health, elapsedMs=clock.ElapsedMilliseconds };
         var attempt=false;
         string? attemptedBackupPath=null, attemptedBackupSha256=null;
         long? attemptedBackupBytes=null;
@@ -153,12 +164,13 @@ internal static class StageCheckpointSaveService
                         doc.GetWarnings().Count!=0)
                         throw Blocked("checkpoint_pre_save_changed","The disk file or native warning state changed. The active document was not saved.");
                     RequireDisk(pin);
+                    settings = RequirePermission(); // Re-read after the scan and backup, before recording an attempt.
                     cancellation.ThrowIfCancellationRequested();
                 },
                 b=>{
                     Store.Create(Store.PathFor(state.OperationId,"checkpoint-attempt"),new { schemaVersion=1,
                         state.OperationId, state.RequestSha256, pin.DocumentIdentity, pin.Revision, pin.StageId,
-                        backupPath=b.BackupPath, backupSha256=b.Sha256, bytes=b.Bytes, health });
+                        backupPath=b.BackupPath, backupSha256=b.Sha256, bytes=b.Bytes, authorizationSource, health });
                     attemptedBackupPath=b.BackupPath; attemptedBackupSha256=b.Sha256; attemptedBackupBytes=b.Bytes;
                     attempt=true;
                 },
@@ -182,7 +194,7 @@ internal static class StageCheckpointSaveService
             catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or InvalidOperationException)
             { cleanup=new { metadataWritten=false, removed=0, warning="checkpoint_postsave_maintenance_failed" }; }
             return state.Receipt=new { status="saved", state.OperationId, state.RequestSha256,
-                documentIdentity=pin.DocumentIdentity, documentRevision=pin.Revision, pin.StageId, saved=true,
+                documentIdentity=pin.DocumentIdentity, documentRevision=pin.Revision, pin.StageId, saved=true, authorizationSource,
                 backupPath=backup.BackupPath, backupSha256=backup.Sha256, backupBytes=backup.Bytes,
                 savedSha256=savedFile.GetProperty("sha256").GetString(), savedUtc, elapsedMs=clock.ElapsedMilliseconds,
                 cleanup, health };
@@ -204,19 +216,7 @@ internal static class StageCheckpointSaveService
         if (!SavedBaselines.TryGetValue(pin.DocumentIdentity,out var baseline) || baseline.Revision>pin.Revision ||
             !string.Equals(doc.PathName,baseline.Path,StringComparison.OrdinalIgnoreCase)) return (false,0);
         var history=RevitCommandRouter.ChangeDetails(doc,baseline.Revision,128);
-        if (!history.HistoryComplete || history.HasMore || history.Changes.Any(c=>c.ElementIdsTruncated))
-            return (false, history.Changes.Sum(c=>c.DeletedCount));
-        // Ignore deletions of elements that were created and undone/removed within this same
-        // unsaved stage; any deletion of a pre-existing baseline element still blocks auto-save.
-        var addedSinceBaseline = new HashSet<long>();
-        var unexplainedPreExisting = 0;
-        foreach (var change in history.Changes)
-        {
-            foreach (var id in change.AddedElementIds) addedSinceBaseline.Add(id);
-            foreach (var id in change.DeletedElementIds)
-                if (!addedSinceBaseline.Remove(id)) unexplainedPreExisting++;
-        }
-        return (true, unexplainedPreExisting);
+        return StageCheckpointSaveRules.EvaluateDeletionHistory(history,baseline.Revision,pin.Revision);
     }
 
     private static Document RequireDocument(UIApplication app)

@@ -119,8 +119,8 @@ internal static class FramingAndDetailingOpsService
         }
         else if (JsonDefaults.Int64(op, "levelId") is long lid)
         {
-            walls.AddRange(new FilteredElementCollector(doc).OfClass(typeof(Wall)).Cast<Wall>()
-                .Where(w => w.LevelId.Value == lid).Take(200));
+            walls.AddRange(NativeCollector.Run(doc,_c => _c.OfClass(typeof(Wall)).Cast<Wall>()
+                .Where(w => w.LevelId.Value == lid).Take(200).ToList()));
         }
 
         var wallById = new Dictionary<long, Wall>();
@@ -240,8 +240,8 @@ internal static class FramingAndDetailingOpsService
         }
         else
         {
-            elements.AddRange(new FilteredElementCollector(doc, viewId).OfClass(typeof(IndependentTag)).ToElements());
-            elements.AddRange(new FilteredElementCollector(doc, viewId).OfClass(typeof(TextNote)).ToElements());
+            elements.AddRange(NativeCollector.Run(doc,viewId,_c => _c.OfClass(typeof(IndependentTag)).ToElements()));
+            elements.AddRange(NativeCollector.Run(doc,viewId,_c => _c.OfClass(typeof(TextNote)).ToElements()));
         }
 
         // Project boxes into view-right / view-up mm coordinates so it works on plans, sections, and elevations!
@@ -317,12 +317,11 @@ internal static class FramingAndDetailingOpsService
 
     private static List<long> RemoveExistingFraming(Document doc, string marker)
     {
-        var ids = new FilteredElementCollector(doc)
-            .OfClass(typeof(DirectShape))
+        var ids = NativeCollector.Run(doc,_c => _c            .OfClass(typeof(DirectShape))
             .Cast<DirectShape>()
             .Where(ds => string.Equals(ds.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)?.AsString(), marker, StringComparison.Ordinal))
             .Select(ds => ds.Id)
-            .ToList();
+            .ToList());
         if (ids.Count > 0) doc.Delete(ids);
         return ids.Select(i => i.Value).ToList();
     }

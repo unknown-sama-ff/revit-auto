@@ -39,7 +39,7 @@ internal static class DuctFacePlacementService
         if (!double.IsFinite(tolerance) || tolerance <= 0 || tolerance > 50)
             throw Invalid("Duct hostToleranceMm must be greater than zero and no more than 50 mm.");
 
-        var options = new Options { ComputeReferences = true, DetailLevel = ViewDetailLevel.Fine };
+        using var options = new Options { ComputeReferences = true, DetailLevel = ViewDetailLevel.Fine };
         var geometry = duct.get_Geometry(options);
         if (geometry is null) throw Invalid("Native duct face geometry is unavailable.");
         var seats = new Dictionary<string, Seat>(StringComparer.Ordinal);

@@ -56,7 +56,7 @@ internal static class Drawing040Projection
         var useEdge=JsonDefaults.String(op,"geometryReferenceKind")=="edge";
         var samples=new List<(double coordinate,double depth,double length,string reference)>();
         using var opts=new Options{ComputeReferences=true,View=view,IncludeNonVisibleObjects=false};
-        var visible=new FilteredElementCollector(d,view.Id).WhereElementIsNotElementType().ToElementIds().ToHashSet();
+        var visible=NativeCollector.Run(d,view.Id,_c => _c.WhereElementIsNotElementType().ToElementIds().ToHashSet());
         foreach(var el in op.GetProperty("sourceElementIds").EnumerateArray()){
             var id=new ElementId(el.GetInt64());
             if(!visible.Contains(id))throw new BridgeException("drawing_dimension_source_hidden","Source is not in the target view: "+id.Value);
@@ -122,12 +122,12 @@ internal static class Drawing040Projection
         if(op.TryGetProperty("isolateElementIds",out var requested)){
             var keep=requested.EnumerateArray().Select(i=>new ElementId(i.GetInt64())).ToHashSet();
             bool Scoped(Element e)=>e.Category?.CategoryType==CategoryType.Model || e is RevitLinkInstance;
-            var elements=new FilteredElementCollector(doc,v.Id).WhereElementIsNotElementType().Where(Scoped).ToArray();
+            var elements=NativeCollector.Run(doc,v.Id,_c => _c.WhereElementIsNotElementType().Where(Scoped).ToArray());
             if(!keep.IsSubsetOf(elements.Select(e=>e.Id)))throw new BridgeException("drawing_isolation_missing_source","Requested component not visible in projection.");
             var hide=elements.Where(e=>!keep.Contains(e.Id)&&e.CanBeHidden(v)).Select(e=>e.Id).ToList();
             if(hide.Count>0)v.HideElements(hide);
             doc.Regenerate();
-            var visible=new FilteredElementCollector(doc,v.Id).WhereElementIsNotElementType().Where(Scoped).Where(e=>!e.IsHidden(v)).Select(e=>e.Id).ToHashSet();
+            var visible=NativeCollector.Run(doc,v.Id,_c => _c.WhereElementIsNotElementType().Where(Scoped).Where(e=>!e.IsHidden(v)).Select(e=>e.Id).ToHashSet());
             if(!visible.SetEquals(keep))throw new BridgeException("drawing_isolation_incomplete","Could not permanently isolate exactly the requested visible components.");
         }
         using var crop=v.CropBox;

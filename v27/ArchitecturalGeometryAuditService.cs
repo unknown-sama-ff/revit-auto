@@ -52,7 +52,8 @@ internal static class ArchitecturalGeometryAuditService
                     finishedFacadeTypeIds.Add(wallType.Id);
             }
         }
-        foreach (var wall in new FilteredElementCollector(doc).OfClass(typeof(Wall)).WhereElementIsNotElementType().Cast<Wall>())
+        using (var _fec = new FilteredElementCollector(doc))
+        foreach (var wall in _fec.OfClass(typeof(Wall)).WhereElementIsNotElementType().Cast<Wall>())
         {
             var type = wall.WallType;
             var typeName = type?.Name ?? string.Empty;
@@ -95,7 +96,8 @@ internal static class ArchitecturalGeometryAuditService
 
         var surfaces = new List<AuditHorizontalSurface>();
         var nativeRoofs = new List<(RoofBase Roof, AuditHorizontalSurface Surf)>();
-        foreach (var floor in new FilteredElementCollector(doc).OfClass(typeof(Floor)).WhereElementIsNotElementType().Cast<Floor>())
+        using (var _fec2 = new FilteredElementCollector(doc))
+        foreach (var floor in _fec2.OfClass(typeof(Floor)).WhereElementIsNotElementType().Cast<Floor>())
         {
             var bb = floor.get_BoundingBox(null);
             if (bb is null) continue;
@@ -114,7 +116,8 @@ internal static class ArchitecturalGeometryAuditService
                     ? UnitUtils.ConvertFromInternalUnits(area.AsDouble(), UnitTypeId.SquareMeters) : null,
                 floorMaterial.MaterialName ?? string.Empty, floorMaterial.HasStructuralDeck));
         }
-        foreach (var roof in new FilteredElementCollector(doc).OfClass(typeof(RoofBase)).WhereElementIsNotElementType().Cast<RoofBase>())
+        using (var _fec3 = new FilteredElementCollector(doc))
+        foreach (var roof in _fec3.OfClass(typeof(RoofBase)).WhereElementIsNotElementType().Cast<RoofBase>())
         {
             var bb = roof.get_BoundingBox(null);
             if (bb is null) continue;
@@ -130,7 +133,8 @@ internal static class ArchitecturalGeometryAuditService
 
         var columns = new List<AuditColumnGeometry>();
         var structuralMembers = new List<AuditStructuralMemberFamily>();
-        foreach (var col in new FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_StructuralColumns).WhereElementIsNotElementType())
+        using (var _fec4 = new FilteredElementCollector(doc))
+        foreach (var col in _fec4.OfCategory(BuiltInCategory.OST_StructuralColumns).WhereElementIsNotElementType())
         {
             if (col is FamilyInstance colInst && colInst.Symbol is { } colSym)
                 structuralMembers.Add(new AuditStructuralMemberFamily(col.Id.Value, "OST_StructuralColumns", colSym.FamilyName, colSym.Name,
@@ -163,7 +167,8 @@ internal static class ArchitecturalGeometryAuditService
                 paintedNormals));
         }
         var beams = new List<AuditBeamGeometry>();
-        foreach (var beam in new FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_StructuralFraming).WhereElementIsNotElementType().OfType<FamilyInstance>())
+        using (var _fec5 = new FilteredElementCollector(doc))
+        foreach (var beam in _fec5.OfCategory(BuiltInCategory.OST_StructuralFraming).WhereElementIsNotElementType().OfType<FamilyInstance>())
         {
             if (beam.Symbol is { } beamSym)
                 structuralMembers.Add(new AuditStructuralMemberFamily(beam.Id.Value, "OST_StructuralFraming", beamSym.FamilyName, beamSym.Name,
@@ -184,7 +189,8 @@ internal static class ArchitecturalGeometryAuditService
         var stairsAndRailings = new List<AuditStairOrRailingGeometry>();
         var stairRuns = new List<AuditStairRunMetric>();
         var associatedStairRailings = new HashSet<ElementId>();
-        foreach (var stair in new FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_Stairs).WhereElementIsNotElementType())
+        using (var _fec6 = new FilteredElementCollector(doc))
+        foreach (var stair in _fec6.OfCategory(BuiltInCategory.OST_Stairs).WhereElementIsNotElementType())
         {
             if (stair is Stairs st)
             {
@@ -203,7 +209,8 @@ internal static class ArchitecturalGeometryAuditService
                 Mm(bb.Min.X), Mm(bb.Min.Y), Mm(bb.Min.Z),
                 Mm(bb.Max.X), Mm(bb.Max.Y), Mm(bb.Max.Z)));
         }
-        foreach (var railing in new FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_StairsRailing).WhereElementIsNotElementType())
+        using (var _fec7 = new FilteredElementCollector(doc))
+        foreach (var railing in _fec7.OfCategory(BuiltInCategory.OST_StairsRailing).WhereElementIsNotElementType())
         {
             var bb = railing.get_BoundingBox(null);
             if (bb is null) continue;
@@ -220,7 +227,8 @@ internal static class ArchitecturalGeometryAuditService
 
         var doors = new List<AuditDoorGeometry>();
         var openings = new List<AuditOpeningGeometry>();
-        foreach (var door in new FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_Doors).WhereElementIsNotElementType().OfType<FamilyInstance>())
+        using (var _fec8 = new FilteredElementCollector(doc))
+        foreach (var door in _fec8.OfCategory(BuiltInCategory.OST_Doors).WhereElementIsNotElementType().OfType<FamilyInstance>())
         {
             if (door.Location is not LocationPoint pt) continue;
             var hostId = door.Host?.Id.Value ?? -1;
@@ -232,7 +240,8 @@ internal static class ArchitecturalGeometryAuditService
         }
 
         var windowCount = 0;
-        foreach (var win in new FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_Windows).WhereElementIsNotElementType().OfType<FamilyInstance>())
+        using (var _fec9 = new FilteredElementCollector(doc))
+        foreach (var win in _fec9.OfCategory(BuiltInCategory.OST_Windows).WhereElementIsNotElementType().OfType<FamilyInstance>())
         {
             windowCount++;
             if (win.Location is not LocationPoint pt) continue;
@@ -241,10 +250,10 @@ internal static class ArchitecturalGeometryAuditService
             openings.Add(ReadOpeningGeometry(doc, win, "OST_Windows", hostId, baseZMm, pt.Point, ReadOpeningWidthMm(win, 1000.0)));
         }
         var hasNativeTopography =
-            new FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_Toposolid).WhereElementIsNotElementType().GetElementCount() > 0 ||
-            new FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_Topography).WhereElementIsNotElementType().GetElementCount() > 0;
-        var foundationCount = new FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_StructuralFoundation).WhereElementIsNotElementType().GetElementCount();
-        var roomCount = new FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_Rooms).WhereElementIsNotElementType().OfType<Room>().Count(r => r.Area > 0);
+            NativeCollector.Run(doc,_c => _c.OfCategory(BuiltInCategory.OST_Toposolid).WhereElementIsNotElementType().GetElementCount() ) > 0 ||
+            NativeCollector.Run(doc,_c => _c.OfCategory(BuiltInCategory.OST_Topography).WhereElementIsNotElementType().GetElementCount() ) > 0;
+        var foundationCount = NativeCollector.Run(doc,_c => _c.OfCategory(BuiltInCategory.OST_StructuralFoundation).WhereElementIsNotElementType().GetElementCount());
+        var roomCount = NativeCollector.Run(doc,_c => _c.OfCategory(BuiltInCategory.OST_Rooms).WhereElementIsNotElementType().OfType<Room>().Count(r => r.Area > 0));
         var activeMaterials = new List<AuditMaterialAppearance>();
         foreach (var matId in activeMaterialIds)
         {
@@ -298,7 +307,7 @@ internal static class ArchitecturalGeometryAuditService
             stopReasons.Add(reason);
             stopWork = true;
         }
-        var options = new Options { DetailLevel = ViewDetailLevel.Fine, IncludeNonVisibleObjects = false };
+        using var options = new Options { DetailLevel = ViewDetailLevel.Fine, IncludeNonVisibleObjects = false };
         double Ft(double mm) => UnitUtils.ConvertToInternalUnits(mm, UnitTypeId.Millimeters);
         SteelPoint Point(XYZ p) => new(Mm(p.X), Mm(p.Y), Mm(p.Z));
         SteelPoint Basis(XYZ p) => new(p.X,p.Y,p.Z);
@@ -857,7 +866,8 @@ internal static class ArchitecturalGeometryAuditService
         ElementId structMatId,
         HashSet<long> activeMaterialIds)
     {
-        var geom = col.get_Geometry(new Options { ComputeReferences = true, DetailLevel = ViewDetailLevel.Fine });
+        using var geomOpts = new Options { ComputeReferences = true, DetailLevel = ViewDetailLevel.Fine };
+        using var geom = col.get_Geometry(geomOpts);
         if (geom is null) return null;
         var normals = new List<(double X, double Y)>();
         CollectPaintedVerticalNormals(doc, col.Id, structMatId, geom, normals, activeMaterialIds);
@@ -1007,7 +1017,8 @@ internal static class ArchitecturalGeometryAuditService
         var edges = new List<AuditRailingSegment>();
         try
         {
-            var geom = roof.get_Geometry(new Options { DetailLevel = ViewDetailLevel.Coarse });
+            using var geomOpts = new Options { DetailLevel = ViewDetailLevel.Coarse };
+            using var geom = roof.get_Geometry(geomOpts);
             if (geom is not null)
             {
                 foreach (var obj in geom)

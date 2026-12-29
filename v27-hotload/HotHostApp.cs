@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.Loader;
 using System.Windows.Media;
 using Autodesk.Revit.Attributes;
@@ -79,6 +80,9 @@ public sealed class App : IExternalApplication
     private static DateTime lastTriggerWriteUtc = DateTime.MinValue;
     private static DateTime lastPollUtc = DateTime.MinValue;
     private static bool initialized;
+    private sealed record UnloadedAlcRecord(int ReloadNumber, string Mvid, DateTime UnloadedAtUtc, WeakReference ContextRef);
+    private static readonly List<UnloadedAlcRecord> UnloadedAlcs = [];
+    private static bool? lastUnloadCollected;
     private static int reloadCount;
 
     public Result OnStartup(UIControlledApplication application)
@@ -193,6 +197,7 @@ public sealed class App : IExternalApplication
             if ((now - lastPollUtc).TotalMilliseconds >= 400)
             {
                 lastPollUtc = now;
+                PruneCollectedAlcs();
                 try
                 {
                     if (File.Exists(triggerFilePath))
@@ -232,6 +237,57 @@ public sealed class App : IExternalApplication
         lock (Gate) return activeSlot;
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference UnloadContextOnly(HotCoreSlot slot, out string mvid)
+    {
+        mvid = slot.CoreAssembly.ManifestModule.ModuleVersionId.ToString("N")[..8];
+        var weakRef = new WeakReference(slot.Context, trackResurrection: true);
+        try { slot.Context.Unload(); }
+        catch (Exception ex) { WriteHostLog("ALC Unload error: " + ex); }
+        return weakRef;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference StopAndUnloadSlot(HotCoreSlot slot, bool finalShutdown, out string mvid)
+    {
+        mvid = slot.CoreAssembly.ManifestModule.ModuleVersionId.ToString("N")[..8];
+        try
+        {
+            if (finalShutdown)
+            {
+                var method = slot.AppType.GetMethod("HotShutdown", BindingFlags.Public | BindingFlags.Instance, null, Type.EmptyTypes, null);
+                if (method is null) slot.Invoke("HotStop");
+                else method.Invoke(slot.AppInstance, null);
+            }
+            else
+            {
+                slot.Invoke("HotStop");
+            }
+        }
+        catch (Exception ex) { WriteHostLog((finalShutdown ? "Hot shutdown error: " : "HotStop error: ") + ex); }
+        return UnloadContextOnly(slot, out _);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool VerifyAlcCollected(WeakReference weakRef)
+    {
+        for (var i = 0; i < 3 && weakRef.IsAlive; i++)
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+        }
+        return !weakRef.IsAlive;
+    }
+
+    private static int PruneCollectedAlcs()
+    {
+        lock (Gate)
+        {
+            UnloadedAlcs.RemoveAll(r => !r.ContextRef.IsAlive);
+            return UnloadedAlcs.Count;
+        }
+    }
+
     internal static string ReloadCoreNow(string reason)
     {
         if (!HotReloadPreference.Read(Path.GetDirectoryName(triggerFilePath)!))
@@ -252,17 +308,51 @@ public sealed class App : IExternalApplication
         }
         catch
         {
-            try { next.Invoke("HotStop"); } catch (Exception ex) { WriteHostLog("Candidate cleanup failed: " + ex); }
-            next.Context.Unload();
+            var failedRef = StopAndUnloadSlot(next, finalShutdown: false, out var failedMvid);
+            lock (Gate) UnloadedAlcs.Add(new UnloadedAlcRecord(reloadCount, failedMvid, DateTime.UtcNow, failedRef));
             previous?.Invoke("HotStart");
             throw;
         }
-        previous?.Context.Unload();
+
+        // Only unload previous ALC after candidate core is active and serving; drop strong
+        // references immediately so VerifyAlcCollected can prove full collectible unload.
+        WeakReference? previousAlcRef = null;
+        string? previousMvid = null;
+        if (previous is not null)
+        {
+            previousAlcRef = UnloadContextOnly(previous, out previousMvid);
+            previous = null;
+        }
         reloadCount++;
+
+        bool? oldCollected = null;
+        int survivingOldAlcs;
+        if (previousAlcRef is not null)
+        {
+            oldCollected = VerifyAlcCollected(previousAlcRef);
+            lastUnloadCollected = oldCollected;
+            lock (Gate)
+            {
+                if (previousAlcRef.IsAlive)
+                    UnloadedAlcs.Add(new UnloadedAlcRecord(reloadCount, previousMvid ?? "unknown", DateTime.UtcNow, previousAlcRef));
+                UnloadedAlcs.RemoveAll(r => !r.ContextRef.IsAlive);
+                survivingOldAlcs = UnloadedAlcs.Count;
+            }
+        }
+        else
+        {
+            survivingOldAlcs = PruneCollectedAlcs();
+        }
+
+        try
+        {
+            next.Invoke("HotSetHostUnloadStats", reloadCount, survivingOldAlcs, lastUnloadCollected);
+        }
+        catch { /* Older cores without unload telemetry hook ignore safely. */ }
 
         var version = next.CoreAssembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "unknown";
         var mvid = next.CoreAssembly.ManifestModule.ModuleVersionId.ToString("N")[..8];
-        return $"HotReload #{reloadCount} ({reason}) OK: version={version}, mvid={mvid}, dllWriteUtc={next.FileWriteUtc:O}";
+        return $"HotReload #{reloadCount} ({reason}) OK: version={version}, mvid={mvid}, dllWriteUtc={next.FileWriteUtc:O}, oldAlcCollected={oldCollected?.ToString().ToLowerInvariant() ?? "n/a"}, survivingOldAlcs={survivingOldAlcs}";
     }
 
     private static HotCoreSlot LoadCoreSlot()
@@ -322,15 +412,9 @@ public sealed class App : IExternalApplication
             activeSlot = null;
         }
         if (old is null) return;
-        try
-        {
-            var method = old.AppType.GetMethod("HotShutdown", BindingFlags.Public | BindingFlags.Instance, null, Type.EmptyTypes, null);
-            if (method is null) old.Invoke("HotStop"); // older cores
-            else method.Invoke(old.AppInstance, null);
-        }
-        catch (Exception ex) { WriteHostLog("Hot shutdown error: " + ex); }
-        try { old.Context.Unload(); }
-        catch (Exception ex) { WriteHostLog("ALC Unload error: " + ex); }
+        var weakRef = StopAndUnloadSlot(old, finalShutdown: true, out _);
+        old = null;
+        _ = VerifyAlcCollected(weakRef);
     }
 
     private static string LocatePackageRoot()

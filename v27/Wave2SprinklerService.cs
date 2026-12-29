@@ -80,18 +80,20 @@ internal static class Wave2SprinklerService
         }
         var walls=new Index();var beams=new Index();var collectionUnknown=false;
         var sources=new List<(Document D,long Id,Transform T)>{(doc,0,Transform.Identity)};
-        foreach(var l in new FilteredElementCollector(doc).OfClass(typeof(RevitLinkInstance)).Cast<RevitLinkInstance>()){
+        using (var _fec = new FilteredElementCollector(doc))
+        foreach(var l in _fec.OfClass(typeof(RevitLinkInstance)).Cast<RevitLinkInstance>()){
             if(l.GetLinkDocument() is Document d) sources.Add((d,l.Id.Value,l.GetTotalTransform()));
             else {issues.Add($"Unloaded link: {l.Id.Value}");collectionUnknown=true;}
         }
         foreach(var source in sources) foreach(var cat in new[]{BuiltInCategory.OST_Walls,BuiltInCategory.OST_StructuralFraming}) {
-            foreach(var e in new FilteredElementCollector(source.D).OfCategory(cat).WhereElementIsNotElementType()) {
+            using (var _fec2 = new FilteredElementCollector(source.D))
+            foreach(var e in _fec2.OfCategory(cat).WhereElementIsNotElementType()) {
                 var bb=e.get_BoundingBox(null);
                 if(bb==null){issues.Add($"No bounds: {source.Id}/{e.Id.Value}");collectionUnknown=true;continue;}
                 var (lo,hi)=Bounds(bb,source.T);(cat==BuiltInCategory.OST_Walls?walls:beams).Add(new(e,source.Id,source.T,lo,hi));
             }
         }
-        var options=new Options{DetailLevel=ViewDetailLevel.Fine,IncludeNonVisibleObjects=false};
+        using var options=new Options{DetailLevel=ViewDetailLevel.Fine,IncludeNonVisibleObjects=false};
         var geometry=new Dictionary<(long,long),Solid[]>();
         Solid[] Get(Obstacle o) {
             var key=(o.Link,o.E.Id.Value);

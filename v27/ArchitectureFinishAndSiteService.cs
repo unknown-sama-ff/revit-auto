@@ -102,7 +102,8 @@ internal sealed class ArchitectureFinishAndSiteService
 
     private static double Volume(Element host)
     {
-        using var geometry = host.get_Geometry(new Options { DetailLevel = ViewDetailLevel.Fine });
+        using var geomOpts = new Options { DetailLevel = ViewDetailLevel.Fine };
+        using var geometry = host.get_Geometry(geomOpts);
         var volume = geometry?.OfType<Solid>().Sum(s => Math.Abs(s.Volume)) ?? 0;
         return double.IsFinite(volume) && volume > 0 ? volume : throw Invalid("No measurable host solid volume.");
     }
@@ -469,7 +470,8 @@ internal sealed class ArchitectureFinishAndSiteService
 
     private static void Clear(Wall wall, Line probe)
     {
-        using var geometry = wall.get_Geometry(new Options { DetailLevel = ViewDetailLevel.Fine });
+        using var geomOpts = new Options { DetailLevel = ViewDetailLevel.Fine };
+        using var geometry = wall.get_Geometry(geomOpts);
         var solids = geometry?.OfType<Solid>().Where(s => s.Volume > 1e-9).ToArray() ?? [];
         using var options = new SolidCurveIntersectionOptions();
         if (solids.Length == 0 || solids.Any(s => s.IntersectWithCurve(probe, options).SegmentCount != 0))

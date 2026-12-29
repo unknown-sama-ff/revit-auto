@@ -41,23 +41,21 @@ internal static class HouseGenerationService
         Level roofLevel;
         using (var transaction = new Transaction(document, "Create two story house levels"))
         {
-            transaction.Start();
+            RevitTransactionRunner.Start(transaction, FailurePolicyMode.GuardedCommit);
             level1 = FindOrCreateLevel(document, 0, "一层 0.000");
             level2 = FindOrCreateLevel(document, 3000, "二层 3.000");
             roofLevel = FindOrCreateLevel(document, 6000, "屋面 6.000");
             transaction.Commit();
         }
 
-        var wallType = new FilteredElementCollector(document)
-            .OfClass(typeof(WallType)).Cast<WallType>()
-            .First(type => type.Kind == WallKind.Basic);
-        var floorType = new FilteredElementCollector(document)
-            .OfClass(typeof(FloorType)).Cast<FloorType>().First();
+        var wallType = NativeCollector.Run(document,_c => _c            .OfClass(typeof(WallType)).Cast<WallType>()
+            .First(type => type.Kind == WallKind.Basic));
+        var floorType = NativeCollector.Run(document,_c => _c            .OfClass(typeof(FloorType)).Cast<FloorType>().First());
 
         double x0 = Mm(0), x1 = Mm(9000), y0 = Mm(0), y1 = Mm(7000), height = Mm(3000);
         using (var transaction = new Transaction(document, "Create two story house structure"))
         {
-            transaction.Start();
+            RevitTransactionRunner.Start(transaction, FailurePolicyMode.GuardedCommit);
             foreach (var level in new[] { level1, level2 })
             {
                 CreateWall(document, wallType, level, new XYZ(x0, y0, level.Elevation), new XYZ(x1, y0, level.Elevation), height);
@@ -78,8 +76,8 @@ internal static class HouseGenerationService
     private static Level FindOrCreateLevel(Document document, double elevationMm, string name)
     {
         double elevation = UnitUtils.ConvertToInternalUnits(elevationMm, UnitTypeId.Millimeters);
-        var level = new FilteredElementCollector(document).OfClass(typeof(Level)).Cast<Level>()
-            .FirstOrDefault(candidate => Math.Abs(candidate.Elevation - elevation) < 1e-6);
+        var level = NativeCollector.Run(document,_c => _c.OfClass(typeof(Level)).Cast<Level>()
+            .FirstOrDefault(candidate => Math.Abs(candidate.Elevation - elevation) < 1e-6));
         level ??= Level.Create(document, elevation);
         level.Name = name;
         return level;

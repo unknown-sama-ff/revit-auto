@@ -26,8 +26,7 @@ internal static class TitleBlockChangeService
             throw Invalid(description+" must be complete, unique and bounded to 1000 positive IDs.");
         return values;
     }
-    private static long[] SheetInstances(Document doc,ElementId sheetId)=>Bounded(new FilteredElementCollector(doc,sheetId)
-        .OfCategory(BuiltInCategory.OST_TitleBlocks).WhereElementIsNotElementType().Select(element=>element.Id),"Sheet titleblocks");
+    private static long[] SheetInstances(Document doc,ElementId sheetId)=>Bounded(NativeCollector.Run(doc,sheetId,_c => _c        .OfCategory(BuiltInCategory.OST_TitleBlocks).WhereElementIsNotElementType().Select(element=>element.Id).ToList()),"Sheet titleblocks");
     private static LocationPoint Location(FamilyInstance instance)
     {
         if(instance.Location is not LocationPoint location||!double.IsFinite(location.Point.X)||!double.IsFinite(location.Point.Y)||

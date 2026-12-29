@@ -205,8 +205,10 @@ internal static class OpeningService
             return new{openingKind=kind,hostId=host.Id.Value,hostCategoryId=host.Category?.Id.Value,hostWillBeCut=true,dependentCount=dependents.Length,dependentElementIds=dependents.Take(200).ToArray(),dependentsTruncated=dependents.Length>200,exactCutImpactVerified=false,structuralDesignVerified=false};
         }
         var points=Vertices(op);var bottom=Host<Level>(doc,op,"baseLevelId");var top=Host<Level>(doc,op,"topLevelId");
-        var filter=new BoundingBoxIntersectsFilter(new Outline(new XYZ(points.Min(p=>p.X),points.Min(p=>p.Y),bottom.Elevation),new XYZ(points.Max(p=>p.X),points.Max(p=>p.Y),top.Elevation)));
-        var candidates=new FilteredElementCollector(doc).WhereElementIsNotElementType().WherePasses(filter).Where(e=>e is Floor or Ceiling or RoofBase).Select(e=>e.Id.Value).Order().ToArray();
+        using var outline=new Outline(new XYZ(points.Min(p=>p.X),points.Min(p=>p.Y),bottom.Elevation),new XYZ(points.Max(p=>p.X),points.Max(p=>p.Y),top.Elevation));
+        using var filter=new BoundingBoxIntersectsFilter(outline);
+        using var candidateCollector=new FilteredElementCollector(doc);
+        var candidates=candidateCollector.WhereElementIsNotElementType().WherePasses(filter).Where(e=>e is Floor or Ceiling or RoofBase).Select(e=>e.Id.Value).Order().ToArray();
         return new{openingKind=kind,baseLevelId=bottom.Id.Value,topLevelId=top.Id.Value,candidateHostCount=candidates.Length,candidateHostIds=candidates.Take(200).ToArray(),truncated=candidates.Length>200,evidenceKind="bounding-box-range-candidates-only",exactCutImpactVerified=false,structuralDesignVerified=false};
     }
 }

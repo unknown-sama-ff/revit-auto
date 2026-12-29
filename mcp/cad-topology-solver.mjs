@@ -2,6 +2,9 @@ import {readCadText, spreadsheetCsvCell, writeNewArtifact} from './local-files.m
 import {classifyOpeningCode, openingSillCallout} from './cad-semantic-extractor.mjs';
 import {specialtyOpeningSourceKey} from './cad-opening-types.mjs';
 import {extractPlanarOuterContours} from './cad-slab-roof-closure.mjs';
+import {buildCadTopologyIR} from './cad-topology-ir.mjs';
+import {emitRevitOperationsFromIR} from './cad-revit-emitter.mjs';
+export {emitRevitOperationsFromIR};
 
 const DEG = Math.PI / 180;
 const OPENING_HOST_ANGLE = Math.acos(0.96);
@@ -4660,10 +4663,49 @@ export async function solveCadTopology(input) {
     floorBoundaryWalls.push(...operations.filter(op => op.operationType === 'create_wall' && !placementWallIds.has(op.id)));
   }
 
+  const topologyIR = buildCadTopologyIR(
+    {
+      walls: orderedWalls,
+      columns,
+      openings: boundOpenings,
+      unboundOpenings,
+      floors,
+      connectivity,
+    },
+    {
+      sourceMetadata: {
+        sourceFile: input.geometryJsonlPath ?? input.sourceFile ?? null,
+        sourceSha256: input.sourceSha256 ?? null,
+        calibration: input.calibration ?? null,
+        proxyEntityCount: input.proxyEntityCount ?? 0,
+        modelSpaceEntityCount: input.modelSpaceEntityCount ?? primitives.length,
+        dimensions: input.dimensions ?? [],
+      },
+      errorBudget: input.errorBudget ?? {},
+    }
+  );
+
+  const irEmission = input.emitFromIR === true
+    ? emitRevitOperationsFromIR(topologyIR, {
+        levelId,
+        heightMm,
+        levelElevationMm,
+        defaultWallTypeId: input.defaultWallTypeId ?? null,
+        wallTypeByThicknessMm: input.wallTypeByThicknessMm ?? {},
+        defaultColumnSymbolId: input.defaultColumnSymbolId ?? null,
+        defaultDoorSymbolId: input.defaultDoorSymbolId ?? null,
+        defaultWindowSymbolId: input.defaultWindowSymbolId ?? null,
+        floorTypeId: input.floorTypeId ?? null,
+        approvedReviewIds: input.approvedReviewIds ?? [],
+      })
+    : undefined;
+
   return {
     status: 'cad_topology_solved',
     candidateOnly: true,
     readOnly: !writtenSvgPath && !writtenCsvPath,
+    topologyIR,
+    ...(irEmission ? { irEmission } : {}),
     summary: {
       rawWallSegmentCount: dedupedWallSegs.length,
       offAxisFixedCount,

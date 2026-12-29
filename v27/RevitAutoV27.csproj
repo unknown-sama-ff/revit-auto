@@ -23,12 +23,12 @@
   </ItemGroup>
   <PropertyGroup>
     <AssemblyName>RevitAutoV27</AssemblyName>
-    <Version>6.7.1</Version>
+    <Version>6.8.0</Version>
     <RootNamespace>RevitAutoV27</RootNamespace>
     <LangVersion>latest</LangVersion>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
     <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
-    <OutputPath>bin\Release\net10.0-windows-v27-family-snapshot-0400\</OutputPath>
+    <OutputPath>bin\Release\net10.0-windows-revit2027\</OutputPath>
     <IntermediateOutputPath>obj\Release\net10.0-windows-v27\</IntermediateOutputPath>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <OutputPath Condition="'$(RevitYear)' != '2027'">bin\Release\net8.0-windows-revit$(RevitYear)\</OutputPath>
@@ -45,6 +45,13 @@
       <Private>false</Private>
       <ExternallyResolved>true</ExternallyResolved>
     </Reference>
+  </ItemGroup>
+
+  <ItemGroup Condition="Exists('..\analyzers\RevitAuto.Analyzers\RevitAuto.Analyzers.csproj') And '$(DesignTimeBuild)' != 'true'">
+    <ProjectReference Include="..\analyzers\RevitAuto.Analyzers\RevitAuto.Analyzers.csproj"
+                      OutputItemType="Analyzer"
+                      ReferenceOutputAssembly="false"
+                      SkipGetTargetFrameworkProperties="true" />
   </ItemGroup>
 
   <!-- Direct dotnet/MSBuild invocations enforce the same exact API boundary as deployment.ps1. -->

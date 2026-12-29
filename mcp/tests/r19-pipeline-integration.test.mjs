@@ -165,3 +165,16 @@ test('duplicate native insulation type action requires an explicit source, mater
     assert.throws(()=>validateOperations([malformed]));
   }
 });
+
+test('hollow square pile fallback forwards exact hole and prestress data without inference',()=>{
+ const spec={familyName:'FixtureHollow',geometryKind:'hollow_square_pile',widthMm:620,depthMm:620,heightMm:41800,
+   templatePath:'Q'+':/synthetic/empty.rft',saveRfaPath:'Q'+':/synthetic/hollow.rfa',loadIntoProject:false,pilePrestressed:true,holeDiameterMm:280};
+ const op=buildParametricFamilyFallbackOperation(spec);
+ assert.equal(op.holeDiameterMm,280);assert.equal(op.pilePrestressed,true);
+ for(const diff of [{depthMm:621},{holeDiameterMm:620},{holeDiameterMm:undefined},{pilePrestressed:undefined},{pilePrestressed:'true'},{geometryKind:'round_pile'}])
+  assert.throws(()=>buildParametricFamilyFallbackOperation({...spec,...diff}));
+ const hole=[{xMm:-90,yMm:-70},{xMm:100,yMm:-70},{xMm:100,yMm:100},{xMm:-90,yMm:100}];
+ assert.deepEqual(buildParametricFamilyFallbackOperation({...spec,holeDiameterMm:undefined,holeProfileMm:hole}).holeProfileMm,hole);
+ assert.throws(()=>buildParametricFamilyFallbackOperation({...spec,holeProfileMm:hole}));
+ assert.throws(()=>buildParametricFamilyFallbackOperation({...spec,holeDiameterMm:undefined,holeProfileMm:[hole[0],hole[2],hole[1],hole[3]]}));
+});

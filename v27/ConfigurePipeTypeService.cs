@@ -26,7 +26,7 @@ internal static class ConfigurePipeTypeService
     }
 
     private static PipeSegment[] Segments(Document doc) =>
-        new FilteredElementCollector(doc).OfClass(typeof(PipeSegment)).Cast<PipeSegment>().ToArray();
+        NativeCollector.Run(doc,_c => _c.OfClass(typeof(PipeSegment)).Cast<PipeSegment>().ToArray());
 
     private static PipeSegment Resolve(Document doc, ConfigurePipeTypeInput input)
     {

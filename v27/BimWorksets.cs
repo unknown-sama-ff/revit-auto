@@ -114,7 +114,8 @@ internal static class BimWorksets
             case "delete_workset":
                 if (id == active || !workset!.IsOpen)
                     throw new BridgeException("workset_delete_protected", "The active or a closed workset cannot be deleted.");
-                if (new FilteredElementCollector(doc).WherePasses(new ElementWorksetFilter(workset.Id)).FirstElementId() != ElementId.InvalidElementId)
+                using (var wsFilter = new ElementWorksetFilter(workset.Id))
+                if (NativeCollector.Run(doc, _c => _c.WherePasses(wsFilter).FirstElementId()) != ElementId.InvalidElementId)
                     throw new BridgeException("workset_not_empty", "Only an empty user workset may be deleted.");
                 using (var settings = new DeleteWorksetSettings(DeleteWorksetOption.MoveElementsToWorkset, table.GetActiveWorksetId()))
                     if (!WorksetTable.CanDeleteWorkset(doc, workset.Id, settings))

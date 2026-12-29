@@ -18,11 +18,10 @@ internal static class RebarAuditService
         var minClearSpacingMm = parameters.ValueKind == JsonValueKind.Object && parameters.TryGetProperty("minClearSpacingMm", out var s) && s.ValueKind == JsonValueKind.Number
             ? Math.Clamp(s.GetDouble(), 10.0, 200.0) : 25.0;
 
-        var bars = new FilteredElementCollector(doc)
-            .OfClass(typeof(Rebar))
+        var bars = NativeCollector.Run(doc,_c => _c            .OfClass(typeof(Rebar))
             .WhereElementIsNotElementType()
             .Cast<Rebar>()
-            .ToList();
+            .ToList());
 
         var findings = new List<object>();
         var orphanCount = 0;

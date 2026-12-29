@@ -112,8 +112,8 @@ internal static class DocumentationAdvancedService
         var bic = Enum.Parse<BuiltInCategory>(catName, ignoreCase: true);
         var catId = new ElementId(bic);
 
-        var schemes = new FilteredElementCollector(doc).OfClass(typeof(ColorFillScheme)).Cast<ColorFillScheme>()
-            .Where(s => s.CategoryId == catId).ToList();
+        var schemes = NativeCollector.Run(doc,_c => _c.OfClass(typeof(ColorFillScheme)).Cast<ColorFillScheme>()
+            .Where(s => s.CategoryId == catId).ToList());
         var schemeName = JsonDefaults.String(op, "schemeName");
         var scheme = (schemeName is not null
             ? schemes.FirstOrDefault(s => string.Equals(s.Name, schemeName, StringComparison.OrdinalIgnoreCase))
@@ -157,7 +157,7 @@ internal static class DocumentationAdvancedService
         }
         else
         {
-            var existingRev = new FilteredElementCollector(doc).OfClass(typeof(Revision)).FirstElementId();
+            var existingRev = NativeCollector.Run(doc,_c => _c.OfClass(typeof(Revision)).FirstElementId());
             revId = existingRev != ElementId.InvalidElementId ? existingRev : Revision.Create(doc).Id;
         }
 
@@ -266,7 +266,7 @@ internal static class DocumentationAdvancedService
 
     private static Reference? FindTopFaceReference(Element host, View view)
     {
-        var opt = new Options { ComputeReferences = true, View = view };
+        using var opt = new Options { ComputeReferences = true, View = view };
         var geom = host.get_Geometry(opt);
         if (geom is null) return null;
         PlanarFace? best = null;

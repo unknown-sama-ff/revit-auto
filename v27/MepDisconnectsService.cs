@@ -27,18 +27,20 @@ internal static class MepDisconnectsService
         }
 
         var candidatesById = new SortedDictionary<long, Element>();
-        FilteredElementCollector CurveCollector() => scopeView is null
+        using (var curveCollector = scopeView is null
             ? new FilteredElementCollector(doc)
-            : new FilteredElementCollector(doc, scopeView.Id);
-
-        foreach (var el in CurveCollector().OfClass(typeof(MEPCurve)).WhereElementIsNotElementType())
+            : new FilteredElementCollector(doc, scopeView.Id))
+        foreach (var el in curveCollector.OfClass(typeof(MEPCurve)).WhereElementIsNotElementType())
         {
             cancellation.ThrowIfCancellationRequested();
             if (el is not null && el.IsValidObject)
                 candidatesById[el.Id.Value] = el;
         }
 
-        foreach (var el in CurveCollector().OfClass(typeof(FamilyInstance)).WhereElementIsNotElementType())
+        using (var instanceCollector = scopeView is null
+            ? new FilteredElementCollector(doc)
+            : new FilteredElementCollector(doc, scopeView.Id))
+        foreach (var el in instanceCollector.OfClass(typeof(FamilyInstance)).WhereElementIsNotElementType())
         {
             cancellation.ThrowIfCancellationRequested();
             if (el is not FamilyInstance fi || !fi.IsValidObject) continue;

@@ -121,6 +121,6 @@ internal static class PhaseAndDesignOptionService
         doc.Phases.Cast<Phase>().FirstOrDefault(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase));
 
     private static DesignOption? FindDesignOptionByName(Document doc, string name) =>
-        new FilteredElementCollector(doc).OfClass(typeof(DesignOption)).Cast<DesignOption>()
-            .FirstOrDefault(o => string.Equals(o.Name, name, StringComparison.OrdinalIgnoreCase));
+        NativeCollector.Run(doc,_c => _c.OfClass(typeof(DesignOption)).Cast<DesignOption>()
+            .FirstOrDefault(o => string.Equals(o.Name, name, StringComparison.OrdinalIgnoreCase)));
 }

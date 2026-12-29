@@ -533,3 +533,65 @@ test('preflight reads geometry sidecar for cluster advice without MEP review, ma
     await fs.rm(dir,{ recursive:true, force:true });
   }
 });
+
+test('single-process streamed sharding rotates safely before heavy INSERTs and accepts canonical sharded manifests without multi-process fallback', async () => {
+  const lsp = await fs.readFile(lspScript, 'utf8');
+  assert.match(lsp, /CAD_PREFLIGHT_STREAM_PARTS_DIR/);
+  assert.match(lsp, /\(= typ "INSERT"\)\s*\(>= geomCount 10000\)/);
+  assert.match(lsp, /\(< partIdx 110\)/);
+
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'revit-cad-stream-shard-'));
+  try {
+    const fakeDwg = path.join(dir, 'large.dwg');
+    const fakeConsole = path.join(dir, 'accoreconsole.exe');
+    const runDir = path.join(dir, 'cad-preflight-streamed');
+    const outDir = path.join(dir, 'out');
+    await fs.writeFile(fakeDwg, 'AC1032-fake-dwg');
+    await fs.writeFile(fakeConsole, 'MZ-mock');
+    await fs.mkdir(runDir, { recursive: true });
+    await fs.mkdir(outDir, { recursive: true });
+
+    const preflightPath = path.join(runDir, 'preflight.json');
+    const manifestPath = path.join(runDir, 'manifest.json');
+    const pf = { ...completeFixture(), sharded: true, partCount: 2, geometryJsonlCount: 55 };
+    const manifest = {
+      schemaVersion: 1,
+      status: 'cad-preflight-sharded-complete-review-logs',
+      sharded: true,
+      singleProcessStreamed: true,
+      partCount: 2,
+      selectedTotal: 55,
+      totalGeometryRows: 55,
+      consoleExitCode: 0,
+      preflightPath,
+      source: fakeDwg,
+      sourceSha256Before: 'a'.repeat(64),
+      sourceSha256After: 'a'.repeat(64),
+      copySha256After: 'a'.repeat(64),
+      executableSha256: 'b'.repeat(64),
+      lispSha256: 'c'.repeat(64),
+      geometryPartsDigest: 'd'.repeat(64),
+      artifacts: { 'preflight.json': { bytes: 1, sha256: 'e'.repeat(64) } },
+    };
+    await fs.writeFile(preflightPath, JSON.stringify(pf));
+    await fs.writeFile(manifestPath, JSON.stringify(manifest));
+
+    let calls = 0;
+    const res = await runCadPreflight(
+      { filePath: fakeDwg, consolePath: fakeConsole, outputDirectory: outDir },
+      undefined,
+      {
+        runPreflightScript: async () => {
+          calls++;
+          return { manifestPath, stdout: manifestPath, stderr: '' };
+        },
+      },
+    );
+    assert.equal(calls, 1, 'streamed single-process sharding must not invoke multi-process window retries');
+    assert.equal(res.sourceEvidence.sharded, true);
+    assert.equal(res.sourceEvidence.singleProcessStreamed, true);
+    assert.equal(res.sourceEvidence.manifestPath, manifestPath);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});

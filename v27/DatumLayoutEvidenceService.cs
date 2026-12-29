@@ -40,7 +40,8 @@ internal static class DatumLayoutEvidenceService
         }
         var records = new List<object>();
         var truncated = false;
-        using var visible = new FilteredElementCollector(doc,view.Id).WherePasses(new ElementMulticlassFilter([typeof(Grid), typeof(Level)]));
+        using var datumFilter = new ElementMulticlassFilter([typeof(Grid), typeof(Level)]);
+        using var visible = new FilteredElementCollector(doc,view.Id).WherePasses(datumFilter);
         foreach (var datum in visible.Cast<DatumPlane>())
         {
             Check();

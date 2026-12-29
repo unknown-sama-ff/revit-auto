@@ -15,21 +15,35 @@ const filterExtended=o=>['rules','logicalOp','projectionLineColor','cutLineColor
 export const isSpecialtyDoor=o=>o?.operationType==='generate_parametric_family'&&o.geometryKind==='hosted_specialty_door';
 function validateSpecialtyDoor(o){
   const fields=['geometryKind','familyName','templatePath','saveRfaPath','loadIntoProject','doorIntent','leafCount',
-    'widthMm','heightMm','depthMm','frameWidthMm','leafThicknessMm','fireClass','hingeSide','swingDirection','frameNormalOffsetMm'];
+    'widthMm','heightMm','depthMm','frameWidthMm','leafThicknessMm','fireClass','hingeSide','swingDirection','frameNormalOffsetMm',
+    'trackCount','trackSpacingMm','leafTrackIndices','slideDirections','leafOverlapMm','trackHeightMm','glassThicknessMm'];
   const local=s=>typeof s==='string'&&/^[a-z]:[\\/]/i.test(s)&&s.slice(3).split(/[\\/]/).every(p=>
     p.length>0&&!/[. ]$|[\x00-\x1f\x7f-\x9f<>:"|?*]/.test(p));
-  const n=o.leafCount,w=(o.widthMm-2*o.frameWidthMm-(n-1)*4)/n;
+  const n=o.leafCount, sliding=o.doorIntent==="sliding",w=(o.widthMm-2*o.frameWidthMm-(n-1)*4)/n;
   if(!allowed(o,[...base,...fields])||o.loadIntoProject!==false||
      !clean(o.familyName,64)||!(/^(?:RA_Gen_[a-zA-Z0-9_-]+|RA_自建_[a-zA-Z0-9一-鿿_-]+)$/u).test(o.familyName)||
      !local(o.templatePath)||!o.templatePath.toLowerCase().endsWith('.rft')||
      !local(o.saveRfaPath)||path.win32.basename(o.saveRfaPath)!==o.familyName+'.rfa'||
-     !['steel_fire_coordination','steel_exterior','frosted_shower','accessible_swing'].includes(o.doorIntent)||
+     !['steel_fire_coordination','steel_exterior','frosted_shower','accessible_swing','sliding'].includes(o.doorIntent)||
      (o.doorIntent==='steel_fire_coordination'?!['甲','乙','丙'].includes(o.fireClass):has(o,'fireClass'))||
-     ![1,2].includes(n)||n===2&&(['frosted_shower','accessible_swing'].includes(o.doorIntent)||has(o,'hingeSide'))||
+     !(sliding?[2,3,4]:[1,2]).includes(n)||n===2&&(['frosted_shower','accessible_swing'].includes(o.doorIntent)||has(o,'hingeSide'))||
      !opt(o,'hingeSide',v=>['left','right'].includes(v))||!opt(o,'swingDirection',v=>['positive','negative'].includes(v))||
      !bounded(o.widthMm,500,3000)||!bounded(o.heightMm,1600,3600)||!bounded(o.depthMm,40,350)||
      !bounded(o.frameWidthMm,15,100)||!bounded(o.leafThicknessMm,6,110)||!opt(o,'frameNormalOffsetMm',v=>bounded(v,-200,200))||
-     !bounded(w,350,1500)||o.leafThicknessMm>o.depthMm)fail(o.operationType);
+     (!sliding&&!bounded(w,350,1500))||o.leafThicknessMm>o.depthMm)fail(o.operationType);
+  const extra=['trackCount','trackSpacingMm','leafTrackIndices','slideDirections','leafOverlapMm','trackHeightMm','glassThicknessMm'];
+  if(!sliding){if(extra.some(k=>has(o,k)))fail(o.operationType);return;}
+  const {trackCount:t,trackSpacingMm:s,leafOverlapMm:overlap,trackHeightMm:rail,glassThicknessMm:g,leafTrackIndices:tracks,slideDirections:motion}=o;
+  const panelWidth=(o.widthMm-2*o.frameWidthMm+(n-1)*overlap)/n;
+  if(has(o,'hingeSide')||has(o,'swingDirection')||!opt(o,'frameNormalOffsetMm',v=>bounded(v,-100,100))||![2,3,4].includes(t)||
+     !bounded(s,10,150)||!bounded(overlap,5,100)||!bounded(rail,5,80)||!bounded(g,3,40)||
+     !bounded(panelWidth,350,1500)||overlap>=panelWidth-2*o.frameWidthMm||g>o.leafThicknessMm||
+     s<o.leafThicknessMm+2||(t-1)*s+o.leafThicknessMm>o.depthMm||
+     !Array.isArray(tracks)||tracks.length!==n||tracks.some(k=>!Number.isInteger(k)||k<0||k>=t)||new Set(tracks).size!==t||
+     !Array.isArray(motion)||motion.length!==n||motion.every(k=>k==='fixed')||motion.some(k=>!['left','right','fixed'].includes(k)))fail(o.operationType);
+  for(let i=0;i<n;i++){const next=i+(motion[i]==='left'?-1:1);
+    if(i>0&&tracks[i]===tracks[i-1]||motion[i]!=='fixed'&&(next<0||next>=n||tracks[next]===tracks[i]))fail(o.operationType);
+  }
 }
 
 export const isHostedWindow=o=>o?.operationType==='generate_parametric_family'&&
@@ -135,7 +149,7 @@ const features={
 };
 export function native036Features(operations){
   return [...new Set(operations.flatMap(o=>features[o?.operationType]?[features[o.operationType]]:
-    isSpecialtyDoor(o)?['hosted-specialty-door-v1']:(isHostedWindow(o)||o?.operationType==='change_hosted_opening_type'&&has(o,'expectedWindowFrameNormalOffsetMm'))?['hosted-window-center-v1']:
+    isSpecialtyDoor(o)?['hosted-specialty-door-v1',...(o.doorIntent==='sliding'?['hosted-sliding-door-v1']:[])]:(isHostedWindow(o)||o?.operationType==='change_hosted_opening_type'&&has(o,'expectedWindowFrameNormalOffsetMm'))?['hosted-window-center-v1']:
     o?.operationType==='set_view_display'&&has(o,'hideClutterCategories')?['mep-review-clutter-visibility-v1']:
     o?.operationType==='set_view_filter_override'&&filterExtended(o)?['view-parameter-filter-v1']:
     isCoordinationDevice(o)?['coordination-device-guard-v1',...(has(o,'createCoordinationPanelDistribution')?['coordination-panel-distribution-v1']:[]),...(has(o,'hydrantBranch')?['wall-hydrant-branch-v1',...(has(o.hydrantBranch,'waypoints')?['reviewed-wall-hydrant-route-v1']:[])]:[])]:isMixedTrayTee(o)?["mep-mixed-tray-tee-family-v1"]:isFlushTerminal(o)?['mep-flush-terminal-family-v1']:hasSlopedPipeInput(o)?['mep-sloped-pipe-v1']:[]))];

@@ -5,11 +5,11 @@ namespace RevitAutoV27;
 
 internal static class ModelOutlierService
 {
-    private static readonly BuiltInCategory[] Categories = [
+    private static BuiltInCategory[] Categories => new List<BuiltInCategory> {
         BuiltInCategory.OST_Walls, BuiltInCategory.OST_Floors, BuiltInCategory.OST_Roofs,
         BuiltInCategory.OST_StructuralColumns, BuiltInCategory.OST_StructuralFraming,
         BuiltInCategory.OST_StructuralFoundation, BuiltInCategory.OST_GenericModel
-    ];
+    }.ToArray();
 
     internal static object Read(Document doc, JsonElement parameters, CancellationToken cancellation)
     {
@@ -23,9 +23,14 @@ internal static class ModelOutlierService
             throw new BridgeException("invalid_outlier_request", "limit 1..100 and minimumDistanceMm 1000..1000000 are required when supplied.");
         int limit = (int)(limitValue ?? 30);
         double threshold = (distanceValue ?? 3000) / 304.8;
-        var grids = new FilteredElementCollector(doc).OfClass(typeof(Grid)).Cast<Grid>().Take(gridCap + 1).ToArray();
-        var candidates = new FilteredElementCollector(doc).WhereElementIsNotElementType()
-            .WherePasses(new ElementMulticategoryFilter(Categories.ToList())).Take(modelCap + 1).ToArray();
+        var grids = NativeCollector.Run(doc, c => c.OfClass(typeof(Grid)).Cast<Grid>().Take(gridCap + 1).ToArray());
+        Element[] candidates;
+        using (var catFilter = new ElementMulticategoryFilter(Categories.ToList()))
+        using (var candidateCollector = new FilteredElementCollector(doc))
+        {
+            candidates = candidateCollector.WhereElementIsNotElementType()
+                .WherePasses(catFilter).Take(modelCap + 1).ToArray();
+        }
         var gridBounds = grids.Select(TryBounds).OfType<OutlierBounds>().ToArray();
         if (grids.Length < 2 || grids.Length > gridCap || gridBounds.Length != grids.Length
             || candidates.Length > modelCap)

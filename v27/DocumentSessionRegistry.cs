@@ -29,6 +29,10 @@ internal sealed class DocumentSessionRegistry<TDocument>(Func<TDocument, TDocume
         if (!succeeded) return;
         lock (gate) sessions.RemoveAll(entry => !isValid(entry.Document));
     }
+    public void Clear()
+    {
+        lock (gate) sessions.Clear();
+    }
     private Session GetLocked(TDocument document)
     {
         if (!isValid(document)) throw new InvalidOperationException("The document session is no longer valid.");

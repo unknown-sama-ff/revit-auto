@@ -7,7 +7,7 @@ namespace RevitAutoV27;
 // Deterministic settings-only correction. Never creates/deletes model elements or changes the reference view.
 internal static class ViewConfigurationService
 {
-    private static readonly BuiltInCategory[] LightingCategories = [BuiltInCategory.OST_LightingFixtures, BuiltInCategory.OST_LightingDevices, BuiltInCategory.OST_ElectricalEquipment, BuiltInCategory.OST_Wire];
+    private static BuiltInCategory[] LightingCategories => new List<BuiltInCategory> {BuiltInCategory.OST_LightingFixtures, BuiltInCategory.OST_LightingDevices, BuiltInCategory.OST_ElectricalEquipment, BuiltInCategory.OST_Wire}.ToArray();
     private static BridgeException Invalid(string message) => new("invalid_view_configuration", message);
     private static double Mm(double value) => UnitUtils.ConvertToInternalUnits(value, UnitTypeId.Millimeters);
     private static object Point(XYZ value) => new { xMm = JsonDefaults.InternalToMm(value.X), yMm = JsonDefaults.InternalToMm(value.Y), zMm = JsonDefaults.InternalToMm(value.Z) };
@@ -52,7 +52,7 @@ internal static class ViewConfigurationService
         var revision = RevitCommandRouter.Revision(doc);
         var scoped = LightingCategories.Select(category =>
         {
-            var ids = new FilteredElementCollector(doc,view.Id).OfCategory(category).WhereElementIsNotElementType().ToElementIds().Select(e => e.Value).Order().ToArray();
+            var ids = NativeCollector.Run(doc,view.Id,_c => _c.OfCategory(category).WhereElementIsNotElementType().ToElementIds().Select(e => e.Value).Order().ToArray());
             return new { category = category.ToString(), count = ids.Length, elementIds = ids.Take(500).ToArray(), complete = ids.Length <= 500 };
         }).ToArray();
         return new { documentIdentity = RevitCommandRouter.Identity(doc), documentRevision = revision, settings = Snapshot(view), scopedElements = scoped,

@@ -242,12 +242,11 @@ internal sealed class DocumentationCreationReadbackService
 
     private static (long Id, long TypeId)[] TitleBlocks(Document doc, ElementId sheetId)
     {
-        var ids = new FilteredElementCollector(doc, sheetId)
-            .OfCategory(BuiltInCategory.OST_TitleBlocks)
+        var ids = NativeCollector.Run(doc,sheetId,_c => _c            .OfCategory(BuiltInCategory.OST_TitleBlocks)
             .WhereElementIsNotElementType()
             .Select(element => (Id: element.Id.Value, TypeId: element.GetTypeId().Value))
             .Order()
-            .ToArray();
+            .ToArray());
         if (ids.Length > 1000 || ids.Any(id => id.Id <= 0 || id.TypeId <= 0) || ids.Select(id => id.Id).Distinct().Count() != ids.Length)
             throw Invalid("Native sheet title-block evidence is incomplete or unbounded.");
         return ids;

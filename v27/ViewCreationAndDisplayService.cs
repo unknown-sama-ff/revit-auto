@@ -144,9 +144,9 @@ internal static class ViewCreationAndDisplayService
 
         if (op.TryGetProperty("elementOverrides", out var ovArr))
         {
-            var solidFillId = new FilteredElementCollector(doc).OfClass(typeof(FillPatternElement))
+            var solidFillId = NativeCollector.Run(doc,_c => _c.OfClass(typeof(FillPatternElement))
                 .Cast<FillPatternElement>()
-                .FirstOrDefault(fp => fp.GetFillPattern().IsSolidFill)?.Id ?? ElementId.InvalidElementId;
+                .FirstOrDefault(fp => fp.GetFillPattern().IsSolidFill))?.Id ?? ElementId.InvalidElementId;
 
             foreach (var item in ovArr.EnumerateArray())
             {
@@ -208,7 +208,7 @@ internal static class ViewCreationAndDisplayService
 
     private static void EnsureUniqueViewName(Document doc, string name)
     {
-        if (new FilteredElementCollector(doc).OfClass(typeof(View)).Cast<View>().Any(v => v.Name == name))
+        if (NativeCollector.Run(doc,_c => _c.OfClass(typeof(View)).Cast<View>().Any(v => v.Name == name)))
             throw Invalid($"View name '{name}' already exists.");
     }
 
@@ -221,8 +221,9 @@ internal static class ViewCreationAndDisplayService
                 throw Invalid($"viewFamilyTypeId must refer to a {family} ViewFamilyType.");
             return el as ViewFamilyType;
         }
-        return new FilteredElementCollector(doc).OfClass(typeof(ViewFamilyType)).Cast<ViewFamilyType>()
+        return NativeCollector.Run(doc,_c => _c.OfClass(typeof(ViewFamilyType)).Cast<ViewFamilyType>()
             .FirstOrDefault(v => v.ViewFamily == family)
+)
             ?? throw Invalid($"No {family} ViewFamilyType exists in this document.");
     }
 
@@ -234,8 +235,9 @@ internal static class ViewCreationAndDisplayService
             return doc.GetElement(id) is ViewFamilyType vft && vft.ViewFamily == family
                 ? vft : throw Invalid($"viewFamilyTypeId {id.Value} is not a {family} ViewFamilyType.");
         }
-        return new FilteredElementCollector(doc).OfClass(typeof(ViewFamilyType)).Cast<ViewFamilyType>()
+        return NativeCollector.Run(doc,_c => _c.OfClass(typeof(ViewFamilyType)).Cast<ViewFamilyType>()
             .FirstOrDefault(v => v.ViewFamily == family)
+)
             ?? throw Invalid($"No {family} ViewFamilyType exists in this document.");
     }
 }

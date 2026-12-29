@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { extractPlanarOuterContours, mergeAdjacentCoplanarContours, nestInnerOpeningsInContour, synthesizeBuildingSlabsAndRoofs }
+import { cutFloorEdgeOpening, extractPlanarOuterContours, mergeAdjacentCoplanarContours, nestInnerOpeningsInContour, synthesizeBuildingSlabsAndRoofs }
   from '../cad-slab-roof-closure.mjs';
 import { buildStagedExecutionPlan, runCadBuildPipeline } from '../cad-build-pipeline.mjs';
 import { parseCliArgs, runCli } from '../cad-build-cli.mjs';
@@ -41,6 +41,22 @@ function rectangle(x1, y1, x2, y2, zMm = 0) {
     perimeterMm: 2 * (x2 - x1 + y2 - y1), vertexCount: 4, sourceSegmentCount: 4
   };
 }
+
+test('reviewed floor edge cuts preserve the sketch plane and remove only the supplied footprint',()=>{
+  const rect=(...args)=>rectangle(...args,3200).boundary;
+  const outer=rect(0,0,3000,2000);
+  const corner=rect(2500,1400,3000,2000);
+  assert.equal(nestInnerOpeningsInContour(outer,[{id:'edge',polygon:corner}]).acceptedCount,0);
+  const result=cutFloorEdgeOpening(outer,[...corner].reverse());
+  assert.equal(result.length,6);
+  assert.equal(signedArea(result),5.7);
+  assert.ok(result.every(p=>p.zMm===3200));
+  assert.equal(signedArea(outer),6);
+  assert.equal(cutFloorEdgeOpening(outer,rect(1200,0,1600,500)).length,8);
+  for(const bad of [rect(500,500,1200,1000),rect(1200,0,1600,2000),
+    rect(-10,0,500,500),rectangle(0,0,500,500,3100).boundary,outer])
+    assert.throws(()=>cutFloorEdgeOpening(outer,bad));
+});
 
 function solveLargeSlab(loop, openings = []) {
   const floorKey = 'TEST_FLOOR';

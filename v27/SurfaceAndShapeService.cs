@@ -178,7 +178,8 @@ internal static class SurfaceAndShapeService
         bool? explicitSkip = op.TryGetProperty("skipUnpaintableFaces", out var skipEl) ? skipEl.GetBoolean() : null;
         var skipUnpaintable = SurfaceAndShapeRules.ResolveSkipUnpaintableFaces(filter, explicitSkip);
 
-        var geom = el.get_Geometry(new Options { ComputeReferences = true, DetailLevel = ViewDetailLevel.Fine })
+        using var geomOpts = new Options { ComputeReferences = true, DetailLevel = ViewDetailLevel.Fine };
+        using var geom = el.get_Geometry(geomOpts)
             ?? throw Invalid($"Element {elId.Value} exposes no geometry for face painting.");
 
         var faces = new List<(Face Face, bool FromInstance)>();
@@ -248,7 +249,8 @@ internal static class SurfaceAndShapeService
             // ComputeReferences = true via doc.IsPainted / doc.GetPaintedMaterial as well.
             if (element is FamilyInstance && element.Document is { } doc)
             {
-                var geom = element.get_Geometry(new Options { ComputeReferences = true, DetailLevel = ViewDetailLevel.Fine });
+                using var geomOpts = new Options { ComputeReferences = true, DetailLevel = ViewDetailLevel.Fine };
+                using var geom = element.get_Geometry(geomOpts);
                 if (geom is not null)
                     CollectPaintedMaterialIdsFromGeometry(doc, element.Id, geom, painted);
             }
@@ -399,9 +401,9 @@ internal static class SurfaceAndShapeService
         long? copiedFromAssetId = null;
         int? previousAssetOwnerCount = null;
 
-        long[] AssetOwners(ElementId id) => new FilteredElementCollector(doc).OfClass(typeof(Material))
+        long[] AssetOwners(ElementId id) => NativeCollector.Run(doc,_c => _c.OfClass(typeof(Material))
             .Cast<Material>().Where(material => material.AppearanceAssetId == id)
-            .Select(material => material.Id.Value).ToArray();
+            .Select(material => material.Id.Value).ToArray());
 
         if (syncAsset && (mainColor is not null || transparency is not null))
         {
@@ -424,7 +426,7 @@ internal static class SurfaceAndShapeService
                 }
                 else
                 {
-                    var allAssets = new FilteredElementCollector(doc).OfClass(typeof(AppearanceAssetElement)).Cast<AppearanceAssetElement>().ToList();
+                    var allAssets = NativeCollector.Run(doc,_c => _c.OfClass(typeof(AppearanceAssetElement)).Cast<AppearanceAssetElement>().ToList());
                     asset = allAssets.FirstOrDefault(a => a.GetRenderingAsset()?.FindByName("generic_diffuse") is AssetPropertyDoubleArray4d)
                           ?? allAssets.FirstOrDefault();
                 }
@@ -618,9 +620,9 @@ internal static class SurfaceAndShapeService
         if (mainColor is null && transparency is null)
             return (false, mat.AppearanceAssetId == ElementId.InvalidElementId ? null : mat.AppearanceAssetId.Value, null);
 
-        long[] AssetOwners(ElementId id) => new FilteredElementCollector(doc).OfClass(typeof(Material))
+        long[] AssetOwners(ElementId id) => NativeCollector.Run(doc,_c => _c.OfClass(typeof(Material))
             .Cast<Material>().Where(material => material.AppearanceAssetId == id)
-            .Select(material => material.Id.Value).ToArray();
+            .Select(material => material.Id.Value).ToArray());
 
         var previousAssetId = mat.AppearanceAssetId;
         AppearanceAssetElement? asset;
@@ -641,10 +643,10 @@ internal static class SurfaceAndShapeService
             }
             else
             {
-                asset = new FilteredElementCollector(doc).OfClass(typeof(AppearanceAssetElement)).Cast<AppearanceAssetElement>()
+                asset = NativeCollector.Run(doc,_c => _c.OfClass(typeof(AppearanceAssetElement)).Cast<AppearanceAssetElement>()
                     .FirstOrDefault(candidate => candidate.GetRenderingAsset() is { } rendering &&
                         (mainColor is null || rendering.FindByName("generic_diffuse") is AssetPropertyDoubleArray4d) &&
-                        (transparency is null || rendering.FindByName("generic_transparency") is AssetPropertyDouble));
+                        (transparency is null || rendering.FindByName("generic_transparency") is AssetPropertyDouble)));
             }
         }
 
@@ -703,7 +705,8 @@ internal static class SurfaceAndShapeService
         if (matId != ElementId.InvalidElementId && doc.GetElement(matId) is not Material)
             throw Invalid($"Material {matId.Value} was not found.");
 
-        var solid = GeometryCreationUtilities.CreateExtrusionGeometry([loop], dir, depth, new SolidOptions(matId, ElementId.InvalidElementId));
+        using var solidOptions = new SolidOptions(matId, ElementId.InvalidElementId);
+        var solid = GeometryCreationUtilities.CreateExtrusionGeometry([loop], dir, depth, solidOptions);
         var ds = DirectShape.CreateElement(doc, new ElementId(bic));
         ds.SetShape([solid]);
         if (JsonDefaults.String(op, "name") is { } name && !string.IsNullOrWhiteSpace(name)) ds.Name = name;

@@ -268,8 +268,20 @@ try {
     $info.Arguments='/i "{0}" /s "{1}" /product ACAD /isolate {2} "{3}" /readonly' -f $inputCopy,$script,$isolate,$profile
     $manifest.arguments=$info.Arguments; $info.WorkingDirectory=$run; $info.UseShellExecute=$false; $info.CreateNoWindow=$true; $info.RedirectStandardOutput=$true; $info.RedirectStandardError=$true
     $info.EnvironmentVariables['CAD_PREFLIGHT_INPUT_DIR']=$run+'\'; $info.EnvironmentVariables['CAD_PREFLIGHT_OUTPUT']=$preflight; $info.EnvironmentVariables['CAD_PREFLIGHT_BUDGET_MS']=[string]($TimeoutSeconds*1000)
-    if ($SkipGeometryJsonl) { [void]$info.EnvironmentVariables.Remove('CAD_PREFLIGHT_GEOMETRY_OUTPUT') }
-    else { $info.EnvironmentVariables['CAD_PREFLIGHT_GEOMETRY_OUTPUT']=$geometry }
+    $streamPartsDir=$null
+    if ($SkipGeometryJsonl) {
+        [void]$info.EnvironmentVariables.Remove('CAD_PREFLIGHT_GEOMETRY_OUTPUT')
+        [void]$info.EnvironmentVariables.Remove('CAD_PREFLIGHT_STREAM_PARTS_DIR')
+    } else {
+        $info.EnvironmentVariables['CAD_PREFLIGHT_GEOMETRY_OUTPUT']=$geometry
+        if ($ModelWindowLimit -eq 0) {
+            $streamPartsDir=Join-Path $run 'parts'
+            [IO.Directory]::CreateDirectory($streamPartsDir) | Out-Null
+            $info.EnvironmentVariables['CAD_PREFLIGHT_STREAM_PARTS_DIR']=$streamPartsDir+'\'
+        } else {
+            [void]$info.EnvironmentVariables.Remove('CAD_PREFLIGHT_STREAM_PARTS_DIR')
+        }
+    }
     $info.EnvironmentVariables['CAD_PREFLIGHT_WINDOW_LIMIT']=[string]$ModelWindowLimit
     $info.EnvironmentVariables['CAD_PREFLIGHT_WINDOW_START']=[string]$windowStart
     $info.EnvironmentVariables['CAD_PREFLIGHT_WINDOW_PREV']=$windowPrev
@@ -298,7 +310,16 @@ try {
                 break
             }
         }
-        $geomBytes=if ($SkipGeometryJsonl) { [int64]0 } else { Get-OptionalFileLength $geometry }
+        $geomBytes=[int64]0
+        if (-not $SkipGeometryJsonl) {
+            if ($streamPartsDir -and [IO.Directory]::Exists($streamPartsDir)) {
+                foreach ($pfFile in [IO.Directory]::EnumerateFiles($streamPartsDir,'p*.jsonl')) {
+                    $geomBytes += Get-OptionalFileLength $pfFile
+                }
+            } else {
+                $geomBytes = Get-OptionalFileLength $geometry
+            }
+        }
         $jsonBytes=Get-OptionalFileLength $preflight
         $progressed=($cpuMs -gt ($lastCpuMs + 10.0)) -or ($outBytes -gt $lastOutBytes) -or ($errBytes -gt $lastErrBytes) -or ($geomBytes -gt $lastGeomBytes) -or ($jsonBytes -gt $lastJsonBytes)
         if ($progressed) {
@@ -350,42 +371,110 @@ try {
     }
     if ($log -notmatch '(?m)^\s*CAD_PREFLIGHT_SUCCESS modelSpace=' -or $log -match '(?m)^\s*CAD_PREFLIGHT_(FAILED|ERROR):' -or $log -match '(?im)(;\s*error|fatal error|licen[cs].*(fail|error)|drawing.*(corrupt|recover))') { throw 'CAD preflight log validation failed; inspect complete raw logs.' }
     if (-not [IO.File]::Exists($preflight) -or (Get-Item -LiteralPath $preflight).Length -gt 20MB) { throw 'Preflight JSON missing or exceeds the 20 MB budget.' }
-    if (-not $SkipGeometryJsonl) {
-        if (-not [IO.File]::Exists($geometry) -or (Get-Item -LiteralPath $geometry).Length -gt 50MB) { throw 'Preflight geometry JSONL missing or exceeds the 50 MB budget.' }
-    }
     $data=Get-Content -LiteralPath $preflight -Raw|ConvertFrom-Json
     Assert-PreflightData $data
-    $actualGeomRows=$null
-    if (-not $SkipGeometryJsonl) {
-        $reader=[IO.StreamReader]::new($geometry,[Text.Encoding]::UTF8)
-        $actualGeomRows=[int64]0
-        try {
-            while ($null -ne ($rawLine=$reader.ReadLine())) {
-                if (-not [string]::IsNullOrWhiteSpace($rawLine)) { $actualGeomRows++ }
+    $hasStreamParts = ($null -ne $data.PSObject.Properties['streamParts'] -and @($data.streamParts).Count -gt 1)
+    if (-not $SkipGeometryJsonl -and -not $hasStreamParts) {
+        if ($streamPartsDir) {
+            $singlePart = Join-Path $streamPartsDir 'p0000.jsonl'
+            if ([IO.File]::Exists($singlePart)) {
+                [IO.File]::Move($singlePart, $geometry)
+                try { [IO.Directory]::Delete($streamPartsDir, $false) } catch {}
             }
-        } finally { $reader.Dispose() }
-        if ($null -eq $data.geometryJsonlCount -or [int64]$data.geometryJsonlCount -ne $actualGeomRows) {
-            throw ('Preflight geometry JSONL row count mismatch (file='+$actualGeomRows+', summary='+$data.geometryJsonlCount+').')
         }
+        if (-not [IO.File]::Exists($geometry) -or (Get-Item -LiteralPath $geometry).Length -gt 50MB) { throw 'Preflight geometry JSONL missing or exceeds the 50 MB budget.' }
     }
-    $manifest.modelSpaceEntityCount=[int64]$data.modelSpaceEntityCount
-    $manifest.geometryJsonlCount=$actualGeomRows
-    if ($ModelWindowLimit) {
-        $row=$data.modelWindow
-        if ($null -eq $row -or $row.start -ne $windowStart -or $row.previousHandle -cne $windowPrev -or
-            $row.endExclusive -le $windowStart -or $row.endExclusive -gt $row.selectedTotal -or
-            $row.endExclusive -ne [Math]::Min([long]$windowStart+$ModelWindowLimit,[long]$row.selectedTotal) -or
-            $data.modelSpaceEntityCount -ne ($row.endExclusive-$windowStart) -or
-            ($resume -and $row.selectedTotal -ne $resume.modelWindow.selectedTotal)) {
-            throw 'Model window bounds/count or boundary readback mismatch.'
+    $actualGeomRows=$null
+    if ($hasStreamParts) {
+        $acceptedParts=@()
+        $totalStreamRows=[int64]0
+        $digestBuilder=[Text.StringBuilder]::new()
+        $expectedPartStart=[int64]0
+        $expectedPartPrev=''
+        $selectedTotal=[int64]$data.modelSpaceEntityCount
+        $partList=@($data.streamParts)
+        foreach ($sp in $partList) {
+            $idx=[int]$sp.index
+            $rawPartFile=Join-Path $streamPartsDir ([string]$sp.file)
+            if (-not [IO.File]::Exists($rawPartFile)) { throw ('Streamed geometry part missing: '+$sp.file) }
+            $partDirName=('part-{0:D4}' -f $idx)
+            $partDir=Join-Path $streamPartsDir $partDirName
+            [IO.Directory]::CreateDirectory($partDir) | Out-Null
+            $partGeom=Join-Path $partDir 'geometry.jsonl'
+            [IO.File]::Move($rawPartFile, $partGeom)
+            $gmLen=(Get-Item -LiteralPath $partGeom).Length
+            if ($gmLen -gt 20MB) { throw ('Streamed part '+$idx+' exceeds 20 MB budget.') }
+            $reader=[IO.StreamReader]::new($partGeom,[Text.Encoding]::UTF8)
+            $partRows=[int64]0
+            try { while ($null -ne ($rawLine=$reader.ReadLine())) { if (-not [string]::IsNullOrWhiteSpace($rawLine)) { $partRows++ } } } finally { $reader.Dispose() }
+            if ($partRows -ne [int64]$sp.geometryJsonlCount) { throw ('Streamed part '+$idx+' row mismatch.') }
+            $pStart=[int64]$sp.start; $pEnd=[int64]$sp.endExclusive; $pPrev=[string]$sp.previousHandle; $pLast=[string]$sp.lastHandle
+            if ($pStart -ne $expectedPartStart -or $pPrev -cne $expectedPartPrev -or $pEnd -le $pStart -or $pEnd -gt $selectedTotal) { throw ('Streamed part '+$idx+' window continuity failed.') }
+            $gmSha=(Get-PreflightSha256 $partGeom).ToLowerInvariant()
+            $winObj=[ordered]@{start=$pStart;endExclusive=$pEnd;selectedTotal=$selectedTotal;previousHandle=$pPrev;lastHandle=$pLast}
+            $partPfObj=[ordered]@{schemaVersion=1;status='cad-preflight-readonly';readOnlyRequested=$true;saveRequested=$false;dbmodBefore=0;dbmodAfter=0;insunits=$data.insunits;modelSpaceEntityCount=($pEnd-$pStart);proxyEntityCount=[int64]$sp.proxyEntityCount;geometryJsonlCount=$partRows;countsByType=$sp.countsByType;modelWindow=$winObj}
+            $partPfPath=Join-Path $partDir 'preflight.json'
+            $partPfJson=$partPfObj|ConvertTo-Json -Depth 8
+            [IO.File]::WriteAllText($partPfPath,$partPfJson,[Text.UTF8Encoding]::new($false))
+            $pfSha=(Get-PreflightSha256 $partPfPath).ToLowerInvariant()
+            $pfBytes=(Get-Item -LiteralPath $partPfPath).Length
+            $partManifestObj=[ordered]@{schemaVersion=1;status='cad-preflight-window-review-logs';consoleExitCode=0;timedOut=$false;stallDetected=$false;stallReason=$null;skipGeometryJsonl=$false;saveRequested=$false;modelWriteRequested=$false;coverage='model-selection-window-only';fullGeometryCertified=$false;selectionEndReached=($pEnd -eq $selectedTotal);source=$source;sourceSha256Before=$sourceHash;sourceSha256After=$sourceHash;copySha256After=$sourceHash;executable=$console;executableSha256=$manifest.executableSha256;lispSha256=$manifest.lispSha256;dwgSignature=$signature;modelWindow=$winObj;artifacts=@{'preflight.json'=@{sha256=$pfSha;bytes=$pfBytes};'geometry.jsonl'=@{sha256=$gmSha;bytes=$gmLen}}}
+            $partManifestPath=Join-Path $partDir 'manifest.json'
+            [IO.File]::WriteAllText($partManifestPath,($partManifestObj|ConvertTo-Json -Depth 8),[Text.UTF8Encoding]::new($false))
+            $pmSha=(Get-PreflightSha256 $partManifestPath).ToLowerInvariant()
+            $acceptedParts+=[ordered]@{index=$idx;runDir=('parts/'+$partDirName);start=$pStart;endExclusive=$pEnd;selectedTotal=$selectedTotal;previousHandle=$pPrev;lastHandle=$pLast;modelSpaceEntityCount=($pEnd-$pStart);geometryJsonlCount=$partRows;manifestSha256=$pmSha;preflightSha256=$pfSha;preflightBytes=$pfBytes;geometrySha256=$gmSha;geometryBytes=$gmLen}
+            [void]$digestBuilder.Append(($idx.ToString()+':'+$gmSha+':'+$partRows.ToString()+"`n"))
+            $totalStreamRows+=$partRows; $expectedPartStart=$pEnd; $expectedPartPrev=$pLast
         }
-        $manifest.status='cad-preflight-window-review-logs'
-        $manifest.modelWindow=$row
-        $manifest.coverage='model-selection-window-only'
-        $manifest.selectionEndReached=($row.endExclusive -eq $row.selectedTotal)
-        $manifest.fullGeometryCertified=$false
-    } else { $manifest.status='cad-preflight-complete-review-logs' }
-    $manifest.preflightPath=$preflight; $manifest.geometryPath=if ($SkipGeometryJsonl) { $null } else { $geometry }; $manifest.dwgSignature=$signature
+        if ($expectedPartStart -ne $selectedTotal -or $totalStreamRows -ne [int64]$data.geometryJsonlCount) { throw 'Streamed sharded totals mismatch.' }
+        $shaAlg=[Security.Cryptography.SHA256]::Create()
+        try { $compositeSha=[BitConverter]::ToString($shaAlg.ComputeHash([Text.Encoding]::UTF8.GetBytes($digestBuilder.ToString()))).Replace('-','').ToLowerInvariant() } finally { $shaAlg.Dispose() }
+        $data.PSObject.Properties.Remove('streamParts')
+        $data | Add-Member -NotePropertyName 'sharded' -NotePropertyValue $true -Force
+        $data | Add-Member -NotePropertyName 'partCount' -NotePropertyValue $acceptedParts.Count -Force
+        [IO.File]::WriteAllText($preflight,($data|ConvertTo-Json -Depth 12),[Text.UTF8Encoding]::new($false))
+        $reviewOnly = ([string]$acceptedParts[-1].lastHandle -eq '')
+        $manifest.status = if ($reviewOnly) { 'cad-preflight-sharded-review-only' } else { 'cad-preflight-sharded-complete-review-logs' }
+        $manifest.sharded=$true; $manifest.singleProcessStreamed=$true
+        $manifest.coverage = if ($reviewOnly) { 'model-selection-unreadable-tail' } else { 'model-selection-sharded-complete' }
+        $manifest.fullGeometryCertified = (-not $reviewOnly); $manifest.selectionEndReached=$true
+        $manifest.selectedTotal=$selectedTotal; $manifest.totalModelSpaceEntityCount=$selectedTotal
+        $manifest.totalGeometryRows=$totalStreamRows; $manifest.deduplicatedXrefRows=0
+        $manifest.partCount=$acceptedParts.Count; $manifest.parts=$acceptedParts; $manifest.geometryPartsDigest=$compositeSha
+        $manifest.modelSpaceEntityCount=$selectedTotal; $manifest.geometryJsonlCount=$totalStreamRows
+        $manifest.preflightPath=$preflight; $manifest.geometryPath=$null; $manifest.dwgSignature=$signature
+    } else {
+        if (-not $SkipGeometryJsonl) {
+            $reader=[IO.StreamReader]::new($geometry,[Text.Encoding]::UTF8)
+            $actualGeomRows=[int64]0
+            try {
+                while ($null -ne ($rawLine=$reader.ReadLine())) {
+                    if (-not [string]::IsNullOrWhiteSpace($rawLine)) { $actualGeomRows++ }
+                }
+            } finally { $reader.Dispose() }
+            if ($null -eq $data.geometryJsonlCount -or [int64]$data.geometryJsonlCount -ne $actualGeomRows) {
+                throw ('Preflight geometry JSONL row count mismatch (file='+$actualGeomRows+', summary='+$data.geometryJsonlCount+').')
+            }
+        }
+        $manifest.modelSpaceEntityCount=[int64]$data.modelSpaceEntityCount
+        $manifest.geometryJsonlCount=$actualGeomRows
+        if ($ModelWindowLimit) {
+            $row=$data.modelWindow
+            if ($null -eq $row -or $row.start -ne $windowStart -or $row.previousHandle -cne $windowPrev -or
+                $row.endExclusive -le $windowStart -or $row.endExclusive -gt $row.selectedTotal -or
+                $row.endExclusive -ne [Math]::Min([long]$windowStart+$ModelWindowLimit,[long]$row.selectedTotal) -or
+                $data.modelSpaceEntityCount -ne ($row.endExclusive-$windowStart) -or
+                ($resume -and $row.selectedTotal -ne $resume.modelWindow.selectedTotal)) {
+                throw 'Model window bounds/count or boundary readback mismatch.'
+            }
+            $manifest.status='cad-preflight-window-review-logs'
+            $manifest.modelWindow=$row
+            $manifest.coverage='model-selection-window-only'
+            $manifest.selectionEndReached=($row.endExclusive -eq $row.selectedTotal)
+            $manifest.fullGeometryCertified=$false
+        } else { $manifest.status='cad-preflight-complete-review-logs' }
+        $manifest.preflightPath=$preflight; $manifest.geometryPath=if ($SkipGeometryJsonl) { $null } else { $geometry }; $manifest.dwgSignature=$signature
+    }
 } catch {
     $failure=$_.Exception.Message
     if ($manifest) { $manifest.status='failed-unaccepted'; $manifest.failure=$failure }

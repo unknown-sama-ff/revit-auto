@@ -224,8 +224,8 @@ internal static class CurtainAndRailingService
                 throw Invalid($"RailingType '{rt.Name}' has no TopRailType assigned.");
             if (isolateSubTypes)
             {
-                var peers = new FilteredElementCollector(doc).OfClass(typeof(RailingType)).Cast<RailingType>()
-                    .Count(other => other.Id != rt.Id && other.TopRailType == trType.Id);
+                var peers = NativeCollector.Run(doc,_c => _c.OfClass(typeof(RailingType)).Cast<RailingType>()
+                    .Count(other => other.Id != rt.Id && other.TopRailType == trType.Id));
                 if (peers > 0)
                 {
                     var dup = trType.Duplicate($"AI_TopRail_{rt.Id.Value}_{Guid.NewGuid():N}") as TopRailType
@@ -267,8 +267,8 @@ internal static class CurtainAndRailingService
                 if (hrTypeId == ElementId.InvalidElementId || doc.GetElement(hrTypeId) is not HandRailType hrType) continue;
                 if (isolateSubTypes)
                 {
-                    var peers = new FilteredElementCollector(doc).OfClass(typeof(RailingType)).Cast<RailingType>()
-                        .Count(other => other.Id != rt.Id && (other.PrimaryHandrailType == hrType.Id || other.SecondaryHandrailType == hrType.Id));
+                    var peers = NativeCollector.Run(doc,_c => _c.OfClass(typeof(RailingType)).Cast<RailingType>()
+                        .Count(other => other.Id != rt.Id && (other.PrimaryHandrailType == hrType.Id || other.SecondaryHandrailType == hrType.Id)));
                     if (peers > 0)
                     {
                         var dup = hrType.Duplicate($"AI_HandRail_{rt.Id.Value}_{Guid.NewGuid():N}") as HandRailType

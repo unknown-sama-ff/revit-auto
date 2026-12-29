@@ -53,10 +53,11 @@ internal static class CadTraceIndexService
             };
         }
 
-        var collector = new FilteredElementCollector(doc).WhereElementIsNotElementType();
+        using var collector = new FilteredElementCollector(doc).WhereElementIsNotElementType();
         if (categoryFilter.HasValue)
-            collector = collector.OfCategory(categoryFilter.Value);
-        collector = collector.WherePasses(new ExtensibleStorageFilter(schemaGuid));
+            collector.OfCategory(categoryFilter.Value);
+        using var storageFilter = new ExtensibleStorageFilter(schemaGuid);
+        collector.WherePasses(storageFilter);
 
         var items = new List<object>();
         var totalMatched = 0;

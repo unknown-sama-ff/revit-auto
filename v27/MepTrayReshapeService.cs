@@ -61,8 +61,8 @@ internal static class MepTrayReshapeService
                     throw Bad("Invalid or duplicate tag ID.");
         }
         // Inspect all native tags: an unrelated/dependent tag must not be silently omitted.
-        var actual=new FilteredElementCollector(doc).OfClass(typeof(IndependentTag)).Cast<IndependentTag>()
-            .Where(t=>TagTargets(t).Contains(id)).Select(t=>t.Id).ToHashSet();
+        var actual=NativeCollector.Run(doc,_c => _c.OfClass(typeof(IndependentTag)).Cast<IndependentTag>()
+            .Where(t=>TagTargets(t).Contains(id)).Select(t=>t.Id).ToHashSet());
         if(!actual.SetEquals(ids))throw Bad("Provided tagIds do not match native tagging inventory.");
         return new(tray,line,start,end,actual.OrderBy(x=>x.Value).ToArray());
     }

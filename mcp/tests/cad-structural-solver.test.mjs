@@ -68,6 +68,23 @@ test('a directional section leader binds only to the indicated span, even across
   assert.equal(missed.beams[0].code,null,'a dangling leader cannot lend its size to the nearest beam');
 });
 
+test('a bent beam leader uses its transverse tip even when the label is beyond the span',()=>{
+  const layer='SBeamText-Y';
+  const tag={t:'TEXT',l:layer,p:[530,3200],ht:300,v:'XL3 240x500',r:1.57};
+  const leader={t:'LWPOLYLINE',l:layer,h:'AB',pts:[[590,3140],[590,1800],[1000,1800]]};
+  const bar={t:'LINE',l:layer,p1:[250,3140],p2:[1300,3140]};
+  const run=l=>extractStructuralBeams([...beam([1000,0],[1000,2500]),...beam([500,0],[500,3400]),bar,l,tag]).beams;
+  for (const pts of [leader.pts,[...leader.pts].reverse()]) {
+    const hits=run({...leader,pts}).filter(b=>b.code==='XL3');
+    assert.equal(hits.length,1);
+    assert.equal(hits[0].x1,1000);
+    assert.equal(hits[0].calloutProjection.leaderHandle,'AB');
+  }
+  assert.ok(run({...leader,pts:[[590,3140],[590,1800],[850,1800]]}).every(b=>!b.code));
+  for (const extra of [{c:true},{bulges:[0.1,0]},{l:'DETAIL'}])
+    assert.ok(run({...leader,...extra}).every(b=>!b.calloutProjection?.leaderHandle));
+});
+
 test('a plain Chinese beam layer pairs with its structural edge without accepting reinforcement lines',()=>{
   const [a,b]=beam([0,0],[4200,0],'BEAM_SE');
   const rows=[a,{...b,l:'梁'},...beam([0,2000],[4200,2000],'次梁箍筋'),

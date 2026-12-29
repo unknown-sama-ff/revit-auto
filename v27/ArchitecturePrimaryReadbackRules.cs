@@ -147,6 +147,30 @@ internal static class ArchitecturePrimaryReadbackRules
         }
     }
 
+    // Revit may anchor the profile minimum Z to the selected level on creation. Only compensate
+    // a proven uniform translation anchored to the native WALL_BASE_OFFSET; never reshape a profile.
+    internal static double? ProfileBaseOffsetCorrection(JsonElement op, ArchitectureWallReadback actual,double levelMm)
+    {
+        var (points,_,_)=ValidateWallProfile(op);
+        if(actual.Profile is not {Count:>=3} edges || !double.IsFinite(levelMm) ||
+            !double.IsFinite(actual.OffsetMm) || edges.Any(e=>!double.IsFinite(e.StartZmm)||!double.IsFinite(e.EndZmm)))
+            throw Invalid("Native profiled wall base offset or sketch is unreadable.");
+        double expectedBottom=points.Min(p=>p.Z), nativeBottom=edges.Min(e=>Math.Min(e.StartZmm,e.EndZmm));
+        double delta=expectedBottom-nativeBottom;
+        if(Math.Abs(delta)<=ToleranceMm)
+        {
+            RequireProfiledWall(op,actual);
+            return null;
+        }
+        var translated=edges.Select(e=>e with {StartZmm=e.StartZmm+delta,EndZmm=e.EndZmm+delta}).ToArray();
+        RequireProfiledWall(op,actual with {Profile=translated});
+        double targetOffset=expectedBottom-levelMm;
+        if(Math.Abs(nativeBottom-(levelMm+actual.OffsetMm))>ToleranceMm ||
+            Math.Abs(actual.OffsetMm+delta-targetOffset)>ToleranceMm || !double.IsFinite(targetOffset))
+            throw Invalid("Native profiled wall has an unexplained level/offset relationship; no corrective write allowed.");
+        return targetOffset;
+    }
+
     private static bool SegmentsIntersect2D((double S, double Z) a1, (double S, double Z) a2, (double S, double Z) b1, (double S, double Z) b2)
     {
         static double Cross((double S, double Z) o, (double S, double Z) p, (double S, double Z) q) =>

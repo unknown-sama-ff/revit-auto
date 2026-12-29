@@ -43,9 +43,9 @@ internal sealed class MaterialCreationService
 
     private static Material? Resolve(Document doc, MaterialInput input)
     {
-        var matches = new FilteredElementCollector(doc).OfClass(typeof(Material)).Cast<Material>()
+        var matches = NativeCollector.Run(doc,_c => _c.OfClass(typeof(Material)).Cast<Material>()
             .Where(material => string.Equals(material.Name, input.Name, StringComparison.OrdinalIgnoreCase))
-            .Take(2).ToArray();
+            .Take(2).ToArray());
         if (matches.Length == 0) return null;
         if (!input.ResolveExisting || matches.Length != 1)
             throw MaterialCreationRules.Invalid("A material already uses the requested name or the match is ambiguous.");

@@ -34,20 +34,6 @@ internal static class FamilyDatumService
             throw new BridgeException("stale_revision", "Document revision mismatch.");
     }
 
-    private sealed class CaptureWarningsPreprocessor : IFailuresPreprocessor
-    {
-        public List<string> Warnings { get; } = [];
-        public FailureProcessingResult PreprocessFailures(FailuresAccessor failuresAccessor)
-        {
-            foreach (var msg in failuresAccessor.GetFailureMessages())
-            {
-                Warnings.Add($"{msg.GetSeverity()}: {msg.GetDescriptionText()}");
-                if (msg.GetSeverity() == FailureSeverity.Error)
-                    return FailureProcessingResult.ProceedWithRollBack;
-            }
-            return FailureProcessingResult.Continue;
-        }
-    }
 
     private static object[] DescribeSketchCurves(Extrusion ex, double minZMm, double shiftZMm)
     {
@@ -97,8 +83,7 @@ internal static class FamilyDatumService
 
     private static object ReadDocSummary(Document famDoc, Family familyRef, string documentIdentity, long revision, bool projectUnchanged)
     {
-        var forms = new FilteredElementCollector(famDoc)
-            .OfClass(typeof(GenericForm))
+        var forms = NativeCollector.Run(famDoc,_c => _c            .OfClass(typeof(GenericForm))
             .Cast<GenericForm>()
             .OrderBy(e => e.Id.Value)
             .Select(e =>
@@ -132,10 +117,9 @@ internal static class FamilyDatumService
                 };
             })
             .Take(200)
-            .ToArray();
+            .ToArray());
 
-        var nested = new FilteredElementCollector(famDoc)
-            .OfClass(typeof(FamilyInstance))
+        var nested = NativeCollector.Run(famDoc,_c => _c            .OfClass(typeof(FamilyInstance))
             .Cast<FamilyInstance>()
             .OrderBy(e => e.Id.Value)
             .Select(e => new
@@ -148,10 +132,9 @@ internal static class FamilyDatumService
                 pinned = e.Pinned
             })
             .Take(100)
-            .ToArray();
+            .ToArray());
 
-        var refPlanes = new FilteredElementCollector(famDoc)
-            .OfClass(typeof(ReferencePlane))
+        var refPlanes = NativeCollector.Run(famDoc,_c => _c            .OfClass(typeof(ReferencePlane))
             .Cast<ReferencePlane>()
             .Select(rp => new
             {
@@ -162,7 +145,7 @@ internal static class FamilyDatumService
                 pinned = rp.Pinned
             })
             .Take(50)
-            .ToArray();
+            .ToArray());
 
         var parameters = famDoc.FamilyManager.Parameters
             .Cast<FamilyParameter>()
@@ -353,7 +336,7 @@ internal static class FamilyDatumService
             if (plainMoves.Length > 0)
             {
                 using var tx = new Transaction(targetDoc, "Align family datum geometry");
-                tx.Start();
+                RevitTransactionRunner.Start(tx, FailurePolicyMode.GuardedCommit);
                 foreach (var m in plainMoves)
                 {
                     var el = targetDoc.GetElement(new ElementId(m.ElementId))!;
@@ -376,11 +359,7 @@ internal static class FamilyDatumService
             if (sketchMoves.Length > 0)
             {
                 using var tx = new Transaction(targetDoc, "Shift extrusion top sketch vertices");
-                tx.Start();
-                var failProc = new CaptureWarningsPreprocessor();
-                var fho = tx.GetFailureHandlingOptions();
-                fho.SetFailuresPreprocessor(failProc);
-                tx.SetFailureHandlingOptions(fho);
+                var failProc = RevitTransactionRunner.Start(tx, FailurePolicyMode.GuardedCommit);
                 foreach (var m in sketchMoves)
                 {
                     var el = targetDoc.GetElement(new ElementId(m.ElementId))!;
@@ -420,7 +399,7 @@ internal static class FamilyDatumService
                 }
                 targetDoc.Regenerate();
                 tx.Commit();
-                sketchWarnings.AddRange(failProc.Warnings);
+                sketchWarnings.AddRange(failProc.Observations.Select(o => $"{o.Severity}: {o.Description}"));
             }
 
             var after = moves.Select(m =>

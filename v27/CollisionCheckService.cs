@@ -482,11 +482,19 @@ internal static partial class CollisionCheckService
             if (doc.IsModified != wasModified || app.ActiveUIDocument.ActiveView.Id != viewId
                 || !selection.SequenceEqual(app.ActiveUIDocument.Selection.GetElementIds().Select(id => id.Value).Order()))
                 throw new BridgeException("collision_state_changed", "Read-only inspection state changed; discard this report.");
+            var unloadedHostLinks = NativeCollector.Run(doc, c => c
+                .OfClass(typeof(RevitLinkInstance))
+                .Cast<RevitLinkInstance>()
+                .Where(link => link.GetLinkDocument() is null)
+                .OrderBy(link => link.Id.Value)
+                .Take(32)
+                .Select(link => new { linkInstanceId = link.Id.Value, name = link.Name ?? "", typeId = link.GetTypeId().Value })
+                .ToArray());
             return new { documentIdentity = identity, documentRevision = revision,
                 scope = new { targetElementIds = input.TargetElementIds, excludeElementIds = input.ExcludeElementIds,
                     candidateCategories = input.CandidateCategories, clearanceMm = input.ClearanceMm, toleranceMm = input.ToleranceMm,
                     maxCandidates = input.MaxCandidates, targetGroupExcludedFromExternalCandidates = true, linkedScopeIsExplicitPairsOnly = input.LinkInstanceId is null, linkInstanceId = input.LinkInstanceId,
-                    includesLinkedModels = input.LinkedCandidates.Length > 0 || input.LinkInstanceId.HasValue, linkedCandidates = input.LinkedCandidates, includesInsulationOrFabricationParts = false, truncated },
+                    includesLinkedModels = input.LinkedCandidates.Length > 0 || input.LinkInstanceId.HasValue, linkedCandidates = input.LinkedCandidates, hasUnloadedHostLinks = unloadedHostLinks.Length > 0, includesInsulationOrFabricationParts = false, truncated },
                 collisions, clearanceViolations, clearanceMeasurements, clearanceCandidates = clearanceViolations, unknown,
                 diagnostics = new { candidateCount = allCandidates.Length, scannedCandidateCount = snapshots.Keys.Count(key => key.Link != 0 || !input.TargetElementIds.Contains(key.Element)),
                     candidatePairCount = pairs.Count, scannedPairCount, geometryReadCount = snapshots.Count, solidPairCount,
@@ -494,7 +502,9 @@ internal static partial class CollisionCheckService
                     clearanceSolidPairCount, clearanceFeatureCheckCount,
                     noIntersectionAboveTolerancePairCount = clearedPairCount, unknownCount = unknown.Count,
                     missingBoundsCount, inventoryCount = Math.Min(inventoryCount, MaxInventoryElements), inventoryTruncated,
-                    linkedInventoryCount, linkedMissingBoundsCount, linkedInventoryTruncated, linkedPairCollectionTruncated, pairTruncated, workTruncated, truncated, complete = !truncated && unknown.Count == 0 },
+                    linkedInventoryCount, linkedMissingBoundsCount, linkedInventoryTruncated, linkedPairCollectionTruncated, pairTruncated, workTruncated, truncated,
+                    unloadedHostLinkCount = unloadedHostLinks.Length, unloadedHostLinks,
+                    complete = !truncated && unknown.Count == 0 },
                 note = "结果仅适用于指定本机模型范围和体积阈值，不检查目标组内元素，不证明精确净距、水力计算或工程合规。" };
         }
         finally { foreach (var snapshot in snapshots.Values) snapshot.Dispose(); }

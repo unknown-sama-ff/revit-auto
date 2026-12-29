@@ -48,3 +48,12 @@ test('saved requires a verified backup, a healthy native receipt, and a read-bac
   await assert.rejects(callStageCheckpoint('checkpoint_save_once',ask,async()=>({...receipt,backupSha256:null})));
   await assert.rejects(callStageCheckpoint('checkpoint_save_once',ask,async()=>({...receipt,health:{...health,warnings:1}})));
 });
+
+test('a new both-mode setting requires matching native scope before it is reported as enabled',async()=>{
+  const req={enabled:true,maxBackups:10,modeScope:'fast_and_precision'};
+  assert.deepEqual(await callStageCheckpoint('checkpoint_preference_set',req,async(m,p)=>p),req);
+  for(const wrong of [{enabled:true,maxBackups:10},{...req,modeScope:'fast_only'}]) {
+    await assert.rejects(callStageCheckpoint('checkpoint_preference_set',req,async()=>wrong),/readback/);
+  }
+  await assert.rejects(callStageCheckpoint('checkpoint_preference_set',{...req,modeScope:'any'},async()=>assert.fail('bad scope')));
+});

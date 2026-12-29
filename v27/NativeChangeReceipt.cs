@@ -8,7 +8,15 @@ internal sealed record NativeChangeEvidence(string DocumentIdentity, long StartR
     NativeDeletionClassification DeletionClassification,
     long[] AdditionalAddedElementIds, long[] UnreportedModifiedElementIds, long[] ObservedThenDeletedElementIds,
     bool ElementIdsTruncated, bool EventMetadataTruncated, bool RevisionCoverageComplete,
-    bool ElementEvidenceComplete, bool CaptureComplete, bool NetModelDiffVerified, bool SideEffectsVerified, string Note);
+    bool ElementEvidenceComplete, bool CaptureComplete, bool NetModelDiffVerified, bool SideEffectsVerified, string Note)
+{
+    internal NativeChangeEvidence WithReconciliation(SideEffectReconciliationResult reconciliation) =>
+        this with
+        {
+            NetModelDiffVerified = reconciliation.NetModelDiffVerified,
+            SideEffectsVerified = reconciliation.SideEffectsVerified
+        };
+}
 
 internal sealed record NativeDeletionFingerprint(long Id, bool HasCategory, string TypeName, bool IsRevitApiType);
 internal sealed record NativeDeletionBaseline(NativeDeletionFingerprint[] Fingerprints, bool Complete);

@@ -20,8 +20,34 @@ internal static class DocumentLifecycleService
     public static bool ShuttingDown => shuttingDown;
     public static Func<bool>? HasQueuedDocumentCommands { get; set; }
     public static Func<bool>? HasPendingPlans { get; set; }
+    public static Func<Func<bool>, bool>? TryAcquireLeaseUnderQueueGate { get; set; }
     public static bool Allows(string method) => LifecycleQueuePolicy.Allowed(method, LeaseActive, ExitPosted, ShuttingDown);
     public static void Shutdown() => shuttingDown = true;
+
+    private static void AcquireLeaseAtomically(string op, string hash, bool resetExitPosted, string busyMessage)
+    {
+        bool Activate()
+        {
+            if (HasPendingPlans is null || HasPendingPlans()) return false;
+            activeOperation = op;
+            activeRequestHash = hash;
+            leaseActive = true;
+            if (resetExitPosted) exitPosted = false;
+            return true;
+        }
+        if (TryAcquireLeaseUnderQueueGate is { } atomicAcquire)
+        {
+            if (!atomicAcquire(Activate))
+                throw new BridgeException("lifecycle_busy", busyMessage);
+            return;
+        }
+        if (HasQueuedDocumentCommands is null || HasPendingPlans is null || HasQueuedDocumentCommands() || HasPendingPlans())
+            throw new BridgeException("lifecycle_busy", busyMessage);
+        activeOperation = op;
+        activeRequestHash = hash;
+        leaseActive = true;
+        if (resetExitPosted) exitPosted = false;
+    }
     // Idling is the first safe opportunity after a synchronous native call
     // returns when the external supervisor stopped without another command.
     public static void ConsumeSupervisorStopOnIdle()
@@ -143,8 +169,7 @@ internal static class DocumentLifecycleService
         DocumentLifecycleStore.RequireNoAliases(backupPath);
         if (Hash(DocumentLifecycleRules.Text(backup, "backupPath")) != DocumentLifecycleRules.Hash(DocumentLifecycleRules.Text(backup, "backupSha256")) ||
             DocumentLifecycleRules.Hash(DocumentLifecycleRules.Text(backup, "backupSha256")) != request.GetProperty("savedFile").GetProperty("sha256").GetString()) throw new BridgeException("lifecycle_backup_invalid", "The pre-save disk backup did not match the bound file.");
-        if (HasQueuedDocumentCommands is null || HasPendingPlans is null || HasQueuedDocumentCommands() || HasPendingPlans()) throw new BridgeException("lifecycle_busy", "Bridge queue or pending plans are not empty or cannot be verified.");
-        activeOperation = op; activeRequestHash = hash; leaseActive = true;
+        AcquireLeaseAtomically(op, hash, resetExitPosted: false, "Bridge queue or pending plans are not empty or cannot be verified.");
         DocumentLifecycleEvents.Arm(Store, op, hash, request.GetProperty("document").GetProperty("identity").GetString());
         VerifyAll(app, request, cancellation, false);
         var doc = RequirePin(app, request.GetProperty("document"), request.GetProperty("process"), request.GetProperty("bridgeConfig"), false);
@@ -219,8 +244,7 @@ internal static class DocumentLifecycleService
         RequireEqual(continuation.GetProperty("newProcess"), ProcessPin(), "process"); RequireEqual(request.GetProperty("bridgeConfig"), ConfigPin(), "config");
         foreach (Document doc in app.Application.Documents) if (!doc.IsLinked) throw new BridgeException("lifecycle_open_document_present", "A primary document is already open in the new process.");
         RequireFile(LocalFile(request.GetProperty("document").GetProperty("path").GetString()!, true), continuation.GetProperty("savedFile"));
-        if (HasQueuedDocumentCommands is null || HasPendingPlans is null || HasQueuedDocumentCommands() || HasPendingPlans()) throw new BridgeException("lifecycle_busy", "The new process queue cannot be verified empty.");
-        activeOperation = op; activeRequestHash = hash; leaseActive = true; exitPosted = false;
+        AcquireLeaseAtomically(op, hash, resetExitPosted: true, "The new process queue cannot be verified empty.");
         DocumentLifecycleEvents.Arm(Store, op, hash, null); CheckStop(op, hash); cancellation.ThrowIfCancellationRequested();
         if (!Store.Attempt(op, hash, "open")) return Response(op, hash, request);
         Store.Append(op, hash, "OPEN_STARTED", new { readIndex = 0 });

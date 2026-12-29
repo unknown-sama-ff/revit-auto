@@ -30,6 +30,7 @@ flowchart LR
 
 隔离编译不等于实机验收。公开 CI 在没有 Autodesk SDK 的环境中执行便携契约测试。
 
+## [v6.8.0](docs/release-v6.8.0.md) · 深度工程化加固：Roslyn 编译期门禁（`RA001–RA005`）、统一 Failure/副作用核对内核、生产深水区边界守卫、16.1× 脏 DWG 单进程流式分片与实机 Audit 重开仲裁
 ## [v6.7.1](docs/release-v6.7.1.md) · 实机验证修复 Windows Named Pipe ACL 监听启动参数冲突
 ## [v6.7.0](docs/release-v6.7.0.md) · `local`/`compact` 防膨胀模式、Named Pipe 用户级通道、持久化幂等账本、中英双语映射、国标自检与原生拓扑/深化升级
 ## [v6.6.0](docs/release-v6.6.0.md) · 局部视口毫米级裁剪、CAD 预检只读拦截、剪力墙审计、面板主题与 Agent 热重载指引

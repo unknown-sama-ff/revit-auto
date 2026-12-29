@@ -11,8 +11,8 @@ internal static class StatusPanelStartup
         for (Exception? e = error; e != null; e = e.InnerException)
         {
             if (e is not (IOException or FormatException) || e.StackTrace is not { } trace) continue;
-            // DirectWrite may fail on either FontFamily lookup or a cached Font face.
-            if (trace.Contains("MS.Internal.Text.TextInterface.Font", StringComparison.Ordinal) ||
+            // DirectWrite may fail on FontFamily lookup, cached Font face, or TextInterface native HRESULT mapping.
+            if (trace.Contains("MS.Internal.Text.TextInterface.", StringComparison.Ordinal) ||
                 trace.Contains("System.Windows.Media.GlyphTypeface.", StringComparison.Ordinal))
                 return true;
         }

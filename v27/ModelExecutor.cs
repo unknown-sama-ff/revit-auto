@@ -241,7 +241,7 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
         if (JsonDefaults.Has(op, "levelId")) return Check<Level>(op, "levelId");
         var name = JsonDefaults.String(op, "level");
         if (name is null) throw Invalid("Specify levelId or an exact level name; levels are never selected silently.");
-        var matches = new FilteredElementCollector(Doc).OfClass(typeof(Level)).Cast<Level>().Where(l => l.Name == name).ToList();
+        var matches = NativeCollector.Run(Doc,_c => _c.OfClass(typeof(Level)).Cast<Level>().Where(l => l.Name == name).ToList());
         return matches.Count == 1 ? matches[0] : throw Invalid($"Level '{name}' was not found uniquely.");
     }
     private FamilySymbol? Symbol(JsonElement op)
@@ -252,7 +252,7 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
             return symbol ?? PredictedSymbol(JsonDefaults.Get(op, "symbolId"), new HashSet<string>(StringComparer.Ordinal));
         }
         var family = JsonDefaults.String(op, "family"); var name = JsonDefaults.String(op, "type");
-        var matches = new FilteredElementCollector(Doc).OfClass(typeof(FamilySymbol)).Cast<FamilySymbol>().Where(s => s.FamilyName == family && s.Name == name).ToList();
+        var matches = NativeCollector.Run(Doc,_c => _c.OfClass(typeof(FamilySymbol)).Cast<FamilySymbol>().Where(s => s.FamilyName == family && s.Name == name).ToList());
         return matches.Count == 1 ? matches[0] : throw Invalid($"Family/type '{family}/{name}' was not found uniquely. Load the correct family manually and re-preview.");
     }
     private FamilySymbol PredictedSymbol(JsonElement value, HashSet<string> visited)
@@ -665,7 +665,10 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
     {
         var p = JsonDefaults.Has(payload, "point") ? JsonDefaults.Get(payload, "point") : payload;
         PlanRules.Point(p);
-        return new XYZ(Mm(PlanRules.Number(p, "xMm")), Mm(PlanRules.Number(p, "yMm")), Mm(JsonDefaults.Double(p, "zMm") ?? 0));
+        var xMm = PlanRules.Number(p, "xMm");
+        var yMm = PlanRules.Number(p, "yMm");
+        var zMm = JsonDefaults.Double(p, "zMm") ?? 0;
+        return RevitCoordinateFrame.ToInternalXyz(new ProjectPointMm(xMm, yMm, zMm), "operation.point");
     }
     private Line Line(JsonElement op)
     {
@@ -817,7 +820,7 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                     if (symbol is null) throw Invalid("Linked floor underside requires an already loaded fire alarm family symbol.");
                     _ = ResolveLinkedFloorUnderside(op, symbol, Point(op));
                 }
-                if (JsonDefaults.String(op, "mark") is { } proposedMark && new FilteredElementCollector(Doc).OfClass(typeof(FamilyInstance)).Cast<FamilyInstance>().Any(f => f.get_Parameter(BuiltInParameter.ALL_MODEL_MARK)?.AsString() == proposedMark)) throw Invalid($"Mark {proposedMark} already exists; choose a distinct mark or modify the existing element.");
+                if (JsonDefaults.String(op, "mark") is { } proposedMark && NativeCollector.Run(Doc,_c => _c.OfClass(typeof(FamilyInstance)).Cast<FamilyInstance>().Any(f => f.get_Parameter(BuiltInParameter.ALL_MODEL_MARK)?.AsString() == proposedMark))) throw Invalid($"Mark {proposedMark} already exists; choose a distinct mark or modify the existing element.");
                 if (JsonDefaults.Has(op, "clearanceMm") && PlanRules.Number(op, "clearanceMm") < 0) throw Invalid("clearanceMm cannot be negative.");
                 if (JsonDefaults.String(op, "placementMode") == "legacyPoint" && symbol is not null &&
                     (symbol.Family.FamilyPlacementType != FamilyPlacementType.WorkPlaneBased || symbol.Category?.Id.Value != (long)BuiltInCategory.OST_LightingFixtures))
@@ -841,7 +844,7 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                 break;
             case "duplicate_type":
                 var originalType = Check<ElementType>(op, "sourceTypeId");
-                if (originalType is not null && new FilteredElementCollector(Doc).WhereElementIsElementType().Any(e => e.GetType() == originalType.GetType() && e.Name == JsonDefaults.String(op, "name"))) throw Invalid("Duplicate type name already exists.");
+                if (originalType is not null && NativeCollector.Run(Doc,_c => _c.WhereElementIsElementType().Any(e => e.GetType() == originalType.GetType() && e.Name == JsonDefaults.String(op, "name")))) throw Invalid("Duplicate type name already exists.");
                 break;
             case "duplicate_architecture_type": ArchitectureTypeCopyService.Validate(Doc, op); break;
             case "create_wall":
@@ -877,9 +880,8 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
             case "change_hosted_opening_type": HostedOpeningTypeChangeService.Validate(Doc, op); break;
             case "create_grid": ArchitectureService.ValidateGrid(Doc, op); break;
             case "create_room": Level(op); break;
-            case "create_stair": ValidateStair(op); break;
-            case "create_level":
-                if (new FilteredElementCollector(Doc).OfClass(typeof(Level)).Cast<Level>().Any(l => l.Name == JsonDefaults.String(op, "name"))) throw Invalid("Level name already exists.");
+            case "create_stair": ValidateStair(op); break;            case "create_level":
+                if (NativeCollector.Run(Doc,_c => _c.OfClass(typeof(Level)).Cast<Level>().Any(l => l.Name == JsonDefaults.String(op, "name")))) throw Invalid("Level name already exists.");
                 break;
             case "set_parameter":
                 var element = Check<Element>(op, "elementId");
@@ -890,7 +892,11 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
             case "rollback_ai_batch": RevitCommandRouter.ValidateAiBatchRollback(Doc,op); break;
             case "delete_element":
                 if (Deferred(JsonDefaults.Get(op, "elementId"))) throw Invalid("Delete must refer to an existing element, not a newly created reference.");
-                Check<Element>(op, "elementId"); break;
+                Check<Element>(op, "elementId");
+                foreach(var id in StrictDeletionRules.Read(op))
+                    if(Doc.GetElement(new ElementId(id)) is not { IsValidObject:true } target || target.Pinned || target.Id==ActiveViewId)
+                        throw new BridgeException("strict_delete_unavailable","A reviewed deletion ID is missing, pinned or the active view.",new {elementId=id});
+                break;
             case "create_circuit":
                 foreach (var id in JsonDefaults.Array(op, "elementIds"))
                 {
@@ -915,7 +921,7 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
             case "configure_view": ViewConfigurationService.Validate(Check<ViewPlan>(op,"viewId"),Check<ViewPlan>(op,"referenceViewId"),Check<Viewport>(op,"viewportId",false),op); break;
             case "create_sheet":
                 Check<FamilySymbol>(op, "titleBlockId", false);
-                if (new FilteredElementCollector(Doc).OfClass(typeof(ViewSheet)).Cast<ViewSheet>().Any(s => s.SheetNumber == JsonDefaults.String(op, "number"))) throw Invalid("Sheet number already exists."); break;
+                if (NativeCollector.Run(Doc,_c => _c.OfClass(typeof(ViewSheet)).Cast<ViewSheet>().Any(s => s.SheetNumber == JsonDefaults.String(op, "number")))) throw Invalid("Sheet number already exists."); break;
             case "create_schedule":
                 CategoryId(op);
                 if (!JsonDefaults.Array(op, "fields").Any()) throw Invalid("Schedule needs explicit fields."); break;
@@ -1040,7 +1046,7 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
         var stairId = ElementId.InvalidElementId;
         var runIds = new List<ElementId>();
         var landingIds = new List<long>();
-        var failureCapture = new StairFailures();
+        var failureCapture = new UnifiedFailureKernel(FailurePolicyMode.GuardedCommit);
         var cleanup = new StairExecutionCleanup();
         try
         {
@@ -1057,8 +1063,9 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                 {
                     cancellation.ThrowIfCancellationRequested();
                     var line = Autodesk.Revit.DB.Line.CreateBound(Point(JsonDefaults.Get(run, "start")), Point(JsonDefaults.Get(run, "end")));
-                    var stairRun = StairsRun.CreateStraightRun(Doc, stairId, line, StairsRunJustification.Center);
-                    stairRun.ActualRunWidth = Mm(PlanRules.Number(run, "widthMm"));
+                    bool sketched=run.TryGetProperty("sketch",out _);
+                    var stairRun=sketched?StairGeometryService.CreateSketchedRun(Doc,stairId,op,run):StairsRun.CreateStraightRun(Doc, stairId, line, StairsRunJustification.Center);
+                    if(!sketched)stairRun.ActualRunWidth=Mm(PlanRules.Number(run,"widthMm"));
                     runIds.Add(stairRun.Id);
                 }
                 if (JsonDefaults.String(op, "landingMode") == "automaticBetweenRuns")
@@ -1107,18 +1114,6 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
         {
             var evidence = cleanup.AfterFailure(() => scope.Cancel());
             throw new StairExecutionFailure(ex, evidence, failureCapture.Messages);
-        }
-    }
-    private sealed class StairFailures : IFailuresPreprocessor
-    {
-        public List<string> Messages { get; } = [];
-        public FailureProcessingResult PreprocessFailures(FailuresAccessor accessor)
-        {
-            var failures = accessor.GetFailureMessages();
-            Messages.AddRange(failures.Select(f => f.GetDescriptionText()));
-            if (failures.Any(f => f.GetSeverity() == FailureSeverity.Error || f.GetSeverity() == FailureSeverity.DocumentCorruption)) return FailureProcessingResult.ProceedWithRollBack;
-            foreach (var failure in failures.Where(f => f.GetSeverity() == FailureSeverity.Warning)) accessor.DeleteWarning(failure);
-            return FailureProcessingResult.Continue;
         }
     }
     public OperationReceipt Execute(JsonElement op)
@@ -1468,7 +1463,18 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                 bool isNew=qe.TryGetProperty("created",out var qaCreated)&&qaCreated.GetBoolean();
                 return new OperationReceipt(isNew?[qi]:[],isNew?[]:[qi]) {Evidence=qa};
             case "rollback_ai_batch": return RevitCommandRouter.DeleteAiBatch(Doc,op);
-            case "delete_element": return new([], Doc.Delete(Id(op, "elementId")).Select(id => id.Value).ToList());
+            case "delete_element":
+            {
+                var allowed=StrictDeletionRules.Read(op);
+                var deleted=Doc.Delete(Id(op,"elementId")).Select(id=>id.Value).ToList();
+                if(allowed.Length!=0)
+                {
+                    StrictDeletionRules.RequireExact(allowed,deleted);
+                    return new([],deleted) { Evidence=new { allowedDeletionIds=allowed, nativeDeleteReturnedIds=deleted.Order().ToArray(),
+                        nativeDeleteReturnVerified=true } };
+                }
+                return new([],deleted);
+            }
             case "create_level": created = Autodesk.Revit.DB.Level.Create(Doc, Mm(PlanRules.Number(op, "elevationMm"))); created.Name = JsonDefaults.String(op, "name")!; break;
             case "create_grid": created = ArchitectureService.CreateGrid(Doc, op); break;
             case "create_structural_column":
@@ -1487,6 +1493,7 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
                     if (JsonDefaults.Bool(op, "flip")) normal = -normal;
                     resolvedPrimary = ArchitecturePrimaryReadbackService.Resolve(op, wallTypeId.Value, wallLevel);
                     createdWall = Wall.Create(Doc, curves, wallTypeId, wallLevel.Id, JsonDefaults.Bool(op, "structural"), normal);
+                    ArchitecturePrimaryReadbackService.CalibrateCreatedProfileWall(Doc,createdWall,resolvedPrimary.Value,wallLevel);
                 }
                 else
                 {
@@ -1803,8 +1810,10 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
         {
             Doc.Regenerate(); var bounds = created.get_BoundingBox(null) ?? throw Invalid("Equipment has no model bounding box for clearance check.");
             var delta = new XYZ(Mm(gap), Mm(gap), Mm(gap));
-            var filter = new BoundingBoxIntersectsFilter(new Outline(bounds.Min - delta, bounds.Max + delta));
-            var clashes = new FilteredElementCollector(Doc).OfCategory(BuiltInCategory.OST_MechanicalEquipment).WhereElementIsNotElementType().WherePasses(filter).Where(e => e.Id != created.Id).Select(e => e.Id.Value).ToArray();
+            using var clearanceOutline = new Outline(bounds.Min - delta, bounds.Max + delta);
+            using var filter = new BoundingBoxIntersectsFilter(clearanceOutline);
+            using var eqCollector = new FilteredElementCollector(Doc);
+            var clashes = eqCollector.OfCategory(BuiltInCategory.OST_MechanicalEquipment).WhereElementIsNotElementType().WherePasses(filter).Where(e => e.Id != created.Id).Select(e => e.Id.Value).ToArray();
             if (clashes.Length > 0) throw Invalid($"Equipment clearance/bounding-box overlap with {string.Join(",", clashes)}; adjust the layout.");
         }
         materializedOperations[created.Id.Value] = op.Clone();

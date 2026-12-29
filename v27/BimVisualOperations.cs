@@ -40,8 +40,8 @@ internal static class BimVisualOperations
     private static object ViewInfo(View v) => new { viewId = v.Id.Value, v.Name, viewType = v.ViewType.ToString() };
 
     private static SelectionFilterElement? Filter(Document doc, string name) =>
-        new FilteredElementCollector(doc).OfClass(typeof(SelectionFilterElement)).Cast<SelectionFilterElement>()
-            .SingleOrDefault(e => string.Equals(e.Name, name, StringComparison.OrdinalIgnoreCase));
+        NativeCollector.Run(doc,_c => _c.OfClass(typeof(SelectionFilterElement)).Cast<SelectionFilterElement>()
+            .SingleOrDefault(e => string.Equals(e.Name, name, StringComparison.OrdinalIgnoreCase)));
     private static long[] Members(SelectionFilterElement filter) => filter.GetElementIds().Select(i => i.Value).Order().ToArray();
 
     public static object GetSelectionFilter(Document doc, JsonElement payload)
@@ -58,13 +58,13 @@ internal static class BimVisualOperations
         var existing = Filter(d, name);
         if (action == "create")
         {
-            if (new FilteredElementCollector(d).OfClass(typeof(FilterElement)).Cast<FilterElement>().Any(e => string.Equals(e.Name, name, StringComparison.OrdinalIgnoreCase)))
+            if (NativeCollector.Run(d,_c => _c.OfClass(typeof(FilterElement)).Cast<FilterElement>().Any(e => string.Equals(e.Name, name, StringComparison.OrdinalIgnoreCase))))
                 throw Invalid("Filter name already exists.");
         }
         else if (action is "update" or "delete")
         {
             if (existing is null) throw Invalid("Selection filter was not found.");
-            if (action == "delete" && new FilteredElementCollector(d).OfClass(typeof(View)).Cast<View>().Any(v => v.AreGraphicsOverridesAllowed() && v.GetFilters().Contains(existing.Id)))
+            if (action == "delete" && NativeCollector.Run(d,_c => _c.OfClass(typeof(View)).Cast<View>().Any(v => v.AreGraphicsOverridesAllowed() && v.GetFilters().Contains(existing.Id))))
                 throw Invalid("Remove the filter from its views before deleting it.");
         }
         else throw Invalid("action must be create, update, or delete.");
@@ -196,8 +196,8 @@ internal static class BimVisualOperations
     }
     private static ElementId FillPattern(Document d, IEnumerable<Target> targets) =>
         targets.Any(t => t.Style.ProjectionFillColor != null || t.Style.CutFillColor != null) ?
-            new FilteredElementCollector(d).OfClass(typeof(FillPatternElement)).Cast<FillPatternElement>()
-              .FirstOrDefault(f => f.GetFillPattern() is { IsSolidFill: true, Target: FillPatternTarget.Drafting })?.Id ??
+            NativeCollector.Run(d,_c => _c.OfClass(typeof(FillPatternElement)).Cast<FillPatternElement>()
+              .FirstOrDefault(f => f.GetFillPattern() is { IsSolidFill: true, Target: FillPatternTarget.Drafting }))?.Id ??
               throw Invalid("No solid drafting fill pattern is available.") : ElementId.InvalidElementId;
     private static Style ReadStyle(JsonElement p)
     {

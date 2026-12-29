@@ -135,7 +135,7 @@ internal static class BimDrawingOperations
         return ids;
     }
     static T Get<T>(Document doc, ElementId id) where T : Element => doc.GetElement(id) as T ?? throw new BridgeException("invalid_operation", $"Element {id.Value} is not a {typeof(T).Name}.");
-    static IEnumerable<T> All<T>(Document doc) where T : Element => new FilteredElementCollector(doc).OfClass(typeof(T)).Cast<T>();
+    static IEnumerable<T> All<T>(Document doc) where T : Element => NativeCollector.Run(doc,_c => _c.OfClass(typeof(T)).Cast<T>().ToList());
     static double Ft(double mm) => UnitUtils.ConvertToInternalUnits(mm, UnitTypeId.Millimeters);
     static double Mm(double ft) => UnitUtils.ConvertFromInternalUnits(ft, UnitTypeId.Millimeters);
 
@@ -184,7 +184,11 @@ internal static class BimDrawingOperations
         var scopes = names.Select(x => x.Scope).ToHashSet(StringComparer.Ordinal);
         var occupied = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         foreach (var scope in scopes) occupied.Add(scope, new(StringComparer.OrdinalIgnoreCase));
-        foreach (var e in new FilteredElementCollector(doc).WherePasses(new LogicalOrFilter(new ElementIsElementTypeFilter(), new ElementIsElementTypeFilter(true))))
+        using (var isTypeFilter = new ElementIsElementTypeFilter())
+        using (var isNotTypeFilter = new ElementIsElementTypeFilter(true))
+        using (var allFilter = new LogicalOrFilter(isTypeFilter, isNotTypeFilter))
+        using (var allCollector = new FilteredElementCollector(doc))
+        foreach (var e in allCollector.WherePasses(allFilter))
             if (!ids.Contains(e.Id) && occupied.TryGetValue(Scope(e), out var taken)) taken.Add(ReadName(e));
         foreach (var n in names)
             if (!occupied[n.Scope].Add(n.After)) throw new BridgeException("invalid_operation", $"Name conflict: {n.After}");
@@ -271,7 +275,7 @@ internal static class BimDrawingOperations
     {
         var view = Get<View>(doc, I(a, "viewId"));
         if (view.IsTemplate) throw new BridgeException("invalid_operation", "Cannot tag in a view template.");
-        var visible = new FilteredElementCollector(doc, view.Id).WhereElementIsNotElementType();
+        using var visible = new FilteredElementCollector(doc, view.Id).WhereElementIsNotElementType();
         var category = S(a, "category");
         if (category.Length > 0)
         {
@@ -286,7 +290,8 @@ internal static class BimDrawingOperations
             throw new BridgeException("invalid_operation", "At most 500 targets in the specified view/category are permitted.");
         var marked = All<IndependentTag>(doc).Where(t => t.OwnerViewId == view.Id && !t.IsOrphaned)
             .SelectMany(t => t.GetTaggedLocalElementIds()).ToHashSet();
-        foreach (var t in new FilteredElementCollector(doc, view.Id).OfCategory(BuiltInCategory.OST_RoomTags).OfType<RoomTag>())
+        using (var _fec = new FilteredElementCollector(doc, view.Id))
+        foreach (var t in _fec.OfCategory(BuiltInCategory.OST_RoomTags).OfType<RoomTag>())
             if (!t.IsOrphaned && t.Room is Room room) marked.Add(room.Id);
         var tagType = a.TryGetProperty("tagTypeId", out _) ? Get<FamilySymbol>(doc, I(a, "tagTypeId")) : null;
         var added = new List<object>();

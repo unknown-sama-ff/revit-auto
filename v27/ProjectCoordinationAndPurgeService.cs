@@ -30,8 +30,8 @@ internal static class ProjectCoordinationAndPurgeService
                 }
                 else if (JsonDefaults.String(op, "groupName") is { } name)
                 {
-                    var exists = new FilteredElementCollector(doc).OfClass(typeof(GroupType)).Cast<GroupType>()
-                        .Any(g => string.Equals(g.Name, name, StringComparison.OrdinalIgnoreCase));
+                    var exists = NativeCollector.Run(doc,_c => _c.OfClass(typeof(GroupType)).Cast<GroupType>()
+                        .Any(g => string.Equals(g.Name, name, StringComparison.OrdinalIgnoreCase)));
                     if (!exists)
                         throw Invalid($"GroupType '{name}' was not found.");
                 }
@@ -108,8 +108,9 @@ internal static class ProjectCoordinationAndPurgeService
         else
         {
             var name = JsonDefaults.String(op, "groupName")!;
-            groupType = new FilteredElementCollector(doc).OfClass(typeof(GroupType)).Cast<GroupType>()
+            groupType = NativeCollector.Run(doc,_c => _c.OfClass(typeof(GroupType)).Cast<GroupType>()
                 .FirstOrDefault(g => string.Equals(g.Name, name, StringComparison.OrdinalIgnoreCase))
+)
                 ?? throw Invalid($"GroupType '{name}' was not found.");
         }
 

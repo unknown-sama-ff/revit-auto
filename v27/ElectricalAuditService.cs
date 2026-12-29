@@ -23,7 +23,7 @@ internal static class ElectricalAuditService
             foreach(var id in input.CircuitIds){Check();if(doc.GetElement(new ElementId(id)) is not ElectricalSystem)throw new BridgeException("electrical_circuit_not_found",$"Element {id} is not an electrical circuit in this project.");}
             circuitIds=input.CircuitIds.Order().ToArray();
         }
-        else circuitIds=new FilteredElementCollector(doc).OfClass(typeof(ElectricalSystem)).ToElementIds().Select(id=>{Check();return id.Value;}).Order().ToArray();
+        else circuitIds=NativeCollector.Run(doc,_c => _c.OfClass(typeof(ElectricalSystem)).ToElementIds().Select(id=>{Check();return id.Value;}).Order().ToArray());
         var rows=new List<object>();var memberBudget=ElectricalAuditRules.TotalMemberBudget;var parameterBudget=ElectricalAuditRules.TotalParameterBudget;
         var rowReadsComplete=true;
         foreach(var circuitId in circuitIds.Take(input.MaxCircuits))

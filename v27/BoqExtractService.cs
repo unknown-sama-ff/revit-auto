@@ -8,8 +8,8 @@ namespace RevitAutoV27;
 // Aggregates physical model elements by discipline, level, category, and type with metric length/area/volume.
 internal static class BoqExtractService
 {
-    private static readonly BuiltInCategory[] DefaultBoqCategories =
-    [
+    private static BuiltInCategory[] DefaultBoqCategories => new List<BuiltInCategory>
+    {
         BuiltInCategory.OST_Walls,
         BuiltInCategory.OST_Floors,
         BuiltInCategory.OST_Roofs,
@@ -41,7 +41,7 @@ internal static class BoqExtractService
         BuiltInCategory.OST_LightingFixtures,
         BuiltInCategory.OST_PlumbingFixtures,
         BuiltInCategory.OST_Toposolid
-    ];
+    }.ToArray();
 
     private static readonly (BuiltInParameter Width, BuiltInParameter Height)[] DoorDimensions =
     [
@@ -92,11 +92,10 @@ internal static class BoqExtractService
     public static object Extract(Document doc, JsonElement parameters)
     {
         var req = BoqExtractRules.Parse(parameters);
-        var levels = new FilteredElementCollector(doc)
-            .OfClass(typeof(Level))
+        var levels = NativeCollector.Run(doc,_c => _c            .OfClass(typeof(Level))
             .Cast<Level>()
             .Select(l => new { id = l.Id.Value, name = l.Name, elevationMm = JsonDefaults.InternalToMm(l.ProjectElevation) })
-            .OrderBy(l => l.id).ToArray();
+            .OrderBy(l => l.id).ToArray());
         var levelNames = levels.ToDictionary(l => l.id, l => l.name);
 
         var targetCategories = new List<BuiltInCategory>();
@@ -120,15 +119,16 @@ internal static class BoqExtractService
         // Rooms are evidence for the health check, not additional physical BOQ rows.
         if (req.Categories is null && IsInDiscipline("OST_Rooms")) coveredCategories.Add("OST_Rooms");
 
-        var catFilter = new ElementMulticategoryFilter(targetCategories);
-        var collector = new FilteredElementCollector(doc)
+        using var catFilter = new ElementMulticategoryFilter(targetCategories);
+        using var collector = new FilteredElementCollector(doc)
             .WhereElementIsNotElementType()
             .WherePasses(catFilter);
 
         var associatedStairs = new Dictionary<long, List<Stairs>>();
         if (targetCategories.Contains(BuiltInCategory.OST_StairsRailing))
         {
-            foreach (var stair in new FilteredElementCollector(doc).OfClass(typeof(Stairs)).Cast<Stairs>())
+            using var stairCollector = new FilteredElementCollector(doc);
+            foreach (var stair in stairCollector.OfClass(typeof(Stairs)).Cast<Stairs>())
                 foreach (var railingId in stair.GetAssociatedRailings())
                 {
                     if (!associatedStairs.TryGetValue(railingId.Value, out var hosts))
@@ -275,9 +275,9 @@ internal static class BoqExtractService
         var hasPlacedRoom = coveredCategories.Contains("OST_Rooms") &&
             healthElements.Any(e => e.Category == "OST_Walls") &&
             healthElements.Any(e => BoqExtractRules.IsOpening(e.Category)) &&
-            new FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_Rooms).WhereElementIsNotElementType()
+            NativeCollector.Run(doc,_c => _c.OfCategory(BuiltInCategory.OST_Rooms).WhereElementIsNotElementType()
                 .OfType<Room>().Any(room => room.Location is not null &&
-                    (req.Levels is null || req.Levels.Contains(ResolveLevelName(doc, room, levelNames))));
+                    (req.Levels is null || req.Levels.Contains(ResolveLevelName(doc, room, levelNames)))));
 
         return new
         {
@@ -499,7 +499,7 @@ internal static class BoqExtractService
     {
         try
         {
-            var opts = new Options { DetailLevel = ViewDetailLevel.Fine, ComputeReferences = false, IncludeNonVisibleObjects = false };
+            using var opts = new Options { DetailLevel = ViewDetailLevel.Fine, ComputeReferences = false, IncludeNonVisibleObjects = false };
             var sumCubicFeet = SumElementSolidVolume(el, opts);
             if (sumCubicFeet <= 0 && el is Stairs stair)
             {

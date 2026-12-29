@@ -132,7 +132,8 @@ internal static class BimParameterOperations
         var marks = rows.Where(r => Name(r, "kind") == "Mark").Select(r => Name(r, "value")).ToHashSet(StringComparer.Ordinal);
         var index = new Dictionary<string, List<long>>(StringComparer.Ordinal);
         if (marks.Count > 0)
-            foreach (var element in new FilteredElementCollector(doc).WhereElementIsNotElementType())
+            using (var _fec = new FilteredElementCollector(doc))
+            foreach (var element in _fec.WhereElementIsNotElementType())
                 if (Mark(element) is { } mark && marks.Contains(mark))
                 {
                     if (!index.TryGetValue(mark, out var matches)) index[mark] = matches = new List<long>();
@@ -185,7 +186,8 @@ internal static class BimParameterOperations
         {
             var requested = keys.ToHashSet(StringComparer.Ordinal);
             var seen = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var element in new FilteredElementCollector(doc).WhereElementIsNotElementType())
+            using (var _fec2 = new FilteredElementCollector(doc))
+            foreach (var element in _fec2.WhereElementIsNotElementType())
                 if (Mark(element) is { } mark && requested.Contains(mark) && !seen.Add(mark))
                     throw Invalid($"Mark '{mark}' is ambiguous in the project.");
         }

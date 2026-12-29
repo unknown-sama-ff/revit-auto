@@ -107,6 +107,9 @@ export function buildParametricFamilyFallbackOperation(spec) {
     ...(spec.saveRfaPath !== undefined ? { saveRfaPath: spec.saveRfaPath } : {}),
     ...(spec.profileMm !== undefined ? { profileMm: spec.profileMm } : {}),
     ...(spec.materialName !== undefined ? { materialName: spec.materialName } : {}),
+    ...(spec.holeDiameterMm !== undefined ? { holeDiameterMm: spec.holeDiameterMm } : {}),
+    ...(spec.holeProfileMm !== undefined ? { holeProfileMm: spec.holeProfileMm } : {}),
+    ...(spec.pilePrestressed !== undefined ? { pilePrestressed: spec.pilePrestressed } : {}),
     loadIntoProject: spec.loadIntoProject !== false
   };
   validateOperations([op]);

@@ -1288,13 +1288,30 @@ export function matchStructuralFrameToFloors(frame, archLevels = []) {
 function beamLeaderTargets(records, labels, beams, scale) {
   const lines=new Map(), targets=new Map();
   for (const row of records) {
-    if (getType(row)!=='LINE') continue;
     const layer=normalizeLayer(row);
     if (!/BeamText[-_][XY]$/i.test(layer)) continue;
-    const ep=getLineEndpoints(row);
-    if (!ep) continue;
+    const type=getType(row);
+    let ends, anchor;
+    if (type==='LINE') {
+      const ep=getLineEndpoints(row);
+      if (!ep) continue;
+      ends=[[ep[0],ep[1]],[ep[2],ep[3]]];
+    } else if (['LWPOLYLINE','POLYLINE'].includes(type) && !row.c && !row.closed &&
+        !(row.b??row.bulges)?.some?.(n=>n!==0)) {
+      const pts=getPolylinePoints(row);
+      if (pts?.length!==3) continue;
+      const axis=/X$/i.test(layer)?0:1;
+      const [first,elbow,last]=pts;
+      const across=p=>Math.abs(p[axis]-elbow[axis])*scale<=2;
+      if (across(first)===across(last)) continue;
+      const tip=across(first)?first:last;
+      const tail=across(first)?last:first;
+      if (Math.abs(tail[1-axis]-elbow[1-axis])*scale>2) continue;
+      anchor=tail;
+      ends=[elbow,tip];
+    } else continue;
     if (!lines.has(layer)) lines.set(layer,[]);
-    lines.get(layer).push({ep,handle:row.h??row.handle});
+    lines.get(layer).push({ends,anchor,handle:row.h??row.handle});
   }
   for (const [label,height] of labels) {
     const candidates=lines.get(label.layer);
@@ -1303,19 +1320,34 @@ function beamLeaderTargets(records, labels, beams, scale) {
     const [u,v]=horizontal?[label.x,label.y]:[label.y,label.x];
     const hits=[];
     let leaderCount=0;
-    for (const {ep,handle} of candidates) {
-      const [a,b,c,d]=horizontal?ep:[ep[1],ep[0],ep[3],ep[2]];
-      if (Math.abs(a-c)*scale>2 || Math.abs(b-d)<height ||
-          Math.abs(u-a)>height*.4 || v<Math.min(b,d) || v>Math.max(b,d)) continue;
+    let tail, crossbar;
+    for (const {ends,anchor,handle} of candidates) {
+      const i=horizontal?0:1;
+      const [a,b]=[ends[0][i],ends[0][1-i]], [c,d]=[ends[1][i],ends[1][1-i]];
+      if (Math.abs(a-c)*scale>2) continue;
+      if (anchor) {
+        if (Math.abs(anchor[i]-a)<height || Math.abs(b-d)<height*.5 ||
+            Math.hypot(label.x-anchor[0],label.y-anchor[1])>height*.5) continue;
+      } else if (Math.abs(b-d)<height || Math.abs(u-a)>height*.4 ||
+                 v<Math.min(b,d) || v>Math.max(b,d)) continue;
       leaderCount++;
+      if (anchor) tail=anchor;
+      else crossbar={i,a,b,d};
       for (const beam of beams) {
         if (Math.abs(horizontal?beam.ux:beam.uy)<.999) continue;
-        for (const [x,y] of [[ep[0],ep[1]],[ep[2],ep[3]]]) {
+        // The elbow itself may fall on a different member.
+        for (const [x,y] of anchor ? [ends[1]] : ends) {
           const along=x*beam.ux+y*beam.uy;
           if (along<beam.tMin || along>beam.tMax) continue;
-          if (Math.abs(x*beam.nx+y*beam.ny-beam.pCoord)*scale<=2) hits.push({beam,handle});
+          if (Math.abs(x*beam.nx+y*beam.ny-beam.pCoord)*scale<=2) hits.push({beam,handle,anchor});
         }
       }
+    }
+    // A short bar crossing the label end of a bent leader is part of the
+    // annotation. A second beam hit must still block the entire association.
+    if (leaderCount===2 && tail && crossbar && hits.length===1 && hits[0].anchor===tail) {
+      const {i,a,b,d}=crossbar;
+      if (Math.abs(tail[i]-a)*scale<=2 && tail[1-i]>Math.min(b,d) && tail[1-i]<Math.max(b,d)) leaderCount--;
     }
     // A visible leader that misses the extracted spans is still evidence
     // against assigning that label to another member by proximity.
@@ -1620,7 +1652,7 @@ export function extractStructuralBeams(frameRecords, options = {}) {
       const alongOutMm = Math.max(0, beam.tMin - tProj, tProj - beam.tMax) * scale;
       const perpDistMm = Math.abs(pProj - beam.pCoord) * scale;
       const distMm = Math.hypot(alongOutMm, perpDistMm);
-      if (distMm > maxBindDistMm || alongOutMm > 600) continue;
+      if (distMm > maxBindDistMm || (!target && alongOutMm > 600)) continue;
       if (c.prefix === 'SEC' && c.rotationRad !== null && horizontalLabels.has(c.layer) && verticalLabels.has(c.layer) &&
           Math.abs(beam.ux * Math.sin(c.rotationRad) - beam.uy * Math.cos(c.rotationRad)) >= 0.996) continue;
 

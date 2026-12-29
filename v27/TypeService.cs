@@ -13,7 +13,7 @@ internal static class TypeService
         var doc=app.ActiveUIDocument?.Document??throw new BridgeException("no_active_document","Open a project first.");
         var requested=JsonDefaults.String(parameters,"type")??throw new BridgeException("missing_type","An explicit type name is required.");
         var family=JsonDefaults.String(parameters,"family");var category=JsonDefaults.String(parameters,"category");
-        var collector=new FilteredElementCollector(doc).WhereElementIsElementType();
+        using var collector=new FilteredElementCollector(doc).WhereElementIsElementType();
         if(category is not null)
         {
             if(Enum.TryParse<BuiltInCategory>(category,out var builtin)&&Enum.IsDefined(builtin))collector.OfCategory(builtin);

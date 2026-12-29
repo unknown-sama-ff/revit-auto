@@ -42,7 +42,7 @@ internal static class FamilyLibraryService
     }
     private static Family? Existing(Document doc, string exactName)
     {
-        var matches = new FilteredElementCollector(doc).OfClass(typeof(Family)).Cast<Family>().Where(f => f.Name == exactName).Take(2).ToArray();
+        var matches = NativeCollector.Run(doc,_c => _c.OfClass(typeof(Family)).Cast<Family>().Where(f => f.Name == exactName).Take(2).ToArray());
         if (matches.Length > 1) throw new BridgeException("family_name_ambiguous", "Multiple exact family names exist; no family is selected.");
         return matches.SingleOrDefault();
     }
@@ -91,8 +91,8 @@ internal static class FamilyLibraryService
             if (input.ConflictPolicy == "replace") VerifyExistingReplacementTarget(existing, input);
         }
         var typeIds = existing?.GetFamilySymbolIds().Select(id => id.Value).ToHashSet() ?? [];
-        var affected = typeIds.Count == 0 ? [] : new FilteredElementCollector(doc).OfClass(typeof(FamilyInstance)).Cast<FamilyInstance>()
-            .Where(instance => typeIds.Contains(instance.GetTypeId().Value)).Select(instance => instance.Id.Value).ToArray();
+        var affected = typeIds.Count == 0 ? [] : NativeCollector.Run(doc,_c => _c.OfClass(typeof(FamilyInstance)).Cast<FamilyInstance>()
+            .Where(instance => typeIds.Contains(instance.GetTypeId().Value)).Select(instance => instance.Id.Value).ToArray());
         return new { familyKey = input.FamilyKey, sha256 = input.Sha256, catalogSha256 = input.CatalogSha256, expectedFamilyName = input.ExpectedFamilyName,
             expectedCategoryId = input.ExpectedCategoryId, requiredTypes = input.RequiredTypes, typeCatalogSha256 = asset.TypeCatalogSha256,
             allowTypeCatalogFallback = input.AllowTypeCatalogFallback, conflictPolicy = input.ConflictPolicy, overwriteTypeParameters = input.OverwriteTypeParameters,
@@ -115,8 +115,8 @@ internal static class FamilyLibraryService
         }
     }
     private static HashSet<long> AllFamilyElements(Document doc)
-        => new FilteredElementCollector(doc).WhereElementIsElementType().OfClass(typeof(FamilySymbol)).Select(e => e.Id.Value)
-            .Concat(new FilteredElementCollector(doc).OfClass(typeof(Family)).Select(e => e.Id.Value)).ToHashSet();
+        => NativeCollector.Run(doc,_c => _c.WhereElementIsElementType().OfClass(typeof(FamilySymbol)).Select(e => e.Id.Value)
+            .Concat(NativeCollector.Run(doc,_c => _c.OfClass(typeof(Family)).Select(e => e.Id.Value).ToList())).ToHashSet());
     internal static OperationReceipt Load(Document doc, JsonElement operation)
     {
         var input = FamilyLibraryRules.Operation(operation);
@@ -223,6 +223,7 @@ internal static class FamilyLibraryService
                 var byName = materials.OfClass(typeof(Material)).Cast<Material>().ToLookup(m => m.Name, StringComparer.Ordinal);
                 using var tx = new Transaction(copy, "Build pinned catalog types in isolated family");
                 if (tx.Start() != TransactionStatus.Started) throw UnsupportedCatalog();
+                RevitTransactionRunner.Attach(tx, FailurePolicyMode.StrictZeroWarnings);
                 foreach (var row in rows)
                 {
                     var matches = manager.Types.Cast<FamilyType>().Where(t => t.Name == row.Name).Take(2).ToArray();

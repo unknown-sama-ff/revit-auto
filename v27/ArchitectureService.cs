@@ -127,7 +127,7 @@ internal static class ArchitectureService
     public static void ValidateGrid(Document doc, JsonElement op)
     {
         ArchitectureRules.Grid(op);
-        if (new FilteredElementCollector(doc).OfClass(typeof(Grid)).Cast<Grid>().Any(grid => grid.Name == JsonDefaults.String(op, "name")))
+        if (NativeCollector.Run(doc,_c => _c.OfClass(typeof(Grid)).Cast<Grid>().Any(grid => grid.Name == JsonDefaults.String(op, "name"))))
             throw new BridgeException("invalid_grid", "Grid name already exists; select a distinct explicit name or inspect the existing grid.");
         GridLine(doc, op);
     }

@@ -28,7 +28,7 @@ internal static class PointCloudReadService
         }
         else
         {
-            var allClouds = new FilteredElementCollector(doc).OfClass(typeof(PointCloudInstance)).Cast<PointCloudInstance>().ToList();
+            var allClouds = NativeCollector.Run(doc,_c => _c.OfClass(typeof(PointCloudInstance)).Cast<PointCloudInstance>().ToList());
             if (allClouds.Count == 0)
             {
                 return new

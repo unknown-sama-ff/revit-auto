@@ -7,8 +7,6 @@ namespace RevitAutoV27;
 
 internal static class FederationAndCoordService
 {
-    private const double MmPerFoot = 304.8;
-
     private sealed class KeepDestinationTypesHandler : IDuplicateTypeNamesHandler
     {
         public DuplicateTypeAction OnDuplicateTypeNamesFound(DuplicateTypeNamesHandlerArgs args) =>
@@ -40,6 +38,8 @@ internal static class FederationAndCoordService
 
         var sourceIds = req.SourceElementIds.Select(id => new ElementId(id)).ToList();
         var transform = req.ApplyLinkTransform ? link.GetTotalTransform() : Transform.Identity;
+        if (req.ApplyLinkTransform)
+            _ = RevitCoordinateFrame.InspectLinkTransform(transform, link.Name, rejectMirrored: false);
         using var copyOpts = new CopyPasteOptions();
         copyOpts.SetDuplicateTypeNamesHandler(new KeepDestinationTypesHandler());
 
@@ -68,18 +68,24 @@ internal static class FederationAndCoordService
         var tolMm = parameters.ValueKind == JsonValueKind.Object && parameters.TryGetProperty("toleranceMm", out var t) && t.ValueKind == JsonValueKind.Number
             ? Math.Clamp(t.GetDouble(), 0.1, 1000.0) : 1.0;
 
-        var hostLevels = new FilteredElementCollector(doc)
+        var hostLevels = NativeCollector.Run(doc, _c => _c
             .OfClass(typeof(Level)).Cast<Level>()
-            .Select(l => (l.Name, l.Elevation * MmPerFoot)).ToList();
-        var hostGrids = new FilteredElementCollector(doc)
+            .Select(l => (l.Name, UnitMath.FeetToMm(l.Elevation))).ToList());
+        var hostGrids = NativeCollector.Run(doc, _c => _c
             .OfClass(typeof(Grid)).Cast<Grid>()
-            .ToDictionary(g => g.Name.Trim(), g => g.Curve.GetEndPoint(0), StringComparer.OrdinalIgnoreCase);
+            .ToDictionary(g => g.Name.Trim(), g => g.Curve.GetEndPoint(0), StringComparer.OrdinalIgnoreCase));
 
-        var hostPbp = BasePoint.GetProjectBasePoint(doc);
-        var hostSp = BasePoint.GetSurveyPoint(doc);
-        var hostPos = doc.ActiveProjectLocation?.GetProjectPosition(XYZ.Zero);
+        var hostFrame = RevitCoordinateFrame.FromDocument(doc);
+        var hostPbpMm = new ProjectPointMm(
+            UnitMath.FeetToMm(hostFrame.ProjectBasePointInternalFt.X),
+            UnitMath.FeetToMm(hostFrame.ProjectBasePointInternalFt.Y),
+            UnitMath.FeetToMm(hostFrame.ProjectBasePointInternalFt.Z));
+        var hostSpMm = new ProjectPointMm(
+            UnitMath.FeetToMm(hostFrame.SurveyPointInternalFt.X),
+            UnitMath.FeetToMm(hostFrame.SurveyPointInternalFt.Y),
+            UnitMath.FeetToMm(hostFrame.SurveyPointInternalFt.Z));
 
-        var links = new FilteredElementCollector(doc).OfClass(typeof(RevitLinkInstance)).Cast<RevitLinkInstance>().ToList();
+        var links = NativeCollector.Run(doc,_c => _c.OfClass(typeof(RevitLinkInstance)).Cast<RevitLinkInstance>().ToList());
         var linkReports = new List<object>();
         var unloadedCount = 0;
         var misalignedCount = 0;
@@ -95,25 +101,27 @@ internal static class FederationAndCoordService
             }
 
             var xform = link.GetTotalTransform();
-            var originMm = new { xMm = Math.Round(xform.Origin.X * MmPerFoot, 2), yMm = Math.Round(xform.Origin.Y * MmPerFoot, 2), zMm = Math.Round(xform.Origin.Z * MmPerFoot, 2) };
-            var rotationDeg = Math.Round(Math.Atan2(xform.BasisX.Y, xform.BasisX.X) * 180.0 / Math.PI, 4);
+            var xformDiag = RevitCoordinateFrame.InspectLinkTransform(xform, link.Name);
+            var originMm = new { xMm = Math.Round(xformDiag.OriginMm.XMm, 2), yMm = Math.Round(xformDiag.OriginMm.YMm, 2), zMm = Math.Round(xformDiag.OriginMm.ZMm, 2) };
+            var rotationDeg = xformDiag.RotationDeg;
 
-            var linkLevels = new FilteredElementCollector(linkDoc)
+            var linkLevels = NativeCollector.Run(linkDoc, _c => _c
                 .OfClass(typeof(Level)).Cast<Level>()
-                .Select(l => (l.Name, xform.OfPoint(new XYZ(0, 0, l.Elevation)).Z * MmPerFoot)).ToList();
+                .Select(l => (l.Name, UnitMath.FeetToMm(xform.OfPoint(new XYZ(0, 0, l.Elevation)).Z))).ToList());
             var levelChecks = FederationAndCoordRules.CompareLevels(hostLevels, linkLevels, tolMm);
 
             var gridDrifts = new List<object>();
-            foreach (var lg in new FilteredElementCollector(linkDoc).OfClass(typeof(Grid)).Cast<Grid>())
+            using (var _fec = new FilteredElementCollector(linkDoc))
+            foreach (var lg in _fec.OfClass(typeof(Grid)).Cast<Grid>())
             {
                 if (!hostGrids.TryGetValue(lg.Name.Trim(), out var hPt)) continue;
                 var lPt = xform.OfPoint(lg.Curve.GetEndPoint(0));
-                var xyDriftMm = Math.Sqrt(Math.Pow((lPt.X - hPt.X) * MmPerFoot, 2) + Math.Pow((lPt.Y - hPt.Y) * MmPerFoot, 2));
+                var xyDriftMm = Math.Sqrt(Math.Pow(UnitMath.FeetToMm(lPt.X - hPt.X), 2) + Math.Pow(UnitMath.FeetToMm(lPt.Y - hPt.Y), 2));
                 if (xyDriftMm > tolMm)
                     gridDrifts.Add(new { gridName = lg.Name, driftMm = Math.Round(xyDriftMm, 2) });
             }
 
-            var linkMisaligned = levelChecks.Any(c => !c.Aligned) || gridDrifts.Count > 0;
+            var linkMisaligned = levelChecks.Any(c => !c.Aligned) || gridDrifts.Count > 0 || xformDiag.IsMirrored || !xformDiag.IsConformal;
             if (linkMisaligned) misalignedCount++;
 
             linkReports.Add(new
@@ -124,6 +132,10 @@ internal static class FederationAndCoordService
                 loaded = true,
                 transformOriginMm = originMm,
                 transformRotationDeg = rotationDeg,
+                transformConformal = xformDiag.IsConformal,
+                transformMirrored = xformDiag.IsMirrored,
+                transformDeterminant = xformDiag.Determinant,
+                transformScale = xformDiag.Scale,
                 levelComparisons = levelChecks,
                 misalignedLevelCount = levelChecks.Count(c => !c.Aligned),
                 driftedGridCount = gridDrifts.Count,
@@ -139,9 +151,9 @@ internal static class FederationAndCoordService
             documentIdentity = RevitCommandRouter.Identity(doc),
             documentRevision = RevitCommandRouter.Revision(doc),
             toleranceMm = tolMm,
-            hostProjectBasePointMm = hostPbp is null ? null : new { xMm = Math.Round(hostPbp.Position.X * MmPerFoot, 2), yMm = Math.Round(hostPbp.Position.Y * MmPerFoot, 2), zMm = Math.Round(hostPbp.Position.Z * MmPerFoot, 2) },
-            hostSurveyPointMm = hostSp is null ? null : new { xMm = Math.Round(hostSp.Position.X * MmPerFoot, 2), yMm = Math.Round(hostSp.Position.Y * MmPerFoot, 2), zMm = Math.Round(hostSp.Position.Z * MmPerFoot, 2) },
-            trueNorthAngleDeg = hostPos is null ? (double?)null : Math.Round(hostPos.Angle * 180.0 / Math.PI, 4),
+            hostProjectBasePointMm = new { xMm = Math.Round(hostPbpMm.XMm, 2), yMm = Math.Round(hostPbpMm.YMm, 2), zMm = Math.Round(hostPbpMm.ZMm, 2) },
+            hostSurveyPointMm = new { xMm = Math.Round(hostSpMm.XMm, 2), yMm = Math.Round(hostSpMm.YMm, 2), zMm = Math.Round(hostSpMm.ZMm, 2) },
+            trueNorthAngleDeg = Math.Round(hostFrame.TrueNorthAngleRad * 180.0 / Math.PI, 4),
             totalLinks = links.Count,
             unloadedCount,
             misalignedCount,
@@ -156,19 +168,20 @@ internal static class FederationAndCoordService
         var thresholds = FederationAndCoordRules.ParseAccessThresholds(parameters);
 
         var supportBoxes = new List<(long Id, BoundingBoxXYZ Box)>();
-        var supportFilter = new ElementMulticategoryFilter(new[]
+        using (var supportFilter = new ElementMulticategoryFilter(new[]
         {
             BuiltInCategory.OST_StructuralColumns, BuiltInCategory.OST_Columns,
             BuiltInCategory.OST_Walls, BuiltInCategory.OST_StructuralFraming,
             BuiltInCategory.OST_Floors, BuiltInCategory.OST_StructuralFoundation
-        });
-        foreach (var el in new FilteredElementCollector(doc).WherePasses(supportFilter).WhereElementIsNotElementType())
+        }))
+        using (var supportCollector = new FilteredElementCollector(doc))
+        foreach (var el in supportCollector.WherePasses(supportFilter).WhereElementIsNotElementType())
         {
             var bb = el.get_BoundingBox(null);
             if (bb is not null) supportBoxes.Add((el.Id.Value, bb));
         }
 
-        const double padFt = 150.0 / MmPerFoot;
+        var padFt = UnitMath.MmToFeet(150.0);
         bool HasSupportAt(XYZ pt, long excludeId) =>
             supportBoxes.Any(s => s.Id != excludeId
                 && pt.X >= s.Box.Min.X - padFt && pt.X <= s.Box.Max.X + padFt
@@ -177,7 +190,8 @@ internal static class FederationAndCoordService
 
         var unsupportedBeamEnds = new List<object>();
         var checkedBeams = 0;
-        foreach (var beam in new FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_StructuralFraming).WhereElementIsNotElementType())
+        using (var _fec2 = new FilteredElementCollector(doc))
+        foreach (var beam in _fec2.OfCategory(BuiltInCategory.OST_StructuralFraming).WhereElementIsNotElementType())
         {
             if (beam.Location is not LocationCurve lc) continue;
             checkedBeams++;
@@ -198,12 +212,13 @@ internal static class FederationAndCoordService
             }
         }
 
-        var floorBoxes = new FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_Floors).WhereElementIsNotElementType()
-            .Select(f => f.get_BoundingBox(null)).Where(b => b is not null).Cast<BoundingBoxXYZ>().ToList();
+        var floorBoxes = NativeCollector.Run(doc,_c => _c.OfCategory(BuiltInCategory.OST_Floors).WhereElementIsNotElementType()
+            .Select(f => f.get_BoundingBox(null)).Where(b => b is not null).Cast<BoundingBoxXYZ>().ToList());
 
         var roomsWithoutFloor = new List<object>();
         var checkedRooms = 0;
-        foreach (var room in new FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_Rooms).WhereElementIsNotElementType().OfType<Room>())
+        using (var _fec3 = new FilteredElementCollector(doc))
+        foreach (var room in _fec3.OfCategory(BuiltInCategory.OST_Rooms).WhereElementIsNotElementType().OfType<Room>())
         {
             if (room.Area <= 0) continue;
             checkedRooms++;
@@ -212,21 +227,22 @@ internal static class FederationAndCoordService
             var cx = (bb.Min.X + bb.Max.X) * 0.5;
             var cy = (bb.Min.Y + bb.Max.Y) * 0.5;
             var z = bb.Min.Z;
-            var hasFloor = floorBoxes.Any(fb => cx >= fb.Min.X - padFt && cx <= fb.Max.X + padFt && cy >= fb.Min.Y - padFt && cy <= fb.Max.Y + padFt && Math.Abs(fb.Max.Z - z) <= 500.0 / MmPerFoot);
+            var hasFloor = floorBoxes.Any(fb => cx >= fb.Min.X - padFt && cx <= fb.Max.X + padFt && cy >= fb.Min.Y - padFt && cy <= fb.Max.Y + padFt && Math.Abs(fb.Max.Z - z) <= UnitMath.MmToFeet(500.0));
             if (!hasFloor)
                 roomsWithoutFloor.Add(new { roomId = room.Id.Value, number = room.Number, name = room.Name });
         }
 
         var accessFindings = new List<FederationAndCoordRules.AccessCheckFinding>();
         var checkedDoors = 0;
-        foreach (var door in new FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_Doors).WhereElementIsNotElementType().OfType<FamilyInstance>())
+        using (var _fec4 = new FilteredElementCollector(doc))
+        foreach (var door in _fec4.OfCategory(BuiltInCategory.OST_Doors).WhereElementIsNotElementType().OfType<FamilyInstance>())
         {
             var widthParam = door.Symbol?.get_Parameter(BuiltInParameter.DOOR_WIDTH)
                 ?? door.get_Parameter(BuiltInParameter.DOOR_WIDTH)
                 ?? door.Symbol?.get_Parameter(BuiltInParameter.GENERIC_WIDTH);
             if (widthParam is null || widthParam.StorageType != StorageType.Double) continue;
             checkedDoors++;
-            var widthMm = widthParam.AsDouble() * MmPerFoot;
+            var widthMm = UnitMath.FeetToMm(widthParam.AsDouble());
             var f = FederationAndCoordRules.EvaluateDoorWidth(door.Id.Value, widthMm, thresholds.MinDoorClearWidthMm);
             if (!f.Passed) accessFindings.Add(f);
         }

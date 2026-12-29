@@ -279,3 +279,12 @@ test('real stdio MCP exposes prompts, impact-preview MCP App, host-resident repa
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('strict deletion allowlist is optional but exact and isolated',()=>{
+ const op={operationType:'delete_element',elementId:10,allowedDeletionIds:[10,11]};
+ assert.doesNotThrow(()=>validateOperations([op]));
+ assert.doesNotThrow(()=>validateOperations([{operationType:'delete_element',elementId:10}]));
+ for(const ids of [null,[],[11],[10,10],[10,0],[10,'11'],[10,1.5]])
+  assert.throws(()=>validateOperations([{...op,allowedDeletionIds:ids}]),/Strict deletion/);
+ assert.throws(()=>validateOperations([op,op]),/Strict deletion/);
+});

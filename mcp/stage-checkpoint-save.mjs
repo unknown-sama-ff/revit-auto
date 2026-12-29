@@ -11,7 +11,7 @@ const request={operationId,requestSha256:hex64};
 export const checkpointPrepareSchema=z.object(pin).strict();
 export const checkpointGetSchema=z.object(request).strict();
 export const checkpointSaveSchema=z.object({...request,authorization:z.literal(auth).nullable()}).strict();
-export const checkpointPreferenceSchema=z.object({enabled:z.boolean(),maxBackups:z.number().int().min(1).max(50)}).strict();
+export const checkpointPreferenceSchema=z.object({enabled:z.boolean(),maxBackups:z.number().int().min(1).max(50),modeScope:z.enum(["fast_only","fast_and_precision"]).optional()}).strict();
 const receipts=z.object({operationId,requestSha256:hex64,status:z.enum(['preview','saved','noop_already_saved','save_outcome_unknown','blocked_before_save']),
   documentIdentity:z.string().min(1), documentRevision:rev,stageId, saved:z.boolean().nullable()
 }).passthrough();
@@ -32,7 +32,7 @@ export async function callStageCheckpoint(action,input,call,signal){
   const value=await call('revit.lifecycle.'+action,req,signal,{requiredFeatures:[feature]});
   if(action==='checkpoint_preference_set'){
     const state=checkpointPreferenceSchema.passthrough().parse(value);
-    if(state.enabled!==req.enabled||state.maxBackups!==req.maxBackups)throw new Error('Checkpoint preference readback did not match the request.');
+    if(state.enabled!==req.enabled||state.maxBackups!==req.maxBackups||(req.modeScope!==undefined&&state.modeScope!==req.modeScope))throw new Error('Checkpoint preference readback did not match the request.');
     return state;
   }
   const out=receipts.parse(value);

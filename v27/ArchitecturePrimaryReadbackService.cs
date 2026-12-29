@@ -4,7 +4,7 @@ using Autodesk.Revit.DB.Architecture;
 
 namespace RevitAutoV27;
 
-// Readback only: the existing executor and router own creation and transactions.
+// Native verification and narrowly scoped creation-time calibration; the executor owns transactions.
 internal sealed class ArchitecturePrimaryReadbackService
 {
     private sealed record Binding(long ElementId, JsonElement Reviewed, JsonElement Resolved, ArchitectureHostedReadback? Hosted);
@@ -186,6 +186,24 @@ internal sealed class ArchitecturePrimaryReadbackService
             .Select(point => (JsonDefaults.InternalToMm(point.X), JsonDefaults.InternalToMm(point.Y))).ToArray();
         return new(railing.GetTypeId().Value, railing.LevelId.Value,
             ReadMm(railing, BuiltInParameter.STAIRS_RAILING_HEIGHT_OFFSET), railing.Flipped, points);
+    }
+
+    // Only used immediately after creating the wall, in the existing transaction. A reviewed
+    // absolute sketch is never edited or reinterpreted as a level-relative input.
+    internal static void CalibrateCreatedProfileWall(Document doc,Wall wall,JsonElement reviewed,Level level)
+    {
+        doc.Regenerate();
+        var actual=ReadWall(wall,requireProfileSketch:true);
+        var correction=ArchitecturePrimaryReadbackRules.ProfileBaseOffsetCorrection(reviewed,actual,JsonDefaults.InternalToMm(level.ProjectElevation));
+        if(correction is not double offsetMm)return;
+        var parameter=ReadParameter(wall,BuiltInParameter.WALL_BASE_OFFSET,StorageType.Double);
+        if(parameter.IsReadOnly||!parameter.Set(UnitUtils.ConvertToInternalUnits(offsetMm,UnitTypeId.Millimeters)))
+            throw Invalid("Revit refused the proven profiled-wall base offset correction.");
+        doc.Regenerate();
+        var fixedWall=ReadWall(wall,requireProfileSketch:true);
+        if(Math.Abs(fixedWall.OffsetMm-offsetMm)>0.01)
+            throw Invalid("Native profiled-wall base offset did not retain its reviewed value.");
+        ArchitecturePrimaryReadbackRules.RequireProfiledWall(reviewed,fixedWall);
     }
 
     private static ArchitectureWallReadback ReadWall(Wall wall, bool requireProfileSketch = false)

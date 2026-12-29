@@ -48,7 +48,7 @@ function minimalPreflightData() {
   };
 }
 
-async function createBridgeFixture(handler, { pid = 4321, features = [] } = {}) {
+async function createBridgeFixture(handler, { pid = 4321, features = [], runtimeHealth = null } = {}) {
   const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'revit-stall-bridge-'));
   const token = 'stall-test-token-'.repeat(4);
   const sockets = new Set();
@@ -69,7 +69,7 @@ async function createBridgeFixture(handler, { pid = 4321, features = [] } = {}) 
         socket.end(JSON.stringify({
           protocol: 'revit-auto-2027-v2',
           ok: true,
-          result: { protocol: 'revit-auto-2027-v2', confirmationMode: 'chat', pid, features }
+          result: { protocol: 'revit-auto-2027-v2', confirmationMode: 'chat', pid, features, ...(runtimeHealth ? { runtimeHealth } : {}) }
         }) + '\n');
         return;
       }
@@ -432,6 +432,58 @@ test('classifyRevitBridgeStall distinguishes process exit, modal dialog, unrespo
   const r = buildStallReceipt({ stallDetected: true, stallReason: 'revit_modal_dialog', automaticRetryAllowed: false, nextSafeAction: 'Close dialog' });
   assert.equal(r.schemaVersion, 1);
   assert.equal(r.automaticRetryAllowed, false);
+});
+
+test('bridge timeout consumes native suspectedModalDialogBlock directly without PowerShell fallback', async t => {
+  let hostProbeCalls = 0;
+  const f = await createBridgeFixture((req, socket) => {
+    if (req.method === 'revit.plan.confirm') return;
+    if (req.method === 'revit.plan.get') {
+      socket.end(JSON.stringify({
+        protocol: 'revit-auto-2027-v2',
+        ok: true,
+        result: { planId: req.params.planId, status: 'pending' }
+      }) + '\n');
+    }
+  }, {
+    pid: 5944,
+    runtimeHealth: {
+      uiThreadBusy: true,
+      activeCommandMethod: 'revit.plan.confirm',
+      activeCommandElapsedMs: 1200,
+      queuedCommandCount: 1,
+      suspectedModalDialogBlock: true,
+      blockingModalDialogId: 'TaskDialog_Unresolved_References',
+      blockingModalDialogRule: 'unresolved_references_leave_open'
+    }
+  });
+  t.after(f.close);
+  const oldConfig = process.env.REVIT_AI_CONFIG;
+  const oldTimeout = process.env.REVIT_AI_TIMEOUT_MS;
+  process.env.REVIT_AI_CONFIG = f.config;
+  process.env.REVIT_AI_TIMEOUT_MS = '500';
+  t.after(() => {
+    if (oldConfig === undefined) delete process.env.REVIT_AI_CONFIG; else process.env.REVIT_AI_CONFIG = oldConfig;
+    if (oldTimeout === undefined) delete process.env.REVIT_AI_TIMEOUT_MS; else process.env.REVIT_AI_TIMEOUT_MS = oldTimeout;
+  });
+
+  await assert.rejects(
+    callRevit('revit.plan.confirm', { planId: 'native-modal-plan' }, undefined, {
+      inspectHostState: async () => { hostProbeCalls++; return { available: true }; },
+      probeTimeoutMs: 500
+    }),
+    err => {
+      assert.equal(err.code, 'bridge_timeout');
+      const sr = err.details.stallReceipt;
+      assert.equal(sr.stallReason, 'revit_modal_dialog');
+      assert.equal(sr.automaticRetryAllowed, false);
+      assert.ok(sr.recoveryActions.includes('native_modal_dialog_telemetry'));
+      assert.equal(sr.nativeRuntimeHealth.blockingModalDialogId, 'TaskDialog_Unresolved_References');
+      assert.match(sr.nextSafeAction, /TaskDialog_Unresolved_References/);
+      return true;
+    }
+  );
+  assert.equal(hostProbeCalls, 0, 'Native modal telemetry must preempt slow PowerShell host probe');
 });
 
 test('MCP server advertises stallRecoveryPolicy in cad-preflight-guide resource', async () => {

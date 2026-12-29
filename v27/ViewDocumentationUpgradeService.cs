@@ -43,8 +43,8 @@ internal static class ViewDocumentationUpgradeService
                 }
                 else if (JsonDefaults.String(op, "templateName") is { } tplName)
                 {
-                    var exists = new FilteredElementCollector(doc).OfClass(typeof(View)).Cast<View>()
-                        .Any(v => v.IsTemplate && string.Equals(v.Name, tplName, StringComparison.OrdinalIgnoreCase));
+                    var exists = NativeCollector.Run(doc,_c => _c.OfClass(typeof(View)).Cast<View>()
+                        .Any(v => v.IsTemplate && string.Equals(v.Name, tplName, StringComparison.OrdinalIgnoreCase)));
                     if (!exists)
                         throw Invalid($"View template '{tplName}' was not found.");
                 }
@@ -167,8 +167,9 @@ internal static class ViewDocumentationUpgradeService
         else
         {
             var tplName = JsonDefaults.String(op, "templateName")!;
-            var tpl = new FilteredElementCollector(doc).OfClass(typeof(View)).Cast<View>()
+            var tpl = NativeCollector.Run(doc,_c => _c.OfClass(typeof(View)).Cast<View>()
                 .FirstOrDefault(v => v.IsTemplate && string.Equals(v.Name, tplName, StringComparison.OrdinalIgnoreCase))
+)
                 ?? throw Invalid($"View template '{tplName}' was not found.");
             newTemplateId = tpl.Id;
             newTemplateName = tpl.Name;
@@ -197,9 +198,9 @@ internal static class ViewDocumentationUpgradeService
 
 
         var createdIds = new List<long>();
-        var filter = new FilteredElementCollector(doc).OfClass(typeof(ParameterFilterElement))
+        var filter = NativeCollector.Run(doc,_c => _c.OfClass(typeof(ParameterFilterElement))
             .Cast<ParameterFilterElement>()
-            .FirstOrDefault(f => string.Equals(f.Name, filterName, StringComparison.Ordinal));
+            .FirstOrDefault(f => string.Equals(f.Name, filterName, StringComparison.Ordinal)));
 
         if (JsonDefaults.Bool(op, "removeFromView"))
         {
@@ -257,9 +258,9 @@ internal static class ViewDocumentationUpgradeService
             view.SetFilterVisibility(filter.Id, visEl.GetBoolean());
 
         var needsSolid = op.TryGetProperty("surfaceColor", out _) || op.TryGetProperty("cutColor", out _);
-        var solidFillId = !needsSolid ? ElementId.InvalidElementId : new FilteredElementCollector(doc).OfClass(typeof(FillPatternElement))
+        var solidFillId = !needsSolid ? ElementId.InvalidElementId : NativeCollector.Run(doc,_c => _c.OfClass(typeof(FillPatternElement))
             .Cast<FillPatternElement>()
-            .FirstOrDefault(fp => fp.GetFillPattern() is { IsSolidFill: true, Target: FillPatternTarget.Drafting })?.Id
+            .FirstOrDefault(fp => fp.GetFillPattern() is { IsSolidFill: true, Target: FillPatternTarget.Drafting }))?.Id
             ?? throw Invalid("No solid drafting fill pattern is available for the requested view filter.");
 
         var ogs = view.GetFilterOverrides(filter.Id);
@@ -438,14 +439,14 @@ internal static class ViewDocumentationUpgradeService
 
     private static void EnsureUniqueViewName(Document doc, string name)
     {
-        if (new FilteredElementCollector(doc).OfClass(typeof(View)).Cast<View>().Any(v => v.Name == name))
+        if (NativeCollector.Run(doc,_c => _c.OfClass(typeof(View)).Cast<View>().Any(v => v.Name == name)))
             throw Invalid($"View name '{name}' already exists.");
     }
 
     private static string UniqueViewName(Document doc, string baseName)
     {
         var existing = new HashSet<string>(
-            new FilteredElementCollector(doc).OfClass(typeof(View)).Cast<View>().Select(v => v.Name),
+            NativeCollector.Run(doc,_c => _c.OfClass(typeof(View)).Cast<View>().Select(v => v.Name).ToList()),
             StringComparer.OrdinalIgnoreCase);
         if (!existing.Contains(baseName)) return baseName;
         for (var i = 2; i < 1000; i++)
@@ -465,8 +466,9 @@ internal static class ViewDocumentationUpgradeService
                 throw Invalid($"viewFamilyTypeId must refer to a {family} ViewFamilyType.");
             return el as ViewFamilyType;
         }
-        return new FilteredElementCollector(doc).OfClass(typeof(ViewFamilyType)).Cast<ViewFamilyType>()
+        return NativeCollector.Run(doc,_c => _c.OfClass(typeof(ViewFamilyType)).Cast<ViewFamilyType>()
             .FirstOrDefault(v => v.ViewFamily == family)
+)
             ?? throw Invalid($"No {family} ViewFamilyType exists in this document.");
     }
 
@@ -478,8 +480,9 @@ internal static class ViewDocumentationUpgradeService
             return doc.GetElement(id) is ViewFamilyType vft && vft.ViewFamily == family
                 ? vft : throw Invalid($"viewFamilyTypeId {id.Value} is not a {family} ViewFamilyType.");
         }
-        return new FilteredElementCollector(doc).OfClass(typeof(ViewFamilyType)).Cast<ViewFamilyType>()
+        return NativeCollector.Run(doc,_c => _c.OfClass(typeof(ViewFamilyType)).Cast<ViewFamilyType>()
             .FirstOrDefault(v => v.ViewFamily == family)
+)
             ?? throw Invalid($"No {family} ViewFamilyType exists in this document.");
     }
 
@@ -492,8 +495,9 @@ internal static class ViewDocumentationUpgradeService
                 throw Invalid("viewFamilyTypeId must refer to a ViewFamilyType.");
             return el as ViewFamilyType;
         }
-        return new FilteredElementCollector(doc).OfClass(typeof(ViewFamilyType)).Cast<ViewFamilyType>()
+        return NativeCollector.Run(doc,_c => _c.OfClass(typeof(ViewFamilyType)).Cast<ViewFamilyType>()
             .FirstOrDefault(v => v.ViewFamily is ViewFamily.Detail or ViewFamily.FloorPlan or ViewFamily.Section)
+)
             ?? throw Invalid("No callout-compatible ViewFamilyType exists in this document.");
     }
 
@@ -505,10 +509,12 @@ internal static class ViewDocumentationUpgradeService
             return doc.GetElement(id) is ViewFamilyType vft
                 ? vft : throw Invalid($"viewFamilyTypeId {id.Value} is not a ViewFamilyType.");
         }
-        return new FilteredElementCollector(doc).OfClass(typeof(ViewFamilyType)).Cast<ViewFamilyType>()
+        return NativeCollector.Run(doc,_c => _c.OfClass(typeof(ViewFamilyType)).Cast<ViewFamilyType>()
             .FirstOrDefault(v => v.ViewFamily == ViewFamily.Detail)
-            ?? new FilteredElementCollector(doc).OfClass(typeof(ViewFamilyType)).Cast<ViewFamilyType>()
+)
+            ?? NativeCollector.Run(doc,_c => _c.OfClass(typeof(ViewFamilyType)).Cast<ViewFamilyType>()
                 .FirstOrDefault(v => v.ViewFamily is ViewFamily.FloorPlan or ViewFamily.Section)
+)
             ?? throw Invalid("No callout-compatible ViewFamilyType exists in this document.");
     }
 }

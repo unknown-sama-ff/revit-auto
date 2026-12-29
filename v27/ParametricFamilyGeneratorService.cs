@@ -174,13 +174,14 @@ internal static class ParametricFamilyGeneratorService
 
             int alignedConstraintCount = 0;
             object? windowNativeEvidence = null;
+            object? foundationNativeEvidence = null;
             using (var tx = new Transaction(famDoc, "Generate Parametric Geometry"))
             {
                 tx.Start();
+                RevitTransactionRunner.Attach(tx,
+                    geomKind == "hollow_square_pile" || window ? FailurePolicyMode.StrictZeroWarnings : FailurePolicyMode.GuardedCommit);
                 if (window)
                 {
-                    tx.SetFailureHandlingOptions(tx.GetFailureHandlingOptions().SetFailuresPreprocessor(new RejectDoorWarnings())
-                        .SetClearAfterRollback(true).SetForcedModalHandling(true));
                     windowNativeEvidence = BuildHostedWindow(famDoc, widthFt, heightFt, depthFt, count,
                         geomKind == "hosted_smoke_awning", ParametricFamilyGeneratorRules.ReadWindowNormalOffsetMm(op));
                 }
@@ -193,7 +194,7 @@ internal static class ParametricFamilyGeneratorService
                     var family = famDoc.OwnerFamily;
                     if (family is null || family.FamilyCategory?.Id.Value != (long)BuiltInCategory.OST_GenericModel ||
                         family.FamilyPlacementType != FamilyPlacementType.OneLevelBased ||
-                        new FilteredElementCollector(famDoc).OfClass(typeof(GenericForm)).Any())
+                        NativeCollector.Run(famDoc,_c => _c.OfClass(typeof(GenericForm)).Any()))
                         throw Invalid("Use a blank non-hosted Generic Model family template for supports.");
                     var sp = SketchPlane.Create(famDoc, Plane.CreateByNormalAndOrigin(XYZ.BasisZ, XYZ.Zero));
                     var dw = frameWidthFt;
@@ -241,7 +242,7 @@ internal static class ParametricFamilyGeneratorService
                 }
                 else if (foundation)
                 {
-                    BuildStructuralFoundation(famDoc, op, geomKind, widthFt, depthFt, heightFt);
+                    foundationNativeEvidence=BuildStructuralFoundation(famDoc, op, geomKind, widthFt, depthFt, heightFt);
                 }
                 else
                 {
@@ -267,13 +268,14 @@ internal static class ParametricFamilyGeneratorService
                 if (tx.Commit() != TransactionStatus.Committed) throw Invalid("Family geometry transaction did not commit.");
             }
 
+            if(geomKind=="hollow_square_pile" && famDoc.GetWarnings().Count!=0)throw Invalid("Hollow pile family transaction left native warnings.");
             if (window && famDoc.GetWarnings().Count != 0) throw Invalid("Window transaction left native warnings.");
             famDoc.SaveAs(rfaPath, new SaveAsOptions { OverwriteExistingFile = !window && !foundation && geomKind != "mep_support_frame" });
             famDoc.Close(false);
             famDoc = null;
 
             string? supportChecksum=null;
-            if(window || geomKind=="mep_support_frame")
+            if(window || geomKind=="mep_support_frame" || geomKind=="hollow_square_pile")
             {
                 using var supportFile=File.OpenRead(rfaPath);
                 supportChecksum=Convert.ToHexString(SHA256.HashData(supportFile));
@@ -308,7 +310,7 @@ internal static class ParametricFamilyGeneratorService
                     nativeSupportSolidCount = geomKind == "mep_support_frame" ? (int?)(op.TryGetProperty("seismicBrace",out _) ? 4 : 3) : null,
                     seismicBrace = JsonDefaults.String(op,"seismicBrace"),
                     sha256 = supportChecksum,
-                    foundationNativeFlexVerified = foundation ? (bool?)true : null,
+                    foundationNativeFlexVerified = foundation ? (bool?)true : null, foundationNativeEvidence,
                     windowNativeEvidence,
                     materialParams = window ? new[] { "窗框材质", "玻璃材质" } : geomKind == "double_door" ? new[] { "门框材质", "门扇材质" } : foundation ? new[] { "FoundationConcrete" } : Array.Empty<string>(),
                     loadedIntoProject = loadedFamilyId.HasValue,
@@ -394,8 +396,8 @@ internal static class ParametricFamilyGeneratorService
             family = doc.Application.NewFamilyDocument(paths.Template) ?? throw Invalid("Could not create isolated coordination family.");
             if (family.OwnerFamily?.FamilyCategory?.Id.Value != (long)BuiltInCategory.OST_GenericModel ||
                 family.OwnerFamily.FamilyPlacementType != FamilyPlacementType.OneLevelBased ||
-                new FilteredElementCollector(family).OfClass(typeof(GenericForm)).Any() ||
-                new FilteredElementCollector(family).OfClass(typeof(ConnectorElement)).Any())
+                NativeCollector.Run(family,_c => _c.OfClass(typeof(GenericForm)).Any() ) ||
+                NativeCollector.Run(family,_c => _c.OfClass(typeof(ConnectorElement)).Any()))
                 throw Invalid("Coordination proxy requires a blank unhosted Generic Model template with no existing body or connectors.");
             Extrusion body;
             var auxiliaries=new List<Extrusion>();
@@ -403,6 +405,7 @@ internal static class ParametricFamilyGeneratorService
             using (var tx = new Transaction(family,"Generate standalone coordination envelope"))
             {
                 if (tx.Start() != TransactionStatus.Started) throw Invalid("Isolated coordination transaction could not start.");
+                RevitTransactionRunner.Attach(tx, FailurePolicyMode.StrictZeroWarnings);
                 if(hydrant)
                     family.OwnerFamily!.FamilyCategory = Category.GetCategory(family,BuiltInCategory.OST_PlumbingFixtures)
                         ?? throw Invalid("Native plumbing fixture category not found.");
@@ -448,7 +451,8 @@ internal static class ParametricFamilyGeneratorService
                 {
                     fm.Set(fm.AddParameter("CoordinationInletFace",GroupTypeId.IdentityData,SpecTypeId.String.Text,false),inletFace);
                     family.Regenerate();
-                    using var geometry=body.get_Geometry(new Options{ComputeReferences=true,DetailLevel=ViewDetailLevel.Fine});
+                    using var geomOpts = new Options { ComputeReferences = true, DetailLevel = ViewDetailLevel.Fine };
+                    using var geometry = body.get_Geometry(geomOpts);
                     var faces=geometry.OfType<Solid>().SelectMany(x=>x.Faces.Cast<Face>()).OfType<PlanarFace>()
                         .Where(x=>x.Reference!=null && x.FaceNormal.DotProduct(inletNormal)>.999999 && Math.Abs((inletCenter-x.Origin).DotProduct(inletNormal))<Mm(.1)).ToArray();
                     if(faces.Length!=1)throw Invalid("Cabinet requires one matching planar inlet face.");
@@ -475,7 +479,8 @@ internal static class ParametricFamilyGeneratorService
                 if(electrical)
                 {
                     family.Regenerate();
-                    using var geometry=body.get_Geometry(new Options{ComputeReferences=true,DetailLevel=ViewDetailLevel.Fine});
+                    using var geomOpts = new Options { ComputeReferences = true, DetailLevel = ViewDetailLevel.Fine };
+                    using var geometry = body.get_Geometry(geomOpts);
                     var z=surface?0:h/2;
                     var n=surface?-1:1;
                     var faces=geometry.OfType<Solid>().SelectMany(x=>x.Faces.Cast<Face>()).OfType<PlanarFace>()
@@ -493,10 +498,11 @@ internal static class ParametricFamilyGeneratorService
                 }
                 if (tx.Commit() != TransactionStatus.Committed) throw Invalid("Isolated coordination transaction did not commit.");
             }
-            var solids = new[]{body}.Concat(auxiliaries).SelectMany(b=>b.get_Geometry(new Options{DetailLevel=ViewDetailLevel.Fine})
+            using var fineOpts = new Options { DetailLevel = ViewDetailLevel.Fine };
+            var solids = new[]{body}.Concat(auxiliaries).SelectMany(b=>b.get_Geometry(fineOpts)
                 .OfType<Solid>()).Where(s=>s.Volume>0).ToArray();
             if (solids.Length != 1+auxiliaries.Count || Math.Abs(solids.Sum(x=>x.Volume)-w*d*h)>Math.Max(1e-10,w*d*h*1e-6) ||
-                new FilteredElementCollector(family).OfClass(typeof(ConnectorElement)).GetElementCount()!=(hydrant||electrical?1:0))
+                NativeCollector.Run(family,_c => _c.OfClass(typeof(ConnectorElement)).GetElementCount())!=(hydrant||electrical?1:0))
                 throw Invalid("Coordination envelope native solid or connector count did not verify.");
             if(hydrant && (inlet is null || !inlet.IsPrimary || inlet.Domain!=Domain.DomainPiping ||
                 inlet.Shape!=ConnectorProfileType.Round || inlet.Origin.DistanceTo(inletCenter)>Mm(.1) ||
@@ -611,7 +617,7 @@ internal static class ParametricFamilyGeneratorService
             if (family.OwnerFamily?.FamilyCategory?.Id.Value != (long)BuiltInCategory.OST_GenericModel ||
                 family.OwnerFamily.FamilyPlacementType is not (FamilyPlacementType.OneLevelBased or FamilyPlacementType.WorkPlaneBased))
                 throw Invalid("Sleeve requires an unhosted OneLevelBased or WorkPlaneBased Generic Model template.");
-            if (new FilteredElementCollector(family).OfClass(typeof(GenericForm)).Any())
+            if (NativeCollector.Run(family,_c => _c.OfClass(typeof(GenericForm)).Any()))
                 throw Invalid("Use a blank unhosted Generic Model family template without existing solid or void forms.");
             var owner = family.OwnerFamily;
             Extrusion outer;
@@ -619,6 +625,7 @@ internal static class ParametricFamilyGeneratorService
             using (var tx = new Transaction(family, "Create hollow penetration sleeve"))
             {
                 if (tx.Start() != TransactionStatus.Started) throw Invalid("Could not start sleeve family transaction.");
+                RevitTransactionRunner.Attach(tx, FailurePolicyMode.StrictZeroWarnings);
                 CheckFamilyFlag(owner, BuiltInParameter.FAMILY_WORK_PLANE_BASED, 1, true);
                 CheckFamilyFlag(owner, BuiltInParameter.FAMILY_ALWAYS_VERTICAL, 0, true);
                 CheckFamilyFlag(owner, BuiltInParameter.FAMILY_ALLOW_CUT_WITH_VOIDS, 0, true);
@@ -672,7 +679,7 @@ internal static class ParametricFamilyGeneratorService
                         foreach (var child in PhysicalSolids(instance.GetInstanceGeometry(), depth + 1)) yield return child;
                 }
             }
-            var geometryOptions = new Options { DetailLevel = ViewDetailLevel.Fine };
+            using var geometryOptions = new Options { DetailLevel = ViewDetailLevel.Fine };
             if (!combined.IsValidObject || !outer.IsValidObject)
                 throw Invalid("The committed family cut no longer resolves to its original Revit elements.");
             var solids = PhysicalSolids(combined.get_Geometry(geometryOptions)).ToArray();
@@ -799,7 +806,7 @@ internal static class ParametricFamilyGeneratorService
             throw Invalid("Foundation output already exists; overwrite is forbidden.");
     }
 
-    private static void BuildStructuralFoundation(Document famDoc, JsonElement op, string kind,
+    private static object? BuildStructuralFoundation(Document famDoc, JsonElement op, string kind,
         double widthFt, double depthFt, double heightFt)
     {
         if (famDoc.OwnerFamily?.FamilyCategory?.Id.Value != (long)BuiltInCategory.OST_StructuralFoundation ||
@@ -811,14 +818,25 @@ internal static class ParametricFamilyGeneratorService
         if (fm.CurrentType is null || string.IsNullOrWhiteSpace(fm.CurrentType.Name))
             throw Invalid("Failed to establish a named family type for the structural foundation family.");
         var round = kind == "round_pile";
-        var size = fm.AddParameter(round ? "PileLength" : "CapThickness", GroupTypeId.Geometry, SpecTypeId.Length, false);
+        var hollow=kind=="hollow_square_pile"?ParametricFamilyGeneratorRules.HollowPileSection(op):null;
+        if(hollow is not null && (NativeCollector.Run(famDoc,_c => _c.OfClass(typeof(GenericForm)).Any() ) ||
+            NativeCollector.Run(famDoc,_c => _c.OfClass(typeof(FamilyInstance)).Any() ) ||
+            NativeCollector.Run(famDoc,_c => _c.OfClass(typeof(ImportInstance)).Any() ) || NativeCollector.Run(famDoc,_c => _c.OfClass(typeof(DirectShape)).Any())))
+            throw Invalid("Hollow square piles require an empty isolated structural foundation RFT.");
+        var pile=round||hollow is not null;
+        var size = fm.AddParameter(pile ? "PileLength" : "CapThickness", GroupTypeId.Geometry, SpecTypeId.Length, false);
         var bottom = fm.AddParameter("FoundationBottomOffset", GroupTypeId.Geometry, SpecTypeId.Length, false);
         fm.Set(size, heightFt);
-        fm.SetFormula(bottom, round ? "-PileLength" : "-CapThickness");
+        fm.SetFormula(bottom, pile ? "-PileLength" : "-CapThickness");
+        if(hollow is not null)
+        {
+            fm.Set(fm.AddParameter("RA_PilePrestressedDesignIntent",GroupTypeId.IdentityData,SpecTypeId.String.Text,false),hollow.Prestressed?"prestressed":"non_prestressed");
+            fm.Set(fm.AddParameter("RA_PileReinforcementStatus",GroupTypeId.IdentityData,SpecTypeId.String.Text,false),"not modeled; no strand or reinforcement inferred");
+        }
 
         var materialName = JsonDefaults.String(op, "materialName") ?? "Concrete";
-        var material = new FilteredElementCollector(famDoc).OfClass(typeof(Material)).Cast<Material>()
-            .FirstOrDefault(m => string.Equals(m.Name, materialName, StringComparison.OrdinalIgnoreCase));
+        var material = NativeCollector.Run(famDoc,_c => _c.OfClass(typeof(Material)).Cast<Material>()
+            .FirstOrDefault(m => string.Equals(m.Name, materialName, StringComparison.OrdinalIgnoreCase)));
         if (material is null)
         {
             material = (Material)famDoc.GetElement(Material.Create(famDoc, materialName));
@@ -849,6 +867,24 @@ internal static class ParametricFamilyGeneratorService
             profile = new CurveArrArray();
             profile.Append(curves);
         }
+        else if(hollow is not null)
+        {
+            profile=BuildRectCurveArrArray(-widthFt/2,widthFt/2,-depthFt/2,depthFt/2);
+            var inner=new CurveArray();
+            if(hollow.HoleDiameterMm is double diameterMm)
+            {
+                var r=Mm(diameterMm)/2;
+                var first=Arc.Create(XYZ.Zero,r,0,Math.PI,XYZ.BasisX,XYZ.BasisY);
+                var second=Arc.Create(XYZ.Zero,r,Math.PI,2*Math.PI,XYZ.BasisX,XYZ.BasisY);
+                inner.Append(second.CreateReversed());inner.Append(first.CreateReversed());
+            }
+            else
+            {
+                var hole=Enumerable.Reverse(hollow.HoleVertices).Select(v=>new XYZ(Mm(v.X),Mm(v.Y),0)).ToArray();
+                for(int i=0;i<hole.Length;i++)inner.Append(Line.CreateBound(hole[i],hole[(i+1)%hole.Length]));
+            }
+            profile.Append(inner);
+        }
         else if (kind == "polygon_cap")
         {
             var vertices = ParametricFamilyGeneratorRules.FoundationProfile(op)
@@ -876,9 +912,10 @@ internal static class ParametricFamilyGeneratorService
         FamilyParameter? diameter = null;
         if (round)
         {
-            var plan = new FilteredElementCollector(famDoc).OfClass(typeof(ViewPlan)).Cast<ViewPlan>()
+            var plan = NativeCollector.Run(famDoc,_c => _c.OfClass(typeof(ViewPlan)).Cast<ViewPlan>()
                 .Where(v => !v.IsTemplate && v.ViewType == ViewType.FloorPlan)
                 .OrderBy(v => v.Id.Value).FirstOrDefault()
+)
                 ?? throw Invalid("No family floor plan exists for the native diameter constraint.");
             var arcs = extrusion.Sketch.GetAllElements().Select(famDoc.GetElement).OfType<ModelCurve>()
                 .Where(c => c.GeometryCurve is Arc).ToArray();
@@ -886,7 +923,7 @@ internal static class ParametricFamilyGeneratorService
                 throw Invalid("No model arc was found in the native pile extrusion sketch.");
 
             // Lock arc centers onto the template's orthogonal origin reference planes so flexing diameter never drifts center.
-            var refPlanes = new FilteredElementCollector(famDoc).OfClass(typeof(ReferencePlane)).Cast<ReferencePlane>().ToArray();
+            var refPlanes = NativeCollector.Run(famDoc,_c => _c.OfClass(typeof(ReferencePlane)).Cast<ReferencePlane>().ToArray());
             var centerLR = refPlanes.FirstOrDefault(rp => Math.Abs(rp.Normal.X) > 0.99 && Math.Abs(rp.BubbleEnd.X) < Mm(0.1));
             var centerFB = refPlanes.FirstOrDefault(rp => Math.Abs(rp.Normal.Y) > 0.99 && Math.Abs(rp.BubbleEnd.Y) < Mm(0.1));
 
@@ -902,7 +939,9 @@ internal static class ParametricFamilyGeneratorService
                              p.Definition?.Name?.Contains("\u4e2d\u5fc3\u6807\u8bb0", StringComparison.OrdinalIgnoreCase) == true));
                     centerParam?.Set(1);
                 }
-                var reference = arc.GeometryCurve.Reference ?? arc.get_Geometry(new Options { ComputeReferences = true })?
+                using var refOpts = new Options { ComputeReferences = true };
+                using var arcGeom = arc.GeometryCurve.Reference is null ? arc.get_Geometry(refOpts) : null;
+                var reference = arc.GeometryCurve.Reference ?? arcGeom?
                     .OfType<Arc>().Select(g => g.Reference).FirstOrDefault(r => r is not null)
                     ?? throw Invalid("Pile sketch arc is missing a native geometric reference.");
                 var label = famDoc.FamilyCreate.NewDiameterDimension(plan, reference, new XYZ(widthFt, 0, 0));
@@ -913,9 +952,11 @@ internal static class ParametricFamilyGeneratorService
             if (centerLR is not null && centerFB is not null)
             {
                 famDoc.Regenerate();
+                using var centerRefOpts = new Options { ComputeReferences = true, IncludeNonVisibleObjects = true };
                 foreach (var arc in arcs)
                 {
-                    var centerRef = arc.get_Geometry(new Options { ComputeReferences = true, IncludeNonVisibleObjects = true })?
+                    using var centerGeom = arc.get_Geometry(centerRefOpts);
+                    var centerRef = centerGeom?
                         .OfType<Point>().Select(pt => pt.Reference).FirstOrDefault(r => r is not null);
                     if (centerRef is not null)
                     {
@@ -928,6 +969,7 @@ internal static class ParametricFamilyGeneratorService
 
         // Flex and restore actual native geometry; never publish static-looking placeholder parameters.
         const double toleranceMm = 0.1;
+        object? hollowEvidence=null;
         void Verify(string stage, double expectedHeight, double expectedDiameter)
         {
             famDoc.Regenerate();
@@ -942,7 +984,8 @@ internal static class ParametricFamilyGeneratorService
             {
                 // Verify analytic cylindrical faces directly (avoiding Revit's coarse mesh tessellation bias on get_BoundingBox).
                 var cylFaces = new List<CylindricalFace>();
-                var geom = extrusion.get_Geometry(new Options { DetailLevel = ViewDetailLevel.Fine });
+                using var cylOpts = new Options { DetailLevel = ViewDetailLevel.Fine };
+                using var geom = extrusion.get_Geometry(cylOpts);
                 if (geom is not null)
                 {
                     foreach (var obj in geom)
@@ -979,6 +1022,7 @@ internal static class ParametricFamilyGeneratorService
                     && Math.Abs(extent.Max.Y - maxY) <= Mm(toleranceMm);
                 xyDiag = $"boundsMm=[X:{extent.Min.X * 304.8:F2}..{extent.Max.X * 304.8:F2}, Y:{extent.Min.Y * 304.8:F2}..{extent.Max.Y * 304.8:F2}]";
             }
+            if(hollow is not null)hollowEvidence=VerifyHollowPileSolid(extrusion,hollow,expectedHeight);
             if (!zOk || !xyOk || !matOk)
                 throw Invalid(
                     $"Foundation native geometry or concrete binding failed at '{stage}' " +
@@ -994,6 +1038,60 @@ internal static class ParametricFamilyGeneratorService
         fm.Set(size, heightFt);
         if (diameter is not null) fm.Set(diameter, widthFt);
         Verify("restored", heightFt, widthFt);
+        return hollowEvidence;
+    }
+
+    private static object VerifyHollowPileSolid(Extrusion extrusion,ParametricFamilyGeneratorRules.HollowPileProfile section,double lengthFt)
+    {
+        const double toleranceMm=.1;
+        double tolerance=Mm(toleranceMm);
+        using var options=new Options{DetailLevel=ViewDetailLevel.Fine,IncludeNonVisibleObjects=true};
+        using var geometry=extrusion.get_Geometry(options);
+        var solids=geometry?.OfType<Solid>().Where(s=>s.Volume>1e-10).ToArray()??[];
+        if(solids.Length!=1)throw Invalid("Hollow pile must have one native concrete solid with a true through-hole.");
+        var solid=solids[0];var net=solid.Volume*Math.Pow(.3048,3);var theoretical=section.VolumeM3(JsonDefaults.InternalToMm(lengthFt));
+        if(!double.IsFinite(net)||Math.Abs(net-theoretical)>Math.Max(1e-6,theoretical*.0005))
+            throw Invalid("Hollow pile native net volume does not match the evidenced square minus inner hole.");
+        var caps=solid.Faces.Cast<Face>().OfType<PlanarFace>().Where(f=>Math.Abs(f.FaceNormal.Z)>.999999).ToArray();
+        if(caps.Length!=2 || !caps.Any(f=>Math.Abs(f.Origin.Z)<=tolerance)||!caps.Any(f=>Math.Abs(f.Origin.Z+lengthFt)<=tolerance))
+            throw Invalid("The actual pile solid must have top at 0 and bottom at minus the native PileLength.");
+        var half=section.SideMm/2;
+        (double X,double Y)[] square=[(-half,-half),(half,-half),(half,half),(-half,half)];
+        bool MatchLines(Curve[] curves,(double X,double Y)[] vertices)
+        {
+            if(curves.Length!=vertices.Length||curves.Any(c=>c is not Line {IsBound:true}))return false;
+            bool At(XYZ p,(double X,double Y) v)=>Math.Abs(p.X-Mm(v.X))<=tolerance&&Math.Abs(p.Y-Mm(v.Y))<=tolerance;
+            return Enumerable.Range(0,vertices.Length).All(i=>curves.Count(c=>
+                (At(c.GetEndPoint(0),vertices[i])&&At(c.GetEndPoint(1),vertices[(i+1)%vertices.Length]))||
+                (At(c.GetEndPoint(1),vertices[i])&&At(c.GetEndPoint(0),vertices[(i+1)%vertices.Length])))==1);
+        }
+        bool MatchHole(Curve[] curves)
+        {
+            if(section.HoleDiameterMm is not double diameter)return MatchLines(curves,section.HoleVertices);
+            var radius=Mm(diameter)/2;
+            return curves.Length>=1 && curves.All(c=>c is Arc a && Math.Abs(a.Radius-radius)<=tolerance &&
+                Math.Abs(a.Center.X)<=tolerance && Math.Abs(a.Center.Y)<=tolerance) &&
+                Math.Abs(curves.Sum(c=>c is Arc {IsBound:false}?2*Math.PI*radius:c.Length)-2*Math.PI*radius)<=tolerance*2;
+        }
+        foreach(var face in caps)
+        {
+            var loops=face.GetEdgesAsCurveLoops().Select(l=>l.ToArray()).ToArray();
+            if(loops.Length!=2||loops.Count(l=>MatchLines(l,square))!=1||loops.Count(MatchHole)!=1)
+                throw Invalid("Hollow pile cap did not read back the exact outer square and inner through-hole loop.");
+        }
+        if(section.HoleDiameterMm is double dmm)
+        {
+            var cylinders=solid.Faces.Cast<Face>().OfType<CylindricalFace>().ToArray();var radius=Mm(dmm)/2;
+            if(cylinders.Length==0||cylinders.Any(c=>Math.Abs(c.Axis.Z)<.999999||Math.Abs(c.Origin.X)>tolerance||
+                Math.Abs(c.Origin.Y)>tolerance||Math.Abs(c.get_Radius(0).GetLength()-radius)>tolerance||
+                Math.Abs(c.get_Radius(1).GetLength()-radius)>tolerance))
+                throw Invalid("Native internal cylindrical faces did not match the measured circular hole.");
+        }
+        return new {outerSideMm=section.SideMm,holeDiameterMm=section.HoleDiameterMm,
+            holeProfileMm=section.HoleVertices.Select(v=>new{xMm=v.X,yMm=v.Y}).ToArray(),
+            pileLengthMm=JsonDefaults.InternalToMm(lengthFt),netSectionAreaMm2=section.NetAreaMm2,theoreticalNetVolumeM3=theoretical,nativeNetVolumeM3=net,
+            nativeThroughHoleVerified=true,pilePrestressedDesignIntent=section.Prestressed,reinforcementModeled=false,
+            crossSectionFixed=true,nativeLengthParameter="PileLength",capacityVerified=false};
     }
 
     // Exact-size hosted family. Frame/sash geometry is generated only in a fresh RFA.
@@ -1003,14 +1101,14 @@ internal static class ParametricFamilyGeneratorService
         var owner = d.OwnerFamily;
         if (owner?.FamilyCategory?.Id.Value != (long)BuiltInCategory.OST_Windows ||
             owner.FamilyPlacementType != FamilyPlacementType.OneLevelBasedHosted ||
-            new FilteredElementCollector(d).OfClass(typeof(GenericForm)).Any() ||
-            new FilteredElementCollector(d).OfClass(typeof(FamilyInstance)).Any() ||
-            new FilteredElementCollector(d).OfClass(typeof(ImportInstance)).Any() ||
-            new FilteredElementCollector(d).OfClass(typeof(DirectShape)).Any() ||
-            new FilteredElementCollector(d).OfClass(typeof(CurveElement)).Cast<CurveElement>()
-                .Any(c => c.CurveElementType is CurveElementType.SymbolicCurve))
+            NativeCollector.Run(d,_c => _c.OfClass(typeof(GenericForm)).Any() ) ||
+            NativeCollector.Run(d,_c => _c.OfClass(typeof(FamilyInstance)).Any() ) ||
+            NativeCollector.Run(d,_c => _c.OfClass(typeof(ImportInstance)).Any() ) ||
+            NativeCollector.Run(d,_c => _c.OfClass(typeof(DirectShape)).Any() ) ||
+            NativeCollector.Run(d,_c => _c.OfClass(typeof(CurveElement)).Cast<CurveElement>()
+                .Any(c => c.CurveElementType is CurveElementType.SymbolicCurve)))
             throw Invalid("Use an empty wall-hosted window template without sample bodies or plan symbols.");
-        var walls = new FilteredElementCollector(d).OfClass(typeof(Wall)).Cast<Wall>().ToArray();
+        var walls = NativeCollector.Run(d,_c => _c.OfClass(typeof(Wall)).Cast<Wall>().ToArray());
         if (walls.Length != 1)
             throw new BridgeException(walls.Length == 0 ? "window_host_missing" : "window_host_ambiguous",
                 "A window template must contain exactly one prototype wall.");
@@ -1032,7 +1130,8 @@ internal static class ParametricFamilyGeneratorService
         Size(BuiltInParameter.WINDOW_WIDTH, "宽度", "Width", width);
         d.Regenerate();
 
-        var cut = new FilteredElementCollector(d).OfClass(typeof(Opening)).Cast<Opening>().SingleOrDefault()
+        var cut = NativeCollector.Run(d,_c => _c.OfClass(typeof(Opening)).Cast<Opening>().SingleOrDefault()
+)
             ?? throw Invalid("The template must supply exactly one native opening.");
         if (cut.Host?.Id != wall.Id) throw Invalid("The native opening is not bound to the prototype wall.");
         var bounds = cut.get_BoundingBox(null) ?? throw Invalid("Native window aperture unavailable.");
@@ -1040,8 +1139,8 @@ internal static class ParametricFamilyGeneratorService
             throw Invalid("The native aperture does not match the required width and height.");
 
         static double ToMm(double ft) => JsonDefaults.InternalToMm(ft);
-        var centers = new FilteredElementCollector(d).OfClass(typeof(ReferencePlane)).Cast<ReferencePlane>()
-            .Where(IsHostedWindowCenter).ToArray();
+        var centers = NativeCollector.Run(d,_c => _c.OfClass(typeof(ReferencePlane)).Cast<ReferencePlane>()
+            .Where(IsHostedWindowCenter).ToArray());
         var inside = ReadHostedWindowFaces(wall, ShellLayerType.Interior);
         var outside = ReadHostedWindowFaces(wall, ShellLayerType.Exterior);
         var resolution = ParametricFamilyGeneratorRules.ResolveWindowCenter(
@@ -1052,9 +1151,10 @@ internal static class ParametricFamilyGeneratorService
             throw new BridgeException("window_host_thickness_unverified",
                 "The measured wall shell separation does not equal the native prototype wall thickness.");
 
-        var plan = new FilteredElementCollector(d).OfClass(typeof(ViewPlan)).Cast<ViewPlan>()
+        var plan = NativeCollector.Run(d,_c => _c.OfClass(typeof(ViewPlan)).Cast<ViewPlan>()
             .Where(v => !v.IsTemplate && v.ViewType == ViewType.FloorPlan && v.GenLevel is not null)
             .OrderBy(v => v.Id.Value).FirstOrDefault()
+)
             ?? throw new BridgeException("window_center_view_missing", "A native family plan with a level is required to constrain the window.");
         var planSketch = SketchPlane.Create(d, plan.GenLevel.Id);
         var symbolZ = planSketch.GetPlane().Origin.Z;
@@ -1486,11 +1586,6 @@ internal static class ParametricFamilyGeneratorService
 
     // Exact-size, isolated RFA like a hosted window. The template provides the ONLY native wall cut.
     // A schedule rating is design intent, never a certified product or editable fire-rating claim.
-    private sealed class RejectDoorWarnings : IFailuresPreprocessor
-    {
-        public FailureProcessingResult PreprocessFailures(FailuresAccessor accessor) =>
-            accessor.GetFailureMessages().Count == 0 ? FailureProcessingResult.Continue : FailureProcessingResult.ProceedWithRollBack;
-    }
 
     private static OperationReceipt ExecuteSpecialtyDoor(Document project, JsonElement op)
     {
@@ -1503,12 +1598,15 @@ internal static class ParametricFamilyGeneratorService
         var hinge = JsonDefaults.String(op, "hingeSide") ?? "left";
         var swing = JsonDefaults.String(op, "swingDirection") ?? "positive";
         var scheduledFireClass = JsonDefaults.String(op, "fireClass");
+        var sliding = intent == "sliding" ? ParametricFamilyGeneratorRules.ReadSlidingDoor(op) : null;
+        object? slidingEvidence = null;
         var description = intent switch
         {
             "steel_fire_coordination" => $"钢质防火门（图示{scheduledFireClass}级）",
             "steel_exterior" => "钢质外门",
             "frosted_shower" => "磨砂玻璃淋浴间门",
             "accessible_swing" => "无障碍平开门",
+            "sliding" => "水平多轨金属框玻璃推拉门",
             _ => throw Invalid("Unsupported door intent.")
         };
         double Size(string key) => Mm(PlanRules.Number(op, key));
@@ -1529,30 +1627,31 @@ internal static class ParametricFamilyGeneratorService
                 throw Invalid("Expected native Doors or an empty wall-based Generic Model RFT.");
             if (owner.FamilyPlacementType != FamilyPlacementType.OneLevelBasedHosted)
                 throw Invalid("Door RFT placement mismatch: expected OneLevelBasedHosted, got " + owner.FamilyPlacementType + ".");
-            var prototype = new FilteredElementCollector(d).OfClass(typeof(Wall)).Cast<Wall>().SingleOrDefault()
+            var prototype = NativeCollector.Run(d,_c => _c.OfClass(typeof(Wall)).Cast<Wall>().SingleOrDefault()
+)
                 ?? throw Invalid("Door RFT must have one prototype wall.");
-            if (new FilteredElementCollector(d).OfClass(typeof(FamilyInstance)).Any() ||
-                new FilteredElementCollector(d).OfClass(typeof(ImportInstance)).Any() ||
-                new FilteredElementCollector(d).OfClass(typeof(DirectShape)).Any())
+            if (NativeCollector.Run(d,_c => _c.OfClass(typeof(FamilyInstance)).Any() ) ||
+                NativeCollector.Run(d,_c => _c.OfClass(typeof(ImportInstance)).Any() ) ||
+                NativeCollector.Run(d,_c => _c.OfClass(typeof(DirectShape)).Any()))
                 throw Invalid("Door RFT contains nested or imported geometry; use a native stand-alone template.");
             // Stock door templates may carry example solids or plan graphics.
             // These are disposable ONLY in this freshly created family document.
-            var seedForms = new FilteredElementCollector(d).OfClass(typeof(GenericForm)).ToElementIds();
-            var seedCurves = new FilteredElementCollector(d).OfClass(typeof(CurveElement)).Cast<CurveElement>()
-                .Where(c => c.CurveElementType == CurveElementType.SymbolicCurve).Select(c => c.Id).ToArray();
+            var seedForms = NativeCollector.Run(d,_c => _c.OfClass(typeof(GenericForm)).ToElementIds());
+            var seedCurves = NativeCollector.Run(d,_c => _c.OfClass(typeof(CurveElement)).Cast<CurveElement>()
+                .Where(c => c.CurveElementType == CurveElementType.SymbolicCurve).Select(c => c.Id).ToArray());
             var seedIds = seedForms.Concat(seedCurves).ToHashSet();
             var fm = d.FamilyManager;
             var forms = new List<(Extrusion Shape, FamilyParameter Binding, ElementId Material)>();
             var materialNames = new List<string>();
-            var cut = new FilteredElementCollector(d).OfClass(typeof(Opening)).Cast<Opening>().SingleOrDefault();
+            var cut = NativeCollector.Run(d,_c => _c.OfClass(typeof(Opening)).Cast<Opening>().SingleOrDefault());
             if (fromEmptyWallTemplate && (cut is not null || seedIds.Count != 0 ||
-                new FilteredElementCollector(d).OfClass(typeof(CurveElement)).Cast<CurveElement>()
-                    .Any(c => c.CurveElementType == CurveElementType.ModelCurve)))
+                NativeCollector.Run(d,_c => _c.OfClass(typeof(CurveElement)).Cast<CurveElement>()
+                    .Any(c => c.CurveElementType == CurveElementType.ModelCurve))))
                 throw Invalid("The wall-based Generic Model RFT must be genuinely empty; nothing will be removed.");
             if (!fromEmptyWallTemplate && cut is null) throw Invalid("Missing native door opening.");
             if (cut?.Host is { } h0 && h0.Id != prototype.Id)
                 throw Invalid("Door RFT opening does not belong to its prototype wall.");
-            var referenceIds = new FilteredElementCollector(d).OfClass(typeof(ReferencePlane)).ToElementIds().ToHashSet();
+            var referenceIds = NativeCollector.Run(d,_c => _c.OfClass(typeof(ReferencePlane)).ToElementIds().ToHashSet());
             var protectedIds = (cut?.GetDependentElements(null) ?? new List<ElementId>())
                 .Where(id => d.GetElement(id) is not GenericForm && !seedIds.Contains(id)).Append(prototype.Id).Append(cut?.Id ?? ElementId.InvalidElementId)
                 .Concat(referenceIds).ToHashSet();
@@ -1563,7 +1662,8 @@ internal static class ParametricFamilyGeneratorService
                     if (!protectedIds.Contains(child) && d.GetElement(child) is (Sketch or SketchPlane or ModelCurve) &&
                         removableIds.Add(child)) remainingSeeds.Enqueue(child);
             var sampleDimensionIds = new HashSet<ElementId>();
-            foreach (var dimension in new FilteredElementCollector(d).OfClass(typeof(Dimension)).Cast<Dimension>())
+            using (var _fec = new FilteredElementCollector(d))
+            foreach (var dimension in _fec.OfClass(typeof(Dimension)).Cast<Dimension>())
             {
                 if (protectedIds.Contains(dimension.Id) || !dimension.AreReferencesAvailable) continue;
                 var refs = dimension.References?.Cast<Reference>().Select(r => r.ElementId).Distinct().ToArray() ?? [];
@@ -1586,8 +1686,7 @@ internal static class ParametricFamilyGeneratorService
             using (var tx = new Transaction(d, "Build isolated scheduled door"))
             {
                 tx.Start();
-                tx.SetFailureHandlingOptions(tx.GetFailureHandlingOptions().SetFailuresPreprocessor(new RejectDoorWarnings())
-                    .SetClearAfterRollback(true).SetForcedModalHandling(true));
+                RevitTransactionRunner.Attach(tx, FailurePolicyMode.StrictZeroWarnings);
                 if (seedIds.Count > 0)
                 {
                     var removed = d.Delete(seedIds.ToList());
@@ -1604,9 +1703,9 @@ internal static class ParametricFamilyGeneratorService
                     }
                     removedSampleDimensions = removed.Count(sampleDimensionIds.Contains);
                     d.Regenerate();
-                    if (new FilteredElementCollector(d).OfClass(typeof(GenericForm)).Any() ||
-                        new FilteredElementCollector(d).OfClass(typeof(CurveElement)).Cast<CurveElement>()
-                            .Any(c => c.CurveElementType == CurveElementType.SymbolicCurve))
+                    if (NativeCollector.Run(d,_c => _c.OfClass(typeof(GenericForm)).Any() ) ||
+                        NativeCollector.Run(d,_c => _c.OfClass(typeof(CurveElement)).Cast<CurveElement>()
+                            .Any(c => c.CurveElementType == CurveElementType.SymbolicCurve)))
                         throw Invalid("Door RFT still contains preexisting geometry.");
                 }
                 if (fromEmptyWallTemplate)
@@ -1665,9 +1764,16 @@ internal static class ParametricFamilyGeneratorService
                 }
                 var frosted = intent == "frosted_shower";
                 var plain = intent == "accessible_swing";
-                var jamb = Finish("门框材质", frosted ? "RA_淋浴门金属框" : plain ? "RA_无障碍门框示意" : "RA_钢门框", new Color(76,84,94), 0);
-                var panel = Finish("门扇材质", frosted ? "RA_淋浴门磨砂玻璃" : plain ? "RA_无障碍门扇示意" : "RA_钢门扇",
+                var jamb = Finish("门框材质", sliding is not null ? "RA_推拉门金属框示意" : frosted ? "RA_淋浴门金属框" : plain ? "RA_无障碍门框示意" : "RA_钢门框", new Color(76,84,94), 0);
+                var panel = Finish("门扇材质", sliding is not null ? "RA_推拉门金属扇框示意" : frosted ? "RA_淋浴门磨砂玻璃" : plain ? "RA_无障碍门扇示意" : "RA_钢门扇",
                     frosted ? new Color(182,204,210) : plain ? new Color(205,188,169) : new Color(148,155,163), frosted ? 28 : 0);
+                if (sliding is not null)
+                {
+                    var glass = Finish("玻璃材质","RA_推拉门玻璃示意",new Color(145,186,203),65);
+                    slidingEvidence = BuildSlidingDoorGeometry(d,prototype,aperture,w,h,depth,frame,thick,frameOffsetMm,sliding,fm,jamb,panel,glass,forms);
+                }
+                else
+                {
                 var sp = SketchPlane.Create(d, Plane.CreateByNormalAndOrigin(XYZ.BasisZ, XYZ.Zero));
                 void Part(double l, double r, double z, double top, double t, (FamilyParameter Binding, ElementId Material) finish)
                 {
@@ -1692,18 +1798,19 @@ internal static class ParametricFamilyGeneratorService
                     d.FamilyCreate.NewSymbolicCurve(Line.CreateBound(pivot, pivot+opened), sp);
                     d.FamilyCreate.NewSymbolicCurve(Arc.Create(pivot+closed, pivot+opened, pivot+(closed+opened)/Math.Sqrt(2)), sp);
                 }
+                }
                 if (tx.Commit() != TransactionStatus.Committed) throw Invalid("Specialty door transaction rolled back.");
             }
 
             _ = Aperture();
             if (owner.FamilyCategory?.Id.Value != (long)BuiltInCategory.OST_Doors ||
                 owner.FamilyPlacementType != FamilyPlacementType.OneLevelBasedHosted ||
-                !new FilteredElementCollector(d).OfClass(typeof(Opening)).ToElementIds().SequenceEqual(new[] { cut!.Id }))
+                !NativeCollector.Run(d,_c => _c.OfClass(typeof(Opening)).ToElementIds().SequenceEqual(new[] { cut!.Id })))
                 throw Invalid("Door category, host placement, or exact opening failed final readback.");
-            if (!new FilteredElementCollector(d).OfClass(typeof(GenericForm)).ToElementIds()
-                .ToHashSet().SetEquals(forms.Select(x => x.Shape.Id)) ||
-                new FilteredElementCollector(d).OfClass(typeof(CurveElement)).Cast<CurveElement>()
-                    .Count(c => c.CurveElementType == CurveElementType.SymbolicCurve) != 2 * leaves)
+            if (!NativeCollector.Run(d,_c => _c.OfClass(typeof(GenericForm)).ToElementIds()
+                .ToHashSet().SetEquals(forms.Select(x => x.Shape.Id))) ||
+                NativeCollector.Run(d,_c => _c.OfClass(typeof(CurveElement)).Cast<CurveElement>()
+                    .Count(c => c.CurveElementType == CurveElementType.SymbolicCurve) ) != (sliding is null ? 2 * leaves : leaves))
                 throw Invalid("Door RFA contains geometry other than the generated frame and leaves.");
             foreach (var (shape, binding, material) in forms)
             {
@@ -1722,12 +1829,12 @@ internal static class ParametricFamilyGeneratorService
             return new([],[]) { Evidence = new
             {
                 geometryKind = "hosted_specialty_door", familyCategory = "OST_Doors", familyName = name,
-                doorIntent = intent, scheduledFireClass, leafCount = leaves, hingeSide = leaves == 1 ? hinge : null, swingDirection = swing,
+                doorIntent = intent, scheduledFireClass, leafCount = leaves, hingeSide = sliding is null && leaves == 1 ? hinge : null, swingDirection = sliding is null ? swing : null, slidingEvidence,
                 coordinationOnly = true, certificationVerified = false, fixedSize = true,
                 nativeOpeningVerified = true, authoredOpeningFromEmptyTemplate = fromEmptyWallTemplate, frameNormalOffsetMm = frameOffsetMm,
                 nativeFormCount = forms.Count, removedTemplateFormCount = seedForms.Count,
                 removedTemplateSymbolicCurveCount = seedCurves.Length, removedTemplateSampleDimensionCount = removedSampleDimensions,
-                materialParams = new[] { "门框材质", "门扇材质" },
+                materialParams = sliding is null ? new[] { "门框材质", "门扇材质" } : new[] { "门框材质", "门扇材质", "玻璃材质" },
                 materialNames, projectAppearanceSyncRequired = true, savedRfaPath = output, sha256 = hash, loadedIntoProject = false
             }};
         }
@@ -1736,6 +1843,182 @@ internal static class ParametricFamilyGeneratorService
             if (family is not null) { try { family.Close(false); } catch { } }
             try { Directory.Delete(dir, recursive:true); } catch { }
         }
+    }
+
+    // Isolated fixed-size coordination family: closed leaf geometry on distinct real X-parallel
+    // tracks, not a swing arc or a certified operating product. Explicit directions are recorded
+    // in native type metadata. The native plan shows each track/closed leaf without swing graphics.
+    private static object BuildSlidingDoorGeometry(Document d, Wall wall, BoundingBoxXYZ bounds,
+        double width,double height,double depth,double frame,double thick,double offsetMm,
+        ParametricFamilyGeneratorRules.SlidingDoorLayout layout,FamilyManager fm,
+        (FamilyParameter Binding,ElementId Material) jamb,(FamilyParameter Binding,ElementId Material) panel,
+        (FamilyParameter Binding,ElementId Material) glass,List<(Extrusion Shape,FamilyParameter Binding,ElementId Material)> forms)
+    {
+        if(wall.Location is not LocationCurve {Curve:Line {IsBound:true} axis} ||
+            Math.Abs(axis.Direction.DotProduct(XYZ.BasisX))<.999999 ||
+            Math.Abs(wall.Orientation.DotProduct(XYZ.BasisY))<.999999)
+            throw Invalid("Sliding door template must have the native prototype wall along X.");
+        static double ToMm(double ft)=>JsonDefaults.InternalToMm(ft);
+        var exterior=wall.Orientation.Normalize();
+        var inside=ReadHostedWindowFaces(wall,ShellLayerType.Interior);
+        var outside=ReadHostedWindowFaces(wall,ShellLayerType.Exterior);
+        var centers=NativeCollector.Run(d,_c => _c.OfClass(typeof(ReferencePlane)).Cast<ReferencePlane>().Where(IsHostedWindowCenter).ToArray());
+        var resolution=ParametricFamilyGeneratorRules.ResolveWindowCenter(inside.Select(f=>f.StationMm).ToArray(),outside.Select(f=>f.StationMm).ToArray(),
+            centers.Select(p=>new WindowCenterCandidate(ToMm(p.GetPlane().Origin.DotProduct(exterior)),p.Normal.Normalize().DotProduct(exterior))).ToArray(),offsetMm);
+        if(Math.Abs(outside.Max(f=>f.StationMm)-inside.Min(f=>f.StationMm)-ToMm(wall.Width))>.1)
+            throw Invalid("Door prototype wall faces do not verify its native thickness.");
+        var plan=NativeCollector.Run(d,_c => _c.OfClass(typeof(ViewPlan)).Cast<ViewPlan>()
+            .Where(v=>!v.IsTemplate&&v.ViewType==ViewType.FloorPlan&&v.GenLevel is not null).OrderBy(v=>v.Id.Value).FirstOrDefault()
+)
+            ?? throw Invalid("Sliding door requires a native level plan for track/reference constraints.");
+        var planSketch=SketchPlane.Create(d,plan.GenLevel.Id);
+        var symbolZ=planSketch.GetPlane().Origin.Z;
+        double Y(double station)=>Mm(station)*Math.Sign(exterior.Y);
+        ReferencePlane NewDatum(string name,double station)
+        {
+            var y=Y(station);
+            var datum=d.FamilyCreate.NewReferencePlane(new XYZ(bounds.Min.X-width,y,symbolZ),new XYZ(bounds.Max.X+width,y,symbolZ),XYZ.BasisZ,plan);
+            datum.Name=name;
+            var origin=datum.get_Parameter(BuiltInParameter.DATUM_PLANE_DEFINES_ORIGIN);
+            if(origin is {StorageType:StorageType.Integer} && origin.AsInteger()!=0&&(origin.IsReadOnly||!origin.Set(0)))
+                throw Invalid("Sliding door datum may not redefine the family insertion origin.");
+            d.Regenerate();
+            return datum;
+        }
+        Line DimensionLine(double a,double b,double x)=>Line.CreateBound(new XYZ(x,Math.Min(Y(a),Y(b))-Mm(40),symbolZ),
+            new XYZ(x,Math.Max(Y(a),Y(b))+Mm(40),symbolZ));
+        Dimension? eq=null;
+        var center=resolution.CreateCenterReference?NewDatum("RA_SlidingDoorCenter",resolution.HostCenterMm):centers.Single();
+        if(resolution.CreateCenterReference)
+        {
+            var refs=new ReferenceArray();refs.Append(inside.Single().NativeReference);refs.Append(center.GetReference());refs.Append(outside.Single().NativeReference);
+            eq=d.FamilyCreate.NewDimension(plan,DimensionLine(inside[0].StationMm,outside[0].StationMm,bounds.Max.X+Mm(150)),refs);
+            eq.AreSegmentsEqual=true;
+            d.Regenerate();
+            if(!eq.AreSegmentsEqual||eq.References.Size!=3||eq.Segments.Size!=2) throw Invalid("Sliding door host midpoint EQ did not survive regeneration.");
+        }
+        Dimension LockOffset(ReferencePlane parent,ReferencePlane child,double a,double b,double x)
+        {
+            var refs=new ReferenceArray();refs.Append(parent.GetReference());refs.Append(child.GetReference());
+            var dim=d.FamilyCreate.NewDimension(plan,DimensionLine(a,b,x),refs);
+            dim.IsLocked=true;d.Regenerate();
+            if(!dim.IsLocked||dim.References.Size!=2) throw Invalid("Sliding door track offset did not lock.");
+            return dim;
+        }
+        var frameDatum=center;
+        Dimension? setback=null;
+        if(Math.Abs(offsetMm)>1e-9)
+        {
+            frameDatum=NewDatum("RA_SlidingDoorSetback",resolution.FrameCenterMm);
+            setback=LockOffset(center,frameDatum,resolution.HostCenterMm,resolution.FrameCenterMm,bounds.Max.X+Mm(250));
+        }
+        var framePlane=SketchPlane.Create(d,frameDatum.Id);
+        if(Math.Abs(framePlane.GetPlane().Normal.Normalize().DotProduct(exterior))<.999999) throw Invalid("Sliding door frame datum is not parallel to host.");
+        var planeY=framePlane.GetPlane().Origin.Y;
+        var normalSign=Math.Sign(framePlane.GetPlane().Normal.DotProduct(exterior));
+        // Each extrusion is attached to the SAME moving vertical native datum; thickness offsets
+        // encode each explicitly specified track without depending on the wall opening AABB Y.
+        var extents=new List<(Extrusion Shape,double Station,double Thick)>();
+        void Part(double l,double r,double z,double top,double t,double station,(FamilyParameter Binding,ElementId Material) finish)
+        {
+            if(r-l<Mm(1)||top-z<Mm(1))throw Invalid("Sliding frame/leaf profile degenerated.");
+            XYZ[] pts=[new(l,planeY,z),new(r,planeY,z),new(r,planeY,top),new(l,planeY,top)];
+            var ring=new CurveArray();for(int i=0;i<pts.Length;i++)ring.Append(Line.CreateBound(pts[i],pts[(i+1)%pts.Length]));
+            var profile=new CurveArrArray();profile.Append(ring);
+            var shape=d.FamilyCreate.NewExtrusion(true,profile,framePlane,t);
+            var offset=Mm(station)*normalSign;
+            shape.StartOffset=offset-t/2;shape.EndOffset=offset+t/2;
+            fm.AssociateElementParameterToFamilyParameter(shape.get_Parameter(BuiltInParameter.MATERIAL_ID_PARAM),finish.Binding);
+            forms.Add((shape,finish.Binding,finish.Material));extents.Add((shape,station,t));
+        }
+        var x0=bounds.Min.X;var x1=bounds.Max.X;var sill=Mm(layout.TrackHeightMm);
+        Part(x0,x0+frame,0,height-frame,depth,0,jamb);
+        Part(x1-frame,x1,0,height-frame,depth,0,jamb);
+        Part(x0,x1,height-frame,height,depth,0,jamb);
+        // Track sill is an explicitly sized coordination frame, not a guessed threshold detail.
+        Part(x0+frame,x1-frame,0,sill/2,depth,0,jamb);
+        for(int rail=0;rail<layout.TrackCount;rail++)
+            Part(x0+frame,x1-frame,sill/2,sill,thick,(rail-(layout.TrackCount-1)/2d)*layout.TrackSpacingMm,jamb);
+        var trackPlanes=new Dictionary<int,ReferencePlane>();
+        var locks=new List<Dimension>();
+        for(int track=0;track<layout.TrackCount;track++)
+        {
+            var relative=(track-(layout.TrackCount-1)/2d)*layout.TrackSpacingMm;
+            if(Math.Abs(relative)<1e-9){trackPlanes.Add(track,frameDatum);continue;}
+            var absolute=resolution.FrameCenterMm+relative;
+            var datum=NewDatum("RA_SlidingDoorTrack_"+track,absolute);
+            locks.Add(LockOffset(frameDatum,datum,resolution.FrameCenterMm,absolute,bounds.Max.X+Mm(350+100*track)));
+            trackPlanes.Add(track,datum);
+        }
+        var symbols=new List<(SymbolicCurve Symbol,double Station)>();
+        foreach(var leaf in layout.Leaves)
+        {
+            var l=x0+Mm(leaf.LeftMm);var r=x0+Mm(leaf.RightMm);var low=sill;var high=height-frame;
+            Part(l,r,low,low+frame,thick,leaf.StationMm,panel);
+            Part(l,r,high-frame,high,thick,leaf.StationMm,panel);
+            Part(l,l+frame,low+frame,high-frame,thick,leaf.StationMm,panel);
+            Part(r-frame,r,low+frame,high-frame,thick,leaf.StationMm,panel);
+            Part(l+frame,r-frame,low+frame,high-frame,Mm(layout.GlassThicknessMm),leaf.StationMm,glass);
+            var absolute=resolution.FrameCenterMm+leaf.StationMm;
+            var y=Y(absolute);
+            var symbol=d.FamilyCreate.NewSymbolicCurve(Line.CreateBound(new XYZ(l,y,symbolZ),new XYZ(r,y,symbolZ)),planSketch);
+            d.Regenerate();
+            var reference=symbol.GeometryCurve.Reference;
+            if(reference is null)
+            {
+                using var options=new Options {ComputeReferences=true,IncludeNonVisibleObjects=true,View=plan};
+                using var geometry=symbol.get_Geometry(options);
+                reference=geometry?.OfType<Line>().Select(c=>c.Reference).Where(r=>r is not null).SingleOrDefault();
+            }
+            if(reference is null)throw Invalid("Native sliding door plan line has no reference.");
+            var alignment=d.FamilyCreate.NewAlignment(plan,trackPlanes[leaf.Track].GetReference(),reference);
+            if(!alignment.IsLocked)throw Invalid("Sliding door plan graphics did not lock to their track datum.");
+            locks.Add(alignment);symbols.Add((symbol,leaf.StationMm));
+        }
+        var motion=string.Join(";",layout.Leaves.Select((l,i)=>$"{i+1}:Track{l.Track+1}:{l.Direction}"));
+        fm.Set(fm.AddParameter("RA_SlidingDoorMovement",GroupTypeId.IdentityData,SpecTypeId.String.Text,false),motion);
+        fm.Set(fm.AddParameter("RA_SlidingDoorTrackCount",GroupTypeId.IdentityData,SpecTypeId.Int.Integer,false),layout.TrackCount);
+        d.Regenerate();
+        void Verify(double baseStation)
+        {
+            foreach(var part in extents)
+            {
+                using var options=new Options{DetailLevel=ViewDetailLevel.Fine,IncludeNonVisibleObjects=true};
+                using var geometry=part.Shape.get_Geometry(options);
+                var solid=geometry?.OfType<Solid>().SingleOrDefault(s=>s.Volume>1e-10)??throw Invalid("Sliding leaf/frame has no native solid.");
+                var points=solid.Edges.Cast<Edge>().SelectMany(e=>e.Tessellate()).Select(p=>ToMm(p.DotProduct(exterior))).ToArray();
+                var expected=baseStation+part.Station;
+                if(points.Length==0||Math.Abs(points.Min()-(expected-ToMm(part.Thick)/2))>.10||Math.Abs(points.Max()-(expected+ToMm(part.Thick)/2))>.10)
+                    throw Invalid("Sliding leaf/frame geometry failed native normal-offset readback.");
+            }
+            foreach(var item in symbols)
+                if(item.Symbol.GeometryCurve is not Line {IsBound:true} line||Enumerable.Range(0,2).Any(i=>Math.Abs(ToMm(line.GetEndPoint(i).DotProduct(exterior))-baseStation-item.Station)>.10))
+                    throw Invalid("Sliding door symbolic plan geometry failed track readback.");
+        }
+        Verify(resolution.FrameCenterMm);
+        // Prove motion of native solids and plan graphics under a synthetic local displacement;
+        // it must roll back in this newly created family before the artifact is exported.
+        using(var witness=new SubTransaction(d))
+        {
+            if(witness.Start()!=TransactionStatus.Started)throw Invalid("Cannot prove sliding door datum movement.");
+            try
+            {
+                if(setback is not null)d.Delete(setback.Id);
+                else if(eq is not null)d.Delete(eq.Id);
+                d.Regenerate();
+                const double travel=12;
+                ElementTransformUtils.MoveElement(d,frameDatum.Id,exterior*Mm(travel));d.Regenerate();
+                Verify(resolution.FrameCenterMm+travel);
+            }
+            finally{if(witness.RollBack()!=TransactionStatus.RolledBack)throw Invalid("Sliding door datum witness could not roll back.");}
+        }
+        d.Regenerate();Verify(resolution.FrameCenterMm);
+        if((eq is not null &&(!eq.AreSegmentsEqual||eq.References.Size!=3||eq.Segments.Size!=2)) ||
+            (setback is not null&&!setback.IsLocked)||locks.Any(x=>!x.IsLocked))
+            throw Invalid("Sliding door native centering or track constraints were lost after movement test.");
+        return new {layout.TrackCount,layout.TrackSpacingMm,layout.TrackHeightMm,layout.OverlapMm,layout.Leaves,
+            directionConvention="relative to family X; native mirrored instance needs readback",planRepresentation="closed_parallel_track_leaves_no_swing_arc",
+            movementMetadata=motion,closedGeometryVerified=true,datumMotionVerified=true,manufacturerPerformanceVerified=false,openingAnimationImplemented=false};
     }
 
     private static int BuildDoubleDoorFamily(
@@ -1786,15 +2069,14 @@ internal static class ParametricFamilyGeneratorService
         famDoc.Regenerate();
 
         // Locate standard Door template reference planes (Left / Right / Center (Left/Right)) for full parametric width flexing.
-        var refPlanes = new FilteredElementCollector(famDoc).OfClass(typeof(ReferencePlane)).Cast<ReferencePlane>().ToList();
+        var refPlanes = NativeCollector.Run(famDoc,_c => _c.OfClass(typeof(ReferencePlane)).Cast<ReferencePlane>().ToList());
         var leftPlane = FindRefPlaneByX(refPlanes, -defaultWidthFt * 0.5, ["左", "Left"]);
         var rightPlane = FindRefPlaneByX(refPlanes, defaultWidthFt * 0.5, ["右", "Right"]);
         var centerPlane = FindRefPlaneByX(refPlanes, 0.0, ["中心(左/右)", "中心 (左/右)", "Center (Left/Right)"]);
 
-        var planView = new FilteredElementCollector(famDoc)
-            .OfClass(typeof(ViewPlan))
+        var planView = NativeCollector.Run(famDoc,_c => _c            .OfClass(typeof(ViewPlan))
             .Cast<ViewPlan>()
-            .FirstOrDefault(v => !v.IsTemplate);
+            .FirstOrDefault(v => !v.IsTemplate));
 
         var halfW = defaultWidthFt * 0.5;
         var halfD = defaultDepthFt * 0.5;
@@ -1929,7 +2211,7 @@ internal static class ParametricFamilyGeneratorService
 
     private static PlanarFace? FindSideFace(Extrusion ext, XYZ targetNormal)
     {
-        var opts = new Options { ComputeReferences = true, IncludeNonVisibleObjects = false };
+        using var opts = new Options { ComputeReferences = true, IncludeNonVisibleObjects = false };
         var geom = ext.get_Geometry(opts);
         if (geom is null) return null;
         foreach (var obj in geom)

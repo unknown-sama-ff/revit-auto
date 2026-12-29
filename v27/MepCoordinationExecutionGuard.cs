@@ -8,7 +8,7 @@ namespace RevitAutoV27;
 internal static class MepCoordinationExecutionGuard
 {
     const double Mm=304.8;
-    static readonly BuiltInCategory[] Checked = {
+    static BuiltInCategory[] Checked => new List<BuiltInCategory> {
         BuiltInCategory.OST_PipeCurves,BuiltInCategory.OST_PipeFitting,BuiltInCategory.OST_PipeAccessory,
         BuiltInCategory.OST_DuctCurves,BuiltInCategory.OST_DuctFitting,BuiltInCategory.OST_DuctAccessory,BuiltInCategory.OST_DuctTerminal,
         BuiltInCategory.OST_CableTray,BuiltInCategory.OST_CableTrayFitting,BuiltInCategory.OST_Conduit,BuiltInCategory.OST_ConduitFitting,
@@ -16,8 +16,8 @@ internal static class MepCoordinationExecutionGuard
         BuiltInCategory.OST_GenericModel,BuiltInCategory.OST_StructuralFraming,BuiltInCategory.OST_StructuralColumns,
         BuiltInCategory.OST_Columns,BuiltInCategory.OST_Walls,BuiltInCategory.OST_Floors,BuiltInCategory.OST_StructuralFoundation,
         BuiltInCategory.OST_PipeInsulations,BuiltInCategory.OST_DuctInsulations,
-        BuiltInCategory.OST_Ceilings,BuiltInCategory.OST_ElectricalEquipment,BuiltInCategory.OST_LightingFixtures,BuiltInCategory.OST_FireAlarmDevices };
-    static readonly BuiltInCategory[] WallDeviceChecked = [..Checked, BuiltInCategory.OST_Doors, BuiltInCategory.OST_Windows];
+        BuiltInCategory.OST_Ceilings,BuiltInCategory.OST_ElectricalEquipment,BuiltInCategory.OST_LightingFixtures,BuiltInCategory.OST_FireAlarmDevices }.ToArray();
+    static BuiltInCategory[] WallDeviceChecked => Checked.Concat(new List<BuiltInCategory> { BuiltInCategory.OST_Doors, BuiltInCategory.OST_Windows }).ToArray();
     static IEnumerable<Solid> Solids(GeometryElement geometry){
         foreach(var o in geometry){if(o is Solid s && s.Faces.Size>0 && s.Volume>1e-10) yield return s;
             if(o is GeometryInstance i) foreach(var child in Solids(i.GetInstanceGeometry())) yield return child;}
@@ -49,7 +49,8 @@ internal static class MepCoordinationExecutionGuard
             throw new InvalidOperationException("wall_transfer_not_verified_non_structural_wall");
         var frame=link.GetTotalTransform();
         using var local=axis.CreateTransformed(frame.Inverse);
-        using var geometry=wall.get_Geometry(new Options{DetailLevel=ViewDetailLevel.Fine});
+        using var geomOpts = new Options { DetailLevel = ViewDetailLevel.Fine };
+        using var geometry = wall.get_Geometry(geomOpts);
         using var settings=new SolidCurveIntersectionOptions();
         var hits=new List<(XYZ first,XYZ last)>();
         foreach(var solid in Solids(geometry)){
@@ -122,7 +123,8 @@ internal static class MepCoordinationExecutionGuard
         if(!double.IsFinite(minClearanceMm)||minClearanceMm<2200||doc.GetWarnings().Count!=0)throw new InvalidOperationException("quality_guard_warning_or_invalid_clearance");
         var ids=affectedIds.Distinct().ToArray();if(ids.Length==0)throw new InvalidOperationException("quality_guard_empty");
         var contexts=new List<(Document d,Transform t,long link)>{(doc,Transform.Identity,0)};
-        foreach(RevitLinkInstance l in new FilteredElementCollector(doc).OfClass(typeof(RevitLinkInstance))) {
+        using (var _fec = new FilteredElementCollector(doc))
+        foreach(RevitLinkInstance l in _fec.OfClass(typeof(RevitLinkInstance))) {
             var d=l.GetLinkDocument();if(d!=null)contexts.Add((d,l.GetTotalTransform(),l.Id.Value));}
         if(crossing is not null){
             if(middleId is null || !ids.Contains(middleId) || doc.GetElement(middleId)?.Location is not LocationCurve {Curve:Line shifted})
@@ -164,7 +166,8 @@ internal static class MepCoordinationExecutionGuard
                 var inv=ctx.t.Inverse;
                 var corners=Corners(bb).ToArray();using var search=Bounds(corners.Concat(corners.Select(p=>p-XYZ.BasisZ*50)).Select(inv.OfPoint));
                 using var near=new BoundingBoxIntersectsFilter(search);using var types=new ElementMulticategoryFilter(deviceRole=="wall"?WallDeviceChecked:Checked);
-                foreach(var other in new FilteredElementCollector(ctx.d).WhereElementIsNotElementType().WherePasses(types).WherePasses(near)){
+                using (var _fec2 = new FilteredElementCollector(ctx.d))
+                foreach(var other in _fec2.WhereElementIsNotElementType().WherePasses(types).WherePasses(near)){
                     // Only the native layer and its own host are an intentional material pair.
                     if(ctx.link==0 && (other.Id==id || other.Id==insulationHost ||
                         (other is PipeInsulation or DuctInsulation) && ((InsulationLiningBase)other).HostElementId==id))continue;

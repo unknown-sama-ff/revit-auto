@@ -59,7 +59,8 @@ internal static class MepPenetrationSleevesService
         var local=axis.CreateTransformed(transform.Inverse);
         var intervals=new List<(double a,double b)>();
         using var opts=new SolidCurveIntersectionOptions();
-        using var geo=host.get_Geometry(new Options{DetailLevel=ViewDetailLevel.Fine});
+        using var geomOpts=new Options{DetailLevel=ViewDetailLevel.Fine};
+        using var geo=host.get_Geometry(geomOpts);
         foreach(var solid in Solids(geo)) {
             using var hit=solid.IntersectWithCurve(local,opts);
             for(int i=0;i<hit.SegmentCount;i++){using var c=hit.GetCurveSegment(i);
@@ -75,7 +76,8 @@ internal static class MepPenetrationSleevesService
     }
     // Read the actual inner cylindrical face and physical axial extents, not a family transform or a name.
     private static Envelope ReadEnvelope(FamilyInstance instance) {
-        using var geometry=instance.get_Geometry(new Options{DetailLevel=ViewDetailLevel.Fine});
+        using var geomOpts=new Options{DetailLevel=ViewDetailLevel.Fine};
+        using var geometry=instance.get_Geometry(geomOpts);
         return ReadRoundSolids(Solids(geometry).ToArray());
     }
     private static Envelope ReadRoundSolids(Solid[] solids) {
@@ -107,7 +109,8 @@ internal static class MepPenetrationSleevesService
         return new((pts[0]+pts[2])/2,sides[0].Normalize(),sides[0].GetLength(),sides[1].GetLength(),normal.Normalize());
     }
     private static Envelope RectEnvelope(FamilyInstance f,Crossing c) {
-        using var geo=f.get_Geometry(new Options{DetailLevel=ViewDetailLevel.Fine});
+        using var geomOpts=new Options{DetailLevel=ViewDetailLevel.Fine};
+        using var geo=f.get_Geometry(geomOpts);
         return ReadRectSolids(Solids(geo).ToArray(),c);
     }
     private static Envelope ReadRectSolids(Solid[] solids,Crossing c) {
@@ -140,7 +143,8 @@ internal static class MepPenetrationSleevesService
         var pts=new[]{origin-u-v,origin+u-v,origin+u+v,origin-u+v};
         using var loop=new CurveLoop();for(int i=0;i<4;i++)loop.Append(Line.CreateBound(pts[i],pts[(i+1)%4]));
         using var prism=GeometryCreationUtilities.CreateExtrusionGeometry(new[]{loop},c.Axis,depth);
-        using var geometry=f.get_Geometry(new Options{DetailLevel=ViewDetailLevel.Fine});
+        using var geomOpts=new Options{DetailLevel=ViewDetailLevel.Fine};
+        using var geometry=f.get_Geometry(geomOpts);
         foreach(var solid in Solids(geometry)) {using var hit=BooleanOperationsUtils.ExecuteBooleanOperation(solid,prism,BooleanOperationsType.Intersect);
             if(Math.Abs(hit.Volume)>1e-12)throw Invalid("Native full-width duct clearance prism intersects sleeve material.");}
     }
@@ -173,8 +177,8 @@ internal static class MepPenetrationSleevesService
         var input=MepPenetrationSleevesRules.Parse(op);
         if(input.Rows.Any(r=>r.CableTrayId.HasValue) && ModelingModePreference.Read(RuntimeFiles.DirectoryPath).Mode!="coordination")
             throw Invalid("Cable tray wall sleeves require detailed coordination.");
-        var marks=new FilteredElementCollector(d).OfClass(typeof(FamilyInstance)).OfCategory(BuiltInCategory.OST_GenericModel)
-            .Select(e=>e.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)?.AsString()).Where(t=>t!=null).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var marks=NativeCollector.Run(d,_c => _c.OfClass(typeof(FamilyInstance)).OfCategory(BuiltInCategory.OST_GenericModel)
+            .Select(e=>e.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)?.AsString()).Where(t=>t!=null).ToHashSet(StringComparer.OrdinalIgnoreCase));
         foreach(var r in input.Rows) {
             var (symbol,_)=Assets(d,input,r);
             if(marks.Any(m=>RegistrationOnly(m)==Mark(r.RegistrationId)))throw Invalid("Sleeve already registered.");
@@ -182,9 +186,9 @@ internal static class MepPenetrationSleevesService
             EnsureStructureClear(d,r,stage=>PreviewMaterial(d,symbol,c,stage));
         }
     }
-    private static readonly BuiltInCategory[] StructureCategories = {
+    private static BuiltInCategory[] StructureCategories => new List<BuiltInCategory> {
         BuiltInCategory.OST_StructuralFraming, BuiltInCategory.OST_StructuralColumns,
-        BuiltInCategory.OST_Floors, BuiltInCategory.OST_StructuralFoundation };
+        BuiltInCategory.OST_Floors, BuiltInCategory.OST_StructuralFoundation }.ToArray();
 
     // Own only detached copies, never geometry supplied by a project element.
     private sealed class OwnedBodies(Solid[] bodies) : IDisposable {
@@ -247,9 +251,9 @@ internal static class MepPenetrationSleevesService
         if(solids.Length==0) {
             // Recover type geometry, not instance geometry (which can have instance-specific cuts).
             stage("read_same_type_exemplar");
-            var exemplar=new FilteredElementCollector(d).OfClass(typeof(FamilyInstance))
+            var exemplar=NativeCollector.Run(d,_c => _c.OfClass(typeof(FamilyInstance))
                 .OfCategory(BuiltInCategory.OST_GenericModel).Cast<FamilyInstance>()
-                .FirstOrDefault(f=>f.GetTypeId()==symbol.Id);
+                .FirstOrDefault(f=>f.GetTypeId()==symbol.Id));
             if(exemplar!=null) {
                 using var options=new Options { DetailLevel=ViewDetailLevel.Fine };
                 var inst=exemplar.get_Geometry(options)?.OfType<GeometryInstance>()
@@ -345,7 +349,8 @@ internal static class MepPenetrationSleevesService
                 }
             }
             Scan(doc,Transform.Identity,null);
-            foreach(var link in new FilteredElementCollector(doc).OfClass(typeof(RevitLinkInstance)).Cast<RevitLinkInstance>())
+            using (var _fec = new FilteredElementCollector(doc))
+            foreach(var link in _fec.OfClass(typeof(RevitLinkInstance)).Cast<RevitLinkInstance>())
                 if(link.GetLinkDocument() is Document linked) Scan(linked,link.GetTotalTransform(),link.Id.Value);
             if(preview.ExactGeometryFailure!=null) {phase="uncertified_envelope_only"; throw Invalid("No native material proof: "+preview.ExactGeometryFailure);}
         } catch(BridgeException ex) when(ex.Code is "sleeve_structural_clash" or "sleeve_structural_envelope_clash") {throw;}

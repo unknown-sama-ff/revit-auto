@@ -123,10 +123,10 @@ function validatePortReservations(operations){
  }
 }
 
-const foundationGeometryKinds = new Set(['round_pile','rectangular_cap','polygon_cap']);
+const foundationGeometryKinds = new Set(['round_pile','hollow_square_pile','rectangular_cap','polygon_cap']);
 const isFoundationGeneration = op => op?.operationType === 'generate_parametric_family' && foundationGeometryKinds.has(op.geometryKind);
 function validateFoundationGeneration(op) {
-  const allowed = new Set(['operationType','id','dependencies','geometryKind','familyName','widthMm','depthMm','heightMm','templatePath','saveRfaPath','loadIntoProject','profileMm','materialName']);
+  const allowed = new Set(['operationType','id','dependencies','geometryKind','familyName','widthMm','depthMm','heightMm','templatePath','saveRfaPath','loadIntoProject','profileMm','materialName','holeDiameterMm','holeProfileMm','pilePrestressed']);
   if (Object.keys(op).some(key => !allowed.has(key))) throw new Error('Unsupported structural foundation family generation field.');
   const qualifies = (s, ext) => typeof s === 'string' && (/^[a-z]:[\\/]/i.test(s) || /^\\\\[^\\]+\\[^\\]+\\/.test(s)) && s.toLowerCase().endsWith(ext);
   if (op.loadIntoProject !== false || !qualifies(op.templatePath,'.rft') || !qualifies(op.saveRfaPath,'.rfa'))
@@ -134,17 +134,31 @@ function validateFoundationGeneration(op) {
   if (typeof op.familyName !== 'string' || !/^[\p{L}\p{N}_-]{1,64}$/u.test(op.familyName))
     throw new Error('Invalid structural foundation family name.');
   for (const field of ['widthMm','depthMm','heightMm']) {
-    const limit = field === 'heightMm' && op.geometryKind === 'round_pile' ? 200000 : 50000;
+    const limit = field === 'heightMm' && ['round_pile','hollow_square_pile'].includes(op.geometryKind) ? 200000 : 50000;
     if (!Number.isFinite(op[field]) || op[field] < 20 || op[field] > limit) throw new Error('Invalid structural foundation dimension.');
   }
   if (op.materialName !== undefined && (typeof op.materialName !== 'string' || !op.materialName.trim() || op.materialName.length > 100))
     throw new Error('Invalid concrete material name.');
   if(op.geometryKind === 'round_pile' && Math.abs(op.widthMm - op.depthMm) > 1e-8) throw new Error('Round pile requires one matching diameter.');
-  if(op.geometryKind !== 'polygon_cap') {
-    if(op.profileMm !== undefined) throw new Error('Only polygon caps accept profileMm.');
-    return;
+  const hollow=op.geometryKind==='hollow_square_pile';
+  const fields=['holeDiameterMm','holeProfileMm','pilePrestressed'];
+  if(hollow){
+    if(Math.abs(op.widthMm-op.depthMm)>1e-8 || typeof op.pilePrestressed!=='boolean' ||
+      Object.hasOwn(op,'holeDiameterMm')===Object.hasOwn(op,'holeProfileMm') || Object.hasOwn(op,'profileMm'))
+      throw new Error('Hollow square pile requires equal sides, explicit prestress and exactly one measured hole.');
+    if(Object.hasOwn(op,'holeDiameterMm')){
+      if(!Number.isFinite(op.holeDiameterMm)||op.holeDiameterMm<2||op.holeDiameterMm>op.widthMm-4)
+        throw new Error('Hollow square pile hole must be strictly contained.');
+      return;
+    }
+  }else{
+    if(fields.some(k=>Object.hasOwn(op,k)))throw new Error('Hollow pile fields belong only to hollow_square_pile.');
+    if(op.geometryKind !== 'polygon_cap'){
+      if(op.profileMm!==undefined)throw new Error('Only polygon caps accept profileMm.');
+      return;
+    }
   }
-  const vertices = op.profileMm;
+  const vertices = hollow?op.holeProfileMm:op.profileMm;
   if(!Array.isArray(vertices) || vertices.length < 3 || vertices.length > 128 ||
      vertices.some(v=>!v || Object.keys(v).length !== 2 ||
      ![v.xMm,v.yMm].every(x=>Number.isFinite(x) && Math.abs(x)<=50000))) throw new Error('Polygon cap requires explicit bounded local XY profile vertices.');
@@ -166,8 +180,9 @@ function validateFoundationGeneration(op) {
     }
   }
   const xs=vertices.map(v=>v.xMm),ys=vertices.map(v=>v.yMm);
-  if(Math.abs(area)<2 || Math.abs(Math.max(...xs)-Math.min(...xs)-op.widthMm)>0.01 ||
-     Math.abs(Math.max(...ys)-Math.min(...ys)-op.depthMm)>0.01) throw new Error('Profile area and bounds must match the foundation dimensions.');
+  if(Math.abs(area)<2 || (hollow ? vertices.some(v=>Math.abs(v.xMm)>op.widthMm/2-2||Math.abs(v.yMm)>op.depthMm/2-2) :
+     Math.abs(Math.max(...xs)-Math.min(...xs)-op.widthMm)>0.01 || Math.abs(Math.max(...ys)-Math.min(...ys)-op.depthMm)>0.01))
+    throw new Error('Profile area and bounds must match or be strictly contained within the foundation dimensions.');
 }
 
 function stripGroupKey(op) {
@@ -231,6 +246,14 @@ function stripIdentityGuard(op) {
 export function validateOperations(operations, {mepRouteGate=false}={}) {
   if (!Array.isArray(operations) || operations.length < 1 || operations.length > 1000) throw new Error('A plan needs 1..1000 operations.');
   const normalized = operations.map(stripGroupKey).map(stripIdentityGuard);
+  if(normalized.some(o=>o&&!(o.operationType==='generate_parametric_family'&&o.geometryKind==='hollow_square_pile')&&['holeDiameterMm','holeProfileMm','pilePrestressed'].some(k=>Object.hasOwn(o,k))))
+    throw new Error('Explicit hollow pile fields belong only to hollow_square_pile.');
+  for (const o of normalized) if(o && Object.hasOwn(o,"allowedDeletionIds")) {
+    const ids=o.allowedDeletionIds;
+    if(o.operationType!=="delete_element" || normalized.length!==1 || !Number.isSafeInteger(o.elementId) || o.elementId<=0 ||
+       !Array.isArray(ids) || ids.length<1 || ids.length>512 || ids.some(id=>!Number.isSafeInteger(id)||id<=0) ||
+       new Set(ids).size!==ids.length || !ids.includes(o.elementId)) throw new Error("Strict deletion requires a standalone root and distinct exact allowedDeletionIds including the root.");
+  }
   validateDatumBubblePlan(normalized);
   validateSprinklerDeferral(normalized,mepRouteGate);
   if(normalized.length!==1&&normalized.some(o=>o&&Object.hasOwn(o,"createCoordinationPanelDistribution")))

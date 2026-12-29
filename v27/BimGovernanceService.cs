@@ -13,20 +13,20 @@ internal static class BimGovernanceAudit
     public static object Build(Document doc, int topN = 20)
     {
         if (topN is < 1 or > 100) throw new ArgumentOutOfRangeException(nameof(topN));
-        var families = new FilteredElementCollector(doc).OfClass(typeof(Family)).Cast<Family>()
-            .Select(f => new { familyId = f.Id.Value, f.Name, typeCount = f.GetFamilySymbolIds().Count }).ToArray();
-        var nested = new FilteredElementCollector(doc).OfClass(typeof(FamilyInstance)).Cast<FamilyInstance>()
+        var families = NativeCollector.Run(doc,_c => _c.OfClass(typeof(Family)).Cast<Family>()
+            .Select(f => new { familyId = f.Id.Value, f.Name, typeCount = f.GetFamilySymbolIds().Count }).ToArray());
+        var nested = NativeCollector.Run(doc,_c => _c.OfClass(typeof(FamilyInstance)).Cast<FamilyInstance>()
             .Select(e => (Child: e.Symbol.Id.Value, Parent: (e.SuperComponent as FamilyInstance)?.Symbol.Family.Id.Value))
             .Where(e => e.Parent.HasValue).GroupBy(e => e.Parent.GetValueOrDefault())
-            .ToDictionary(g => g.Key, g => g.Select(e => e.Child).Distinct().Count());
+            .ToDictionary(g => g.Key, g => g.Select(e => e.Child).Distinct().Count()));
         var familyRank = families.Select(f => new { f.familyId, f.Name, f.typeCount,
             observedDistinctNestedTypes = nested.GetValueOrDefault(f.familyId) })
             .OrderByDescending(x => x.typeCount + x.observedDistinctNestedTypes).ThenBy(x => x.familyId).ToArray();
 
-        var views = new FilteredElementCollector(doc).OfClass(typeof(View)).Cast<View>().Where(v => !v.IsTemplate)
-            .ToDictionary(v => v.Id.Value);
-        var curves = new FilteredElementCollector(doc).OfClass(typeof(CurveElement)).Cast<CurveElement>()
-            .Where(e => e is DetailLine || e is ModelLine).ToArray();
+        var views = NativeCollector.Run(doc,_c => _c.OfClass(typeof(View)).Cast<View>().Where(v => !v.IsTemplate)
+            .ToDictionary(v => v.Id.Value));
+        var curves = NativeCollector.Run(doc,_c => _c.OfClass(typeof(CurveElement)).Cast<CurveElement>()
+            .Where(e => e is DetailLine || e is ModelLine).ToArray());
         var details = curves.OfType<DetailLine>().GroupBy(c => c.OwnerViewId.Value)
             .ToDictionary(g => g.Key, g => g.Count());
         var eligibleViews = views.Values.Where(v => FilteredElementCollector.IsViewValidForElementIteration(doc, v.Id))
@@ -38,14 +38,14 @@ internal static class BimGovernanceAudit
             var count = collector.OfClass(typeof(CurveElement)).Cast<CurveElement>().Count(c => c is ModelLine);
             return new { viewId = v.Id.Value, v.Name, detailLines = details.GetValueOrDefault(v.Id.Value), modelLines = count };
         }).OrderByDescending(x => x.detailLines + x.modelLines).ThenBy(x => x.viewId).ToArray();
-        var placed = new FilteredElementCollector(doc).OfClass(typeof(Viewport)).Cast<Viewport>()
-            .Select(v => v.ViewId.Value).Concat(new FilteredElementCollector(doc).OfClass(typeof(ScheduleSheetInstance))
-            .Cast<ScheduleSheetInstance>().Select(v => v.ScheduleId.Value)).ToHashSet();
+        var placed = NativeCollector.Run(doc,_c => _c.OfClass(typeof(Viewport)).Cast<Viewport>()
+            .Select(v => v.ViewId.Value).Concat(NativeCollector.Run(doc,_c => _c.OfClass(typeof(ScheduleSheetInstance))
+            .Cast<ScheduleSheetInstance>().Select(v => v.ScheduleId.Value).ToList())).ToHashSet());
         var warnings = doc.GetWarnings().Count;
         var unplaced = views.Values.Count(v => (v is ViewPlan || v is ViewSection || v is View3D ||
             v is ViewDrafting || v is ViewSchedule) && !placed.Contains(v.Id.Value));
-        var imports = new FilteredElementCollector(doc).OfClass(typeof(ImportInstance)).Cast<ImportInstance>()
-            .Count(i => !i.IsLinked);
+        var imports = NativeCollector.Run(doc,_c => _c.OfClass(typeof(ImportInstance)).Cast<ImportInstance>()
+            .Count(i => !i.IsLinked));
         var complex = familyRank.Count(x => x.typeCount + x.observedDistinctNestedTypes >= 100);
         var lineHeavy = viewLines.Count(x => x.detailLines + x.modelLines >= 500);
         var p = BimGovernanceRules.Penalties(warnings, unplaced, imports, complex, lineHeavy);

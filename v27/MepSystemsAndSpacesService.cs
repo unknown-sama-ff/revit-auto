@@ -114,8 +114,8 @@ internal static class MepSystemsAndSpacesService
         };
 #else
         const string typeName = "RevitAuto Space-Based HVAC Zone";
-        var type = new FilteredElementCollector(doc).OfClass(typeof(SystemZoneElementType))
-            .Cast<SystemZoneElementType>().SingleOrDefault(t => t.Name == typeName);
+        var type = NativeCollector.Run(doc,_c => _c.OfClass(typeof(SystemZoneElementType))
+            .Cast<SystemZoneElementType>().SingleOrDefault(t => t.Name == typeName));
         var createdType = type is null;
         type ??= SystemZoneElementType.CreateSpaceBased(doc, typeName);
         if (type.GeometricDefinition != ZoneGeometricDefinition.Spaces)
@@ -179,8 +179,8 @@ internal static class MepSystemsAndSpacesService
 
     public static object SystemBalanceAudit(Document doc)
     {
-        var mech = new FilteredElementCollector(doc).OfClass(typeof(MechanicalSystem)).Cast<MechanicalSystem>().ToList();
-        var pipe = new FilteredElementCollector(doc).OfClass(typeof(PipingSystem)).Cast<PipingSystem>().ToList();
+        var mech = NativeCollector.Run(doc,_c => _c.OfClass(typeof(MechanicalSystem)).Cast<MechanicalSystem>().ToList());
+        var pipe = NativeCollector.Run(doc,_c => _c.OfClass(typeof(PipingSystem)).Cast<PipingSystem>().ToList());
 
         var mechanicalSummary = mech.Select(s => new
         {

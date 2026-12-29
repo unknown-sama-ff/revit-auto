@@ -38,7 +38,7 @@ public sealed class ModelingKickoff
             new[] { "full_clashes_and_warnings", "special_family_fit", "endpoint_construction_audit",
                     "all_sheet_visual_declutter", "boq_ifc4_one_to_one", "same_revision_zero_omission" },
             FormalIssueRequiresPrecision: true, AutomaticCheckpointRequiresOptIn: true,
-            AutomaticCheckpointAtHealthyStage: fast, RefineInSameDocument: true, RequiresFreshKickoffOnModeChange: true);
+            AutomaticCheckpointAtHealthyStage: true, RefineInSameDocument: true, RequiresFreshKickoffOnModeChange: true);
     }
 
     private readonly Func<string, bool> persist;

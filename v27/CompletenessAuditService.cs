@@ -70,11 +70,11 @@ internal static class CompletenessAuditService
             complete = false;
             issues.Add(new("NATIVE_SCOPE_INCOMPLETE", "unknown", message, ElementId: id));
         }
-        var levels = new FilteredElementCollector(doc).OfClass(typeof(Level)).Cast<Level>()
-            .Select(l => new { id = l.Id.Value, name = l.Name, elevationMm = Mm(l.ProjectElevation) }).OrderBy(l => l.id).ToArray();
-        var plans = new FilteredElementCollector(doc).OfClass(typeof(ViewPlan)).Cast<ViewPlan>()
+        var levels = NativeCollector.Run(doc,_c => _c.OfClass(typeof(Level)).Cast<Level>()
+            .Select(l => new { id = l.Id.Value, name = l.Name, elevationMm = Mm(l.ProjectElevation) }).OrderBy(l => l.id).ToArray());
+        var plans = NativeCollector.Run(doc,_c => _c.OfClass(typeof(ViewPlan)).Cast<ViewPlan>()
             .Where(p => !p.IsTemplate && p.ViewType == ViewType.FloorPlan && p.GenLevel is not null)
-            .GroupBy(p => p.GenLevel.Id.Value).ToDictionary(g => g.Key, g => g.OrderBy(p => p.Id.Value).First());
+            .GroupBy(p => p.GenLevel.Id.Value).ToDictionary(g => g.Key, g => g.OrderBy(p => p.Id.Value).First()));
         var names = levels.Where(l => Regex.IsMatch(l.name.Trim(), @"^(?:首层|一层|第?1层|1F|F1|L0?1|Level\s*0?1|Ground Floor|First Floor)$",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)).ToArray();
         if (first is null && names.Length == 1) first = names[0].id;
@@ -90,8 +90,13 @@ internal static class CompletenessAuditService
         var categories = new[] { BuiltInCategory.OST_Walls, BuiltInCategory.OST_StructuralColumns, BuiltInCategory.OST_Columns,
             BuiltInCategory.OST_Doors, BuiltInCategory.OST_Windows, BuiltInCategory.OST_Floors, BuiltInCategory.OST_Roofs, BuiltInCategory.OST_Rooms };
         const int maxElements = 12000;
-        var elements = new FilteredElementCollector(doc).WherePasses(new ElementMulticategoryFilter(categories))
-            .WhereElementIsNotElementType().Take(maxElements + 1).ToArray();
+        Element[] elements;
+        using (var catFilter = new ElementMulticategoryFilter(categories))
+        using (var elementCollector = new FilteredElementCollector(doc))
+        {
+            elements = elementCollector.WherePasses(catFilter)
+                .WhereElementIsNotElementType().Take(maxElements + 1).ToArray();
+        }
         if (elements.Length > maxElements) Incomplete(null, "Native read exceeded the element budget.");
         var timer = System.Diagnostics.Stopwatch.StartNew();
         int edges = 0;
@@ -307,7 +312,8 @@ internal static class CompletenessAuditService
             // The native reference path is authoritative. For a footprint roof it can
             // fail on joined/modified facets; independent closed, planar solid faces
             // may still prove a disjoint projection. Never infer geometry from bounding boxes.
-            var geo = roof.get_Geometry(new Options { DetailLevel = ViewDetailLevel.Fine })
+            using var roofOpts = new Options { DetailLevel = ViewDetailLevel.Fine };
+            using var geo = roof.get_Geometry(roofOpts)
                 ?? throw new InvalidOperationException("No native roof geometry.");
             var top = new List<PlanarFaceEvidence>();
             var faceBudget = 0;
@@ -359,7 +365,8 @@ internal static class CompletenessAuditService
                     {
                         var key = (wall.Id.Value, upward, planeMm);
                         if (cache.TryGetValue(key, out var saved)) return saved;
-                        var geometry = wall.get_Geometry(new Options { DetailLevel = ViewDetailLevel.Fine });
+                        using var wallOpts = new Options { DetailLevel = ViewDetailLevel.Fine };
+                        using var geometry = wall.get_Geometry(wallOpts);
                         if (geometry is null) return [];
                         var faces = new List<PlanarFaceEvidence>();
                         foreach (var (item, xf) in Walk(geometry, Transform.Identity))

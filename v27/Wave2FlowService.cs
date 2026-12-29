@@ -8,11 +8,6 @@ namespace RevitAutoV27;
 // Audit is read only; Probe uses mandatory rollback and its own identity/revision gate.
 internal static class Wave2FlowService
 {
-    private sealed class FailProbe : IFailuresPreprocessor
-    {
-        public FailureProcessingResult PreprocessFailures(FailuresAccessor a) =>
-            a.GetFailureMessages().Count>0 ? FailureProcessingResult.ProceedWithRollBack : FailureProcessingResult.Continue;
-    }
 
     private sealed class ProbeReload : IFamilyLoadOptions
     {
@@ -24,8 +19,7 @@ internal static class Wave2FlowService
     // Only called under the mandatory project rollback group. No RFA is saved.
     private static void TemporaryPreset(Document project,Family family,long[] requested)
     {
-        var all=family.GetFamilySymbolIds().SelectMany(id=>new FilteredElementCollector(project)
-            .WhereElementIsNotElementType().WherePasses(new FamilyInstanceFilter(project,id)).ToElementIds())
+        var all=family.GetFamilySymbolIds().SelectMany(id=>NativeCollector.Run(project,_c => { using var f = new FamilyInstanceFilter(project,id); return _c.WhereElementIsNotElementType().WherePasses(f).ToElementIds(); }))
             .Select(id=>id.Value).ToArray();
         if(!family.IsEditable || family.IsInPlace || !Wave2FlowRules.CanProbeExhaustFamily(all,requested))
             throw new InvalidOperationException("Preset probe requires all instances of one editable terminal family.");
@@ -37,7 +31,7 @@ internal static class Wave2FlowService
         try
         {
             var manager=edit.FamilyManager;
-            var port=new FilteredElementCollector(edit).OfClass(typeof(ConnectorElement)).Cast<ConnectorElement>().Single();
+            var port=NativeCollector.Run(edit,_c => _c.OfClass(typeof(ConnectorElement)).Cast<ConnectorElement>().Single());
             if(port.Domain!=Domain.DomainHvac || port.SystemClassification.ToString()!="ExhaustAir" ||
                !port.IsPrimary || manager.get_Parameter("CoordinationPortWidth")==null ||
                manager.get_Parameter("CoordinationPortHeight")==null || manager.get_Parameter("CoordinationOuterDepth")==null)
@@ -45,8 +39,7 @@ internal static class Wave2FlowService
             using(var change=new Transaction(edit,"Temporary exhaust connector preset"))
             {
                 if(change.Start()!=TransactionStatus.Started)throw new InvalidOperationException("Cannot start temporary family edit.");
-                change.SetFailureHandlingOptions(change.GetFailureHandlingOptions().SetFailuresPreprocessor(new FailProbe())
-                    .SetClearAfterRollback(true).SetForcedModalHandling(true));
+                RevitTransactionRunner.Attach(change, FailurePolicyMode.StrictZeroWarnings);
                 void Set(BuiltInParameter key,int value)
                 {
                     var field=port.get_Parameter(key);
@@ -155,8 +148,7 @@ internal static class Wave2FlowService
             }
             using var tx=new Transaction(doc,"临时末端流量");
             if(tx.Start()!=TransactionStatus.Started) throw new InvalidOperationException("Probe unavailable.");
-            tx.SetFailureHandlingOptions(tx.GetFailureHandlingOptions().SetFailuresPreprocessor(new FailProbe())
-                .SetClearAfterRollback(true).SetForcedModalHandling(true));
+            RevitTransactionRunner.Attach(tx, FailurePolicyMode.StrictZeroWarnings);
             foreach(var t in inputs)
             {
                 token.ThrowIfCancellationRequested();

@@ -10,11 +10,6 @@ internal static class MixedTrayTeeFamilyService
     internal const string Kind = "mep_mixed_tray_tee";
     private static BridgeException Bad(string s) => new("invalid_operation",s);
     private const double Foot=304.8;
-    private sealed class NoWarnings : IFailuresPreprocessor
-    {
-        public FailureProcessingResult PreprocessFailures(FailuresAccessor a) => a.GetFailureMessages().Count == 0
-            ? FailureProcessingResult.Continue : FailureProcessingResult.ProceedWithRollBack;
-    }
 
     internal static void ValidatePaths(JsonElement op)
     {
@@ -53,12 +48,13 @@ internal static class MixedTrayTeeFamilyService
             var owner=family.OwnerFamily??throw Bad("A family template is required.");
             if((owner.FamilyCategory?.Id.Value!=(long)BuiltInCategory.OST_GenericModel && owner.FamilyCategory?.Id.Value!=(long)BuiltInCategory.OST_CableTrayFitting)
                ||owner.FamilyPlacementType!=FamilyPlacementType.OneLevelBased
-               ||new FilteredElementCollector(family).OfClass(typeof(GenericForm)).Any()
-               ||new FilteredElementCollector(family).OfClass(typeof(ConnectorElement)).Any())
+               ||NativeCollector.Run(family,_c => _c.OfClass(typeof(GenericForm)).Any()
+)
+               ||NativeCollector.Run(family,_c => _c.OfClass(typeof(ConnectorElement)).Any()))
                 throw Bad("Use a blank unhosted one-level model or cable tray fitting template.");
             using(var tx=new Transaction(family,"Create compact mixed tray tee")){
                 if(tx.Start()!=TransactionStatus.Started)throw Bad("Could not start family transaction.");
-                tx.SetFailureHandlingOptions(tx.GetFailureHandlingOptions().SetFailuresPreprocessor(new NoWarnings()).SetClearAfterRollback(true));
+                RevitTransactionRunner.Attach(tx, FailurePolicyMode.StrictZeroWarnings);
                 owner.FamilyCategory=family.Settings.Categories.get_Item(BuiltInCategory.OST_CableTrayFitting);
                 var part=owner.get_Parameter(BuiltInParameter.FAMILY_CONTENT_PART_TYPE);
                 if(part is null || (part.AsInteger()!=(int)PartType.Tee && (part.IsReadOnly||!part.Set((int)PartType.Tee))))
@@ -80,7 +76,8 @@ internal static class MixedTrayTeeFamilyService
                 family.Regenerate();
                 for(int i=0;i<3;i++){
                     var ax=axes[i];var target=ax*reach[i];
-                    using var g=arms[i].get_Geometry(new Options{ComputeReferences=true});
+                    using var refOpts=new Options{ComputeReferences=true};
+                    using var g=arms[i].get_Geometry(refOpts);
                     var face=g.OfType<Solid>().SelectMany(s=>s.Faces.Cast<Face>()).OfType<PlanarFace>()
                         .Single(f=>f.Reference!=null&&f.FaceNormal.DotProduct(ax)>.999999&&Math.Abs((f.Origin-target).DotProduct(ax))*Foot<.01);
                     using var edge=face.EdgeLoops.Cast<EdgeArray>().SelectMany(x=>x.Cast<Edge>())

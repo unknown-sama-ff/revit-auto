@@ -1691,7 +1691,9 @@ export async function runCadPreflight(args = {}, signal, dependencies = {}) {
           signal
         });
         const manifest = await readManifestSafely(manifestPath);
-        if (!manifest || manifest.status !== 'cad-preflight-complete-review-logs' || !manifest.preflightPath) {
+        const acceptedStatus = manifest?.status === 'cad-preflight-complete-review-logs' ||
+          manifest?.status === 'cad-preflight-sharded-complete-review-logs';
+        if (!manifest || !acceptedStatus || !manifest.preflightPath) {
           fail(
             'cad_preflight_manifest_unaccepted',
             `CAD preflight manifest did not pass integrity checks: ${manifest?.status ?? 'unreadable'}`,
@@ -1704,8 +1706,9 @@ export async function runCadPreflight(args = {}, signal, dependencies = {}) {
       let runResult = null;
       let degradedRecoveryFrom = null;
       let shardedRecoveryFrom = null;
+      const requestedSkipGeometryJsonl = args.skipGeometryJsonl === true;
       try {
-        runResult = await executeOnce({ skipGeometryJsonl: false, activeStallTimeout: stallTimeoutSeconds });
+        runResult = await executeOnce({ skipGeometryJsonl: requestedSkipGeometryJsonl, activeStallTimeout: stallTimeoutSeconds });
       } catch (primaryErr) {
         if (primaryErr?.code === 'cancelled' || signal?.aborted) {
           const receipt = buildStallReceipt({
@@ -1863,16 +1866,18 @@ export async function runCadPreflight(args = {}, signal, dependencies = {}) {
         });
       }
 
+      const isShardedManifest = Boolean(shardedRecoveryFrom) || manifest.sharded === true;
       sourceEvidence = {
-        sourceKind: shardedRecoveryFrom ? 'native-dwg-core-console-sharded' : 'native-dwg-core-console',
+        sourceKind: isShardedManifest ? 'native-dwg-core-console-sharded' : 'native-dwg-core-console',
         filePath: resolved,
         manifestPath,
         primaryFailedManifestPath: shardedRecoveryFrom?.primaryManifestPath ?? degradedRecoveryFrom?.primaryManifestPath ?? null,
         preflightJsonPath: manifest.preflightPath,
         geometryJsonlPath: manifest.geometryPath ?? null,
         geometryJsonlBytes: manifest.artifacts?.['geometry.jsonl']?.bytes ?? null,
-        ...(shardedRecoveryFrom ? {
+        ...(isShardedManifest ? {
           sharded: true,
+          singleProcessStreamed: manifest.singleProcessStreamed === true,
           partCount: manifest.partCount,
           totalGeometryRows: manifest.totalGeometryRows,
           geometryPartsDigest: manifest.geometryPartsDigest,

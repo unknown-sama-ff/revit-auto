@@ -525,8 +525,8 @@ internal static class MepRouteTransactionGate
             }
         }
         if(ports.Count(p=>p.ConnectNow)!=close.Count)throw Bad("An exact connector was not found.");
-        var browserViews = new FilteredElementCollector(d).OfClass(typeof(View)).Cast<View>()
-            .Where(IsSystemBrowser).ToDictionary(v=>v.Id.Value,Fingerprint);
+        var browserViews = NativeCollector.Run(d,_c => _c.OfClass(typeof(View)).Cast<View>()
+            .Where(IsSystemBrowser).ToDictionary(v=>v.Id.Value,Fingerprint));
         HashSet<long> Types<T>(BuiltInParameter p) where T:MEPCurve =>
             anchors.Select(id=>d.GetElement(new ElementId(id))).OfType<T>()
                 .Select(curve=>curve.get_Parameter(p)?.AsElementId()?.Value??-1)
@@ -598,10 +598,10 @@ internal static class MepRouteTransactionGate
             wet=new(systems,far,PipeCenterDependents(d,removed));
         }
         var reviewedAnchors=anchors.ToHashSet();
-        var tags=new FilteredElementCollector(d).OfClass(typeof(IndependentTag)).Cast<IndependentTag>()
+        var tags=NativeCollector.Run(d,_c => _c.OfClass(typeof(IndependentTag)).Cast<IndependentTag>()
             .Where(tag=>tag.GetTaggedElementIds().Count>0 && tag.GetTaggedElementIds().All(x=>reviewedAnchors.Contains(x.HostElementId.Value)))
             .Select(tag=>(tag.Id.Value,Fingerprint:TagFingerprint(tag))).Where(x=>x.Fingerprint!=null)
-            .ToDictionary(x=>x.Value,x=>x.Fingerprint!);
+            .ToDictionary(x=>x.Value,x=>x.Fingerprint!));
         // This policy applies only to the expressly reviewed in-place stock workflow.
         // Local tags solely hosted by explicitly deleted stock fittings may be removed by Revit.
         var exactTagIds=new HashSet<long>();
@@ -618,7 +618,8 @@ internal static class MepRouteTransactionGate
         if(priority){
             var stockTagIds=ops.Where(x=>JsonDefaults.String(x,"operationType")=="reshape_tray_route_stock")
                 .SelectMany(x=>JsonDefaults.Array(x,"tagIds")).Select(x=>x.GetInt64()).ToHashSet();
-            foreach(var tag in new FilteredElementCollector(d).OfClass(typeof(IndependentTag)).Cast<IndependentTag>()){
+            using (var _fec = new FilteredElementCollector(d))
+            foreach(var tag in _fec.OfClass(typeof(IndependentTag)).Cast<IndependentTag>()){
                 var refs=tag.GetTaggedElementIds();
                 if(refs.Count==0||refs.Any(x=>x.HostElementId==ElementId.InvalidElementId||
                     x.LinkInstanceId!=ElementId.InvalidElementId))continue;

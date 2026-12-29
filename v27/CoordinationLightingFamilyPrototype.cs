@@ -8,8 +8,8 @@ internal static class CoordinationLightingFamilyPrototype
 {
     internal const string Kind="coordination_lighting_connector_retrofit";
     private static BridgeException Reject(string text)=>new("lighting_connector_retrofit_rejected",text);
-    private static GenericForm[] Forms(Document d)=>new FilteredElementCollector(d).OfClass(typeof(GenericForm))
-        .Cast<GenericForm>().OrderBy(x=>x.Id.Value).ToArray();
+    private static GenericForm[] Forms(Document d)=>NativeCollector.Run(d,_c => _c.OfClass(typeof(GenericForm))
+        .Cast<GenericForm>().OrderBy(x=>x.Id.Value).ToArray());
     private static Solid[] Solids(Element e,Options o)=>e.get_Geometry(o)?.OfType<Solid>().Where(x=>x.Volume>1e-10).ToArray()??[];
     private static string Snapshot(Document d)
     {
@@ -47,14 +47,15 @@ internal static class CoordinationLightingFamilyPrototype
         {
             fam=project.EditFamily(source);
             var placement=source.FamilyPlacementType;
-            if(fam.OwnerFamily?.FamilyPlacementType!=placement || new FilteredElementCollector(fam).OfClass(typeof(ConnectorElement)).Any() ||
-               new FilteredElementCollector(fam).OfClass(typeof(FamilyInstance)).Any() ||
+            if(fam.OwnerFamily?.FamilyPlacementType!=placement || NativeCollector.Run(fam,_c => _c.OfClass(typeof(ConnectorElement)).Any() ) ||
+               NativeCollector.Run(fam,_c => _c.OfClass(typeof(FamilyInstance)).Any() ) ||
                Forms(fam).Any(f=>f is not Extrusion))
                 throw Reject("Requires a connectorless, non-nested family with simple extrusion forms.");
             var before=Snapshot(fam);
             using(var t=new Transaction(fam,"Retrofit coordination lighting connector"))
             {
                 if(t.Start()!=TransactionStatus.Started)throw Reject("Could not start isolated family transaction.");
+                RevitTransactionRunner.Attach(t, FailurePolicyMode.StrictZeroWarnings);
                 using var o=new Options{DetailLevel=ViewDetailLevel.Fine,ComputeReferences=true};
                 var faces=Forms(fam).SelectMany(f=>Solids(f,o)).SelectMany(s=>s.Faces.Cast<Face>()).OfType<PlanarFace>()
                     .Where(f=>f.Reference!=null&&f.FaceNormal.Z>0.999999).ToArray();
@@ -70,7 +71,7 @@ internal static class CoordinationLightingFamilyPrototype
                 if(t.Commit()!=TransactionStatus.Committed)throw Reject("Family connector transaction did not commit.");
             }
             if(Snapshot(fam)!=before || fam.OwnerFamily?.FamilyPlacementType!=placement ||
-                new FilteredElementCollector(fam).OfClass(typeof(ConnectorElement)).GetElementCount()!=1 ||
+                NativeCollector.Run(fam,_c => _c.OfClass(typeof(ConnectorElement)).GetElementCount())!=1 ||
                 fam.OwnerFamily?.FamilyCategory?.Id.Value!=(long)BuiltInCategory.OST_LightingFixtures)
                 throw Reject("Post-commit geometry, placement, family category or connector count mismatch.");
             fam.SaveAs(tmp,new SaveAsOptions{OverwriteExistingFile=false});fam.Close(false);fam=null;

@@ -225,6 +225,7 @@ internal static class IfcExportService
         {
             if (tx.Start() != TransactionStatus.Started)
                 throw new BridgeException("ifc_export_failed", "Could not start Revit transaction for IFC export.");
+            RevitTransactionRunner.Attach(tx, FailurePolicyMode.StrictZeroWarnings);
             try
             {
                 if(input.ProbeDigest is not null)

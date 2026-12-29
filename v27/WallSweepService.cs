@@ -110,7 +110,7 @@ internal static class WallSweepService
             return;
         }
         var bic = isReveal ? BuiltInCategory.OST_Reveals : BuiltInCategory.OST_Cornices;
-        var found = new FilteredElementCollector(doc).OfCategory(bic).WhereElementIsElementType().FirstElementId();
+        var found = NativeCollector.Run(doc,_c => _c.OfCategory(bic).WhereElementIsElementType().FirstElementId());
         if (found == ElementId.InvalidElementId)
             throw Invalid($"No {(isReveal ? "Wall Reveal" : "Wall Sweep")} type exists in the document.");
     }
@@ -120,7 +120,7 @@ internal static class WallSweepService
         if (op.TryGetProperty("wallSweepTypeId", out var stEl))
             return resolveId(stEl);
         var bic = isReveal ? BuiltInCategory.OST_Reveals : BuiltInCategory.OST_Cornices;
-        var found = new FilteredElementCollector(doc).OfCategory(bic).WhereElementIsElementType().FirstElementId();
+        var found = NativeCollector.Run(doc,_c => _c.OfCategory(bic).WhereElementIsElementType().FirstElementId());
         if (found == ElementId.InvalidElementId)
             throw Invalid($"No {(isReveal ? "Wall Reveal" : "Wall Sweep")} type exists in the document.");
         return found;

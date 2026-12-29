@@ -9,21 +9,8 @@ internal static class CoordinationDevicePlacementService
 {
     private const double Foot = 304.8;
     private static BridgeException Invalid(string message) => new("invalid_operation", message);
-    private sealed class PanelProbeFailures : IFailuresPreprocessor
-    {
-        public readonly List<object> Messages = [];
-        public bool Corruption;
-        public FailureProcessingResult PreprocessFailures(FailuresAccessor accessor)
-        {
-            foreach (var failure in accessor.GetFailureMessages())
-            {
-                Corruption |= failure.GetSeverity() == FailureSeverity.DocumentCorruption;
-                Messages.Add(new { id = failure.GetFailureDefinitionId().Guid, severity = failure.GetSeverity().ToString(),
-                    text = failure.GetDescriptionText() });
-            }
-            return Messages.Count == 0 ? FailureProcessingResult.Continue : FailureProcessingResult.ProceedWithRollBack;
-        }
-    }
+    private static object[] FailureSummaries(UnifiedFailureKernel kernel) =>
+        kernel.Observations.Select(o => (object)new { id = o.FailureDefinitionId, severity = o.Severity, text = o.Description }).ToArray();
 
     // Explicit single first-article diagnostic. Never assimilate and never save.
     internal static object ProbeStockPanel(Autodesk.Revit.UI.UIApplication app, JsonElement request, CancellationToken cancellation)
@@ -73,9 +60,9 @@ internal static class CoordinationDevicePlacementService
         var originalWarnings = doc.GetWarnings().Count;
         using var tg = new TransactionGroup(doc,"RevitAuto stock-panel rollback-only diagnostic");
         if (tg.Start() != TransactionStatus.Started) throw Invalid("Could not start probe rollback group.");
-        var definitionFailure = new PanelProbeFailures();
-        var circuitFailure = new PanelProbeFailures();
-        var assignmentFailure = new PanelProbeFailures();
+        var definitionFailure = new UnifiedFailureKernel(FailurePolicyMode.StrictZeroWarnings);
+        var circuitFailure = new UnifiedFailureKernel(FailurePolicyMode.StrictZeroWarnings);
+        var assignmentFailure = new UnifiedFailureKernel(FailurePolicyMode.StrictZeroWarnings);
         string stage = "definitions", definitionCommit = "not-run", assignmentCommit = "not-run", circuitCommit = "not-run";
         string? error = null;
         bool predicate = false, set = false, exactInTransaction = false, selected = false;
@@ -87,7 +74,7 @@ internal static class CoordinationDevicePlacementService
             DistributionSysType distribution;
             using (var tx = new Transaction(doc,"RevitAuto staged probe voltage and distribution"))
             {
-                StartProbeTransaction(tx,definitionFailure);
+                RevitTransactionRunner.Start(tx, definitionFailure, "Could not start the bounded probe transaction.");
                 var settings = ElectricalSetting.GetElectricalSettings(doc);
                 var tag = Guid.NewGuid().ToString("N");
                 double Scale(double volts) => UnitUtils.ConvertToInternalUnits(volts,UnitTypeId.Volts);
@@ -111,7 +98,7 @@ internal static class CoordinationDevicePlacementService
             FamilyInstance panel;
             using (var tx = new Transaction(doc,"RevitAuto probe stock panel assignment"))
             {
-                StartProbeTransaction(tx,assignmentFailure);
+                RevitTransactionRunner.Start(tx, assignmentFailure, "Could not start the bounded probe transaction.");
                 var symbol = (FamilySymbol)stock.Duplicate("RA_Probe_" + Guid.NewGuid().ToString("N"));
                 testTypeId = symbol.Id;
                 var poles = symbol.LookupParameter("极数");
@@ -142,7 +129,7 @@ internal static class CoordinationDevicePlacementService
             stage = "light_circuit_select";
             using (var tx = new Transaction(doc,"RevitAuto probe lighting circuit"))
             {
-                StartProbeTransaction(tx,circuitFailure);
+                RevitTransactionRunner.Start(tx, circuitFailure, "Could not start the bounded probe transaction.");
                 var circuit = ElectricalSystem.Create(doc,new List<ElementId>{lightId},ElectricalSystemType.PowerCircuit);
                 testCircuitId = circuit.Id;
                 circuit.SelectPanel(panel);
@@ -155,7 +142,7 @@ internal static class CoordinationDevicePlacementService
             stage = "completed";
         }
         catch (Exception exception) when (exception is not Autodesk.Revit.Exceptions.RegenerationFailedException &&
-            !definitionFailure.Corruption && !assignmentFailure.Corruption && !circuitFailure.Corruption)
+            !definitionFailure.DocumentCorrupted && !assignmentFailure.DocumentCorrupted && !circuitFailure.DocumentCorrupted)
         { error = exception is BridgeException ? exception.Message : exception.GetType().Name + ": " + exception.Message; }
         finally
         {
@@ -172,8 +159,8 @@ internal static class CoordinationDevicePlacementService
             new[]{testTypeId,testPanelId,testCircuitId}.Any(id => id is not null && doc.GetElement(id) is not null))
             throw new BridgeException(operation + "_rollback_readback_failed","The original state after rollback was not fully verified. Stop further writes.");
         return new { rangeMode = mode, ranges, stage, definitionCommit, assignmentCommit, circuitCommit, predicate, set,
-            exactInTransaction, selected, error, definitionFailures = definitionFailure.Messages,
-            assignmentFailures = assignmentFailure.Messages, circuitFailures = circuitFailure.Messages,
+            exactInTransaction, selected, error, definitionFailures = FailureSummaries(definitionFailure),
+            assignmentFailures = FailureSummaries(assignmentFailure), circuitFailures = FailureSummaries(circuitFailure),
             rolledBack = true, originalStateVerified = true, saved = false, documentIdentity = identity, documentRevision = RevitCommandRouter.Revision(doc) };
     }
 
@@ -235,13 +222,13 @@ internal static class CoordinationDevicePlacementService
         var trials = new List<object>();
         var trialIds = new List<ElementId>();
         var viableWye = new HashSet<ElementId>();
-        var flags = new List<PanelProbeFailures>();
+        var flags = new List<UnifiedFailureKernel>();
         object? comparison = null;
         object? winner = null;
         string? stopped = null;
-        PanelProbeFailures Failure()
+        UnifiedFailureKernel Failure()
         {
-            var f = new PanelProbeFailures();
+            var f = new UnifiedFailureKernel(FailurePolicyMode.StrictZeroWarnings);
             flags.Add(f);
             return f;
         }
@@ -281,7 +268,7 @@ internal static class CoordinationDevicePlacementService
             using (var tx = new Transaction(doc,"RevitAuto isolated electrical specimens"))
             {
                 var failure = Failure();
-                StartProbeTransaction(tx,failure);
+                RevitTransactionRunner.Start(tx, failure, "Could not start the bounded probe transaction.");
                 var symbol = (FamilySymbol)stock.Duplicate("RA_Probe_" + Guid.NewGuid().ToString("N"));
                 trialIds.Add(symbol.Id);
                 if (symbol.LookupParameter("极数")?.Set(3) != true ||
@@ -318,7 +305,7 @@ internal static class CoordinationDevicePlacementService
                 {
                     using (var t = new Transaction(doc,"RevitAuto electrical assignment candidate"))
                     {
-                        StartProbeTransaction(t,af);
+                        RevitTransactionRunner.Start(t, af, "Could not start the bounded probe transaction.");
                         var equipment = panel.MEPModel as ElectricalEquipment ?? throw Invalid("Specimen is not native ElectricalEquipment.");
                         predicate = equipment.IsValidDistributionSystem(type);
                         var p = panel.get_Parameter(BuiltInParameter.RBS_FAMILY_CONTENT_DISTRIBUTION_SYSTEM);
@@ -337,7 +324,7 @@ internal static class CoordinationDevicePlacementService
                             ElementId circuitId;
                             using (var t = new Transaction(doc,"RevitAuto electrical circuit candidate"))
                             {
-                                StartProbeTransaction(t,cf);
+                                RevitTransactionRunner.Start(t, cf, "Could not start the bounded probe transaction.");
                                 var s = ElectricalSystem.Create(doc,new List<ElementId>{light.Id},ElectricalSystemType.PowerCircuit);
                                 circuitId = s.Id; trialIds.Add(circuitId);
                                 s.SelectPanel(panel);
@@ -357,13 +344,13 @@ internal static class CoordinationDevicePlacementService
                     }
                 }
                 catch (Exception e) when (e is not (OperationCanceledException or Autodesk.Revit.Exceptions.RegenerationFailedException) &&
-                    !af.Corruption && !cf.Corruption) { error = e.GetType().Name + ": " + e.Message; }
+                    !af.DocumentCorrupted && !cf.DocumentCorrupted) { error = e.GetType().Name + ": " + e.Message; }
                 finally
                 {
                     if (candidate.RollBack()!=TransactionStatus.RolledBack) throw Invalid("Candidate rollback failed; stop.");
                 }
                 trials.Add(new { row, specimen, definition = fields, exactDefinition, predicate, assigned, assignment, readback,
-                    circuit, reciprocal, error, assignmentFailures = af.Messages, circuitFailures = cf.Messages });
+                    circuit, reciprocal, error, assignmentFailures = FailureSummaries(af), circuitFailures = FailureSummaries(cf) });
             }
             foreach (var d in existing)
             {
@@ -376,7 +363,7 @@ internal static class CoordinationDevicePlacementService
                 DistributionSysType b;
                 using (var t = new Transaction(doc,"RevitAuto test voltage definitions"))
                 {
-                    StartProbeTransaction(t,Failure());
+                    RevitTransactionRunner.Start(t, Failure(), "Could not start the bounded probe transaction.");
                     var token = Guid.NewGuid().ToString("N");
                     ll = settings.AddVoltageType("RA_Probe_380_"+token,380,342,418);
                     lg = settings.AddVoltageType("RA_Probe_220_"+token,220,198,242);
@@ -393,7 +380,7 @@ internal static class CoordinationDevicePlacementService
                         DistributionSysType duplicate;
                         using (var t = new Transaction(doc,"RevitAuto copy proven Wye definition"))
                         {
-                            StartProbeTransaction(t,Failure());
+                            RevitTransactionRunner.Start(t, Failure(), "Could not start the bounded probe transaction.");
                             duplicate = (DistributionSysType)((DistributionSysType)doc.GetElement(id)).Duplicate("RA_Probe_Copy_"+Guid.NewGuid().ToString("N"));
                             trialIds.Add(duplicate.Id);
                             duplicate.VoltageLineToLine=ll;
@@ -408,7 +395,7 @@ internal static class CoordinationDevicePlacementService
             }
         }
         catch (Exception e) when (e is not (OperationCanceledException or Autodesk.Revit.Exceptions.RegenerationFailedException) &&
-            !flags.Any(f=>f.Corruption)) { stopped = e.GetType().Name + ": " + e.Message; }
+            !flags.Any(f=>f.DocumentCorrupted)) { stopped = e.GetType().Name + ": " + e.Message; }
         finally
         {
             if (outer.RollBack()!=TransactionStatus.RolledBack) throw Invalid("Matrix rollback failed; stop.");
@@ -421,21 +408,13 @@ internal static class CoordinationDevicePlacementService
             !PanelDefinitionSignatures(doc).OrderBy(x=>x.Key).SequenceEqual(initialDefinitions.OrderBy(x=>x.Key)))
             throw Invalid("Matrix did not verify exact rollback; stop.");
         return new { voltageInventory, distributionInventory, comparison, trials, winner, stopped,
-            failures = flags.SelectMany(f=>f.Messages).ToArray(), duplicableWyeCount = viableWye.Count,
+            failures = flags.SelectMany(FailureSummaries).ToArray(), duplicableWyeCount = viableWye.Count,
             rolledBack = true, originalStateVerified = true, saved = false, documentIdentity = identity,
             documentRevision = RevitCommandRouter.Revision(doc) };
         double UnitsMm(double mm) => UnitUtils.ConvertToInternalUnits(mm,UnitTypeId.Millimeters);
     }
 
 
-    private static void StartProbeTransaction(Transaction tx,PanelProbeFailures failures)
-    {
-        if (tx.Start() != TransactionStatus.Started) throw Invalid("Could not start the bounded probe transaction.");
-        var options = tx.GetFailureHandlingOptions();
-        options.SetFailuresPreprocessor(failures);
-        options.SetClearAfterRollback(true);
-        tx.SetFailureHandlingOptions(options);
-    }
     private sealed record Seat(Reference Reference, string LocalStable, XYZ Point, XYZ Direction, XYZ Normal);
     internal static void Validate(Document d, FamilySymbol symbol, JsonElement op, XYZ point)
         {
@@ -640,8 +619,8 @@ internal static class CoordinationDevicePlacementService
         if(oldTransform.BasisZ.Normalize().DotProduct(seat.Normal)<1-1e-6 ||
            oldTransform.BasisY.Normalize().DotProduct(XYZ.BasisZ)<1-1e-6)
             throw Invalid("Existing hydrant orientation does not agree with the approved host face.");
-        if(new FilteredElementCollector(doc).OfClass(typeof(IndependentTag)).Cast<IndependentTag>()
-            .Any(tag=>tag.GetTaggedLocalElementIds().Contains(id)))
+        if(NativeCollector.Run(doc,_c => _c.OfClass(typeof(IndependentTag)).Cast<IndependentTag>()
+            .Any(tag=>tag.GetTaggedLocalElementIds().Contains(id))))
             throw Invalid("Tagged hydrant cannot be replaced without separate annotation review.");
         return old;
     }

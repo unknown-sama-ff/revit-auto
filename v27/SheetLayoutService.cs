@@ -95,8 +95,7 @@ internal static class SheetLayoutService
         var sheet = doc.GetElement(new ElementId(request.SheetId)) as ViewSheet
             ?? throw new BridgeException("sheet_not_found", "sheetId must identify an existing ViewSheet.");
         var outline = sheet.Outline;
-        var titleBlocks = new FilteredElementCollector(doc, sheet.Id)
-            .OfCategory(BuiltInCategory.OST_TitleBlocks).WhereElementIsNotElementType()
+        var titleBlocks = NativeCollector.Run(doc,sheet.Id,_c => _c            .OfCategory(BuiltInCategory.OST_TitleBlocks).WhereElementIsNotElementType()
             .Select(block =>
             {
                 Check();
@@ -108,11 +107,11 @@ internal static class SheetLayoutService
                     typeId = block.GetTypeId().Value,
                     geometry = ReadGeometry(() => block.get_BoundingBox(sheet))
                 };
-            }).Take(1001).ToArray();
+            }).Take(1001).ToArray());
         if (titleBlocks.Length > 1000)
             throw new BridgeException("sheet_layout_scope_too_large", "The complete sheet layout exceeds 1000 native placements; no geometry was omitted.");
         Check();
-        var viewports = new FilteredElementCollector(doc, sheet.Id).OfClass(typeof(Viewport)).Cast<Viewport>()
+        var viewports = NativeCollector.Run(doc,sheet.Id,_c => _c.OfClass(typeof(Viewport)).Cast<Viewport>()
             .Select(viewport =>
             {
                 Check();
@@ -126,14 +125,14 @@ internal static class SheetLayoutService
                     labelHidden = doc.GetElement(viewport.GetTypeId())?.get_Parameter(BuiltInParameter.VIEWPORT_ATTR_SHOW_LABEL)?.AsInteger()==0,
                     label = ReadOutline(viewport.GetLabelOutline)
                 };
-            }).Take(1001).ToArray();
+            }).Take(1001).ToArray());
         if (titleBlocks.Length + viewports.Length > 1000)
             throw new BridgeException("sheet_layout_scope_too_large", "The complete sheet layout exceeds 1000 native placements; no geometry was omitted.");
         Check();
-        var regularSchedules = new FilteredElementCollector(doc).OfClass(typeof(ScheduleSheetInstance)).Cast<ScheduleSheetInstance>()
-            .Where(element => element.OwnerViewId == sheet.Id).Cast<Element>();
-        var panelSchedules = new FilteredElementCollector(doc).OfClass(typeof(PanelScheduleSheetInstance)).Cast<PanelScheduleSheetInstance>()
-            .Where(element => element.OwnerViewId == sheet.Id).Cast<Element>();
+        var regularSchedules = NativeCollector.Run(doc,_c => _c.OfClass(typeof(ScheduleSheetInstance)).Cast<ScheduleSheetInstance>()
+            .Where(element => element.OwnerViewId == sheet.Id).Cast<Element>().ToList());
+        var panelSchedules = NativeCollector.Run(doc,_c => _c.OfClass(typeof(PanelScheduleSheetInstance)).Cast<PanelScheduleSheetInstance>()
+            .Where(element => element.OwnerViewId == sheet.Id).Cast<Element>().ToList());
         var schedules = regularSchedules.Concat(panelSchedules).DistinctBy(element => element.Id).Take(1001)
             .Select(element =>
             {
@@ -149,12 +148,12 @@ internal static class SheetLayoutService
                 };
             }).ToArray();
         Check();
-        var textNotes = new FilteredElementCollector(doc)
-            .WherePasses(new ElementOwnerViewFilter(sheet.Id))
-            .OfClass(typeof(TextNote)).WhereElementIsNotElementType().Cast<Element>();
-        var independentTags = new FilteredElementCollector(doc)
-            .WherePasses(new ElementOwnerViewFilter(sheet.Id))
-            .OfClass(typeof(IndependentTag)).WhereElementIsNotElementType().Cast<Element>();
+        var textNotes = NativeCollector.Run(doc,_c => { using var ownerFilter = new ElementOwnerViewFilter(sheet.Id); return _c
+            .WherePasses(ownerFilter)
+            .OfClass(typeof(TextNote)).WhereElementIsNotElementType().Cast<Element>().ToList(); });
+        var independentTags = NativeCollector.Run(doc,_c => { using var ownerFilter = new ElementOwnerViewFilter(sheet.Id); return _c
+            .WherePasses(ownerFilter)
+            .OfClass(typeof(IndependentTag)).WhereElementIsNotElementType().Cast<Element>().ToList(); });
         var annotationPlacements = textNotes.Concat(independentTags)
             .DistinctBy(element => element.Id.Value).Take(1001)
             .Select(element =>

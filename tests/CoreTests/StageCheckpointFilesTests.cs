@@ -45,6 +45,21 @@ internal static class StageCheckpointFilesTests
             }
         }));
 
+        test("old consent stays fast-only; a new explicit scope persists and can be revoked before use", () => Fixture((dir, _) =>
+        {
+            var key = StageCheckpointSavePreference.FileName;
+            bool Auto(string mode) => StageCheckpointSaveRules.Authorized(StageCheckpointSavePreference.Read(dir), mode, null);
+            if (!StageCheckpointSavePreference.Write(dir,true) || !Auto("fast") || Auto("precision")) throw new Exception("Legacy consent expanded.");
+            if (!StageCheckpointSavePreference.Write(dir,true,10,StageCheckpointSavePreference.FastAndPrecision) ||
+                !Auto("fast") || !Auto("precision")) throw new Exception("Both-mode consent lost.");
+            if (StageCheckpointSavePreference.Write(dir,true,10,"all") || !Auto("precision")) throw new Exception("Invalid scope changed persisted consent.");
+            if (!StageCheckpointSavePreference.Write(dir,false) || Auto("fast") || Auto("precision")) throw new Exception("Revoked consent remains enabled.");
+            foreach(var scope in new[]{"null","2","\"unknown\"", "\"fast_only\",\"modeScope\":\"fast_and_precision\""}) {
+                File.WriteAllText(Path.Combine(dir,key), "{\"schemaVersion\":1,\"enabled\":true,\"maxBackups\":10,\"modeScope\":" + scope + "}");
+                if(Auto("fast") || Auto("precision")) throw new Exception("Malformed scope failed open.");
+            }
+        }));
+
         test("checkpoint verification precedes save and receipt is model-scoped", () => Fixture((dir, model) =>
         {
             var sourceHash = DocumentLifecycleStore.ShaFile(model);

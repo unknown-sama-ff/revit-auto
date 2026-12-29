@@ -26,7 +26,7 @@ const WRITE_TOOL_NAMES = new Set([
   'revit_plan_create', 'revit_plan_confirm', 'revit_plan_cancel',
   'revit_import_preview', 'revit_import_commit',
   'revit_lifecycle_save_once', 'revit_lifecycle_checkpoint_save_once',
-  'revit_export_dwg', 'revit_export_ifc', 'revit_export_families'
+  'revit_export_dwg', 'revit_export_ifc', 'revit_export_families', 'revit_export_gfc'
 ]);
 
 export function parseEnterprisePolicy(rawObject) {

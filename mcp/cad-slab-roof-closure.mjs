@@ -912,6 +912,27 @@ export function extractPlanarOuterContours(segments, options = {}) {
   return { contours: accepted, diagnostics };
 }
 
+// An explicitly reviewed opening sharing an edge is part of the outer
+// sketch. Keep it separate from heuristic shaft and inner-loop detection.
+export function cutFloorEdgeOpening(outerBoundary, opening) {
+  const z = outerBoundary[0]?.zMm ?? 0;
+  if (![...outerBoundary,...opening].every(p=>Number.isFinite(p.xMm) && Number.isFinite(p.yMm) &&
+      Number.isFinite(p.zMm ?? z) && Math.abs((p.zMm ?? z)-z)<=EPS))
+    throw new Error('edge_opening_plane_mismatch');
+  const outer = orderedBoundary(outerBoundary,z);
+  const cut = orderedBoundary(opening,z,true);
+  if (!containsContour(outer,cut) || !edgesOf(outer).some(edge =>
+      edgesOf(cut).some(other => sharedSeam(edge,other,0,MIN_SKETCH_EDGE_MM))))
+    throw new Error('edge_opening_not_contained_on_edge');
+  const result = polygonClipping.difference([clippingRing(outer)],[clippingRing(cut)]);
+  if (result.length!==1 || result[0].length!==1)
+    throw new Error('edge_opening_splits_or_removes_floor');
+  const boundary = orderedBoundary(fromClippingRing(result[0][0]),z);
+  if (Math.abs(area(boundary) - (area(outer)+area(cut)))>1 || !containsContour(outer,boundary))
+    throw new Error('edge_opening_area_mismatch');
+  return boundary;
+}
+
 export function nestInnerOpeningsInContour(outerBoundary, candidateOpenings, options = {}) {
   const {
     minOpeningAreaSqM = 1, minClearanceFromOuterMm = 100, elevationMm = outerBoundary[0]?.zMm ?? 0,

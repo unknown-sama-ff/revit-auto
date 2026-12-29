@@ -92,9 +92,11 @@ internal static class ObsidianPrismTheme
     internal static bool TryUseFallbackFonts()
     {
         if (fallbackFonts) return false;
-        SansFont = new("Microsoft YaHei UI, Segoe UI");
-        MonoFont = new("Courier New, Microsoft YaHei UI");
-        IconFont = new("Segoe MDL2 Assets");
+        // Fall back directly to WPF built-in composite / system message fonts that never
+        // resolve through versioned WindowsApps DirectWrite font faces.
+        SansFont = SystemFonts.MessageFontFamily;
+        MonoFont = new("Global Monospace");
+        IconFont = new("Global User Interface");
         fallbackFonts = true;
         return true;
     }

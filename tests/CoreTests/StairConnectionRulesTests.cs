@@ -12,6 +12,33 @@ internal static class StairConnectionRulesTests
 
     public static void Run(Action<string,Action> test)
     {
+        test("offset stair riser grid uses both signed offsets and native elevations",()=>{
+            const string raw="""{"baseOffsetMm":-43,"topOffsetMm":17,"geometryToleranceMm":1,"desiredRisersNumber":20,"runs":[{"start":{"xMm":10,"yMm":20,"zMm":157},"risersNumber":10},{"start":{"xMm":10,"yMm":120,"zMm":1687},"risersNumber":10}]}""";
+            var op=J(raw); Check(StairRules.Elevations(op,200,3200)==(157d,3217d));
+            StairRules.VerifyRunElevations(op,200,3200);
+            Reject("invalid_stair",()=>StairRules.VerifyRunElevations(J(raw.Replace("1687","1657")),200,3200));
+            Check(StairRules.Elevations(J("{}"),200,3200)==(200d,3200d));
+            Reject("invalid_stair",()=>StairRules.Elevations(J("""{"topOffsetMm":-3500}"""),200,3200));
+            foreach(var value in new[]{"null","true","1e500","100000001","\"-43\""})Reject("invalid_stair",()=>StairRules.Elevations(J("{\"baseOffsetMm\":"+value+"}"),200,3200));
+            StairRules.RequireNativeMm(157.000001,157,"base",20);
+            Reject("invalid_stair",()=>StairRules.RequireNativeMm(157.1,157,"base",20));
+            Reject("invalid_stair",()=>StairRules.RequireNativeMm(157.002,157,"base",0.001));
+        });
+        test("sketched straight stair preserves rectilinear variable width and rejects unproved risers",()=>{
+            static object P(double x,double y,double z=15)=>new{xMm=x,yMm=y,zMm=z};
+            var left=new[]{P(0,510),P(150,510),P(150,650),P(750,650),P(750,510),P(900,510)};
+            var right=new[]{P(0,-490),P(900,-490)};
+            var risers=new[]{new{start=P(0,510),end=P(0,-490)},new{start=P(300,650),end=P(300,-490)},new{start=P(600,650),end=P(600,-490)},new{start=P(900,510),end=P(900,-490)}};
+            var run=new{start=P(0,0),end=P(900,0),widthMm=1000,risersNumber=4,sketch=new{leftBoundary=left,rightBoundary=right,risers}};
+            var raw=JsonSerializer.Serialize(run);var sketch=StairRules.ParseSketch(J(raw),300);
+            Check(sketch.Left.Length==6&&sketch.Risers.Length==4&&sketch.Length==900&&sketch.Footprint().Length==8);
+            Reject("invalid_stair",()=>StairRules.ParseSketch(J(raw.Replace("\"widthMm\":1000","\"widthMm\":1140")),300));
+            Reject("invalid_stair",()=>StairRules.ParseSketch(J(raw.Replace("\"xMm\":300","\"xMm\":301")),300));
+            Reject("invalid_stair",()=>StairRules.ParseSketch(J(raw),301));
+            var offPlane=raw.Replace("\"xMm\":150,\"yMm\":650,\"zMm\":15","\"xMm\":150,\"yMm\":650,\"zMm\":16");
+            Check(offPlane!=raw);Reject("invalid_stair",()=>StairRules.ParseSketch(J(offPlane),300));
+            Reject("invalid_stair",()=>StairRules.ParseSketch(J(raw.Replace("\"xMm\":750","\"xMm\":-750")),300));
+        });
         const string valid="""{"documentIdentity":"doc","expectedRevision":0,"stairId":99}""";
         test("stairs connections require exactly one safe explicit pinned stair",()=>{
             var r=StairConnectionRules.Parse(J(valid));Check(r.StairId==99&&r.ExpectedRevision==0&&r.DocumentIdentity=="doc");

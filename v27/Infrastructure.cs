@@ -58,23 +58,86 @@ internal sealed class QueuedCommand(CommandEnvelope envelope, CancellationToken 
     public CancellationToken Cancellation { get; } = cancellation;
     public TaskCompletionSource<CommandResult> Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 }
+internal sealed record CommandQueueTelemetry(
+    bool UiThreadBusy,
+    string? ActiveCommandMethod,
+    long? ActiveCommandElapsedMs,
+    DateTimeOffset? ActiveCommandStartedUtc,
+    int QueuedCommandCount);
+
 internal sealed class RevitCommandHandler : IExternalEventHandler, IDisposable
 {
-    private readonly ConcurrentQueue<QueuedCommand> queue = new();
+    private readonly Queue<QueuedCommand> queue = new();
     private readonly object queueGate = new();
     private ExternalEvent? externalEvent;
     private volatile bool disposed;
     private int executing;
+    private string? activeCommandMethod;
+    private long activeCommandStartedTicks;
+    private DateTimeOffset? activeCommandStartedUtc;
+
     public void Attach(ExternalEvent e) => externalEvent = e;
+
+    private bool HasQueuedDocumentCommandsUnlocked() =>
+        queue.Any(item => LifecycleQueuePolicy.CountsAsPendingDocumentCommand(item.Envelope.Method));
+
     public bool HasQueuedDocumentCommands()
     {
-        lock (queueGate) return queue.Any(item => LifecycleQueuePolicy.CountsAsPendingDocumentCommand(item.Envelope.Method));
+        lock (queueGate) return HasQueuedDocumentCommandsUnlocked();
     }
+
+    // Atomically checks queue emptiness and activates a lifecycle lease under the
+    // microsecond queueGate, without ever holding queueGate during UI execution.
+    public bool TryAcquireLifecycleLease(Func<bool> predicateAndActivate)
+    {
+        lock (queueGate)
+        {
+            if (disposed || HasQueuedDocumentCommandsUnlocked()) return false;
+            return predicateAndActivate();
+        }
+    }
+
+    private CommandQueueTelemetry GetTelemetryUnlocked()
+    {
+        var busy = activeCommandMethod is not null;
+        long? elapsedMs = busy && activeCommandStartedTicks > 0
+            ? Math.Max(0L, (long)Stopwatch.GetElapsedTime(activeCommandStartedTicks).TotalMilliseconds)
+            : null;
+        return new CommandQueueTelemetry(busy, activeCommandMethod, elapsedMs, activeCommandStartedUtc, queue.Count);
+    }
+
+    public CommandQueueTelemetry GetTelemetry()
+    {
+        lock (queueGate) return GetTelemetryUnlocked();
+    }
+
     public Task<CommandResult> EnqueueAsync(CommandEnvelope envelope, CancellationToken cancellation)
     {
         QueuedCommand item;
-        // Dispatch holds this same lock through lease acquisition. A concurrent
-        // enqueue cannot slip a write between the last queue check and the lease.
+        CommandQueueTelemetry? fastInfoTelemetry = null;
+        lock (queueGate)
+        {
+            if (disposed) return Task.FromResult(CommandResult.Failure("host_stopped", "Revit is shutting down.", NeverStartedProofRules.FailureDetails("host_stopped", true)));
+            if (!DocumentLifecycleService.Allows(envelope.Method))
+                return Task.FromResult(CommandResult.Failure("lifecycle_busy", "The local test-copy lifecycle holds the command queue. No document command was queued.", NeverStartedProofRules.FailureDetails("lifecycle_busy", true)));
+            if (string.Equals(envelope.Method, "revit.bridge.info", StringComparison.Ordinal))
+            {
+                fastInfoTelemetry = GetTelemetryUnlocked();
+            }
+            else
+            {
+                if (queue.Count >= 50) return Task.FromResult(CommandResult.Failure("host_busy", "Revit command queue is full.", NeverStartedProofRules.FailureDetails("host_busy", true)));
+                item = new QueuedCommand(envelope, cancellation);
+                queue.Enqueue(item);
+                goto wakeAndReturn;
+            }
+        }
+        // Serve revit.bridge.info directly off the bridge thread when host version metadata
+        // is already cached, so concurrent health/liveness checks never stall behind long
+        // Revit transactions or modal dialogs.
+        if (fastInfoTelemetry is not null && RevitCommandRouter.TryBuildBridgeInfoFast(fastInfoTelemetry, out var fastInfo))
+            return Task.FromResult(fastInfo);
+
         lock (queueGate)
         {
             if (disposed) return Task.FromResult(CommandResult.Failure("host_stopped", "Revit is shutting down.", NeverStartedProofRules.FailureDetails("host_stopped", true)));
@@ -84,65 +147,108 @@ internal sealed class RevitCommandHandler : IExternalEventHandler, IDisposable
             item = new QueuedCommand(envelope, cancellation);
             queue.Enqueue(item);
         }
+    wakeAndReturn:
         Wake();
         return item.Completion.Task;
     }
+
     public void Wake()
     {
-        if (disposed || queue.IsEmpty) return;
-        try { externalEvent?.Raise(); }
+        if (disposed) return;
+        bool hasWork;
+        lock (queueGate) hasWork = queue.Count > 0;
+        if (!hasWork) return;
+        var ev = externalEvent;
+        if (ev is null) return;
+        try
+        {
+            if (!ev.IsPending) ev.Raise();
+        }
         catch (Exception ex) { Log.Write("ExternalEvent scheduling error: " + ex.Message); }
     }
+
     public void Execute(UIApplication app)
     {
         if (Interlocked.Exchange(ref executing, 1) != 0) return;
         try
         {
-        var count = 0;
-        while (count++ < 4)
+            RevitCommandRouter.CacheHostApplicationInfo(app.Application.VersionNumber, app.Application.VersionBuild);
+            var count = 0;
+            while (count++ < 4)
+            {
+                QueuedCommand? item;
+                lock (queueGate)
+                {
+                    if (!queue.TryDequeue(out item)) break;
+                    activeCommandMethod = item.Envelope.Method;
+                    activeCommandStartedTicks = Stopwatch.GetTimestamp();
+                    activeCommandStartedUtc = DateTimeOffset.UtcNow;
+                }
+
+                // Execute Revit UI/DB work completely outside queueGate so concurrent
+                // bridge requests, disconnect monitors, health checks, and shutdown never block.
+                try
+                {
+                    if (!DocumentLifecycleService.Allows(item.Envelope.Method))
+                        item.Completion.TrySetResult(CommandResult.Failure("lifecycle_busy", "The lifecycle lease rejects this queued document command. No action was dispatched.", NeverStartedProofRules.FailureDetails("lifecycle_busy", true)));
+                    else if (item.Cancellation.IsCancellationRequested || item.Envelope.DeadlineUnixMs < DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())
+                        item.Completion.TrySetResult(CommandResult.Failure("request_expired", "Request was cancelled or expired before execution; the model was not changed.", NeverStartedProofRules.FailureDetails("request_expired", true)));
+                    else
+                        RevitCommandRouter.DispatchQueued(app, item);
+                }
+                catch (Exception ex)
+                {
+                    item.Completion.TrySetResult(CommandResult.Failure("host_error", ex.Message, NeverStartedProofRules.FailureDetails("host_error", false)));
+                    Log.Write(ex.ToString());
+                }
+                finally
+                {
+                    lock (queueGate)
+                    {
+                        activeCommandMethod = null;
+                        activeCommandStartedTicks = 0;
+                        activeCommandStartedUtc = null;
+                        if (DocumentLifecycleService.ExitPosted)
+                        {
+                            // Return the API context immediately after PostCommand. Never
+                            // dispatch another command in this ExternalEvent batch.
+                            while (queue.TryDequeue(out var remaining))
+                                remaining.Completion.TrySetResult(CommandResult.Failure("lifecycle_exit_posted", "Normal Revit exit has been posted. Read the durable lifecycle evidence; no queued command was dispatched.", NeverStartedProofRules.FailureDetails("lifecycle_exit_posted", true)));
+                        }
+                    }
+                }
+
+                if (DocumentLifecycleService.ExitPosted) break;
+            }
+        }
+        finally
         {
-            lock (queueGate)
-            {
-            if (!queue.TryDequeue(out var item)) break;
-            try
-            {
-                if (!DocumentLifecycleService.Allows(item.Envelope.Method))
-                    item.Completion.TrySetResult(CommandResult.Failure("lifecycle_busy", "The lifecycle lease rejects this queued document command. No action was dispatched.", NeverStartedProofRules.FailureDetails("lifecycle_busy", true)));
-                else if (item.Cancellation.IsCancellationRequested || item.Envelope.DeadlineUnixMs < DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())
-                    item.Completion.TrySetResult(CommandResult.Failure("request_expired", "Request was cancelled or expired before execution; the model was not changed.", NeverStartedProofRules.FailureDetails("request_expired", true)));
-                else
-                    RevitCommandRouter.DispatchQueued(app, item);
-            }
-            catch (Exception ex) { item.Completion.TrySetResult(CommandResult.Failure("host_error", ex.Message, NeverStartedProofRules.FailureDetails("host_error", false))); Log.Write(ex.ToString()); }
-            if (DocumentLifecycleService.ExitPosted)
-            {
-                // Return the API context immediately after PostCommand. Never
-                // dispatch another command in this ExternalEvent batch.
-                while (queue.TryDequeue(out var remaining))
-                    remaining.Completion.TrySetResult(CommandResult.Failure("lifecycle_exit_posted", "Normal Revit exit has been posted. Read the durable lifecycle evidence; no queued command was dispatched.", NeverStartedProofRules.FailureDetails("lifecycle_exit_posted", true)));
-                break;
-            }
-            }
+            Volatile.Write(ref executing, 0);
         }
-        // Any remainder is scheduled by Idling, never by background Revit API calls.
-        }
-        finally { Volatile.Write(ref executing, 0); }
+        // Promptly schedule any remaining queued items without waiting for an Idling tick.
+        Wake();
     }
+
     public string GetName() => "RevitAuto AI serialized command queue";
+
     public void Dispose()
     {
+        List<QueuedCommand> drained;
         lock (queueGate)
         {
-        disposed = true;
-        while (queue.TryDequeue(out var q)) q.Completion.TrySetResult(CommandResult.Failure("host_stopped", "Revit is shutting down.", NeverStartedProofRules.FailureDetails("host_stopped", true)));
+            disposed = true;
+            drained = [.. queue];
+            queue.Clear();
         }
+        foreach (var q in drained)
+            q.Completion.TrySetResult(CommandResult.Failure("host_stopped", "Revit is shutting down.", NeverStartedProofRules.FailureDetails("host_stopped", true)));
     }
 }
 internal sealed class TcpCommandServer(RevitCommandHandler handler) : IDisposable
 {
     private readonly CancellationTokenSource stop = new();
     private readonly ConcurrentDictionary<int, TcpClient> clients = new();
-    private readonly SemaphoreSlim capacity = new(16);
+    private readonly SemaphoreSlim capacity = new(32);
     private BridgeSettings settings = RuntimeFiles.ReadSettings();
     private BridgeInstanceRegistration? registration;
     // Reading the status panel's counters must not resolve native API types.
@@ -240,7 +346,7 @@ internal sealed class TcpCommandServer(RevitCommandHandler handler) : IDisposabl
                     await Task.Delay(TimeSpan.FromMilliseconds(150), stop.Token);
                     continue;
                 }
-                if (stop.IsCancellationRequested || !capacity.Wait(0)) { client.Dispose(); continue; }
+                if (stop.IsCancellationRequested || !await capacity.WaitAsync(TimeSpan.FromMilliseconds(500), stop.Token)) { client.Dispose(); continue; }
                 var id = Interlocked.Increment(ref connectionId);
                 clients[id] = client;
                 _ = Serve(client, id);
@@ -274,9 +380,12 @@ internal sealed class TcpCommandServer(RevitCommandHandler handler) : IDisposabl
             lifetime.CancelAfter(TimeSpan.FromMilliseconds(Math.Min(remaining, 180000)));
             var started = Stopwatch.GetTimestamp();
             var task = handler.EnqueueAsync(envelope, lifetime.Token);
-            // Detect client cancellation/disconnection so queued writes cannot execute later unnoticed.
-            var disconnected = reader.ReadAsync(new char[1].AsMemory(), lifetime.Token).AsTask();
-            if (await Task.WhenAny(task, disconnected) == disconnected) { lifetime.Cancel(); return; }
+            if (!task.IsCompleted)
+            {
+                // Detect client cancellation/disconnection so queued writes cannot execute later unnoticed.
+                var disconnected = reader.ReadAsync(new char[1].AsMemory(), lifetime.Token).AsTask();
+                if (await Task.WhenAny(task, disconnected) == disconnected) { lifetime.Cancel(); return; }
+            }
             var result = await task;
             if (!string.Equals(envelope.Method, "revit.bridge.info", StringComparison.Ordinal))
                 Health.Record(result, started);

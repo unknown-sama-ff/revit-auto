@@ -20,15 +20,6 @@ internal static class SurfaceAlarmFamilyGeneratorService
     private sealed record AnnotationState(long Id, long SymbolId, XYZ Origin, XYZ X, XYZ Y, XYZ Z);
     private sealed record Snapshot(IReadOnlyList<FormState> Forms, PortState Port, IReadOnlyList<PlaneState> Planes,
         string TypeName, string[] Types, AnnotationState[] Annotations);
-    private sealed class StopOnWarning : IFailuresPreprocessor
-    {
-        public List<string> Messages { get; } = new();
-        public FailureProcessingResult PreprocessFailures(FailuresAccessor accessor)
-        {
-            foreach (var failure in accessor.GetFailureMessages()) Messages.Add(failure.GetDescriptionText());
-            return Messages.Count == 0 ? FailureProcessingResult.Continue : FailureProcessingResult.ProceedWithRollBack;
-        }
-    }
 
     public static object Execute(Document project, JsonElement request, string documentIdentity, long revision)
     {
@@ -192,9 +183,7 @@ internal static class SurfaceAlarmFamilyGeneratorService
         {
             using var tx = new Transaction(family, "Correct isolated face-mounted alarm device");
             if (tx.Start() != TransactionStatus.Started) throw Invalid("Native family transaction did not start.");
-            var guard = new StopOnWarning();
-            using (var options = tx.GetFailureHandlingOptions())
-                tx.SetFailureHandlingOptions(options.SetFailuresPreprocessor(guard).SetClearAfterRollback(true));
+            var guard = RevitTransactionRunner.Attach(tx, FailurePolicyMode.StrictZeroWarnings);
             try
             {
                 attempt.Apply();

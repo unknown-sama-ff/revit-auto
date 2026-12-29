@@ -48,6 +48,24 @@ internal sealed class ModalDialogHistory
     private readonly Queue<ModalDialogClosed> closed = new(Capacity);
     private readonly Queue<ModalDialogLeftOpen> left = new(Capacity);
     private long closedCount, leftCount;
+    private DateTimeOffset? lastLeftOpenUtc;
+    private string? lastLeftOpenDiagnosticId;
+    private string? lastLeftOpenRule;
+
+    // Official Autodesk Revit TaskDialog IDs observed in real 2025/2027 journals that are safe
+    // to surface in live stall diagnostics without ever leaking paths or user content.
+    private static string? KnownCatalogDiagnosticId(string? id) => id switch
+    {
+        "TaskDialog_Unresolved_References" or
+        "TaskDialog_Confirm_Level_Rename" or
+        "TaskDialog_Model_From_Future" or
+        "TaskDialog_Security_Unsigned_File_Loading" or
+        "TaskDialog_Save_File" or
+        "TaskDialog_Close_Project_Without_Saving" or
+        ModalDialogPolicyRules.SaveReminder or
+        ModalDialogPolicyRules.ExternalToolFailure => id,
+        _ => null
+    };
 
     private static string SafeId(string? id) => id switch
     {
@@ -88,10 +106,13 @@ internal sealed class ModalDialogHistory
             }
             else
             {
+                var rule = decision.Action == ModalDialogAction.OverrideResult ? "override_rejected" : decision.Rule;
                 if (left.Count >= Capacity) left.Dequeue();
-                left.Enqueue(new(now, id, type, Summary(id, message),
-                    decision.Action == ModalDialogAction.OverrideResult ? "override_rejected" : decision.Rule));
+                left.Enqueue(new(now, id, type, Summary(id, message), rule));
                 leftCount++;
+                lastLeftOpenUtc = now;
+                lastLeftOpenDiagnosticId = KnownCatalogDiagnosticId(dialogId) ?? id;
+                lastLeftOpenRule = rule;
             }
         }
     }
@@ -123,6 +144,11 @@ internal sealed class ModalDialogHistory
         }
     }
 
+    internal (DateTimeOffset? TimestampUtc, string? DialogId, string? Rule) LastLeftOpen()
+    {
+        lock (gate) return (lastLeftOpenUtc, lastLeftOpenDiagnosticId, lastLeftOpenRule);
+    }
+
     internal void Reset()
     {
         lock (gate)
@@ -130,6 +156,9 @@ internal sealed class ModalDialogHistory
             closed.Clear();
             left.Clear();
             closedCount = leftCount = 0;
+            lastLeftOpenUtc = null;
+            lastLeftOpenDiagnosticId = null;
+            lastLeftOpenRule = null;
         }
     }
 }

@@ -334,9 +334,9 @@ internal sealed class HostedOpeningTypeChangeService
             points.Max(p => JsonDefaults.InternalToMm(p.Z)) > cut.Top + 1)
             throw Invalid("Cannot verify fixed native window jamb solids centered and contained in the aperture.");
 
-        var views = new FilteredElementCollector(element.Document).OfClass(typeof(ViewPlan)).Cast<ViewPlan>()
+        var views = NativeCollector.Run(element.Document,_c => _c.OfClass(typeof(ViewPlan)).Cast<ViewPlan>()
             .Where(v => !v.IsTemplate && v.ViewType == ViewType.FloorPlan && v.GenLevel?.Id == element.LevelId)
-            .OrderBy(v => v.Id.Value).Take(24).ToArray();
+            .OrderBy(v => v.Id.Value).Take(24).ToArray());
         foreach (var view in views)
         {
             using var opts = new Options { View = view };
@@ -396,7 +396,8 @@ internal sealed class HostedOpeningTypeChangeService
         }
         var a = ReadWallFace(ShellLayerType.Interior);
         var b = ReadWallFace(ShellLayerType.Exterior);
-        var geometry = element.get_Geometry(new Options { DetailLevel = ViewDetailLevel.Fine });
+        using var geomOpts = new Options { DetailLevel = ViewDetailLevel.Fine };
+        using var geometry = element.get_Geometry(geomOpts);
         var points = geometry is null ? [] : Vertices(geometry, Transform.Identity).ToArray();
         if (points.Length == 0) throw Invalid("No native frame solids were available.");
         var faceMin = points.Min(p=>Project(p, normal));

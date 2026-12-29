@@ -13,6 +13,32 @@ internal static class HorizunAbsorptionRulesTests
             throw new Exception($"Expected BridgeException '{code}'.");
         }
 
+        test("strict deletion is opt-in, rejects malformed or partial approval and exact set drift", () => {
+            var op=Json("""{"operationType":"delete_element","elementId":10,"allowedDeletionIds":[12,10,11]}""");
+            var allowed=StrictDeletionRules.Read(op);
+            if(!allowed.SequenceEqual(new long[]{10,11,12})) throw new Exception("Wrong approval.");
+            StrictDeletionRules.RequireExact(allowed,new long[]{12,11,10});
+            foreach(var actual in new[]{new long[]{10,11},new long[]{10,11,12,13},new long[]{10,11,99}})
+                Throws("strict_delete_set_mismatch",()=>StrictDeletionRules.RequireExact(allowed,actual));
+            foreach(var ids in new[]{"[]","[11]","[10,10]","[10,0]","[10,1.5]","[10,\"11\"]","null"})
+                Throws("invalid_strict_delete",()=>StrictDeletionRules.Read(Json("{\"operationType\":\"delete_element\",\"elementId\":10,\"allowedDeletionIds\":"+ids+"}")));
+            if(StrictDeletionRules.Read(Json("""{"operationType":"delete_element","elementId":10}""")).Length!=0)
+                throw new Exception("Legacy deletion changed.");
+            Throws("invalid_strict_delete",()=>PlanRules.Validate(Json("["+op.GetRawText()+", "+op.GetRawText()+"]")));
+        });
+        test("strict deletion refuses incomplete audit, warnings and surviving side effects", () => {
+            long[] ids=[10,11];
+            var capture=new NativeChangeReceipt("synthetic",1);
+            capture.Record("synthetic",2,"Commit",["test"],[],[],ids);
+            var good=capture.Snapshot(2,"provisional",[],ids);
+            StrictDeletionRules.VerifyEffects(ids,good,true,true);
+            Throws("strict_delete_effect_unverified",()=>StrictDeletionRules.VerifyEffects(ids,good with {CaptureComplete=false},true,true));
+            Throws("strict_delete_effect_unverified",()=>StrictDeletionRules.VerifyEffects(ids,good with {ObservedModifiedElementIds=[99]},true,true));
+            Throws("strict_delete_effect_unverified",()=>StrictDeletionRules.VerifyEffects(ids,good with {ObservedAddedElementIds=[99]},true,true));
+            Throws("strict_delete_effect_unverified",()=>StrictDeletionRules.VerifyEffects(ids,good,false,true));
+            Throws("strict_delete_effect_unverified",()=>StrictDeletionRules.VerifyEffects(ids,good,true,false));
+        });
+
         test("element identity guard verifies UniqueId/category/type, blocks workshared/delete without UniqueId, and strips guard fields", () =>
         {
             var op = Json("""{"operationType":"delete_element","elementId":101,"expectedUniqueId":"uid-101","expectedCategory":"OST_Walls"}""");

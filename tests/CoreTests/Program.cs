@@ -279,8 +279,7 @@ DocumentationMetadataReadbackRulesTests.Run(Test);
 ElementDependencyRulesTests.Run(Test);
 ElementBoundsRulesTests.Run(Test);
 LightingMoveRulesTests.Run(Test);
-StairConnectionRulesTests.Run(Test);
-FamilyTextRulesTests.Run(Test);
+StairConnectionRulesTests.Run(Test);FamilyTextRulesTests.Run(Test);
 FamilyReplacementReceiptRulesTests.Run(Test);
 ExternalFamilyMetadataRulesTests.Run(Test);
 FamilyHostGeometryRulesTests.Run(Test);
@@ -1217,6 +1216,10 @@ HorizunAbsorptionRulesTests.Run(Test);
 NamedPipeBridgeRulesTests.Run(Test);
 BilingualAndMeasureRulesTests.Run(Test);
 FramingAndDetailingOpsRulesTests.Run(Test);
+P0HostStabilityTests.Run(Test);
+P1KernelInvariantsTests.Run(Test);
+P2ProductionBoundaryTests.Run(Test);
+P3AnalyzerTests.Run(Test);
 Console.WriteLine($"{tests} core validation/lifecycle tests passed.");
 
 sealed class NativeTestDocument { public bool Open { get; set; } = true; }

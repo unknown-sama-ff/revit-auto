@@ -94,8 +94,8 @@ internal static class StructuralAnalyticalService
 
     public static object Audit(Document doc)
     {
-        var members = new FilteredElementCollector(doc).OfClass(typeof(AnalyticalMember)).Cast<AnalyticalMember>().ToList();
-        var panels = new FilteredElementCollector(doc).OfClass(typeof(AnalyticalPanel)).Cast<AnalyticalPanel>().ToList();
+        var members = NativeCollector.Run(doc,_c => _c.OfClass(typeof(AnalyticalMember)).Cast<AnalyticalMember>().ToList());
+        var panels = NativeCollector.Run(doc,_c => _c.OfClass(typeof(AnalyticalPanel)).Cast<AnalyticalPanel>().ToList());
 
         // Cluster member endpoints within 25 mm tolerance to detect connected vs dangling analytical nodes.
         var tolFt = Mm(25.0);

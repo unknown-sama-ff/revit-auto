@@ -116,6 +116,24 @@ internal static class ArchitecturePrimaryReadbackRulesTests
             ArchitectureEdgeReadback[] edges = [new(0,-275,0,6000,-275,0), new(6000,-275,0,6000,-275,1500), new(6000,-275,1500,0,-275,4500), new(0,-275,4500,0,-275,0)];
             var native = new ArchitectureWallReadback(10, 20, 4500, 0, false, false, new(0,-275,0,6000,-275,0), null, 0, edges);
             ArchitecturePrimaryReadbackRules.RequireProfiledWall(op, native);
+            var correct=ArchitecturePrimaryReadbackRules.ProfileBaseOffsetCorrection(op,native,0);
+            if(correct is not null)throw new Exception("Already aligned profile must not be changed.");
+            ArchitectureEdgeReadback[] Shift(double z)=>edges.Select(e=>e with {StartZmm=e.StartZmm+z,EndZmm=e.EndZmm+z}).ToArray();
+            foreach(var levelMm in new[]{ 74d,-83d })
+            {
+                var anchored=native with {Profile=Shift(levelMm)};
+                if(ArchitecturePrimaryReadbackRules.ProfileBaseOffsetCorrection(op,anchored,levelMm)!=-levelMm)
+                    throw new Exception("Expected signed, exact native base offset.");
+                var after=native with {OffsetMm=-levelMm};
+                if(ArchitecturePrimaryReadbackRules.ProfileBaseOffsetCorrection(op,after,levelMm) is not null)
+                    throw new Exception("Exact absolute profile must not move twice.");
+                Reject(()=>ArchitecturePrimaryReadbackRules.ProfileBaseOffsetCorrection(op,anchored with {OffsetMm=13},levelMm));
+            }
+            var shifted=Shift(41);
+            shifted[1]=shifted[1] with {EndZmm=shifted[1].EndZmm+12};
+            Reject(()=>ArchitecturePrimaryReadbackRules.ProfileBaseOffsetCorrection(op,native with {Profile=shifted},41));
+            var xy=Shift(41).Select(e=>e with {StartXmm=e.StartXmm+3,EndXmm=e.EndXmm+3}).ToArray();
+            Reject(()=>ArchitecturePrimaryReadbackRules.ProfileBaseOffsetCorrection(op,native with {Profile=xy},41));
             Reject(() => ArchitecturePrimaryReadbackRules.RequireProfiledWall(op, native with { Profile = null }));
             try
             {

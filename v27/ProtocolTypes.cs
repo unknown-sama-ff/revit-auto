@@ -3,14 +3,61 @@ using System.Text.Json.Serialization;
 
 namespace RevitAutoV27;
 
+internal sealed class FiniteDoubleJsonConverter : JsonConverter<double>
+{
+    public override double Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        var value = reader.GetDouble();
+        if (!double.IsFinite(value))
+            throw new JsonException($"Non-finite double value ({value}) is forbidden in strict JSON.");
+        return value;
+    }
+
+    public override void Write(Utf8JsonWriter writer, double value, JsonSerializerOptions options)
+    {
+        if (!double.IsFinite(value))
+            throw new JsonException($"Non-finite double value ({value}) is forbidden in strict JSON.");
+        writer.WriteNumberValue(value);
+    }
+}
+
+internal sealed class FiniteFloatJsonConverter : JsonConverter<float>
+{
+    public override float Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        var value = reader.GetSingle();
+        if (!float.IsFinite(value))
+            throw new JsonException($"Non-finite float value ({value}) is forbidden in strict JSON.");
+        return value;
+    }
+
+    public override void Write(Utf8JsonWriter writer, float value, JsonSerializerOptions options)
+    {
+        if (!float.IsFinite(value))
+            throw new JsonException($"Non-finite float value ({value}) is forbidden in strict JSON.");
+        writer.WriteNumberValue(value);
+    }
+}
+
 internal static class JsonDefaults
 {
-    public static readonly JsonSerializerOptions Options = new()
+    public static readonly JsonSerializerOptions Options = CreateOptions();
+
+    private static JsonSerializerOptions CreateOptions()
     {
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        PropertyNameCaseInsensitive = true,
-        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
-    };
+        var options = new JsonSerializerOptions
+        {
+            PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+            PropertyNameCaseInsensitive = true,
+            DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
+        };
+        options.Converters.Add(new FiniteDoubleJsonConverter());
+        options.Converters.Add(new FiniteFloatJsonConverter());
+        return options;
+    }
+    public static double RequireFinite(double value, string label) =>
+        double.IsFinite(value) ? value : throw new BridgeException("non_finite_numeric_value", $"{label} must be a finite number.");
+    public static double? FiniteOrNull(double value) => double.IsFinite(value) ? value : null;
     public static JsonElement Empty { get; } = JsonDocument.Parse("{}").RootElement.Clone();
     public static bool Has(JsonElement e, string name) => e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.ValueKind != JsonValueKind.Null;
     public static JsonElement Get(JsonElement e, string name) => Has(e, name) ? e.GetProperty(name) : default;
@@ -21,8 +68,8 @@ internal static class JsonDefaults
     public static bool Bool(JsonElement e, string name) => Get(e, name).ValueKind == JsonValueKind.True;
     public static JsonElement ObjectOrEmpty(JsonElement e, string name) => Get(e, name).ValueKind == JsonValueKind.Object ? Get(e, name) : Empty;
     public static IEnumerable<JsonElement> Array(JsonElement e, string name) => Get(e, name).ValueKind == JsonValueKind.Array ? Get(e, name).EnumerateArray().Select(x => x.Clone()) : [];
-    public static double InternalToMm(double value) => value * 304.8;
-    public static double SquareMeters(double value) => value * 0.09290304;
+    public static double InternalToMm(double value) => UnitMath.FeetToMm(value, "internalFeet");
+    public static double SquareMeters(double value) => UnitMath.SqFeetToSqMeters(value, "squareFeet");
 }
 
 internal sealed class BridgeException(string code, string message, object? details = null) : Exception(message)
@@ -105,7 +152,7 @@ internal sealed class ModelPlan
         source = Source, summary = Summary, operations = Operations, executionMode = ExecutionMode, mepRouteGate = MepRouteGate, rfiChanges=RfiChanges,
         familyHostGeometryPreflight = FamilyHostGeometryPreflight, elbowPreflight = ElbowPreflight,
         affectedCategories = Operations.Select(o => JsonDefaults.String(o, "category") ?? JsonDefaults.String(o, "operationType")).Distinct(),
-        diagnosticPreviewOnly = DiagnosticPreviewOnly, coordinationFirstArticleProbe = CoordinationFirstArticleProbe, bimOperationPreviews = BimOperationPreviews, requiresExactBimApproval = BimOperationPreviews is not null,
+        diagnosticPreviewOnly = DiagnosticPreviewOnly, coordinationFirstArticleProbe = CoordinationFirstArticleProbe, bimOperationPreviews = BimOperationPreviews, requiresExactBimApproval = BimOperationPreviews is not null || Operations.Any(StrictDeletionRules.Requested),
         warnings = Warnings, requiresConfirmation = true, confirmation = "User approval in chat",
         confirmationMode = "chat", requiresRevitConfirmation = false,
         status, expiresAtUtc = ExpiresAtUtc, receipt
@@ -181,6 +228,44 @@ internal static class RevitCapabilities
     });
 }
 
+internal static class StrictDeletionRules
+{
+    internal const string Feature = "strict-cascade-deletion-v1";
+    internal const int Limit = 512;
+    internal static bool Requested(JsonElement op) => JsonDefaults.String(op,"operationType") == "delete_element" && op.TryGetProperty("allowedDeletionIds",out _);
+    internal static long[] Read(JsonElement op)
+    {
+        if (!Requested(op)) return [];
+        var ids = op.GetProperty("allowedDeletionIds");
+        const long maxSafe = 9007199254740991L;
+        if (JsonDefaults.Int64(op,"elementId") is not long root || root is <= 0 or > maxSafe ||
+            ids.ValueKind != JsonValueKind.Array || ids.GetArrayLength() is < 1 or > Limit)
+            throw new BridgeException("invalid_strict_delete","Supply the exact existing root ID and 1–512 explicitly reviewed deletion IDs.");
+        var result = new HashSet<long>();
+        foreach(var item in ids.EnumerateArray())
+            if(item.ValueKind != JsonValueKind.Number || !item.TryGetInt64(out var id) || id is <= 0 or > maxSafe || !result.Add(id))
+                throw new BridgeException("invalid_strict_delete","Deletion IDs must be distinct positive safe integers.");
+        if(!result.Contains(root))
+            throw new BridgeException("invalid_strict_delete","The reviewed deletion set must include the root element.");
+        return result.Order().ToArray();
+    }
+    internal static void RequireExact(long[] expected, IEnumerable<long> actual)
+    {
+        var observed=actual.Distinct().Order().ToArray();
+        if(!expected.SequenceEqual(observed))
+            throw new BridgeException("strict_delete_set_mismatch","Native deletions differ from the reviewed exact set; abort the transaction.",new {
+                unexpectedIds=observed.Except(expected).Take(Limit).ToArray(), missingIds=expected.Except(observed).ToArray(),
+                observedCount=observed.Length, expectedCount=expected.Length });
+    }
+    internal static void VerifyEffects(long[] expected, NativeChangeEvidence scope, bool noWarnings, bool allAbsent)
+    {
+        RequireExact(expected,scope.ObservedDeletedElementIds);
+        if(!scope.CaptureComplete || scope.ObservedEventCount==0 || !noWarnings || !allAbsent ||
+           scope.ObservedAddedElementIds.Length!=0 || scope.ObservedModifiedElementIds.Except(expected).Any())
+            throw new BridgeException("strict_delete_effect_unverified","Native delete produced additional changes, warnings or incomplete evidence; roll back.");
+    }
+}
+
 internal static class PlanRules
 {
     public const int MaxOperations = 1000;
@@ -221,6 +306,8 @@ internal static class PlanRules
             if (type is null || (!Supported.Contains(type) && !BimOperationRules.IsOperation(type) && !IsExtendedSupportedOperation(type))) throw new BridgeException("unsupported_operation", $"Unsupported operation '{type}'.");
             if (JsonDefaults.Has(op, "createCoordinationPanelDistribution") && (type != "create_family_instance" || operations.Count != 1))
                 throw new BridgeException("invalid_coordination_panel_distribution", "Creating a coordination panel distribution requires one exact panel replacement.");
+            if (op.TryGetProperty("allowedDeletionIds",out _) && (type != "delete_element" || operations.Count!=1))
+                throw new BridgeException("invalid_strict_delete","An exact deletion allowlist belongs to a standalone delete_element operation.");
             CheckReferences(op, known);
             var key = JsonDefaults.String(op, "id");
             if (op.TryGetProperty("allowUnassignedEquipmentPort", out _) && type != "connect_elements")
@@ -372,8 +459,7 @@ internal static class PlanRules
                     foreach (var p in JsonDefaults.Array(op, "boundary")) Point(p); break;
                 case "create_opening": OpeningRules.Validate(op); break;
                 case "create_room": RequireRoomIdentity(op, "name"); RequireRoomIdentity(op, "number"); Point(op); break;
-                case "create_stair": StairRules.Validate(op); break;
-                case "delete_element": Require(op, "elementId"); break;
+                case "create_stair": StairRules.Validate(op); break;                case "delete_element": Require(op, "elementId"); _ = StrictDeletionRules.Read(op); break;
                 case "set_parameter": Require(op, "elementId"); Require(op, "parameter"); Require(op, "value"); break;
                 case "duplicate_type": Require(op, "sourceTypeId"); Require(op, "name"); break;
                 case "duplicate_architecture_type": ArchitectureTypeCopyRules.Validate(op); break;

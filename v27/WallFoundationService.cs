@@ -18,7 +18,7 @@ internal sealed class WallFoundationService
         WallFoundationRules.Validate(op);var wall=Existing<Wall>(doc,op,"hostElementId");var type=Existing<WallFoundationType>(doc,op,"foundationTypeId");
         if(type.Category?.Id.Value!=(long)BuiltInCategory.OST_StructuralFoundation)throw Invalid("Select an existing native structural WallFoundationType.");
         _=ReadHost(wall);
-        if(new FilteredElementCollector(doc).OfClass(typeof(WallFoundation)).Cast<WallFoundation>().Any(item=>item.WallId==wall.Id))
+        if(NativeCollector.Run(doc,_c => _c.OfClass(typeof(WallFoundation)).Cast<WallFoundation>().Any(item=>item.WallId==wall.Id)))
             throw Invalid("The selected wall already owns a native wall foundation; it will not be duplicated or replaced.");
     }
     public static object Preview(Document doc,JsonElement op)

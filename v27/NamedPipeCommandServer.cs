@@ -14,9 +14,10 @@ namespace RevitAutoV27;
 // Shares the same serialized RevitCommandHandler queue as TcpCommandServer.
 internal sealed class NamedPipeCommandServer(RevitCommandHandler handler, string token) : IDisposable
 {
+    private const int ListenerBacklog = 8;
     private readonly CancellationTokenSource stop = new();
     private readonly ConcurrentDictionary<int, NamedPipeServerStream> activePipes = new();
-    private readonly SemaphoreSlim capacity = new(16);
+    private readonly SemaphoreSlim capacity = new(32);
     private NamedPipeBridgeRegistration? registration;
     private int connectionId;
 
@@ -93,8 +94,11 @@ internal sealed class NamedPipeCommandServer(RevitCommandHandler handler, string
             throw new IOException("Local Named Pipe bridge registration failed.");
 
         registration = record;
-        _ = Task.Run(() => AcceptLoop(pipeName));
-        Log.Write($"NamedPipe bridge listening on \\\\.\\pipe\\{pipeName}; PID={Environment.ProcessId}.");
+        // Windows Named Pipes have no kernel listen backlog: maintain multiple concurrent
+        // listening server instances so simultaneous client bursts never hit ERROR_PIPE_BUSY.
+        for (var i = 0; i < ListenerBacklog; i++)
+            _ = Task.Run(() => AcceptLoop(pipeName));
+        Log.Write($"NamedPipe bridge listening on \\\\.\\pipe\\{pipeName} (backlog={ListenerBacklog}); PID={Environment.ProcessId}.");
     }
 
     internal void RemoveInstanceRegistration()
@@ -139,7 +143,7 @@ internal sealed class NamedPipeCommandServer(RevitCommandHandler handler, string
                     continue;
                 }
 
-                if (stop.IsCancellationRequested || !capacity.Wait(0))
+                if (stop.IsCancellationRequested || !await capacity.WaitAsync(TimeSpan.FromMilliseconds(500), stop.Token))
                 {
                     pipe.Dispose();
                     continue;
@@ -188,13 +192,24 @@ internal sealed class NamedPipeCommandServer(RevitCommandHandler handler, string
 
             var started = Stopwatch.GetTimestamp();
             var task = handler.EnqueueAsync(envelope, lifetime.Token);
-            var disconnected = reader.ReadAsync(new char[1].AsMemory(), lifetime.Token).AsTask();
-            if (await Task.WhenAny(task, disconnected) == disconnected) { lifetime.Cancel(); return; }
+            if (!task.IsCompleted)
+            {
+                var disconnected = reader.ReadAsync(new char[1].AsMemory(), lifetime.Token).AsTask();
+                if (await Task.WhenAny(task, disconnected) == disconnected) { lifetime.Cancel(); return; }
+            }
 
             var result = await task;
             if (!string.Equals(envelope.Method, "revit.bridge.info", StringComparison.Ordinal))
                 TcpCommandServer.Health.Record(result, started);
             await writer.WriteLineAsync(result.Serialize());
+            await writer.FlushAsync(lifetime.Token);
+            // Windows NamedPipeServerStream.Disconnect() discards unread bytes in the kernel pipe
+            // buffer unless drained first. Wait briefly for the client to read or close the pipe.
+            if (pipe.IsConnected)
+            {
+                try { await Task.Run(() => { try { if (pipe.IsConnected) pipe.WaitForPipeDrain(); } catch { } }, CancellationToken.None).WaitAsync(TimeSpan.FromMilliseconds(250)); }
+                catch { }
+            }
         }
         catch (Exception ex)
         {

@@ -36,6 +36,7 @@ export function buildStallReceipt({
   nextSafeAction = '',
   circuitState = null,
   hostState = null,
+  nativeRuntimeHealth = null,
   postTimeoutVerification = null
 } = {}) {
   return {
@@ -49,6 +50,7 @@ export function buildStallReceipt({
     nextSafeAction: String(nextSafeAction || ''),
     ...(circuitState ? { circuitState } : {}),
     ...(hostState ? { hostState } : {}),
+    ...(nativeRuntimeHealth ? { nativeRuntimeHealth } : {}),
     ...(postTimeoutVerification ? { postTimeoutVerification } : {})
   };
 }
@@ -188,8 +190,17 @@ export async function inspectRevitHostState({ pid = null, timeoutMs = 2000 } = {
   });
 }
 
-export function classifyRevitBridgeStall({ code, bridgeAlive = null, hostState = null, method = '', planId = null } = {}) {
+export function classifyRevitBridgeStall({ code, bridgeAlive = null, hostState = null, nativeRuntimeHealth = null, method = '', planId = null } = {}) {
   const isWrite = ['revit.plan.confirm', 'revit.import.commit'].includes(method);
+  if (nativeRuntimeHealth?.suspectedModalDialogBlock === true) {
+    const dialogLabel = nativeRuntimeHealth.blockingModalDialogId || nativeRuntimeHealth.blockingModalDialogRule || 'native_modal_dialog';
+    return {
+      stallReason: 'revit_modal_dialog',
+      nextSafeAction: isWrite && planId
+        ? `Revit UI thread is blocked by native modal dialog "${dialogLabel}". Dismiss or resolve the dialog in Revit, then query revit.plan.get for planId "${planId}" instead of recreating/retrying the write.`
+        : `Revit UI thread is blocked by native modal dialog "${dialogLabel}". Dismiss or resolve the dialog in Revit, then re-run the read-only query.`
+    };
+  }
   if (hostState?.available) {
     if (hostState.processAlive === false) {
       return {
@@ -217,11 +228,14 @@ export function classifyRevitBridgeStall({ code, bridgeAlive = null, hostState =
     }
   }
   if (code === 'bridge_timeout' && bridgeAlive === true) {
+    const busySuffix = nativeRuntimeHealth?.uiThreadBusy && nativeRuntimeHealth?.activeCommandMethod
+      ? ` Active Revit UI command: "${nativeRuntimeHealth.activeCommandMethod}" (${nativeRuntimeHealth.activeCommandElapsedMs ?? '?'}ms, queued=${nativeRuntimeHealth.queuedCommandCount ?? 0}).`
+      : '';
     return {
       stallReason: 'revit_external_event_stalled',
       nextSafeAction: isWrite && planId
-        ? `Revit bridge listener responded to liveness check, but ${method} timed out in the Revit UI queue. Inspect postTimeoutVerification or query revit.plan.get for planId "${planId}"; never blindly recreate the write.`
-        : `Revit bridge listener responded to liveness check, but ${method || 'the request'} timed out in the Revit UI queue. Check whether Revit has an active command/edit mode open.`
+        ? `Revit bridge listener responded to liveness check, but ${method} timed out in the Revit UI queue.${busySuffix} Inspect postTimeoutVerification or query revit.plan.get for planId "${planId}"; never blindly recreate the write.`
+        : `Revit bridge listener responded to liveness check, but ${method || 'the request'} timed out in the Revit UI queue.${busySuffix} Check whether Revit has an active command/edit mode open.`
     };
   }
   if (code === 'bridge_connection_unavailable') {

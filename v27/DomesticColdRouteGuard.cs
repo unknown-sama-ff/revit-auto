@@ -187,7 +187,8 @@ internal static class DomesticColdRouteGuard
         var scope=systems.SelectMany(sys=>sys.Members).Concat(anchors.Select(a=>a.Review.ElementId)).Distinct()
             .Where(id=>Get(d,id) is Pipe || Get(d,id).Category?.BuiltInCategory==BuiltInCategory.OST_PipeFitting).ToArray();
         var state=new State(zoneKey,anchors,wrapType,wrapMm,clearanceMm,reviewedOpen,systems,CenterlineOwners(d,scope));
-        foreach(var view in new FilteredElementCollector(d).OfClass(typeof(View)).Cast<View>().Where(MepRouteTransactionGate.IsSystemBrowser))
+        using (var _fec = new FilteredElementCollector(d))
+        foreach(var view in _fec.OfClass(typeof(View)).Cast<View>().Where(MepRouteTransactionGate.IsSystemBrowser))
             state.StaticEvidence.Add(view.Id.Value,MepRouteTransactionGate.Fingerprint(view));
         foreach(var id in scope.Except(anchors.Select(a=>a.Review.ElementId))){
             var member=Get(d,id);

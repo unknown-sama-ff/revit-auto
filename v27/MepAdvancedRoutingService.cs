@@ -276,7 +276,8 @@ internal static class MepAdvancedRoutingService
             ?? throw Invalid($"mepCurveId {curveId.Value} is not a Pipe or Duct.");
         var pt = ResolvePointOnCurve(curveEl, op, "position", "fraction");
         var level = doc.GetElement(curveEl.ReferenceLevel?.Id ?? ElementId.InvalidElementId) as Level
-            ?? new FilteredElementCollector(doc).OfClass(typeof(Level)).Cast<Level>().FirstOrDefault()
+            ?? NativeCollector.Run(doc,_c => _c.OfClass(typeof(Level)).Cast<Level>().FirstOrDefault()
+)
             ?? throw Invalid("No Level found for inline accessory placement.");
 
         FamilySymbol symbol = op.TryGetProperty("symbolId", out var symEl)
@@ -554,7 +555,7 @@ internal static class MepAdvancedRoutingService
     }
 
     private static FamilySymbol? FindSymbol(Document doc, string family, string type) =>
-        new FilteredElementCollector(doc).OfClass(typeof(FamilySymbol)).Cast<FamilySymbol>()
+        NativeCollector.Run(doc,_c => _c.OfClass(typeof(FamilySymbol)).Cast<FamilySymbol>()
             .FirstOrDefault(s => string.Equals(s.FamilyName, family, StringComparison.OrdinalIgnoreCase) &&
-                                 string.Equals(s.Name, type, StringComparison.OrdinalIgnoreCase));
+                                 string.Equals(s.Name, type, StringComparison.OrdinalIgnoreCase)));
 }

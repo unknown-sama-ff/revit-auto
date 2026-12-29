@@ -18,17 +18,15 @@ internal static class LinksReadService
         var totalRevitLinkInstances = 0;
         if (input.IncludeRevitLinks)
         {
-            var types = new FilteredElementCollector(doc)
-                .OfClass(typeof(RevitLinkType))
+            var types = NativeCollector.Run(doc,_c => _c                .OfClass(typeof(RevitLinkType))
                 .Cast<RevitLinkType>()
                 .OrderBy(t => t.Id.Value)
-                .ToList();
-            var instancesByType = new FilteredElementCollector(doc)
-                .OfClass(typeof(RevitLinkInstance))
+                .ToList());
+            var instancesByType = NativeCollector.Run(doc,_c => _c                .OfClass(typeof(RevitLinkInstance))
                 .Cast<RevitLinkInstance>()
                 .OrderBy(i => i.Id.Value)
                 .GroupBy(i => i.GetTypeId().Value)
-                .ToDictionary(g => g.Key, g => g.ToList());
+                .ToDictionary(g => g.Key, g => g.ToList()));
 
             foreach (var linkType in types)
             {
@@ -100,11 +98,10 @@ internal static class LinksReadService
         var cadImportsCount = 0;
         if (input.IncludeCad)
         {
-            var imports = new FilteredElementCollector(doc)
-                .OfClass(typeof(ImportInstance))
+            var imports = NativeCollector.Run(doc,_c => _c                .OfClass(typeof(ImportInstance))
                 .Cast<ImportInstance>()
                 .OrderBy(i => i.Id.Value)
-                .ToList();
+                .ToList());
 
             foreach (var inst in imports)
             {
@@ -211,7 +208,7 @@ internal static class LinksReadService
             ?? throw new BridgeException("link_not_loaded", $"Link instance {input.LinkInstanceId} is unloaded or its linked document is unavailable.");
 
         var warnings = new List<string>();
-        var collector = new FilteredElementCollector(linkDoc).WhereElementIsNotElementType();
+        using var collector = new FilteredElementCollector(linkDoc).WhereElementIsNotElementType();
         var filteredByNativeCategory = false;
 
         if (input.Category is { } category)
@@ -220,7 +217,7 @@ internal static class LinksReadService
             {
                 if (!Enum.TryParse<BuiltInCategory>(category, out var bic) || !Enum.IsDefined(bic))
                     throw LinksReadRules.Invalid($"Unknown BuiltInCategory '{category}'.");
-                collector = collector.OfCategory(bic);
+                collector.OfCategory(bic);
                 filteredByNativeCategory = true;
             }
             else
@@ -229,7 +226,7 @@ internal static class LinksReadService
                     .FirstOrDefault(c => string.Equals(c.Name, category, StringComparison.OrdinalIgnoreCase));
                 if (matchedCategory is not null)
                 {
-                    collector = collector.OfCategoryId(matchedCategory.Id);
+                    collector.OfCategoryId(matchedCategory.Id);
                     filteredByNativeCategory = true;
                 }
             }

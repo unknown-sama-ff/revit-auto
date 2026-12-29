@@ -118,12 +118,12 @@ internal static partial class CollisionCheckService
             }
         }
     }
-    private static readonly BuiltInCategory[] SpaceWalls=[BuiltInCategory.OST_Walls,BuiltInCategory.OST_Columns,BuiltInCategory.OST_StructuralColumns];
-    private static readonly BuiltInCategory[] SpaceLightObstacles=[BuiltInCategory.OST_DuctCurves,BuiltInCategory.OST_DuctFitting,BuiltInCategory.OST_DuctAccessory,BuiltInCategory.OST_DuctInsulations,BuiltInCategory.OST_CableTray,BuiltInCategory.OST_CableTrayFitting];
-    private static readonly BuiltInCategory[] SpaceAll=NativeCategories.Values
-        .Concat([BuiltInCategory.OST_Doors,BuiltInCategory.OST_Windows,BuiltInCategory.OST_ElectricalEquipment,BuiltInCategory.OST_LightingFixtures,
+    private static BuiltInCategory[] SpaceWalls => new List<BuiltInCategory>{BuiltInCategory.OST_Walls,BuiltInCategory.OST_Columns,BuiltInCategory.OST_StructuralColumns}.ToArray();
+    private static BuiltInCategory[] SpaceLightObstacles => new List<BuiltInCategory>{BuiltInCategory.OST_DuctCurves,BuiltInCategory.OST_DuctFitting,BuiltInCategory.OST_DuctAccessory,BuiltInCategory.OST_DuctInsulations,BuiltInCategory.OST_CableTray,BuiltInCategory.OST_CableTrayFitting}.ToArray();
+    private static BuiltInCategory[] SpaceAll => NativeCategories.Values
+        .Concat(new List<BuiltInCategory>{BuiltInCategory.OST_Doors,BuiltInCategory.OST_Windows,BuiltInCategory.OST_ElectricalEquipment,BuiltInCategory.OST_LightingFixtures,
                  BuiltInCategory.OST_Furniture,BuiltInCategory.OST_PipeInsulations,BuiltInCategory.OST_DuctInsulations,BuiltInCategory.OST_SpecialityEquipment,
-                 BuiltInCategory.OST_Conduit,BuiltInCategory.OST_ConduitFitting,BuiltInCategory.OST_Stairs,BuiltInCategory.OST_Railings])
+                 BuiltInCategory.OST_Conduit,BuiltInCategory.OST_ConduitFitting,BuiltInCategory.OST_Stairs,BuiltInCategory.OST_Railings})
         .Distinct().ToArray();
     private static Outline SpaceBounds(CollisionBounds b,Transform inv,double expandMm)
     {

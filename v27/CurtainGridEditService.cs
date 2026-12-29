@@ -107,7 +107,7 @@ internal static class CurtainGridEditService
                 {
                     MullionType? mType = item.TryGetProperty("mullionTypeId", out var mtEl)
                         ? doc.GetElement(resolveId(mtEl)) as MullionType
-                        : new FilteredElementCollector(doc).OfClass(typeof(MullionType)).Cast<MullionType>().FirstOrDefault();
+                        : NativeCollector.Run(doc,_c => _c.OfClass(typeof(MullionType)).Cast<MullionType>().FirstOrDefault());
                     if (mType is null)
                         throw Invalid("No native mullion type is available for the requested grid line.");
                     doc.Regenerate();
@@ -228,10 +228,9 @@ internal static class CurtainGridEditService
 
     private static ElementType? FindPanelTypeByName(Document doc, string? familyName, string typeName)
     {
-        var candidates = new FilteredElementCollector(doc)
-            .OfClass(typeof(ElementType))
+        var candidates = NativeCollector.Run(doc,_c => _c            .OfClass(typeof(ElementType))
             .Cast<ElementType>()
-            .Where(t => t.Category?.BuiltInCategory is BuiltInCategory.OST_CurtainWallPanels or BuiltInCategory.OST_Doors or BuiltInCategory.OST_Windows or BuiltInCategory.OST_Walls);
+            .Where(t => t.Category?.BuiltInCategory is BuiltInCategory.OST_CurtainWallPanels or BuiltInCategory.OST_Doors or BuiltInCategory.OST_Windows or BuiltInCategory.OST_Walls).ToList());
 
         return candidates.FirstOrDefault(t =>
             string.Equals(t.Name, typeName, StringComparison.OrdinalIgnoreCase) &&

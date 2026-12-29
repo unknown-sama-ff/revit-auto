@@ -68,6 +68,10 @@ test('repo passes all static QA/QC gates with zero failures', async () => {
   const report = await runStaticGates(repoRoot);
   assert.equal(report.ok, true, JSON.stringify(report.failures, null, 2));
   assert.equal(report.summary.readOnlyHonestyViolations, 0);
+  assert.equal(report.summary.staticEnumArrayInitializers, 0);
+  assert.equal(report.summary.failurePreprocessorCount, 1);
+  assert.equal(report.summary.deleteWarningOutsideKernel, 0);
+  assert.equal(report.summary.roslynAnalyzerWired, true);
   assert.equal(report.summary.mcpAppErrors, 0);
   assert.equal(report.summary.domainErrors, 0);
   assert(report.summary.domainSopCount >= 7);

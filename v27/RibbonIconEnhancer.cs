@@ -10,6 +10,8 @@ namespace RevitAutoV27;
 internal static class RibbonIconEnhancer
 {
     private const double EnlargedIconDip = 58.0;
+    private static readonly object Gate = new();
+    private static readonly List<(string ButtonName, WeakReference<FrameworkElement> Ribbon, EventHandler Handler)> ActiveHandlers = [];
 
     public static void Apply(string buttonName)
     {
@@ -33,14 +35,49 @@ internal static class RibbonIconEnhancer
                     catch { /* Never interrupt Revit Ribbon layout. */ }
                 }
 
-                // Run on initial load and whenever the Add-Ins tab is switched into view
+                // Run on initial load and whenever the Add-Ins tab is switched into view.
+                // Store an explicit delegate reference so HotStop/OnShutdown detaches it
+                // cleanly and never pins a collectible AssemblyLoadContext in memory.
                 ribbonElement.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(TryEnlarge));
-                ribbonElement.LayoutUpdated += (_, _) => TryEnlarge();
+                EventHandler handler = (_, _) => TryEnlarge();
+                lock (Gate)
+                {
+                    for (var i = ActiveHandlers.Count - 1; i >= 0; i--)
+                    {
+                        var existing = ActiveHandlers[i];
+                        if (!string.Equals(existing.ButtonName, buttonName, StringComparison.OrdinalIgnoreCase)) continue;
+                        if (existing.Ribbon.TryGetTarget(out var prevRibbon))
+                            prevRibbon.LayoutUpdated -= existing.Handler;
+                        ActiveHandlers.RemoveAt(i);
+                    }
+                    ribbonElement.LayoutUpdated += handler;
+                    ActiveHandlers.Add((buttonName, new WeakReference<FrameworkElement>(ribbonElement), handler));
+                }
             }
         }
         catch (Exception ex)
         {
             Log.Write("RibbonIconEnhancer skipped: " + ex.Message);
+        }
+    }
+
+    public static void Shutdown()
+    {
+        List<(string ButtonName, WeakReference<FrameworkElement> Ribbon, EventHandler Handler)> snapshot;
+        lock (Gate)
+        {
+            if (ActiveHandlers.Count == 0) return;
+            snapshot = [.. ActiveHandlers];
+            ActiveHandlers.Clear();
+        }
+        foreach (var (_, ribbonRef, handler) in snapshot)
+        {
+            try
+            {
+                if (ribbonRef.TryGetTarget(out var ribbonElement))
+                    ribbonElement.LayoutUpdated -= handler;
+            }
+            catch { /* Best-effort detachment during hot-reload or shutdown. */ }
         }
     }
 

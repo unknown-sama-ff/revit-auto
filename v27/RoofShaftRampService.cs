@@ -195,7 +195,7 @@ internal static class RoofShaftRampService
         var level = doc.GetElement(levelId) as Level ?? throw Invalid("levelId is not a Level.");
         var floorTypeId = op.TryGetProperty("floorTypeId", out var ftEl)
             ? resolveId(ftEl)
-            : new FilteredElementCollector(doc).OfClass(typeof(FloorType)).FirstElementId();
+            : NativeCollector.Run(doc,_c => _c.OfClass(typeof(FloorType)).FirstElementId());
         if (floorTypeId == ElementId.InvalidElementId)
             throw Invalid("No FloorType available to construct sloped ramp.");
 
@@ -262,7 +262,7 @@ internal static class RoofShaftRampService
     private static ReferenceArray CollectRoofHorizontalEdges(RoofBase roof)
     {
         var arr = new ReferenceArray();
-        var opt = new Options { ComputeReferences = true, IncludeNonVisibleObjects = false };
+        using var opt = new Options { ComputeReferences = true, IncludeNonVisibleObjects = false };
         var geom = roof.get_Geometry(opt);
         if (geom is null) return arr;
         foreach (var obj in geom)

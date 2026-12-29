@@ -61,7 +61,7 @@ internal static class ViewRegionInspectService
         if (tx.Start() != TransactionStatus.Started) throw Unsupported("Temporary crop transaction could not start.");
         try
         {
-            tx.SetFailureHandlingOptions(tx.GetFailureHandlingOptions().SetClearAfterRollback(true));
+            RevitTransactionRunner.Attach(tx, FailurePolicyMode.StrictZeroWarnings);
             if (request.TemporaryScale is int scale && scale != before.Scale) view.Scale = scale;
             if (!view.CropBoxActive) view.CropBoxActive = true;
             if (view.CropBoxVisible) view.CropBoxVisible = false;

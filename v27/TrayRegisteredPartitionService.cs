@@ -99,7 +99,8 @@ internal static class TrayRegisteredPartitionService
         var grids=new List<GridOffset>();
         void AddGrids(Document gd, Transform gt,long? owner)
         {
-            foreach(Grid g in new FilteredElementCollector(gd).OfClass(typeof(Grid)))
+            using (var _fec = new FilteredElementCollector(gd))
+            foreach(Grid g in _fec.OfClass(typeof(Grid)))
             {
                 if(g.Curve is not Line l) continue;
                 var v=gt.OfVector(l.Direction); if(Math.Abs(v.Z)>.0001) continue;

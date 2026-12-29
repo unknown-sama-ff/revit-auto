@@ -11,11 +11,6 @@ internal static class FlushTerminalFamilyService
     private static BridgeException Invalid(string text) => new("invalid_operation", text);
     private static double Ft(double mm) => UnitUtils.ConvertToInternalUnits(mm, UnitTypeId.Millimeters);
     private static double Mm(double ft) => UnitUtils.ConvertFromInternalUnits(ft, UnitTypeId.Millimeters);
-    private sealed class RejectWarnings : IFailuresPreprocessor
-    {
-        public FailureProcessingResult PreprocessFailures(FailuresAccessor a) => a.GetFailureMessages().Count == 0
-            ? FailureProcessingResult.Continue : FailureProcessingResult.ProceedWithRollBack;
-    }
 
     internal static OperationReceipt Execute(Document project, JsonElement op)
     {
@@ -39,19 +34,23 @@ internal static class FlushTerminalFamilyService
             if (category != (long)BuiltInCategory.OST_GenericModel && category != (long)BuiltInCategory.OST_DuctTerminal)
                 throw Invalid("Use a blank Generic Model or duct terminal template.");
             if (owner.FamilyPlacementType is not (FamilyPlacementType.OneLevelBased or FamilyPlacementType.WorkPlaneBased)
-                || new FilteredElementCollector(family).OfClass(typeof(GenericForm)).Any()
-                || new FilteredElementCollector(family).OfClass(typeof(FamilyInstance)).Any()
-                || new FilteredElementCollector(family).OfClass(typeof(FreeFormElement)).Any()
-                || new FilteredElementCollector(family).OfClass(typeof(ImportInstance)).Any()
-                || new FilteredElementCollector(family).OfClass(typeof(DirectShape)).Any()
-                || new FilteredElementCollector(family).OfClass(typeof(ConnectorElement)).Any())
+                || NativeCollector.Run(family,_c => _c.OfClass(typeof(GenericForm)).Any()
+)
+                || NativeCollector.Run(family,_c => _c.OfClass(typeof(FamilyInstance)).Any()
+)
+                || NativeCollector.Run(family,_c => _c.OfClass(typeof(FreeFormElement)).Any()
+)
+                || NativeCollector.Run(family,_c => _c.OfClass(typeof(ImportInstance)).Any()
+)
+                || NativeCollector.Run(family,_c => _c.OfClass(typeof(DirectShape)).Any()
+)
+                || NativeCollector.Run(family,_c => _c.OfClass(typeof(ConnectorElement)).Any()))
                 throw Invalid("Use an empty, non-hosted metric template with no existing solids or connectors.");
             ElementId plateId, portId;
             using (var tx = new Transaction(family, "Generate flush coordination terminal"))
             {
                 if (tx.Start() != TransactionStatus.Started) throw Invalid("Failed to start family transaction.");
-                tx.SetFailureHandlingOptions(tx.GetFailureHandlingOptions().SetFailuresPreprocessor(new RejectWarnings())
-                    .SetClearAfterRollback(true).SetForcedModalHandling(true));
+                RevitTransactionRunner.Attach(tx, FailurePolicyMode.StrictZeroWarnings);
                 if (category != (long)BuiltInCategory.OST_DuctTerminal)
                     owner.FamilyCategory = Category.GetCategory(family, BuiltInCategory.OST_DuctTerminal);
                 EnsureFlag(owner, BuiltInParameter.FAMILY_WORK_PLANE_BASED, 1);
@@ -71,7 +70,9 @@ internal static class FlushTerminalFamilyService
                 plateId = plate.Id;
                 BindDimension(fm, plate, BuiltInParameter.EXTRUSION_END_PARAM, "CoordinationOuterDepth", depth);
                 family.Regenerate();
-                var back = plate.get_Geometry(new Options { ComputeReferences = true }).OfType<Solid>()
+                using var refOpts = new Options { ComputeReferences = true };
+                using var plateGeom = plate.get_Geometry(refOpts);
+                var back = plateGeom.OfType<Solid>()
                     .SelectMany(s => s.Faces.Cast<Face>()).OfType<PlanarFace>()
                     .Single(f => f.FaceNormal.Z < -.999999 && Math.Abs(f.Origin.Z) < Ft(.01) && f.Reference != null);
                 var port = ConnectorElement.CreateDuctConnector(family, system, ConnectorProfileType.Rectangular, back.Reference);
@@ -90,15 +91,20 @@ internal static class FlushTerminalFamilyService
                 if (tx.Commit() != TransactionStatus.Committed) throw Invalid("Flush terminal family transaction rolled back.");
             }
             var c = (ConnectorElement)family.GetElement(portId);
-            var solid = family.GetElement(plateId).get_Geometry(new Options()).OfType<Solid>().Single(s => s.Volume > 0);
-            var corners = solid.Edges.Cast<Edge>().SelectMany(e => e.Tessellate()).ToArray();
+            XYZ[] corners;
+            using (var geomOpts = new Options())
+            using (var plateGeom = family.GetElement(plateId).get_Geometry(geomOpts))
+            {
+                var solid = plateGeom.OfType<Solid>().Single(s => s.Volume > 0);
+                corners = solid.Edges.Cast<Edge>().SelectMany(e => e.Tessellate()).ToArray();
+            }
             var min = corners.Min(p => p.Z);
             var max = corners.Max(p => p.Z);
             if (owner.FamilyCategory?.Id.Value != (long)BuiltInCategory.OST_DuctTerminal ||
                 owner.FamilyPlacementType != FamilyPlacementType.WorkPlaneBased ||
                 owner.get_Parameter(BuiltInParameter.FAMILY_ALWAYS_VERTICAL)?.AsInteger() != 0 ||
                 !ParametricFamilyGeneratorRules.FlushEnvelopeMatches(Mm(min), Mm(max), Mm(depth), Mm(c.Origin.GetLength()),
-                    c.CoordinateSystem.BasisZ.Z, new FilteredElementCollector(family).OfClass(typeof(ConnectorElement)).GetElementCount()) ||
+                    c.CoordinateSystem.BasisZ.Z, NativeCollector.Run(family,_c => _c.OfClass(typeof(ConnectorElement)).GetElementCount())) ||
                 !c.IsPrimary || c.Domain != Domain.DomainHvac || c.Shape != ConnectorProfileType.Rectangular ||
                 c.SystemClassification.ToString() != system.ToString() || Math.Abs(c.Width-w) > Ft(.01) ||
                 Math.Abs(c.Height-h) > Ft(.01) || Math.Abs(c.CoordinateSystem.BasisX.X) < .999999)

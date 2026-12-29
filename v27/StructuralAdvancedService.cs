@@ -78,10 +78,10 @@ internal static class StructuralAdvancedService
 
         var areaTypeId = op.TryGetProperty("areaTypeId", out var at)
             ? resolveId(at)
-            : new FilteredElementCollector(doc).OfClass(typeof(AreaReinforcementType)).FirstElementId();
+            : NativeCollector.Run(doc,_c => _c.OfClass(typeof(AreaReinforcementType)).FirstElementId());
         var barTypeId = op.TryGetProperty("rebarBarTypeId", out var bt)
             ? resolveId(bt)
-            : new FilteredElementCollector(doc).OfClass(typeof(RebarBarType)).FirstElementId();
+            : NativeCollector.Run(doc,_c => _c.OfClass(typeof(RebarBarType)).FirstElementId());
         var hookTypeId = op.TryGetProperty("rebarHookTypeId", out var ht)
             ? resolveId(ht)
             : ElementId.InvalidElementId;
@@ -110,10 +110,10 @@ internal static class StructuralAdvancedService
         var flip = op.TryGetProperty("flip", out var fl) && fl.GetBoolean();
         var pathTypeId = op.TryGetProperty("pathTypeId", out var pt)
             ? resolveId(pt)
-            : new FilteredElementCollector(doc).OfClass(typeof(PathReinforcementType)).FirstElementId();
+            : NativeCollector.Run(doc,_c => _c.OfClass(typeof(PathReinforcementType)).FirstElementId());
         var barTypeId = op.TryGetProperty("rebarBarTypeId", out var bt)
             ? resolveId(bt)
-            : new FilteredElementCollector(doc).OfClass(typeof(RebarBarType)).FirstElementId();
+            : NativeCollector.Run(doc,_c => _c.OfClass(typeof(RebarBarType)).FirstElementId());
         var startHookId = op.TryGetProperty("startHookTypeId", out var sh) ? resolveId(sh) : ElementId.InvalidElementId;
         var endHookId = op.TryGetProperty("endHookTypeId", out var eh) ? resolveId(eh) : ElementId.InvalidElementId;
 

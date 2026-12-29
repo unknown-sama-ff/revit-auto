@@ -13,11 +13,6 @@ internal static class InlineAccessoryFamilyService
     private static double Mm(double value) => UnitUtils.ConvertToInternalUnits(value, UnitTypeId.Millimeters);
     private static double ToMm(double value) => UnitUtils.ConvertFromInternalUnits(value, UnitTypeId.Millimeters);
 
-    private sealed class FailOnFamilyWarning : IFailuresPreprocessor
-    {
-        public FailureProcessingResult PreprocessFailures(FailuresAccessor accessor) =>
-            accessor.GetFailureMessages().Count == 0 ? FailureProcessingResult.Continue : FailureProcessingResult.ProceedWithRollBack;
-    }
 
     internal static void ValidatePaths(JsonElement op)
     {
@@ -56,15 +51,14 @@ internal static class InlineAccessoryFamilyService
             if ((initialCategoryId != (long)cat && !isGenericTemplate) ||
                 fam.OwnerFamily!.FamilyPlacementType != FamilyPlacementType.OneLevelBased)
                 throw Invalid("Use a non-hosted OneLevelBased family template in the exact pipe/duct accessory or Generic Model category.");
-            if (new FilteredElementCollector(fam).OfClass(typeof(ConnectorElement)).Any())
+            if (NativeCollector.Run(fam,_c => _c.OfClass(typeof(ConnectorElement)).Any()))
                 throw Invalid("Use a blank family template without pre-existing connectors.");
             var ports = new List<object>();
             ConnectorElement[] ends;
             using (var tx = new Transaction(fam, "Generate inline coordination accessory"))
             {
                 if (tx.Start() != TransactionStatus.Started) throw Invalid("Could not start isolated family transaction.");
-                tx.SetFailureHandlingOptions(tx.GetFailureHandlingOptions()
-                    .SetFailuresPreprocessor(new FailOnFamilyWarning()).SetClearAfterRollback(true).SetForcedModalHandling(true));
+                RevitTransactionRunner.Attach(tx, FailurePolicyMode.StrictZeroWarnings);
                 if (isGenericTemplate)
                 {
                     var targetCategory = Category.GetCategory(fam, cat)
@@ -103,7 +97,9 @@ internal static class InlineAccessoryFamilyService
                 fm.Set(lengthParam, l);
                 fm.AssociateElementParameterToFamilyParameter(extrusionEnd, lengthParam);
                 fam.Regenerate();
-                var caps = shape.get_Geometry(new Options { ComputeReferences = true })
+                using var refOpts = new Options { ComputeReferences = true };
+                using var shapeGeom = shape.get_Geometry(refOpts);
+                var caps = shapeGeom
                     .OfType<Solid>().SelectMany(s => s.Faces.Cast<Face>()).OfType<PlanarFace>()
                     .Where(f => Math.Abs(f.FaceNormal.X) > .9999 && f.Reference is not null)
                     .OrderBy(f => f.Origin.X).ToArray();

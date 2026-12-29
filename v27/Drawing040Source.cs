@@ -158,10 +158,10 @@ internal static class Drawing040Source
         var ids=a.EnumerateArray().Select(n=>n.TryGetInt64(out var i)&&i>0?i:throw new BridgeException("invalid_input","Invalid source ID.")).ToArray();
         if(ids.Distinct().Count()!=ids.Length) throw new BridgeException("invalid_input","Duplicate source IDs.");
         var elements=ids.Select(i=>Row(doc,doc.GetElement(new ElementId(i))??throw new BridgeException("element_not_found","Source not found: "+i))).ToArray();
-        var floorPlanTypes=new FilteredElementCollector(doc).OfClass(typeof(ViewFamilyType)).Cast<ViewFamilyType>().Where(v=>v.ViewFamily==ViewFamily.FloorPlan).Select(v=>new{id=v.Id.Value,name=v.Name}).ToArray();
-        var levels=new FilteredElementCollector(doc).OfClass(typeof(Level)).Cast<Level>().Select(l=>new{id=l.Id.Value,name=l.Name,elevationMm=l.ProjectElevation*304.8}).ToArray();
-        var sectionTypes=new FilteredElementCollector(doc).OfClass(typeof(ViewFamilyType)).Cast<ViewFamilyType>().Where(v=>v.ViewFamily==ViewFamily.Section).Select(v=>new{id=v.Id.Value,name=v.Name}).ToArray();
-        var frames=new FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_TitleBlocks).WhereElementIsNotElementType().ToLookup(e=>e.GetTypeId().Value);
+        var floorPlanTypes=NativeCollector.Run(doc,_c => _c.OfClass(typeof(ViewFamilyType)).Cast<ViewFamilyType>().Where(v=>v.ViewFamily==ViewFamily.FloorPlan).Select(v=>new{id=v.Id.Value,name=v.Name}).ToArray());
+        var levels=NativeCollector.Run(doc,_c => _c.OfClass(typeof(Level)).Cast<Level>().Select(l=>new{id=l.Id.Value,name=l.Name,elevationMm=l.ProjectElevation*304.8}).ToArray());
+        var sectionTypes=NativeCollector.Run(doc,_c => _c.OfClass(typeof(ViewFamilyType)).Cast<ViewFamilyType>().Where(v=>v.ViewFamily==ViewFamily.Section).Select(v=>new{id=v.Id.Value,name=v.Name}).ToArray());
+        var frames=NativeCollector.Run(doc,_c => _c.OfCategory(BuiltInCategory.OST_TitleBlocks).WhereElementIsNotElementType().ToLookup(e=>e.GetTypeId().Value));
         double[]? FrameOrigin(FamilySymbol symbol)
         {
             var points=new List<double[]>();
@@ -176,13 +176,13 @@ internal static class Drawing040Source
             if(points.Count==0 || points.Any(p=>Math.Abs(p[0]-points[0][0])>0.1||Math.Abs(p[1]-points[0][1])>0.1))return null;
             return points[0];
         }
-        var titleBlocks=new FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_TitleBlocks).WhereElementIsElementType().Cast<FamilySymbol>().Select(s=>new{id=s.Id.Value,name=s.Name,family=s.FamilyName,paperOriginMm=FrameOrigin(s),widthMm=PaperDimension(frames,s,BuiltInParameter.SHEET_WIDTH),heightMm=PaperDimension(frames,s,BuiltInParameter.SHEET_HEIGHT)}).ToArray();
+        var titleBlocks=NativeCollector.Run(doc,_c => _c.OfCategory(BuiltInCategory.OST_TitleBlocks).WhereElementIsElementType().Cast<FamilySymbol>().Select(s=>new{id=s.Id.Value,name=s.Name,family=s.FamilyName,paperOriginMm=FrameOrigin(s),widthMm=PaperDimension(frames,s,BuiltInParameter.SHEET_WIDTH),heightMm=PaperDimension(frames,s,BuiltInParameter.SHEET_HEIGHT)}).ToArray());
         object? sheet=null;
         if(args.TryGetProperty("sheetId",out var sid)){
             var sh=doc.GetElement(new ElementId(sid.GetInt64())) as ViewSheet??throw new BridgeException("invalid_input","Sheet not found.");
             var rotations=sh.GetAllViewports().Select(i=>doc.GetElement(i)).OfType<Viewport>().ToDictionary(x=>x.ViewId,x=>x.Rotation.ToString());
               var views=sh.GetAllPlacedViews().Select(i=>doc.GetElement(i)).OfType<View>().Select(v=>{
-                var collector=new FilteredElementCollector(doc,v.Id).WhereElementIsNotElementType();
+                using var collector=new FilteredElementCollector(doc,v.Id).WhereElementIsNotElementType();
                 var annotations=collector.Where(e=>e.OwnerViewId==v.Id && (e is TextNote || e is Dimension || e is IndependentTag)).Take(2001).ToArray();
                 if(annotations.Length>2000)throw new BridgeException("drawing_evidence_limit","More than 2000 visible annotations in a view.");
                 object? trueNorth=null;

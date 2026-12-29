@@ -14,7 +14,7 @@ internal static class ParametricFamilyGeneratorRules
         storedVolts is double value && double.IsFinite(value) && double.IsFinite(nominalVolts) &&
         nominalVolts > 0 && Math.Abs(value-nominalVolts) <= .1;
 
-    public static readonly string[] GeometryKinds = ["hosted_window", "hosted_smoke_awning", "box_extrusion", "canopy_extrusion", "louver_array", "double_door", "hosted_specialty_door", "round_pile", "rectangular_cap", "polygon_cap", "mep_support_frame", "coordination_lighting_connector_retrofit", "mep_inline_pipe_accessory", "mep_inline_duct_accessory", "mep_duct_terminal_flush", "mep_penetration_sleeve_round", "mep_penetration_sleeve_rectangular", "autonomous_coordination_device", "mep_mixed_tray_tee"];
+    public static readonly string[] GeometryKinds = ["hosted_window", "hosted_smoke_awning", "box_extrusion", "canopy_extrusion", "louver_array", "double_door", "hosted_specialty_door", "round_pile", "hollow_square_pile", "rectangular_cap", "polygon_cap", "mep_support_frame", "coordination_lighting_connector_retrofit", "mep_inline_pipe_accessory", "mep_inline_duct_accessory", "mep_duct_terminal_flush", "mep_penetration_sleeve_round", "mep_penetration_sleeve_rectangular", "autonomous_coordination_device", "mep_mixed_tray_tee"];
 
     internal static bool IsGeneratedName(string name) =>
         name.StartsWith("RA_Gen_", StringComparison.Ordinal) && name.Length > 7 && name.All(c=>char.IsAsciiLetterOrDigit(c) || c is '_' or '-') ||
@@ -25,12 +25,14 @@ internal static class ParametricFamilyGeneratorRules
     {
         ValidateAllowed(op, ["operationType", "id", "dependencies", "geometryKind", "familyName", "templatePath",
             "saveRfaPath", "loadIntoProject", "doorIntent", "leafCount", "frameWidthMm", "leafThicknessMm",
-            "widthMm", "heightMm", "depthMm", "fireClass", "hingeSide", "swingDirection", "frameNormalOffsetMm"]);
+            "widthMm", "heightMm", "depthMm", "fireClass", "hingeSide", "swingDirection", "frameNormalOffsetMm",
+            "trackCount", "trackSpacingMm", "leafTrackIndices", "slideDirections", "leafOverlapMm", "trackHeightMm", "glassThicknessMm"]);
         if (op.TryGetProperty("frameNormalOffsetMm", out var offset) && (offset.ValueKind != JsonValueKind.Number || !offset.TryGetDouble(out var shift) || !double.IsFinite(shift) || shift is < -200 or > 200))
             throw Invalid("Frame normal offset must be a finite dimension from -200 to 200 mm.");
         var name = JsonDefaults.String(op, "familyName") ?? "";
         var intent = JsonDefaults.String(op, "doorIntent");
         var fire = intent == "steel_fire_coordination";
+        var sliding = intent == "sliding";
         var template = JsonDefaults.String(op, "templatePath") ?? "";
         var target = JsonDefaults.String(op, "saveRfaPath") ?? "";
         static bool Local(string path) => path.Length > 3 && char.IsAsciiLetter(path[0]) && path[1] == ':' &&
@@ -40,10 +42,10 @@ internal static class ParametricFamilyGeneratorRules
             !template.EndsWith(".rft", StringComparison.OrdinalIgnoreCase) || target.Replace('\\','/').Split('/').Last() != name + ".rfa" ||
             JsonDefaults.Get(op, "loadIntoProject").ValueKind != JsonValueKind.False)
             throw Invalid("Specialty doors require a local template and a matching new, unloaded coordination family.");
-        if (intent is not ("steel_fire_coordination" or "steel_exterior" or "frosted_shower" or "accessible_swing") ||
+        if (intent is not ("steel_fire_coordination" or "steel_exterior" or "frosted_shower" or "accessible_swing" or "sliding") ||
             (fire ? JsonDefaults.String(op, "fireClass") is not ("甲" or "乙" or "丙") : op.TryGetProperty("fireClass", out _)) ||
             JsonDefaults.Get(op, "leafCount").ValueKind != JsonValueKind.Number || !op.GetProperty("leafCount").TryGetInt32(out var leaves) ||
-            leaves is <1 or >2 || (leaves == 2 && (intent is "frosted_shower" or "accessible_swing" || op.TryGetProperty("hingeSide", out _))) ||
+            (sliding ? leaves is <2 or >4 : leaves is <1 or >2) || (leaves == 2 && (intent is "frosted_shower" or "accessible_swing" || op.TryGetProperty("hingeSide", out _))) ||
             (op.TryGetProperty("hingeSide", out _) && JsonDefaults.String(op, "hingeSide") is not ("left" or "right")) ||
             (op.TryGetProperty("swingDirection", out _) && JsonDefaults.String(op, "swingDirection") is not ("positive" or "negative")))
             throw Invalid("Specify a supported coordination intent and leaf count. Only a scheduled fire door may carry a design class.");
@@ -52,9 +54,64 @@ internal static class ParametricFamilyGeneratorRules
         ValidateDimension(op, "depthMm", 40, 350);
         ValidateDimension(op, "frameWidthMm", 15, 100);
         ValidateDimension(op, "leafThicknessMm", 6, 110);
+        if (sliding)
+        {
+            if (op.TryGetProperty("hingeSide",out _) || op.TryGetProperty("swingDirection",out _))
+                throw Invalid("A sliding door cannot declare hinges or swing direction.");
+            _ = ReadWindowNormalOffsetMm(op); // Sliding geometry shares the hosted centering datum and setback bound.
+            _ = ReadSlidingDoor(op);
+            return;
+        }
+        if (new[]{"trackCount","trackSpacingMm","leafTrackIndices","slideDirections","leafOverlapMm","trackHeightMm","glassThicknessMm"}.Any(k=>op.TryGetProperty(k,out _)))
+            throw Invalid("Track and motion fields belong only to sliding doors.");
         var leafWidth = (PlanRules.Number(op, "widthMm") - 2 * PlanRules.Number(op, "frameWidthMm") - (leaves - 1) * 4) / leaves;
         if (leafWidth is <350 or >1500 || PlanRules.Number(op, "leafThicknessMm") > PlanRules.Number(op, "depthMm"))
             throw Invalid("Door leaves do not fit the proposed frame.");
+    }
+
+    internal sealed record SlidingDoorLeaf(double LeftMm,double RightMm,double StationMm,int Track,string Direction);
+    internal sealed record SlidingDoorLayout(int TrackCount,double TrackSpacingMm,double TrackHeightMm,double GlassThicknessMm,double OverlapMm, SlidingDoorLeaf[] Leaves);
+    internal static SlidingDoorLayout ReadSlidingDoor(JsonElement op)
+    {
+        var countRaw=JsonDefaults.Int64(op,"leafCount");var trackRaw=JsonDefaults.Int64(op,"trackCount");
+        if(countRaw is not (>=2 and <=4) || trackRaw is not (>=2 and <=4)) throw Invalid("Sliding doors require 2–4 explicit leaves and tracks.");
+        int count=(int)countRaw.Value, tracks=(int)trackRaw.Value;
+        if(
+            !op.TryGetProperty("leafTrackIndices",out var indices) || indices.ValueKind!=JsonValueKind.Array || indices.GetArrayLength()!=count ||
+            !op.TryGetProperty("slideDirections",out var directions) || directions.ValueKind!=JsonValueKind.Array || directions.GetArrayLength()!=count)
+            throw Invalid("Sliding doors require 2–4 explicit leaves and tracks, with each leaf's track and motion.");
+        ValidateDimension(op,"trackSpacingMm",10,150);
+        ValidateDimension(op,"leafOverlapMm",5,100);
+        ValidateDimension(op,"trackHeightMm",5,80);
+        ValidateDimension(op,"glassThicknessMm",3,40);
+        double number(string key)=>PlanRules.Number(op,key);
+        var spacing=number("trackSpacingMm");var overlap=number("leafOverlapMm");var sill=number("trackHeightMm");var glass=number("glassThicknessMm");
+        var width=number("widthMm");var depth=number("depthMm");var frame=number("frameWidthMm");var thick=number("leafThicknessMm");
+        var panelWidth=(width-2*frame+(count-1)*overlap)/count;
+        if(panelWidth is <350 or >1500 || overlap>=panelWidth-frame*2 || glass>thick ||
+            spacing < thick+2 || (tracks-1)*spacing+thick>depth)
+            throw Invalid("Sliding panels, clearances or rail envelope do not fit the reviewed frame.");
+        var trackIds=new int[count];var motion=new string[count];
+        for(int i=0;i<count;i++)
+        {
+            if(indices[i].ValueKind!=JsonValueKind.Number || !indices[i].TryGetInt32(out trackIds[i]) || trackIds[i]<0 || trackIds[i]>=tracks ||
+                directions[i].ValueKind!=JsonValueKind.String || directions[i].GetString() is not ("left" or "right" or "fixed"))
+                throw Invalid("Each leaf requires a valid zero-based track and left/right/fixed motion.");
+            motion[i]=directions[i].GetString()!;
+        }
+        if(motion.All(x=>x=="fixed") || trackIds.Distinct().Count()!=tracks)
+            throw Invalid("Use each declared track and at least one moving leaf.");
+        for(int i=0;i<count;i++)
+        {
+            if(i>0 && trackIds[i]==trackIds[i-1]) throw Invalid("Adjacent overlapping leaves must occupy different tracks.");
+            int destination=i+(motion[i]=="left"?-1:1);
+            if(motion[i]!="fixed" && (destination<0 || destination>=count || trackIds[destination]==trackIds[i]))
+                throw Invalid("A moving sliding leaf must have an adjacent, different-track bay in its declared direction.");
+        }
+        return new(tracks,spacing,sill,glass,overlap,Enumerable.Range(0,count).Select(i=>{
+            var left=frame+i*(panelWidth-overlap);
+            return new SlidingDoorLeaf(left,left+panelWidth,(trackIds[i]-(tracks-1)/2d)*spacing,trackIds[i],motion[i]);
+        }).ToArray());
     }
 
     internal const double WindowNormalOffsetLimitMm = 100;
@@ -169,7 +226,7 @@ internal static class ParametricFamilyGeneratorRules
         ValidateAllowed(op, [
             "operationType", "id", "dependencies", "familyName", "templatePath",
             "geometryKind", "widthMm", "depthMm", "heightMm", "count", "spacingMm",
-            "loadIntoProject", "saveRfaPath", "frameWidthMm", "leafThicknessMm", "types", "profileMm", "materialName", "diameterMm", "lengthMm", "systemType", "pressureClass",
+            "loadIntoProject", "saveRfaPath", "frameWidthMm", "leafThicknessMm", "types", "profileMm", "materialName", "holeDiameterMm", "holeProfileMm", "pilePrestressed", "diameterMm", "lengthMm", "systemType", "pressureClass",
              "innerDiameterMm", "innerWidthMm", "innerHeightMm", "wallThicknessMm", "connectorKind", "autonomous", "mountDatum", "inletFace", "inletHeightMm", "voltageV", "poles", "apparentLoadVa", "powerFactor", "sourceFamilyId", "seismicBrace", "frameNormalOffsetMm"
         ]);
 
@@ -178,6 +235,8 @@ internal static class ParametricFamilyGeneratorRules
             throw Invalid("generate_parametric_family familyName must be 1..64 chars of letters, digits, '_', or '-'.");
 
         var geomKind = JsonDefaults.String(op, "geometryKind") ?? "box_extrusion";
+        if(geomKind!="hollow_square_pile" && new[]{"holeDiameterMm","holeProfileMm","pilePrestressed"}.Any(k=>op.TryGetProperty(k,out _)))
+            throw Invalid("Explicit hollow pile section and prestress fields belong only to hollow_square_pile.");
         if (!IsHostedWindow(geomKind) && op.TryGetProperty("frameNormalOffsetMm", out _))
             throw Invalid("frameNormalOffsetMm belongs only to an isolated hosted window or specialty door.");
         if(op.TryGetProperty("seismicBrace",out var brace) &&
@@ -323,7 +382,7 @@ internal static class ParametricFamilyGeneratorRules
             if (op.TryGetProperty(field, out _)) throw Invalid($"'{field}' is exclusive to supported standalone MEP geometry.");
         ValidateDimension(op, "widthMm", 20.0, 50000.0);
         ValidateDimension(op, "depthMm", 20.0, 50000.0);
-        ValidateDimension(op, "heightMm", 20.0, geomKind == "round_pile" ? 200000.0 : 50000.0);
+        ValidateDimension(op, "heightMm", 20.0, geomKind is ("round_pile" or "hollow_square_pile") ? 200000.0 : 50000.0);
         var isFoundation = IsFoundation(geomKind);
         if (isFoundation)
         {
@@ -337,6 +396,7 @@ internal static class ParametricFamilyGeneratorRules
                 throw Invalid("Foundation materialName must be a non-empty material name of up to 100 characters.");
             if (geomKind == "round_pile" && Math.Abs(PlanRules.Number(op, "widthMm") - PlanRules.Number(op, "depthMm")) > 1e-8)
                 throw Invalid("round_pile requires matching widthMm and depthMm as diameter.");
+            if (geomKind == "hollow_square_pile") _ = HollowPileSection(op);
             if (geomKind == "polygon_cap") _ = FoundationProfile(op);
             else if (op.TryGetProperty("profileMm", out _)) throw Invalid("profileMm is exclusive to polygon_cap.");
         }
@@ -445,11 +505,49 @@ internal static class ParametricFamilyGeneratorRules
     internal static bool IsIsolatedArtifact(string kind) => IsHostedWindow(kind) || kind=="hosted_specialty_door" || kind=="mep_mixed_tray_tee" || IsAutonomousDevice(kind) || IsSleeve(kind) || IsInlineAccessory(kind) || kind is "mep_duct_terminal_flush" or "mep_support_frame" or "coordination_lighting_connector_retrofit";
     internal static bool IsInlineAccessory(string kind) => kind is "mep_inline_pipe_accessory" or "mep_inline_duct_accessory";
 
-    internal static bool IsFoundation(string kind) => kind is "round_pile" or "rectangular_cap" or "polygon_cap";
+    internal static bool IsFoundation(string kind) => kind is "round_pile" or "hollow_square_pile" or "rectangular_cap" or "polygon_cap";
 
-    internal static (double X, double Y)[] FoundationProfile(JsonElement op)
+    internal sealed record HollowPileProfile(double SideMm,double? HoleDiameterMm,(double X,double Y)[] HoleVertices,
+        double NetAreaMm2,bool Prestressed)
     {
-        if (!op.TryGetProperty("profileMm", out var profile) || profile.ValueKind != JsonValueKind.Array ||
+        internal double VolumeM3(double lengthMm)=>NetAreaMm2*lengthMm/1e9;
+    }
+
+    internal static HollowPileProfile HollowPileSection(JsonElement op)
+    {
+        var side=PlanRules.Number(op,"widthMm");
+        if(Math.Abs(side-PlanRules.Number(op,"depthMm"))>1e-8)
+            throw Invalid("hollow_square_pile requires identical outer width and depth.");
+        if(!op.TryGetProperty("pilePrestressed",out var prestress)||prestress.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+            throw Invalid("Provide the explicit documented prestress intent; no default is inferred.");
+        if(op.TryGetProperty("holeDiameterMm",out _)==op.TryGetProperty("holeProfileMm",out _))
+            throw Invalid("Provide exactly one measured circular hole diameter or polygonal hole profile.");
+        const double minWallMm=2; // geometric construction clearance only, not structural design approval
+        double holeArea;double? diameter=null;(double X,double Y)[] vertices=[];
+        if(op.TryGetProperty("holeDiameterMm",out _))
+        {
+            diameter=PlanRules.Number(op,"holeDiameterMm");
+            if(diameter<2||diameter>side-2*minWallMm)
+                throw Invalid("Circular hole must fit strictly inside the square; no zero-thickness shell.");
+            holeArea=Math.PI*diameter.Value*diameter.Value/4;
+        }
+        else
+        {
+            vertices=ReadFoundationLoop(op,"holeProfileMm",false);
+            if(vertices.Any(v=>Math.Abs(v.X)>side/2-minWallMm || Math.Abs(v.Y)>side/2-minWallMm))
+                throw Invalid("Hole profile must be strictly inside the square.");
+            holeArea=Math.Abs(Enumerable.Range(0,vertices.Length).Sum(i=>vertices[i].X*vertices[(i+1)%vertices.Length].Y-vertices[i].Y*vertices[(i+1)%vertices.Length].X))/2;
+        }
+        var net=side*side-holeArea;
+        if(!double.IsFinite(net)||net<=0)throw Invalid("Hollow pile section has no positive net area.");
+        return new(side,diameter,vertices,net,prestress.GetBoolean());
+    }
+
+    internal static (double X, double Y)[] FoundationProfile(JsonElement op) => ReadFoundationLoop(op,"profileMm",true);
+
+    private static (double X,double Y)[] ReadFoundationLoop(JsonElement op,string field,bool matchBounds)
+    {
+        if (!op.TryGetProperty(field, out var profile) || profile.ValueKind != JsonValueKind.Array ||
             profile.GetArrayLength() is < 3 or > 128)
             throw Invalid("polygon_cap requires 3..128 ordered local XY vertices, without a repeated closing vertex.");
         var vertices = profile.EnumerateArray().Select(item =>
@@ -485,8 +583,8 @@ internal static class ParametricFamilyGeneratorRules
             }
         }
         if (Math.Abs(twiceArea) < 2) throw Invalid("polygon_cap profile has zero/insufficient area.");
-        if (Math.Abs(vertices.Max(v => v.X) - vertices.Min(v => v.X) - PlanRules.Number(op, "widthMm")) > 0.01 ||
-            Math.Abs(vertices.Max(v => v.Y) - vertices.Min(v => v.Y) - PlanRules.Number(op, "depthMm")) > 0.01)
+        if (matchBounds && (Math.Abs(vertices.Max(v => v.X) - vertices.Min(v => v.X) - PlanRules.Number(op, "widthMm")) > 0.01 ||
+            Math.Abs(vertices.Max(v => v.Y) - vertices.Min(v => v.Y) - PlanRules.Number(op, "depthMm")) > 0.01))
             throw Invalid("polygon_cap widthMm/depthMm must match its exact local profile bounds.");
         if (twiceArea < 0) Array.Reverse(vertices);
         return vertices;

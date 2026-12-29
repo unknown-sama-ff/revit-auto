@@ -17,6 +17,7 @@ internal static class ModalDialogPolicyService
     }
 
     internal static object Snapshot() => History.Snapshot(Settings());
+    internal static (DateTimeOffset? TimestampUtc, string? DialogId, string? Rule) LastLeftOpen() => History.LastLeftOpen();
     internal static void Reset() => History.Reset();
 
     internal static void HandleDialog(object? sender, DialogBoxShowingEventArgs e)

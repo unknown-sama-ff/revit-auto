@@ -92,7 +92,7 @@ internal static class ExternalFamilyMetadataService
     {
         using var manager=opened.FamilyManager;
         var numericTypes=manager.Types.Cast<FamilyType>().Take(129).ToArray();
-        var connectors=new FilteredElementCollector(opened).OfClass(typeof(ConnectorElement)).Cast<ConnectorElement>().Take(17).ToArray();
+        var connectors=NativeCollector.Run(opened,_c => _c.OfClass(typeof(ConnectorElement)).Cast<ConnectorElement>().Take(17).ToArray());
         if(numericTypes.Length>128||connectors.Length>16)throw new BridgeException("external_family_electrical_budget","Electrical port audit bounds exceeded.");
         return connectors.Where(c=>c.Domain==Domain.DomainElectrical).Select(c=>{
             check();
@@ -457,6 +457,7 @@ internal static class ExternalFamilyMetadataService
         var output = new List<object>();
         using var transaction = new Transaction(copy, "Probe registered type catalog in disposable family");
         if (transaction.Start() != TransactionStatus.Started) throw new BridgeException("type_catalog_probe_transaction", "Could not start isolated family transaction.");
+        RevitTransactionRunner.Attach(transaction, FailurePolicyMode.StrictZeroWarnings);
         try
         {
             foreach (var row in rows)
@@ -561,7 +562,8 @@ internal static class ExternalFamilyMetadataService
     {
         const int maxPlanes = 128, maxObjects = 4096, maxPlanarFaces = 128;
         var planes = new List<object>();
-        foreach (ReferencePlane reference in new FilteredElementCollector(doc).OfClass(typeof(ReferencePlane)))
+        using (var _fec = new FilteredElementCollector(doc))
+        foreach (ReferencePlane reference in _fec.OfClass(typeof(ReferencePlane)))
         {
             check();
             if (planes.Count == maxPlanes) throw GeometryBudget();
@@ -578,7 +580,8 @@ internal static class ExternalFamilyMetadataService
         var solidCount = 0;
         var seen = 0; var faceCount = 0;
         foreach (var cls in new[] { typeof(GenericForm), typeof(FamilyInstance) })
-        foreach (var element in new FilteredElementCollector(doc).OfClass(cls).WhereElementIsNotElementType())
+        using (var _fec2 = new FilteredElementCollector(doc))
+        foreach (var element in _fec2.OfClass(cls).WhereElementIsNotElementType())
         {
             check();
             if (++seen > maxObjects) throw GeometryBudget();

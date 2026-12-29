@@ -10,7 +10,7 @@ namespace RevitAutoV27;
 
 internal static class RevitQueryService
 {
-    private static readonly BuiltInCategory[] CountCategories = [BuiltInCategory.OST_Levels, BuiltInCategory.OST_Grids, BuiltInCategory.OST_Walls, BuiltInCategory.OST_StructuralColumns, BuiltInCategory.OST_StructuralFraming, BuiltInCategory.OST_StructuralFoundation, BuiltInCategory.OST_Columns, BuiltInCategory.OST_Stairs, BuiltInCategory.OST_StairsRailing, BuiltInCategory.OST_Doors, BuiltInCategory.OST_Windows, BuiltInCategory.OST_Floors, BuiltInCategory.OST_Roofs, BuiltInCategory.OST_Ceilings, BuiltInCategory.OST_CurtainWallPanels, BuiltInCategory.OST_CurtainWallMullions, BuiltInCategory.OST_Rooms, BuiltInCategory.OST_LightingFixtures, BuiltInCategory.OST_LightingDevices, BuiltInCategory.OST_ElectricalEquipment, BuiltInCategory.OST_ElectricalCircuit, BuiltInCategory.OST_Wire, BuiltInCategory.OST_MechanicalEquipment, BuiltInCategory.OST_PipeCurves, BuiltInCategory.OST_DuctCurves, BuiltInCategory.OST_GenericModel, BuiltInCategory.OST_StructConnections, BuiltInCategory.OST_Sheets];
+    private static BuiltInCategory[] CountCategories => new List<BuiltInCategory> {BuiltInCategory.OST_Levels, BuiltInCategory.OST_Grids, BuiltInCategory.OST_Walls, BuiltInCategory.OST_StructuralColumns, BuiltInCategory.OST_StructuralFraming, BuiltInCategory.OST_StructuralFoundation, BuiltInCategory.OST_Columns, BuiltInCategory.OST_Stairs, BuiltInCategory.OST_StairsRailing, BuiltInCategory.OST_Doors, BuiltInCategory.OST_Windows, BuiltInCategory.OST_Floors, BuiltInCategory.OST_Roofs, BuiltInCategory.OST_Ceilings, BuiltInCategory.OST_CurtainWallPanels, BuiltInCategory.OST_CurtainWallMullions, BuiltInCategory.OST_Rooms, BuiltInCategory.OST_LightingFixtures, BuiltInCategory.OST_LightingDevices, BuiltInCategory.OST_ElectricalEquipment, BuiltInCategory.OST_ElectricalCircuit, BuiltInCategory.OST_Wire, BuiltInCategory.OST_MechanicalEquipment, BuiltInCategory.OST_PipeCurves, BuiltInCategory.OST_DuctCurves, BuiltInCategory.OST_GenericModel, BuiltInCategory.OST_StructConnections, BuiltInCategory.OST_Sheets}.ToArray();
     public static object Context(UIApplication app)
     {
         var libraryPaths = ReadLocalLibraryPaths(app);
@@ -40,14 +40,15 @@ internal static class RevitQueryService
             isWorkshared = worksets.IsWorkshared, activeWorksetId = worksets.ActiveWorksetId, worksets = worksets.Worksets,
             active = true, modelingMode, modelingPolicy, hotReloadAvailable, hotReloadEnabled, standingAuthorization, coordinationMode, autonomousFamilyEnabled, libraryPaths, revitInstallDirectory, stageCheckpointSave, revitVersion = app.Application.VersionNumber, revitBuild = app.Application.VersionBuild,
             document = new { title = doc.Title, path = doc.PathName, identity = RevitCommandRouter.Identity(doc), revision = RevitCommandRouter.Revision(doc), isWorkshared = doc.IsWorkshared, isReadOnly = doc.IsReadOnly, isModified = doc.IsModified, isFamilyDocument = doc.IsFamilyDocument },
+            productionBoundaries = ProductionBoundaryService.ReadContextSummary(doc, app.ActiveUIDocument.ActiveView),
             // Document title and OwnerFamily.Name are distinct evidence; never guess one from the other.
             familyDocumentScope = doc.IsFamilyDocument ? FamilyTextService.Scope(doc) : null,
             activeView = app.ActiveUIDocument.ActiveView is { } view ? new { id = view.Id.Value, name = view.Name, viewType = view.ViewType.ToString(), scale = view.Scale } : null,
             selectedElementIds = app.ActiveUIDocument.Selection.GetElementIds().Select(id => id.Value).ToArray(),
             units = new { coordinates = "mm", coordinateFrame = "Revit internal/project origin, absolute Z", parameterUnits = "Explicit value+unit required for doubles; BIP: names recommended" },
-            levels = new FilteredElementCollector(doc).OfClass(typeof(Level)).Cast<Level>().OrderBy(l => l.Elevation).Select(l => new { id = l.Id.Value, name = l.Name, elevationMm = JsonDefaults.InternalToMm(l.Elevation) }).ToList(),
-            familyTypes = new FilteredElementCollector(doc).OfClass(typeof(FamilySymbol)).Cast<FamilySymbol>().Take(400).Select(s => new { id = s.Id.Value, category = s.Category?.Name, categoryId = s.Category?.Id.Value, family = s.FamilyName, type = s.Name, placement = s.Family.FamilyPlacementType.ToString() }).ToList(),
-            elementTypes = new FilteredElementCollector(doc).WhereElementIsElementType().Where(e => e is WallType or FloorType or RoofType or CeilingType or RailingType or TopRailType or HandRailType or MullionType or PanelType or PipeType or DuctType or PipingSystemType or MechanicalSystemType or WireType or ViewFamilyType or DistributionSysType or StairsType or StairsRunType or StairsLandingType).Take(500).Select(Summary).ToList(),
+            levels = NativeCollector.Run(doc,_c => _c.OfClass(typeof(Level)).Cast<Level>().OrderBy(l => l.Elevation).Select(l => new { id = l.Id.Value, name = l.Name, elevationMm = JsonDefaults.InternalToMm(l.Elevation) }).ToList()),
+            familyTypes = NativeCollector.Run(doc,_c => _c.OfClass(typeof(FamilySymbol)).Cast<FamilySymbol>().Take(400).Select(s => new { id = s.Id.Value, category = s.Category?.Name, categoryId = s.Category?.Id.Value, family = s.FamilyName, type = s.Name, placement = s.Family.FamilyPlacementType.ToString() }).ToList()),
+            elementTypes = NativeCollector.Run(doc,_c => _c.WhereElementIsElementType().Where(e => e is WallType or FloorType or RoofType or CeilingType or RailingType or TopRailType or HandRailType or MullionType or PanelType or PipeType or DuctType or PipingSystemType or MechanicalSystemType or WireType or ViewFamilyType or DistributionSysType or StairsType or StairsRunType or StairsLandingType).Take(500).Select(Summary).ToList()),
             counts = Counts(doc), pagination = "Use revit.search with types=true to read additional types and specific family names."
         };
     }
@@ -88,7 +89,7 @@ internal static class RevitQueryService
             CooperativeBudgetRules.ValidateCursorPin(coopOptions, documentIdentity, documentRevision);
         var limit = (int)Math.Clamp(JsonDefaults.Int64(p, "limit") ?? 100, 1, 500);
         var offset = (int)Math.Clamp(JsonDefaults.Int64(p, "offset") ?? 0, 0, 100000);
-        var collector = new FilteredElementCollector(doc);
+        using var collector = new FilteredElementCollector(doc);
         if (JsonDefaults.String(p, "category") is { } category)
         {
             if (Enum.TryParse<BuiltInCategory>(category, out var builtin) && Enum.IsDefined(builtin)) collector.OfCategory(builtin);
@@ -286,10 +287,10 @@ internal static class RevitQueryService
                 counts, warnings = warningDetails, warningCount = warnings.Count, warningSummary,
                 architectureGeometryAudit = scope.Architecture ? ArchitecturalGeometryAuditService.Run(doc, scope.DeepSteelGeometry) : null
             });
-        var instances = new FilteredElementCollector(doc).OfClass(typeof(FamilyInstance)).Cast<FamilyInstance>().Where(f => f.Category?.Id.Value is (long)BuiltInCategory.OST_LightingFixtures or (long)BuiltInCategory.OST_LightingDevices or (long)BuiltInCategory.OST_ElectricalEquipment).ToList();
-        var mechanicalPortRows = new FilteredElementCollector(doc).OfClass(typeof(FamilyInstance)).Cast<FamilyInstance>()
+        var instances = NativeCollector.Run(doc,_c => _c.OfClass(typeof(FamilyInstance)).Cast<FamilyInstance>().Where(f => f.Category?.Id.Value is (long)BuiltInCategory.OST_LightingFixtures or (long)BuiltInCategory.OST_LightingDevices or (long)BuiltInCategory.OST_ElectricalEquipment).ToList());
+        var mechanicalPortRows = NativeCollector.Run(doc,_c => _c.OfClass(typeof(FamilyInstance)).Cast<FamilyInstance>()
             .Where(f => f.Category?.Id.Value == (long)BuiltInCategory.OST_MechanicalEquipment)
-            .SelectMany(f => Connectors(f)).ToArray();
+            .SelectMany(f => Connectors(f)).ToArray());
         var mechanicalPortSample = mechanicalPortRows.Take(300).ToArray();
         var unconnected = new List<object>();
         var connected = new List<object>();
@@ -359,11 +360,11 @@ internal static class RevitQueryService
     private static object SheetRelations(ViewSheet sheet)
     {
         var outline=sheet.Outline;
-        var titleBlocks=new FilteredElementCollector(sheet.Document,sheet.Id).OfCategory(BuiltInCategory.OST_TitleBlocks).WhereElementIsNotElementType().Select(block =>
+        var titleBlocks=NativeCollector.Run(sheet.Document,sheet.Id,_c => _c.OfCategory(BuiltInCategory.OST_TitleBlocks).WhereElementIsNotElementType().Select(block =>
         {
             var box=block.get_BoundingBox(sheet); return new { id=block.Id.Value, typeId=block.GetTypeId().Value, min=box is null?null:Point(box.Min), max=box is null?null:Point(box.Max) };
-        }).ToArray();
-        var viewports=new FilteredElementCollector(sheet.Document,sheet.Id).OfClass(typeof(Viewport)).Cast<Viewport>().Select(ViewportRelations).ToArray();
+        }).ToArray());
+        var viewports=NativeCollector.Run(sheet.Document,sheet.Id,_c => _c.OfClass(typeof(Viewport)).Cast<Viewport>().Select(ViewportRelations).ToArray());
         return new { titleBlockTypeIds=titleBlocks.Select(block=>block.typeId).Distinct().Order().ToArray(), outlineMin=Uv(outline.Min), outlineMax=Uv(outline.Max), titleBlocks, viewports };
     }
     private static object Uv(UV value) => new { uMm=JsonDefaults.InternalToMm(value.U), vMm=JsonDefaults.InternalToMm(value.V) };
@@ -394,7 +395,7 @@ internal static class RevitQueryService
     }
     private static Parameter? OptionalViewportParameter(Viewport viewport, string name) =>
         Enum.TryParse<BuiltInParameter>(name, out var parameter) ? viewport.get_Parameter(parameter) : null;
-    internal static object Counts(Document doc) => CountCategories.ToDictionary(c => c.ToString(), c => new FilteredElementCollector(doc).OfCategory(c).WhereElementIsNotElementType().GetElementCount());
+    internal static object Counts(Document doc) => CountCategories.ToDictionary(c => c.ToString(), c => NativeCollector.Run(doc,_c => _c.OfCategory(c).WhereElementIsNotElementType().GetElementCount()));
     private static string Name(Element e) { try { return e.Name; } catch { return e.GetType().Name; } }
     private static object Summary(Element e) => new { id = e.Id.Value, uniqueId = e.UniqueId, name = Name(e), category = e.Category?.Name, builtInCategory = ModelRelationsAndMeasureService.BuiltInCategoryName(e.Category), categoryId = e.Category?.Id.Value, className = e.GetType().Name, mark = e.get_Parameter(BuiltInParameter.ALL_MODEL_MARK)?.AsString(), number = e is Autodesk.Revit.DB.Architecture.Room r ? r.Number : null, ductShape = e is DuctType ductType ? ductType.Shape.ToString() : null, wallKind = e is WallType wallType ? wallType.Kind.ToString() : null, viewFamily = e is ViewFamilyType vft ? vft.ViewFamily.ToString() : null, placement = e is FamilySymbol symbol ? symbol.Family.FamilyPlacementType.ToString() : null, levelId = e is ViewPlan levelView ? levelView.GenLevel?.Id.Value ?? e.LevelId.Value : e.LevelId.Value, typeId = e.GetTypeId().Value, ownerViewId = e.OwnerViewId.Value, hostId = e is FamilyInstance hosted ? (long?)hosted.Host?.Id.Value : null, sheetNumber = e is ViewSheet sheet ? sheet.SheetNumber : null, viewType = e is View drawingView ? drawingView.ViewType.ToString() : null, isViewTemplate = e is View templateView ? (bool?)templateView.IsTemplate : null, viewScale = e is ViewPlan planView ? (int?)planView.Scale : null, family = e is FamilyInstance f ? f.Symbol.FamilyName : e is FamilySymbol s ? s.FamilyName : null, type = e is FamilyInstance fi ? fi.Symbol.Name : null, location = Location(e) };
     private static object? Location(Element e) => e.Location switch

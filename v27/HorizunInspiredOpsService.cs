@@ -145,10 +145,9 @@ internal static class HorizunInspiredOpsService
         var marginMm = op.TryGetProperty("marginMm", out var mProp) ? mProp.GetDouble() : 0.0;
         var notesWidthMm = op.TryGetProperty("notesWidthMm", out var nProp) ? nProp.GetDouble() : 0.0;
 
-        var titleBlocks = new FilteredElementCollector(doc, sheet.Id)
-            .OfCategory(BuiltInCategory.OST_TitleBlocks)
+        var titleBlocks = NativeCollector.Run(doc,sheet.Id,_c => _c            .OfCategory(BuiltInCategory.OST_TitleBlocks)
             .WhereElementIsNotElementType()
-            .ToElements();
+            .ToElements());
         if (titleBlocks.Count == 0)
             throw new BridgeException("titleblock_missing", $"Sheet {sheet.Id.Value} has no placed titleblock.");
 
@@ -450,7 +449,7 @@ internal static class HorizunInspiredOpsService
             throw new BridgeException("invalid_mesh_export", $"Output directory does not exist: '{dir}'.");
 
         var skipDirectShape = !parameters.TryGetProperty("skipDirectShape", out var dsProp) || dsProp.GetBoolean();
-        var collector = new FilteredElementCollector(doc).WhereElementIsNotElementType();
+        using var collector = new FilteredElementCollector(doc).WhereElementIsNotElementType();
         if (parameters.TryGetProperty("categories", out var catProp) && catProp.ValueKind == JsonValueKind.Array && catProp.GetArrayLength() > 0)
         {
             var bics = new List<BuiltInCategory>();
@@ -459,10 +458,14 @@ internal static class HorizunInspiredOpsService
                 if (c.ValueKind == JsonValueKind.String && Enum.TryParse<BuiltInCategory>(c.GetString(), out var bic) && Enum.IsDefined(bic))
                     bics.Add(bic);
             }
-            if (bics.Count > 0) collector.WherePasses(new ElementMulticategoryFilter(bics));
+            if (bics.Count > 0)
+            {
+                using var catFilter = new ElementMulticategoryFilter(bics);
+                collector.WherePasses(catFilter);
+            }
         }
 
-        var opts = new Options { DetailLevel = ViewDetailLevel.Fine, IncludeNonVisibleObjects = false };
+        using var opts = new Options { DetailLevel = ViewDetailLevel.Fine, IncludeNonVisibleObjects = false };
         var flatTriangles = new List<double>();
         var provenance = new List<object>();
         var omitted = new List<object>();

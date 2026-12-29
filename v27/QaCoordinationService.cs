@@ -12,7 +12,7 @@ internal static class QaCoordinationService {
     static State Read(View3D v){var s=Schema.Lookup(SchemaId)??throw QaCoordinationRules.Bad("Missing QA creator tag.");var e=v.GetEntity(s);
         if(!e.IsValid())throw QaCoordinationRules.Bad("Not a tool-owned QA view.");var st=JsonSerializer.Deserialize<State>(e.Get<string>("State"));if(st==null||st.Creator!=Owner||st.ViewId!=v.Id.Value||st.Batches==null||st.Colored==null)throw QaCoordinationRules.Bad("Invalid QA owner/view tag.");return st;}
     static void Save(View3D v,State st){var e=new Entity(Store());var json=JsonSerializer.Serialize(st);e.Set("State",json);v.SetEntity(e);if(JsonSerializer.Serialize(Read(v))!=json)throw QaCoordinationRules.Bad("QA batch readback mismatch.");}
-    static View3D? Find(Document d)=>new FilteredElementCollector(d).OfClass(typeof(View)).Cast<View>().Where(v=>v.Name==QaCoordinationRules.ViewName || v.Name==QaCoordinationRules.LegacyViewName).Select(v=>v is View3D {IsTemplate:false, IsPerspective:false} q?q:throw QaCoordinationRules.Bad("Reserved QA view name is occupied.")).SingleOrDefault();
+    static View3D? Find(Document d)=>NativeCollector.Run(d,_c => _c.OfClass(typeof(View)).Cast<View>().Where(v=>v.Name==QaCoordinationRules.ViewName || v.Name==QaCoordinationRules.LegacyViewName).Select(v=>v is View3D {IsTemplate:false, IsPerspective:false} q?q:throw QaCoordinationRules.Bad("Reserved QA view name is occupied.")).SingleOrDefault());
     static long[] Ids(JsonElement op,string key)=>op.TryGetProperty(key,out var a)?a.EnumerateArray().Select(x=>x.GetInt64()).ToArray():[];
     public static void Validate(Document d,JsonElement op){QaCoordinationRules.Validate(op);var v=Find(d);if(v!=null)Read(v);
         if(QaCoordinationRules.Op(op)=="refresh_qa_coordination_view"){
@@ -22,14 +22,14 @@ internal static class QaCoordinationService {
         if((QaCoordinationRules.Op(op)=="clear_qa_issue_markers")!=exists)throw QaCoordinationRules.Bad("Clear requires an existing own batch; place requires a new batch ID.");
         if(!exists&&st.Batches.Count>=100)throw QaCoordinationRules.Bad("Clear earlier QA batches first.");}
     public static object Execute(Document d,JsonElement op){Validate(d,op);var v=Find(d);var kind=QaCoordinationRules.Op(op);
-        if(kind=="refresh_qa_coordination_view"){bool created=v==null;if(v==null){var t=new FilteredElementCollector(d).OfClass(typeof(ViewFamilyType)).Cast<ViewFamilyType>().First(z=>z.ViewFamily==ViewFamily.ThreeDimensional);
+        if(kind=="refresh_qa_coordination_view"){bool created=v==null;if(v==null){var t=NativeCollector.Run(d,_c => _c.OfClass(typeof(ViewFamilyType)).Cast<ViewFamilyType>().First(z=>z.ViewFamily==ViewFamily.ThreeDimensional));
             v=View3D.CreateIsometric(d,t.Id);v.Name=QaCoordinationRules.ViewName;}
             var st=created?new State(Owner,v.Id.Value,new(),new()):Read(v);
             foreach(var old in st.Colored)if(d.GetElement(new ElementId(old))!=null)v.SetElementOverrides(new ElementId(old),new OverrideGraphicSettings());
-            st.Colored.Clear();var links=new FilteredElementCollector(d).OfClass(typeof(RevitLinkInstance)).ToElementIds();
+            st.Colored.Clear();var links=NativeCollector.Run(d,_c => _c.OfClass(typeof(RevitLinkInstance)).ToElementIds());
             foreach(var id in links){v.SetElementOverrides(id,new OverrideGraphicSettings().SetSurfaceTransparency(75));if(v.GetElementOverrides(id).Transparency!=75)throw QaCoordinationRules.Bad("Link transparency mismatch.");}
             Color[] colors=[new(75,150,205),new(52,211,153),new(75,220,250),new(240,80,100)];
-            var solid=new FilteredElementCollector(d).OfClass(typeof(FillPatternElement)).Cast<FillPatternElement>().First(x=>x.GetFillPattern().IsSolidFill);
+            var solid=NativeCollector.Run(d,_c => _c.OfClass(typeof(FillPatternElement)).Cast<FillPatternElement>().First(x=>x.GetFillPattern().IsSolidFill));
             for(int i=0;i<4;i++)foreach(var id in Ids(op,QaCoordinationRules.Groups[i])){var eid=new ElementId(id);var c=colors[i];var og=new OverrideGraphicSettings().SetProjectionLineColor(c).SetSurfaceForegroundPatternId(solid.Id).SetSurfaceForegroundPatternColor(c);v.SetElementOverrides(eid,og);var r=v.GetElementOverrides(eid);if(r.SurfaceForegroundPatternId!=solid.Id||r.SurfaceForegroundPatternColor.Red!=c.Red||r.SurfaceForegroundPatternColor.Green!=c.Green||r.SurfaceForegroundPatternColor.Blue!=c.Blue)throw QaCoordinationRules.Bad("Highlight readback mismatch.");st.Colored.Add(id);}
             Save(v,st);return new{viewId=v.Id.Value,created,highlighted=st.Colored.Count,linkCount=links.Count};}
         var state=Read(v!);var batch=op.GetProperty("batchId").GetString()!;

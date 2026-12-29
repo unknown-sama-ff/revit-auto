@@ -210,11 +210,37 @@ export async function runStaticGates(repoRoot = DEFAULT_REPO_ROOT) {
     walk(v27Dir);
   }
 
-  // 2. Static enum array literal check
+  // 2. Static enum array literal check (hard gate: AL-008)
   const staticEnums = scanStaticEnumArrayInitializers(csFiles);
   summary.staticEnumArrayInitializers = staticEnums.length;
   for (const hit of staticEnums) {
-    warnings.push(`Static Revit enum array initializer at ${hit.file}:${hit.line}: ${hit.snippet}`);
+    failures.push(`Static Revit enum array initializer at ${hit.file}:${hit.line}: ${hit.snippet}`);
+  }
+
+  // 2b. Unified Failure Kernel & Roslyn Analyzer hard architectural gates (P1/P3)
+  let failurePreprocessorCount = 0;
+  let deleteWarningOutsideKernel = 0;
+  for (const { file, content } of csFiles) {
+    const clean = stripCsComments(content);
+    const norm = file.replaceAll('\\', '/');
+    const preMatches = clean.match(/:\s*[^{;\n]*\bIFailuresPreprocessor\b/g) || [];
+    failurePreprocessorCount += preMatches.length;
+    if (norm !== 'v27/UnifiedFailureKernel.cs' && /\bDeleteWarning\s*\(/.test(clean)) {
+      deleteWarningOutsideKernel++;
+      failures.push(`Forbidden DeleteWarning() outside UnifiedFailureKernel in ${norm}`);
+    }
+  }
+  summary.failurePreprocessorCount = failurePreprocessorCount;
+  summary.deleteWarningOutsideKernel = deleteWarningOutsideKernel;
+  if (failurePreprocessorCount !== 1) {
+    failures.push(`Expected exactly 1 IFailuresPreprocessor implementation (UnifiedFailureKernel), found ${failurePreprocessorCount}`);
+  }
+  const csprojPath = path.join(v27Dir, 'RevitAutoV27.csproj');
+  const csprojText = fs.existsSync(csprojPath) ? fs.readFileSync(csprojPath, 'utf8') : '';
+  const roslynAnalyzerWired = csprojText.includes('RevitAuto.Analyzers.csproj') && csprojText.includes('OutputItemType="Analyzer"');
+  summary.roslynAnalyzerWired = roslynAnalyzerWired;
+  if (!roslynAnalyzerWired) {
+    failures.push('v27/RevitAutoV27.csproj must wire RevitAuto.Analyzers.csproj with OutputItemType="Analyzer"');
   }
 
   // 3. Router routes vs Node callRevit() calls

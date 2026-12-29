@@ -61,13 +61,8 @@
   <ItemGroup><Compile Include="../../v27/QaCoordinationRules.cs" Link="QaCoordinationRules.cs" /><Compile Include="../../v27/MepCoordinationExecutionRules.cs" Link="MepCoordinationExecutionRules.cs" /></ItemGroup>
   <ItemGroup><Compile Include="../../v27/Drawing040Rules.cs" Link="Drawing040Rules.cs" /></ItemGroup>
   <ItemGroup>
-    <Compile Include="../../v27/ColdWaterRiserTerminalRules.cs" Link="ColdWaterRiserTerminalRules.cs" />
-    <Compile Include="../../v27/Wave2HeatmapViewRules.cs" Link="Wave2HeatmapViewRules.cs" />
-    <Compile Include="../../v27/Wave2HeatmapRules.cs" Link="Wave2HeatmapRules.cs" />
-    <Compile Include="../../v27/Wave2SpaceRules.cs" Link="Wave2SpaceRules.cs" />
-    <Compile Include="../../v27/CoordinationBatchRules.cs" Link="CoordinationBatchRules.cs" />
-    <Compile Include="../../v27/Wave2SprinklerRules.cs" Link="Wave2SprinklerRules.cs" />
-    <Compile Include="../../v27/Wave2FlowRules.cs" Link="Wave2FlowRules.cs" />
+    <Compile Include="../../v27/ColdWaterRiserTerminalRules.cs" Link="ColdWaterRiserTerminalRules.cs" />    <Compile Include="../../v27/CoordinationBatchRules.cs" Link="CoordinationBatchRules.cs" />
+    <Compile Include="../../v27/Wave2SprinklerRules.cs" Link="Wave2SprinklerRules.cs" />    <Compile Include="../../v27/Wave2ComplianceRules.cs" Link="Wave2ComplianceRules.cs" />
     <Compile Include="../../v27/DomesticColdRouteRules.cs" Link="DomesticColdRouteRules.cs" />
   </ItemGroup>
   <ItemGroup><Compile Include="../../v27/BridgeRuntimeHealth.cs" Link="BridgeRuntimeHealth.cs" /><Compile Include="../../v27/CoordinationRoutingRules.cs" Link="CoordinationRoutingRules.cs" /></ItemGroup>
@@ -99,5 +94,20 @@
     <Compile Include="../../v27/BilingualRevitNameMap.cs" Link="BilingualRevitNameMap.cs" />
     <Compile Include="../../v27/ModelRelationsAndMeasureRules.cs" Link="ModelRelationsAndMeasureRules.cs" />
     <Compile Include="../../v27/FramingAndDetailingOpsRules.cs" Link="FramingAndDetailingOpsRules.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="..\..\v27\FailurePolicyRules.cs" Link="FailurePolicyRules.cs" />
+    <Compile Include="..\..\v27\SideEffectReconciliationRules.cs" Link="SideEffectReconciliationRules.cs" />
+    <Compile Include="..\..\v27\RevitCoordinates.cs" Link="RevitCoordinates.cs" />
+    <Compile Include="..\..\v27\ProductionBoundaryRules.cs" Link="ProductionBoundaryRules.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\analyzers\RevitAuto.Analyzers\RevitAuto.Analyzers.csproj" />
+    <Reference Include="Microsoft.CodeAnalysis">
+      <HintPath>$(MSBuildToolsPath)\Roslyn\bincore\Microsoft.CodeAnalysis.dll</HintPath>
+    </Reference>
+    <Reference Include="Microsoft.CodeAnalysis.CSharp">
+      <HintPath>$(MSBuildToolsPath)\Roslyn\bincore\Microsoft.CodeAnalysis.CSharp.dll</HintPath>
+    </Reference>
   </ItemGroup>
 </Project>

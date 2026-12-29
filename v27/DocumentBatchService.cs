@@ -215,21 +215,23 @@ internal static class DocumentBatchService
             },
             "counts" => new
             {
-                walls = new FilteredElementCollector(doc).OfClass(typeof(Wall)).GetElementCount(),
-                floors = new FilteredElementCollector(doc).OfClass(typeof(Floor)).GetElementCount(),
-                levels = new FilteredElementCollector(doc).OfClass(typeof(Level)).GetElementCount(),
-                grids = new FilteredElementCollector(doc).OfClass(typeof(Grid)).GetElementCount(),
-                familyInstances = new FilteredElementCollector(doc).OfClass(typeof(FamilyInstance)).GetElementCount(),
-                views = new FilteredElementCollector(doc).OfClass(typeof(View)).GetElementCount(),
-                sheets = new FilteredElementCollector(doc).OfClass(typeof(ViewSheet)).GetElementCount()
+                walls = NativeCollector.Run(doc,_c => _c.OfClass(typeof(Wall)).GetElementCount()),
+                floors = NativeCollector.Run(doc,_c => _c.OfClass(typeof(Floor)).GetElementCount()),
+                levels = NativeCollector.Run(doc,_c => _c.OfClass(typeof(Level)).GetElementCount()),
+                grids = NativeCollector.Run(doc,_c => _c.OfClass(typeof(Grid)).GetElementCount()),
+                familyInstances = NativeCollector.Run(doc,_c => _c.OfClass(typeof(FamilyInstance)).GetElementCount()),
+                views = NativeCollector.Run(doc,_c => _c.OfClass(typeof(View)).GetElementCount()),
+                sheets = NativeCollector.Run(doc,_c => _c.OfClass(typeof(ViewSheet)).GetElementCount()
+)
             },
             "warnings" => BuildWarningsSummary(doc),
             "health_summary" => new
             {
                 warningCount = doc.GetWarnings().Count,
-                cadImports = new FilteredElementCollector(doc).OfClass(typeof(ImportInstance)).GetElementCount(),
-                revitLinks = new FilteredElementCollector(doc).OfClass(typeof(RevitLinkInstance)).GetElementCount(),
-                inPlaceFamilies = new FilteredElementCollector(doc).OfClass(typeof(FamilyInstance)).Cast<FamilyInstance>().Count(fi => fi.Symbol?.Family?.IsInPlace == true)
+                cadImports = NativeCollector.Run(doc,_c => _c.OfClass(typeof(ImportInstance)).GetElementCount()),
+                revitLinks = NativeCollector.Run(doc,_c => _c.OfClass(typeof(RevitLinkInstance)).GetElementCount()),
+                inPlaceFamilies = NativeCollector.Run(doc,_c => _c.OfClass(typeof(FamilyInstance)).Cast<FamilyInstance>().Count(fi => fi.Symbol?.Family?.IsInPlace == true)
+)
             },
             _ => throw new BridgeException("invalid_document_batch", $"Unknown read inspection '{readName}'.")
         };

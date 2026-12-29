@@ -25,7 +25,7 @@ internal static class ModelingKickoffTests
             var p = b.ModelingPolicy;
             Check(p.RefineInSameDocument && p.RequiresFreshKickoffOnModeChange && b.DocumentIdentity == a.DocumentIdentity);
             Check(p.Mode == "precision" && p.DeferredChecks.Length == 0 && p.FormalIssueGates.Contains(p.PrecisionCompleteness));
-            Check(!p.AutomaticCheckpointAtHealthyStage && p.SampleApproval == "operator_confirm_each_sample");
+            Check(p.AutomaticCheckpointAtHealthyStage && p.AutomaticCheckpointRequiresOptIn && p.SampleApproval == "operator_confirm_each_sample");
             Check(p.StageGates.SequenceEqual(a.ModelingPolicy.StageGates) && p.DrawingReview == "all_sheet_visual_declutter");
         });
         test("chat-confirmed mode grants a scoped credential immediately, panel choices never grant it", () =>

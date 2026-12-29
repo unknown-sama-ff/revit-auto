@@ -29,6 +29,9 @@ public sealed class App : IExternalApplication
         if (!RevitVersionCompatRules.Build.MatchesRuntime(application.ControlledApplication.VersionNumber,
                 typeof(Document).Assembly.GetName().Version?.Major, typeof(UIApplication).Assembly.GetName().Version?.Major))
             return Result.Failed;
+        RevitCommandRouter.CacheHostApplicationInfo(
+            application.ControlledApplication.VersionNumber,
+            application.ControlledApplication.VersionBuild);
         application.ControlledApplication.ApplicationInitialized += Initialize;
         application.ControlledApplication.DocumentChanged += DocumentChanged;
         application.ControlledApplication.DocumentClosed += DocumentClosed;
@@ -62,6 +65,8 @@ public sealed class App : IExternalApplication
             handler = new RevitCommandHandler();
             DocumentLifecycleService.HasQueuedDocumentCommands = handler.HasQueuedDocumentCommands;
             DocumentLifecycleService.HasPendingPlans = RevitCommandRouter.HasPendingPlans;
+            DocumentLifecycleService.TryAcquireLeaseUnderQueueGate = handler.TryAcquireLifecycleLease;
+            RevitCommandRouter.AttachQueueTelemetry(handler.GetTelemetry);
             externalEvent = ExternalEvent.Create(handler);
             handler.Attach(externalEvent);
             server = new TcpCommandServer(handler);
@@ -114,6 +119,8 @@ public sealed class App : IExternalApplication
     private void DocumentClosed(object? sender, DocumentClosedEventArgs e) => RevitCommandRouter.Closed(e.Status == RevitAPIEventStatus.Succeeded);
     private void Idling(object? sender, IdlingEventArgs e)
     {
+        if (sender is UIApplication idlingUi)
+            RevitCommandRouter.CacheHostApplicationInfo(idlingUi.Application.VersionNumber, idlingUi.Application.VersionBuild);
         ConnectionStatus.ObserveDocument(sender as UIApplication);
         if (!houseGenerationAttempted && sender is UIApplication uiApplication)
         {
@@ -136,9 +143,13 @@ public sealed class App : IExternalApplication
         HotReloadPreference.HostAvailable = true;
         Initialize(null, null!);
     }
+    public void HotSetHostUnloadStats(int reloadCount, int survivingOldAlcs, bool? lastUnloadCollected) =>
+        RevitCommandRouter.SetHostUnloadStats(reloadCount, survivingOldAlcs, lastUnloadCollected);
+
     public bool HotIsReady() => CurrentEngineState == EngineState.Running;
     public void HotStop()
     {
+        RibbonIconEnhancer.Shutdown();
         ConnectionStatus.Shutdown();
         DocumentLifecycleService.Shutdown();
         pipeServer?.Dispose(); pipeServer = null;
@@ -150,6 +161,8 @@ public sealed class App : IExternalApplication
         catch (Exception error) { Log.Write("Lifecycle shutdown evidence failed: " + error); }
         DocumentLifecycleService.HasQueuedDocumentCommands = null;
         DocumentLifecycleService.HasPendingPlans = null;
+        DocumentLifecycleService.TryAcquireLeaseUnderQueueGate = null;
+        RevitCommandRouter.ResetSessionState();
         externalEvent?.Dispose(); externalEvent = null;
         CurrentEngineState = EngineState.Initializing;
     }
@@ -201,6 +214,7 @@ public sealed class App : IExternalApplication
 
     public Result OnShutdown(UIControlledApplication application)
     {
+        RibbonIconEnhancer.Shutdown();
         ConnectionStatus.Shutdown();
         // Prevent new work and close connections first. Keep lifecycle event
         // listeners installed until their final durable record has been flushed.
@@ -227,6 +241,8 @@ public sealed class App : IExternalApplication
         application.Idling -= Idling;
         DocumentLifecycleService.HasQueuedDocumentCommands = null;
         DocumentLifecycleService.HasPendingPlans = null;
+        DocumentLifecycleService.TryAcquireLeaseUnderQueueGate = null;
+        RevitCommandRouter.ResetSessionState();
         externalEvent?.Dispose();
         return Result.Succeeded;
     }

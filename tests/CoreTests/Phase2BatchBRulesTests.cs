@@ -82,6 +82,32 @@ internal static class Phase2BatchBRulesTests
             Throws("invalid_plan", () => PlanRules.Validate(JsonSerializer.SerializeToElement(new[] { valid, fire })));
         });
 
+        test("Explicit sliding door layout: equal overlap, distinct centered tracks, motion and frame fit", () =>
+        {
+            var root="Q"+":/synthetic/";
+            var valid=new Dictionary<string,object>{
+                ["operationType"]="generate_parametric_family",["geometryKind"]="hosted_specialty_door",["familyName"]="RA_Gen_SlidingFixture",
+                ["templatePath"]=root+"blank.rft",["saveRfaPath"]=root+"RA_Gen_SlidingFixture.rfa",["loadIntoProject"]=false,
+                ["doorIntent"]="sliding",["widthMm"]=2180,["heightMm"]=2120,["depthMm"]=120,["frameWidthMm"]=36,["leafThicknessMm"]=36,
+                ["leafCount"]=2,["trackCount"]=2,["trackSpacingMm"]=48,["leafOverlapMm"]=24,["trackHeightMm"]=18,["glassThicknessMm"]=8,
+                ["leafTrackIndices"]=new[]{0,1},["slideDirections"]=new[]{"right","fixed"},["frameNormalOffsetMm"]=0 };
+            var op=JsonSerializer.SerializeToElement(valid);
+            ParametricFamilyGeneratorRules.Validate(op);
+            var layout=ParametricFamilyGeneratorRules.ReadSlidingDoor(op);
+            if(layout.Leaves.Length!=2||layout.Leaves[0].StationMm!=-24||layout.Leaves[1].StationMm!=24||
+               layout.Leaves[0].LeftMm!=36||layout.Leaves[1].RightMm!=2144||layout.Leaves[0].RightMm-layout.Leaves[1].LeftMm!=24||
+               layout.Leaves[0].Direction!="right"||layout.Leaves[1].Direction!="fixed")throw new Exception("Sliding layout lost explicit evidence.");
+            foreach((string key,object value) in new (string,object)[]{("hingeSide","left"),("swingDirection","positive"),("doorIntent","steel_exterior"),
+                ("trackCount",3),("leafTrackIndices",new[]{0,0}),("slideDirections",new[]{"left","fixed"}),("slideDirections",new[]{"fixed","fixed"}),
+                ("trackSpacingMm",36),("depthMm",60),("glassThicknessMm",40)})
+                Throws("invalid_operation",()=>ParametricFamilyGeneratorRules.Validate(JsonSerializer.SerializeToElement(new Dictionary<string,object>(valid){[key]=value})));
+            var missing=new Dictionary<string,object>(valid);missing.Remove("slideDirections");
+            Throws("invalid_operation",()=>ParametricFamilyGeneratorRules.Validate(JsonSerializer.SerializeToElement(missing)));
+            var multiple=new Dictionary<string,object>(valid){["widthMm"]=2900,["leafCount"]=3,["trackCount"]=3,["depthMm"]=150,
+                ["leafTrackIndices"]=new[]{0,1,2},["slideDirections"]=new[]{"right","right","left"}};
+            ParametricFamilyGeneratorRules.Validate(JsonSerializer.SerializeToElement(multiple));
+        });
+
         test("Hosted window normal setback defaults to zero and preserves an explicit signed value", () =>
         {
             const string fields = """
@@ -230,6 +256,33 @@ internal static class Phase2BatchBRulesTests
             Throws("invalid_operation", () => PlanRules.Validate(Json("""[{"operationType":"generate_parametric_family","familyName":"OK_Name","geometryKind":"sphere","widthMm":1000,"depthMm":500,"heightMm":200}]""")));
             Throws("invalid_operation", () => PlanRules.Validate(Json("""[{"operationType":"generate_parametric_family","familyName":"OK_Door","geometryKind":"double_door","widthMm":1500,"depthMm":200,"heightMm":2300,"saveRfaPath":"C:\\temp\\bad.txt"}]""")));
             Throws("invalid_operation", () => PlanRules.Validate(Json("""[{"operationType":"generate_parametric_family","familyName":"OK_Door","geometryKind":"double_door","widthMm":1500,"depthMm":200,"heightMm":2300,"types":[{"name":"dup","widthMm":1500,"heightMm":2300},{"name":"dup","widthMm":1800,"heightMm":2400}]}]""")));
+        });
+
+        test("Hollow square piles require an evidenced true hole and explicit prestress semantics", () =>
+        {
+            var root="Q"+":/synthetic/";
+            var valid=new Dictionary<string,object>{
+                ["operationType"]="generate_parametric_family",["geometryKind"]="hollow_square_pile",["familyName"]="RA_Gen_HollowFixture",
+                ["widthMm"]=620,["depthMm"]=620,["heightMm"]=41800,["holeDiameterMm"]=280,["pilePrestressed"]=true,
+                ["templatePath"]=root+"empty.rft",["saveRfaPath"]=root+"RA_Gen_HollowFixture.rfa",["loadIntoProject"]=false};
+            var op=JsonSerializer.SerializeToElement(valid);ParametricFamilyGeneratorRules.Validate(op);
+            var section=ParametricFamilyGeneratorRules.HollowPileSection(op);
+            if(Math.Abs(section.VolumeM3(41800)-(620d*620-Math.PI*140*140)*41800/1e9)>1e-10||!section.Prestressed)
+                throw new Exception("Circular hollow net volume or prestress intent wrong.");
+            foreach((string key,object value) in new (string,object)[]{("depthMm",621),("holeDiameterMm",620),("holeDiameterMm",0),("pilePrestressed","true"),
+                ("geometryKind","round_pile"),("loadIntoProject",true)})
+                Throws("invalid_operation",()=>ParametricFamilyGeneratorRules.Validate(JsonSerializer.SerializeToElement(new Dictionary<string,object>(valid){[key]=value})));
+            var missing=new Dictionary<string,object>(valid);missing.Remove("holeDiameterMm");
+            Throws("invalid_operation",()=>ParametricFamilyGeneratorRules.Validate(JsonSerializer.SerializeToElement(missing)));
+            var squareHole=new[]{new{xMm=-90,yMm=-70},new{xMm=100,yMm=-70},new{xMm=100,yMm=100},new{xMm=-90,yMm=100}};
+            var polygon=new Dictionary<string,object>(missing){["holeProfileMm"]=squareHole};
+            var profile=JsonSerializer.SerializeToElement(polygon);ParametricFamilyGeneratorRules.Validate(profile);
+            if(Math.Abs(ParametricFamilyGeneratorRules.HollowPileSection(profile).NetAreaMm2-(620d*620-190*170))>1e-8)
+                throw new Exception("Polygon hollow net area wrong.");
+            Throws("invalid_operation",()=>ParametricFamilyGeneratorRules.Validate(JsonSerializer.SerializeToElement(new Dictionary<string,object>(valid){["holeProfileMm"]=squareHole})));
+            foreach(var invalid in new[]{new[]{squareHole[0],squareHole[2],squareHole[1],squareHole[3]},
+                new[]{new{xMm=-310,yMm=-100},squareHole[1],squareHole[2],squareHole[3]}})
+                Throws("invalid_operation",()=>ParametricFamilyGeneratorRules.Validate(JsonSerializer.SerializeToElement(new Dictionary<string,object>(polygon){["holeProfileMm"]=invalid})));
         });
 
         test("Foundation family request validates long round pile, rectangular cap and exact concave cap offline", () =>

@@ -259,7 +259,8 @@ internal sealed class StructuralElementService
                     throw Invalid("Native foundation mesh cannot prove exact project-Z solid extent.");
             }
         }
-        var geometry = instance.get_Geometry(new Options { DetailLevel = ViewDetailLevel.Fine })
+        using var geomOpts = new Options { DetailLevel = ViewDetailLevel.Fine };
+        using var geometry = instance.get_Geometry(geomOpts)
             ?? throw Invalid("Native foundation solid geometry is unavailable.");
         Visit(geometry, Transform.Identity);
         if (!double.IsFinite(bottom) || !double.IsFinite(top) || top <= bottom)

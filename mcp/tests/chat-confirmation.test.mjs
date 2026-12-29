@@ -10,10 +10,13 @@ test('backend commit contains no secondary model confirmation dialog',async()=>{
   assert.doesNotMatch(source,/TaskDialog|dialog\.Show\(/);
 });
 test('transaction warnings are captured and returned to chat instead of asking in Revit',async()=>{
-  const source=await fs.readFile(path.join(root,'v27/RevitCommandRouter.cs'),'utf8');
-  assert.match(source,/accessor\.DeleteWarning\(failure\)/);
-  assert.match(source,/ProceedWithRollBack/);
-  assert.match(source,/warnings = failureCapture\.Messages/);
+  const router=await fs.readFile(path.join(root,'v27/RevitCommandRouter.cs'),'utf8');
+  const kernel=await fs.readFile(path.join(root,'v27/UnifiedFailureKernel.cs'),'utf8');
+  assert.match(kernel,/accessor\.DeleteWarning\(dismissable\)/);
+  assert.match(kernel,/ProceedWithRollBack/);
+  assert.match(router,/new UnifiedFailureKernel\(/);
+  assert.match(router,/SetFailuresPreprocessor\(failureCapture\)/);
+  assert.match(router,/warnings = .*failureCapture\.Messages/);
 });
 test('MCP keeps one chat approval and exposes optional exact BIM plan attestation',async t=>{
   const client=new Client({name:'chat-confirmation-contract',version:'1.0'});
