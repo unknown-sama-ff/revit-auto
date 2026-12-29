@@ -52,12 +52,14 @@ internal sealed class NamedPipeCommandServer(RevitCommandHandler handler, string
     private static NamedPipeServerStream CreateServerStream(string pipeName)
     {
         var security = BuildCurrentUserPipeSecurity();
+        // .NET rejects PipeOptions.CurrentUserOnly when an explicit PipeSecurity DACL is supplied;
+        // BuildCurrentUserPipeSecurity already restricts access exclusively to the current user's Windows SID.
         return NamedPipeServerStreamAcl.Create(
             pipeName,
             PipeDirection.InOut,
             NamedPipeServerStream.MaxAllowedServerInstances,
             PipeTransmissionMode.Byte,
-            PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly,
+            PipeOptions.Asynchronous,
             inBufferSize: 65536,
             outBufferSize: 65536,
             pipeSecurity: security);
