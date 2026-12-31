@@ -11,6 +11,7 @@ namespace RevitAutoV27;
 // Read-only, UI-thread snapshot. Absence of a usable plane/profile is unverified, never a pass.
 internal static class CompletenessAuditService
 {
+    private static readonly VerticalContactBatchStore ContactBatches = new();
     private sealed record Surface(long Id, long LevelId, double MinXMm, double MinYMm, double MaxXMm,
         double MaxYMm, double BaseZMm, double TopZMm, bool Sloped, bool? Structural, Polygon[] Polygons,
         double? MinimumTopZMm = null, double? MaximumTopZMm = null, string? ElevationEvidence = null,
@@ -161,11 +162,41 @@ internal static class CompletenessAuditService
             if (edges > 50000) break;
         }
         var contacts = Array.Empty<WallVerticalContact>();
+        var sideContacts=Array.Empty<WallSideContactRules.Proof>();
+        VerticalContactBatch.Receipt? contactBatch = null;
         try
         {
-            contacts = ReadVerticalWallContacts(doc, walls, timer, out var exhausted);
-            if (exhausted) Incomplete(null, "Wall continuation proof exceeded the geometry budget.");
-            issues.AddRange(CheckWalls(walls, columns, breaks, contacts));
+            var endpointIssues = CheckWallEndpoints(walls, columns, breaks);
+            if (complete)
+            {
+                var sideTargets=endpointIssues.Where(i=>i.Code=="WALL_ISOLATED" && i.ElementId.HasValue)
+                    .Select(i=>i.ElementId!.Value).ToHashSet();
+                var manifest = VerticalContactBatch.Build(documentIdentity,documentRevision,digest,walls,sideTargets);
+                var token = JsonDefaults.String(options,"wallContactBatchToken");
+                var offset = JsonDefaults.Int64(options,"wallContactBatchOffset") ?? 0;
+                if (offset < 0 || offset > int.MaxValue || (token is null && offset != 0)) throw Invalid();
+                var state=token is null
+                    ? ContactBatches.Start(documentIdentity,documentRevision,manifest)
+                    : ContactBatches.Find(documentIdentity);
+                if(state is null)
+                {
+                    Incomplete(null, "Wall continuation session missing, expired or at capacity; restart from batch zero.");
+                }
+                else
+                {
+                    token??=state.Token;
+                    var wallById=walls.ToDictionary(w=>w.Id);
+                    contactBatch=state.Check(documentIdentity,documentRevision,manifest,token,(int)offset,
+                        p=>p.Kind=="side"?MeasureSideWallContact(doc,p,wallById[p.LowerId],wallById[p.UpperId]):
+                            MeasureVerticalWallContact(doc,p,wallById[p.LowerId],wallById[p.UpperId]),
+                        ()=>timer.ElapsedMilliseconds>15000);
+                    contacts=contactBatch.Contacts;
+                    sideContacts=contactBatch.SideContacts;
+                    if (!contactBatch.Complete) Incomplete(null, "Wall continuation proof incomplete: "+contactBatch.Status);
+                }
+            }
+            else Incomplete(null,"Wall continuation proof requires a complete native snapshot.");
+            issues.AddRange(ResolveWallContacts(walls, endpointIssues, contacts, sideContacts));
         }
         catch (ArgumentException) { Incomplete(null, "Wall topology incomplete or pair budget exceeded."); }
         var footprintSource = "declared";
@@ -193,7 +224,7 @@ internal static class CompletenessAuditService
         }
         var snapshot = NativeReadSnapshot.Freeze(new { documentIdentity, documentRevision, scopeDigest = digest, coordinateFrame = "revit-internal-mm",
             complete, verified = complete && issues.All(i => i.Severity != "unknown"), levels, rooms, openings, roofs, floors, walls,
-            columns, issues, coverage, verticalWallContinuations = contacts,
+            columns, issues, coverage, verticalWallContinuations = contacts, wallSideContinuations=sideContacts, wallContactBatch = contactBatch,
             planSampling = "one-representative-floor-plan-per-level-not-all-views", firstFloorLevelId = ground?.id, footprintSource, exclusions = JsonDefaults.Get(options, "exclusions").ValueKind == JsonValueKind.Array
                 ? (JsonElement?)JsonDefaults.Get(options, "exclusions") : null, offsetToleranceMm = tolerance });
         if (System.Text.Encoding.UTF8.GetByteCount(snapshot.GetRawText()) <= 8 * 1024 * 1024) return snapshot;
@@ -334,40 +365,73 @@ internal static class CompletenessAuditService
         }
     }
 
-    private static WallVerticalContact[] ReadVerticalWallContacts(Document doc, IReadOnlyList<WallRow> walls,
-        System.Diagnostics.Stopwatch watch, out bool exhausted)
+    private static VerticalContactBatch.Row MeasureSideWallContact(Document doc,VerticalContactBatch.Pair pair,WallRow host,WallRow branch)
     {
-        exhausted = false;
-        if ((long)walls.Count * walls.Count > 12000000) { exhausted = true; return []; }
-        var byLevelBase = walls.GroupBy(w => (w.LevelId, Band: (long)Math.Floor(w.BaseZMm / .1)))
-            .ToDictionary(g => g.Key, g => g.ToArray());
-        var result = new List<WallVerticalContact>();
-        var cache = new Dictionary<(long, bool, double), Polygon[]>();
-        int measured = 0;
-        foreach (var lower in walls)
+        try
         {
-            var band = (long)Math.Floor(lower.TopZMm / .1);
-            for (int delta = -2; delta <= 2; delta++)
-            foreach (var upper in byLevelBase.GetValueOrDefault((lower.LevelId, band + delta)) ?? [])
+            var c=WallSideContactRules.Get(host,branch);
+            if(c is null||doc.GetElement(new ElementId(host.Id)) is not Wall h||
+                doc.GetElement(new ElementId(branch.Id)) is not Wall b)return new(pair,"unknown",null);
+            if(!WallSideContactRules.CompatiblePhase(h.DesignOption?.Id.Value,h.CreatedPhaseId.Value,h.DemolishedPhaseId.Value,
+                b.DesignOption?.Id.Value,b.CreatedPhaseId.Value,b.DemolishedPhaseId.Value))return new(pair,"noncontact",null);
+            (Polygon[] Polygons,double[] Offsets) Faces(Wall wall,bool outward)
             {
-                if (!VerticallyCoaxial(lower, upper)) continue;
-                if (watch.ElapsedMilliseconds > 15000 || ++measured > 96)
+                using var opts=new Options{DetailLevel=ViewDetailLevel.Fine};
+                using var geometry=wall.get_Geometry(opts)??throw new InvalidOperationException();
+                List<Polygon> polys=[];List<double> offsets=[];
+                foreach(var (item,xf) in Walk(geometry,Transform.Identity))
                 {
-                    exhausted = true;
-                    return result.ToArray();
+                    if(item is Mesh)throw new InvalidOperationException("Mesh cannot prove side face contact.");
+                    if(item is not Solid solid||solid.Faces.Size==0||solid.Volume<=1e-10)continue;
+                    foreach(var surface in solid.Faces.OfType<PlanarFace>())
+                    {
+                        var n=xf.OfVector(surface.FaceNormal).Normalize();
+                        var dot=n.X*c.Outward.XMm+n.Y*c.Outward.YMm;
+                        if(Math.Abs(dot-(outward?1:-1))>1e-8||Math.Abs(n.Z)>1e-8)continue;
+                        double Plane(Point p)=>(p-c.PlaneOrigin).Dot(c.Outward);
+                        var distance=Plane(XY(xf.OfPoint(surface.Origin)));
+                        if(Math.Abs(distance)>.100001)continue;
+                        var read=ReadFace(surface,xf);
+                        if(read.Rings.SelectMany(r=>r).Any(p=>Math.Abs(Plane(p.XY)-distance)>1e-5))
+                            throw new InvalidOperationException("Non coplanar side-face vertices.");
+                        var rings=read.Rings.Select(r=>r.Select(p=>new Point((p.XY-c.PlaneOrigin).Dot(c.Tangent),p.ZMm)).ToArray())
+                            .OrderByDescending(r=>Math.Abs(SignedArea(r))).ToArray();
+                        var area=Math.Abs(SignedArea(rings[0]))-rings.Skip(1).Sum(r=>Math.Abs(SignedArea(r)));
+                        if(Math.Abs(area-read.NativeAreaMm2)>Math.Max(1,area*1e-6))
+                            throw new InvalidOperationException("Side face projection area mismatch.");
+                        polys.Add(new(rings[0],rings.Skip(1).ToArray()));offsets.Add(distance);
+                        if(polys.Count>128)throw new InvalidOperationException("Side face budget.");
+                    }
                 }
-                try
-                {
-                    if (doc.GetElement(new ElementId(lower.Id)) is not Wall lo || doc.GetElement(new ElementId(upper.Id)) is not Wall hi ||
-                        lo.DesignOption?.Id != hi.DesignOption?.Id || lo.CreatedPhaseId != hi.CreatedPhaseId || lo.DemolishedPhaseId != hi.DemolishedPhaseId)
-                        continue;
+                return (polys.ToArray(),offsets.ToArray());
+            }
+            var a=Faces(h,true);var z=Faces(b,false);
+            if(a.Polygons.Length==0||z.Polygons.Length==0)return new(pair,"unknown",null);
+            // Candidate envelope allows numerical preselection; actual opposed planes must coincide.
+            if(a.Offsets.Max()-a.Offsets.Min()>1e-5||z.Offsets.Max()-z.Offsets.Min()>1e-5)
+                return new(pair,"unknown",null);
+            if(!WallSideContactRules.PlanesCoincident(a.Offsets,z.Offsets))return new(pair,"noncontact",null);
+            var proof=WallSideContactRules.Prove(c,a.Polygons,z.Polygons);
+            return proof is null?new(pair,"noncontact",null):new(pair,"contact",null,proof);
+        }
+        catch(Exception ex)when(ex is not (OperationCanceledException or OutOfMemoryException))
+        {return new(pair,"unknown",null);}
+    }
+
+
+    private static VerticalContactBatch.Row MeasureVerticalWallContact(Document doc, VerticalContactBatch.Pair pair,WallRow lower,WallRow upper)
+    {
+        try
+        {
+            if(doc.GetElement(new ElementId(lower.Id)) is not Wall lo||doc.GetElement(new ElementId(upper.Id)) is not Wall hi)
+                return new(pair,"unknown",null);
+            if(lo.DesignOption?.Id != hi.DesignOption?.Id || lo.CreatedPhaseId != hi.CreatedPhaseId || lo.DemolishedPhaseId != hi.DemolishedPhaseId)
+                return new(pair,"noncontact",null);
                     Polygon[] Faces(Wall wall, bool upward, double planeMm)
                     {
-                        var key = (wall.Id.Value, upward, planeMm);
-                        if (cache.TryGetValue(key, out var saved)) return saved;
                         using var wallOpts = new Options { DetailLevel = ViewDetailLevel.Fine };
                         using var geometry = wall.get_Geometry(wallOpts);
-                        if (geometry is null) return [];
+                        if (geometry is null) throw new InvalidOperationException();
                         var faces = new List<PlanarFaceEvidence>();
                         foreach (var (item, xf) in Walk(geometry, Transform.Identity))
                         {
@@ -380,23 +444,20 @@ internal static class CompletenessAuditService
                                 var profile = ReadFace(face, xf, !upward);
                                 if (profile.Rings.SelectMany(r => r).Any(p => Math.Abs(p.ZMm - planeMm) > .0500001)) continue;
                                 faces.Add(profile);
-                                if (faces.Count > 128) return [];
+                                if (faces.Count > 128) throw new InvalidOperationException();
                             }
                         }
-                        return cache[key] = faces.Count == 0 ? [] : ProjectRoofTop(faces).Facets.Select(f => f.Polygon).ToArray();
+                        return faces.Count == 0 ? [] : ProjectRoofTop(faces).Facets.Select(f => f.Polygon).ToArray();
                     }
                     // Both physical faces must be within half tolerance of the same seam.
                     var seamMm = (lower.TopZMm + upper.BaseZMm) / 2;
-                    if (ProveVerticalWallContact(lower, upper, Faces(lo, true, seamMm),
-                        Faces(hi, false, seamMm)) is { } proof) result.Add(proof with { ContactZMm = seamMm });
+                    var a=Faces(lo,true,seamMm);var b=Faces(hi,false,seamMm);
+                    if(a.Length==0||b.Length==0)return new(pair,"unknown",null);
+                    var proof=ProveVerticalWallContact(lower,upper,a,b);
+                    return proof is null ? new(pair,"noncontact",null) : new(pair,"contact",proof with {ContactZMm=seamMm});
                 }
-                catch (Exception ex) when (ex is not (OperationCanceledException or OutOfMemoryException))
-                {
-                    // Verification unproven. Keep the endpoint/orphan check in full.
-                }
-            }
-        }
-        return result.ToArray();
+        catch(Exception ex) when(ex is not (OperationCanceledException or OutOfMemoryException))
+        { return new(pair,"unknown",null); }
     }
 
     // Read the two actual parallel side planes rather than assuming a location reference is the wall centre.

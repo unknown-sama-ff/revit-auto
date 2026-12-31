@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {healWallGeometryGapsAndColumnBoxes, solveCadTopology, summarizeRailingCurbs, unsupportedRailingPaths} from '../cad-topology-solver.mjs';
+import {analyzeConnectivity, classifyWallAxisIntersection, healWallGeometryGapsAndColumnBoxes, solveCadTopology, summarizeRailingCurbs, unsupportedRailingPaths} from '../cad-topology-solver.mjs';
 import {validateOperations} from '../workflows.mjs';
 
 const thickness = 200;
@@ -305,4 +305,75 @@ test('close parallel wall disallowJoin applies symmetrically to both walls regar
     assert.ok(wallOps.every(op => op.disallowJoin === true));
     validateOperations(wallOps);
   }
+});
+
+test('finite target intersection separates short midpoint T from actual L endpoints', () => {
+  for (const len of [100,200,300,900,3000]) {
+    assert.equal(classifyWallAxisIntersection(len/2,len).kind,'T_ABUT');
+    assert.equal(classifyWallAxisIntersection(0,len).kind,'L_MITER');
+    assert.equal(classifyWallAxisIntersection(len,len).kind,'L_MITER');
+    assert.equal(classifyWallAxisIntersection(-1,len).kind,'L_MITER');
+    assert.equal(classifyWallAxisIntersection(len+20,len).kind,'L_MITER');
+    assert.equal(classifyWallAxisIntersection(len+20,len).axisMeetingEvidence,'extension_candidate');
+    assert.equal(classifyWallAxisIntersection(len/2,len).axisMeetingEvidence,'finite_interior');
+  }
+  assert.equal(classifyWallAxisIntersection(NaN,200),null);
+});
+test('offset end contacts are machine-readable room topology review hints, not joins or native proof', () => {
+  const w=(opId,x1,y1,x2,y2,thicknessMm,extra={})=>({opId,x1,y1,x2,y2,thicknessMm,len:Math.hypot(x2-x1,y2-y1),paired:true,...extra});
+  const a=w('a',1000,50,1250,50,100,{disallowJoinStart:true,handles:['A']});
+  const b=w('b',0,0,1000,0,200,{handles:['B']});
+  const original=JSON.stringify([a,b]);
+  const r=analyzeConnectivity([a,b],[]);
+  const q=r.roomTopologyRisks.find(x=>x.wallId==='a'&&x.endpoint==='start');
+  assert.ok(q);
+  assert.equal(q.code,'room_topology_face_contact_axis_disconnected');
+  assert.equal(q.axisDistanceMm,50);
+  assert.equal(q.projectedContactLengthMm,100);
+  assert.equal(q.evidenceStatus,'candidate_projected_orthogonal_face');
+  assert.equal(q.nativeFaceContactProven,false);
+  assert.equal(q.requiresNativeRoomReview,true);
+  assert.equal(q.joinDisallowed,true);
+  assert.deepEqual(q.cadHandles,['A','B']);
+  assert.equal(JSON.stringify([a,b]),original);
+  // Perpendicular corner, actual physical edge contact and disconnected location lines.
+  const c=w('c',1250,50,1250,600,100);
+  const d=w('d',1000,0,1200,0,100);
+  assert.equal(analyzeConnectivity([c,d],[]).roomTopologyRisks.length,0); // corner-only point
+  const t=w('true-face',500,100,500,650,100);
+  assert.equal(analyzeConnectivity([t,b],[]).roomTopologyRisks.find(x=>x.wallId==='true-face').projectedContactLengthMm,100);
+  const e=w('e',1000,50,1250,50,100,{centerlineFallback:true});
+  assert.equal(analyzeConnectivity([e,b],[]).roomTopologyRisks.find(x=>x.wallId==='e').evidenceStatus,'unknown_inferred_wall_width');
+  assert.equal(analyzeConnectivity([a,b],[],{locationLine:'FinishFaceExterior'}).roomTopologyRisks.find(x=>x.wallId==='a').evidenceStatus,'unknown_nonorthogonal_or_location_line');
+  const sameAxis=w('axis',1000,0,1250,0,100);
+  assert.equal(analyzeConnectivity([sameAxis,b],[]).roomTopologyRisks.length,0);
+  const lining=w('lining',0,150,1000,150,100);
+  assert.equal(analyzeConnectivity([lining,b],[]).roomTopologyRisks.length,0);
+  const doorGap=w('real-door',1800,0,2300,0,100);
+  assert.equal(analyzeConnectivity([doorGap,b],[]).roomTopologyRisks.length,0);
+});
+
+test('solver preserves accepted wall geometry and IR carries endpoint risk; only reviewed room scope is held',async()=>{
+  const L=(p1,p2)=>line(wallLayer,p1,p2);
+  const input={primitives:[L([0,-100],[1000,-100]),L([0,100],[1000,100]),
+    L([1000,0],[1650,0]),L([1000,100],[1650,100])],wallLayers:[wallLayer],
+    wallThicknessRules:[{cadWidthMm:100,wallTypeId:1},{cadWidthMm:200,wallTypeId:2}],
+    levelId:1,heightMm:3000,bridgeMode:'evidence_only',healWallGapsAndColumnBoxes:false};
+  const result=await solveCadTopology(input);
+  const walls=result.operations.filter(o=>o.operationType==='create_wall');
+  assert.equal(walls.length,2);
+  assert.deepEqual(walls.map(w=>[w.start,w.end]),[
+    [{xMm:0,yMm:0},{xMm:1000,yMm:0}],[{xMm:1000,yMm:50},{xMm:1650,yMm:50}]]);
+  assert.ok(walls[0].disallowJoinEnd&&walls[1].disallowJoinStart);
+  assert.equal(result.topologyIR.summary.acceptedCount,2);
+  assert.equal(result.topologyIR.summary.roomTopologyReviewRequired,true);
+  assert.equal(result.summary.roomTopologyRiskCount,2);
+  assert.equal(result.topologyIR.reviewQueue.filter(x=>x.kind==='room_topology_face_contact_axis_disconnected').length,2);
+  const scoped=await solveCadTopology({...input,roomLabels:[
+    {name:'Reviewed room',xMm:500,yMm:500,boundaryWallIds:walls.map(x=>x.id)},
+    {name:'Unscoped label',xMm:5000,yMm:5000}]});
+  assert.deepEqual(scoped.operations.filter(o=>o.operationType==='create_wall'),walls);
+  assert.equal(scoped.operations.filter(o=>o.operationType==='create_room').length,1);
+  assert.equal(scoped.operations.find(o=>o.operationType==='create_room').name,'Unscoped label');
+  assert.equal(scoped.roomPlacementIssues[0].reason,'room_topology_face_contact_axis_disconnected');
 });

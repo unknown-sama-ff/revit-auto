@@ -60,6 +60,7 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
     private readonly ViewportLabelService viewportLabels = new();
     private readonly DatumBubbleService datumBubbles = new();
     private readonly ArchitecturePrimaryReadbackService primaryReadback = new();
+    private (JsonElement Reviewed, OperationReceipt Receipt)? precedingRoomSeparator;
     private readonly HostedOpeningTypeChangeService hostedOpeningTypeChanges = new();
     private readonly List<(long ElementId, JsonElement Operation)> gridCreations = new();
     private Document? gridCreationDocument;
@@ -880,7 +881,10 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
             case "change_hosted_opening_type": HostedOpeningTypeChangeService.Validate(Doc, op); break;
             case "create_grid": ArchitectureService.ValidateGrid(Doc, op); break;
             case "create_room": Level(op); break;
-            case "create_stair": ValidateStair(op); break;            case "create_level":
+            case "create_stair": ValidateStair(op); break;
+            case FloorProfileRepairRules.Operation: _=FloorProfileRepairService.Preview(Doc,op); break;
+            case FloorProfileRepairRules.ReplaceOperation: _=FloorProfileRepairService.PreviewReplacement(Doc,op); break;
+            case "create_level":
                 if (NativeCollector.Run(Doc,_c => _c.OfClass(typeof(Level)).Cast<Level>().Any(l => l.Name == JsonDefaults.String(op, "name")))) throw Invalid("Level name already exists.");
                 break;
             case "set_parameter":
@@ -893,7 +897,7 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
             case "delete_element":
                 if (Deferred(JsonDefaults.Get(op, "elementId"))) throw Invalid("Delete must refer to an existing element, not a newly created reference.");
                 Check<Element>(op, "elementId");
-                foreach(var id in StrictDeletionRules.Read(op))
+                foreach(var id in StrictDeletionRules.Intent(op))
                     if(Doc.GetElement(new ElementId(id)) is not { IsValidObject:true } target || target.Pinned || target.Id==ActiveViewId)
                         throw new BridgeException("strict_delete_unavailable","A reviewed deletion ID is missing, pinned or the active view.",new {elementId=id});
                 break;
@@ -1151,7 +1155,7 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
             case string wKind when WorksharedAndValidateRules.IsExtendedOp(wKind):
                 return WorksharedAndValidateService.ExecuteExtended(Doc, op, wKind);
             case "adjust_structural_endpoints": return endpointAdjuster.Apply(Doc, op);
-            case "create_structural_beam": case "create_isolated_foundation": return structuralElements.Create(Doc, op);
+            case "create_structural_beam": case "create_isolated_foundation": return structuralElements.Create(Doc, op, materialCreations);
             case "create_wall_foundation": return wallFoundations.Create(Doc, op);
             case "create_rebar_set": case "create_rebar_stirrup": return rebarCreations.Create(Doc, op);
             case "create_ceiling": return ceilingCreations.Create(Doc, op);
@@ -1165,8 +1169,12 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
             case "move_elements": case "rotate_elements": case "copy_elements": case "mirror_elements":
                 return ElementTransformService.Execute(Doc, op, Id);
             case "paint_face": case "create_fill_pattern": case "set_material_appearance": case "set_compound_layer_width": case "set_compound_layers": case "create_direct_shape":
-            case "edit_slab_shape": case "create_toposolid": case "create_room_separation": case "create_model_line": case "create_filled_region":
+            case "edit_slab_shape": case "create_toposolid": case "create_model_line": case "create_filled_region":
                 return SurfaceAndShapeService.Execute(Doc, op, Id);
+            case "create_room_separation":
+                var separationReceipt=SurfaceAndShapeService.Execute(Doc,op,Id);
+                precedingRoomSeparator=(op.Clone(),separationReceipt);
+                return separationReceipt;
             case "configure_curtain_wall_type": case "configure_railing_type":
                 return CurtainAndRailingService.Execute(Doc, op, Id);
             case Wave2HeatmapViewRules.Operation: return Wave2HeatmapViewService.Execute(Doc,op);
@@ -1465,15 +1473,11 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
             case "rollback_ai_batch": return RevitCommandRouter.DeleteAiBatch(Doc,op);
             case "delete_element":
             {
-                var allowed=StrictDeletionRules.Read(op);
+                var allowed=StrictDeletionRules.Intent(op);
                 var deleted=Doc.Delete(Id(op,"elementId")).Select(id=>id.Value).ToList();
-                if(allowed.Length!=0)
-                {
-                    StrictDeletionRules.RequireExact(allowed,deleted);
-                    return new([],deleted) { Evidence=new { allowedDeletionIds=allowed, nativeDeleteReturnedIds=deleted.Order().ToArray(),
-                        nativeDeleteReturnVerified=true } };
-                }
-                return new([],deleted);
+                StrictDeletionRules.RequireExact(allowed,deleted);
+                return new([],deleted) { Evidence=new { allowedDeletionIds=allowed, nativeDeleteReturnedIds=deleted.Order().ToArray(),
+                    nativeDeleteReturnVerified=true } };
             }
             case "create_level": created = Autodesk.Revit.DB.Level.Create(Doc, Mm(PlanRules.Number(op, "elevationMm"))); created.Name = JsonDefaults.String(op, "name")!; break;
             case "create_grid": created = ArchitectureService.CreateGrid(Doc, op); break;
@@ -1574,6 +1578,10 @@ internal sealed class ModelExecutor(UIApplication app, Dictionary<string, Elemen
             case "create_room":
                 var roomLevel = Level(op)!; var roomPoint = Point(op);
                 resolvedPrimary = RoomCreationReadbackRules.Resolve(op, roomLevel.Id.Value, JsonDefaults.InternalToMm(roomLevel.ProjectElevation));
+                // Native room topology must see preceding separation lines and boundaries in this transaction.
+                Doc.Regenerate();
+                if(RoomCreationReadbackRules.ProbeRequested(op))
+                    throw RoomTopologyReadOnlyService.CaptureRollbackProbe(Doc,roomLevel,roomPoint,op,precedingRoomSeparator);
                 var room = Doc.Create.NewRoom(roomLevel, new UV(roomPoint.X, roomPoint.Y)) ?? throw Invalid("Revit did not return the reviewed room.");
                 room.Name = JsonDefaults.String(op, "name")!;
                 room.Number = JsonDefaults.String(op, "number")!;

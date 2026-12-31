@@ -22,6 +22,8 @@ export const cadScopeOptionsSchema = z.object({
 const polygon = z.array(xy).min(3).max(1024);
 export const nativeCompletenessOptionsSchema = z.object({
   scopeDigest:scopePin.optional(),firstFloorLevelId:count.min(1).optional(),
+  wallContactBatchToken:z.string().regex(/^[a-f0-9]{32}$/).optional(),
+  wallContactBatchOffset:count.max(12000).optional(),
   floorCoverageThreshold:z.number().positive().max(1).optional(),
   offsetToleranceMm:z.number().min(0).max(20).optional(),
   footprint:z.array(z.object({outer:polygon}).strict()).max(128).optional(),
@@ -128,6 +130,46 @@ export function evaluateZeroOmission(raw) {
     if (nativeReadback.verified!==true || nativeReadback.complete!==true || !Array.isArray(nativeReadback.issues) ||
         !nativeReadback.coverage || typeof nativeReadback.coverage!=='object' || Array.isArray(nativeReadback.coverage))
       notVerified('incomplete_construction_evidence','native');
+    // Old native receipts have no manifestVersion and cannot carry side proofs.
+    // V2 combines vertical and side candidates under a single cursor and must carry both proof arrays.
+    const sideProofFields=['hostId','branchId','u0','u1','z0','z1','areaM2'];
+    const sideProofMap=values=>{
+      if (!Array.isArray(values)) return null;
+      const map=new Map();
+      for (const p of values) {
+        if (!p || typeof p!=='object' || Array.isArray(p) ||
+            Object.keys(p).length!==sideProofFields.length || sideProofFields.some(k=>!Object.hasOwn(p,k)) ||
+            !Number.isSafeInteger(p.hostId) || p.hostId<=0 || !Number.isSafeInteger(p.branchId) || p.branchId<=0 ||
+            p.hostId===p.branchId || ![p.u0,p.u1,p.z0,p.z1,p.areaM2].every(Number.isFinite) ||
+            p.u1-p.u0<=2 || p.z1-p.z0<=2 || p.areaM2<=0 ||
+            !Number.isFinite((p.u1-p.u0)*(p.z1-p.z0)) ||
+            Math.abs((p.u1-p.u0)*(p.z1-p.z0)/1e6-p.areaM2)>1e-6) return null;
+        const key=p.hostId+':'+p.branchId;
+        if (map.has(key)) return null;
+        map.set(key,p);
+      }
+      return map;
+    };
+    if (nativeReadback.wallContactBatch!==undefined) {
+      const b=nativeReadback.wallContactBatch;
+      let invalid=!b || b.complete!==true || b.status!=='complete' || b.documentIdentity!==documentIdentity ||
+          b.revision!==revision || !Number.isSafeInteger(b.total) || b.total<0 || b.total>12000 ||
+          b.next!==b.total || !/^[a-f0-9]{32}$/i.test(b.token??'') || !/^[a-f0-9]{64}$/i.test(b.manifestHash??'') ||
+          !Array.isArray(b.unverified) || b.unverified.length!==0 || !Array.isArray(b.contacts) || b.contacts.length>b.total;
+      if (!invalid) {
+        if (b.manifestVersion===2) {
+          const side=sideProofMap(b.sideContacts), top=sideProofMap(nativeReadback.wallSideContinuations);
+          invalid=!side || !top || side.size!==top.size || b.contacts.length+side.size>b.total ||
+            [...side].some(([key,p])=>!top.has(key)||sideProofFields.some(k=>p[k]!==top.get(key)[k]));
+        } else {
+          invalid=Object.hasOwn(b,'manifestVersion') || Object.hasOwn(b,'sideContacts') ||
+            Object.hasOwn(nativeReadback,'wallSideContinuations');
+        }
+      }
+      if(invalid) notVerified('incomplete_native_wall_contact_batch','native');
+    } else if (Object.hasOwn(nativeReadback,'wallSideContinuations')) {
+      notVerified('incomplete_native_wall_contact_batch','native');
+    }
     const remainingExemptions=new Set(constructionExemptions);
     const nativeIssues=Array.isArray(nativeReadback.issues)?nativeReadback.issues:[];
 

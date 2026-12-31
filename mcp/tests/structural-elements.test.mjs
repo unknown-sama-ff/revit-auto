@@ -9,6 +9,26 @@ const footing=()=>({operationType:'create_isolated_foundation',symbolId:31,level
 test('beam and isolated foundation preserve explicit absolute geometry and original input',()=>{
  for(const op of [beam(),footing()]){const before=structuredClone(op);assert.equal(validateStructuralElement(op),op);assert.equal(validateOperations([op])[0],op);assert.deepEqual(op,before);}
 });
+test('only a new beam accepts an explicit existing structural material ID',()=>{
+ const op={...beam(),structuralMaterialId:54};
+ assert.deepEqual(validateOperations([op])[0],op);
+ const {operationType,...row}=op;
+ assert.equal(workflowOperations('structure.build',{beams:[row]})[0].structuralMaterialId,54);
+ for(const value of [undefined,null,0,-1,1.5,'54','@material',true,Number.MAX_SAFE_INTEGER+1])
+  assert.throws(()=>validateStructuralElement({...op,structuralMaterialId:value}),/structuralMaterialId/);
+ assert.throws(()=>validateStructuralElement({...footing(),structuralMaterialId:54}),/unknown fields/);
+});
+test('registered structure workflow refuses beam material before preview on old hosts',async()=>{
+ const {operationType,...row}=beam(),calls=[];
+ await assert.rejects(previewRegisteredWriteWorkflow({name:'structure.build',documentIdentity:'doc',expectedRevision:0,
+  input:{beams:[{...row,structuralMaterialId:54}]}},getWorkflow('structure.build'),async method=>{
+  calls.push(method);
+  if(method==='revit.context.get')return{active:true,document:{identity:'doc',revision:0,path:'test.rvt',isFamilyDocument:false,isReadOnly:false,isModified:false}};
+  if(method==='revit.bridge.info')return{features:['controlled-structural-elements']};
+  throw Error('Unexpected plan request.');
+ }),e=>e.code==='structural_native_feature_unavailable'&&e.message.includes('structural-beam-material-v1'));
+ assert.deepEqual(calls,['revit.context.get','revit.bridge.info']);
+});
 test('explicit plan dimensions belong only to isolated foundations and must reach the native preview',()=>{
  const size={widthMm:1400,depthMm:3500};
  const op={...footing(),expectedPlanSize:size};

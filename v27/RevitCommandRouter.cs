@@ -100,8 +100,8 @@ internal static class RevitCommandRouter
         return set.Count > 0 ? set : null;
     }
 
-    private static bool IsExplicitDeletingOperation(string? opType) => opType is
-        "delete_element" or "rollback_ai_batch" or "split_multilayer_wall" or "split_multilayer_floor" or
+    private static bool IsSpecializedDeletingOperation(string? opType) => opType is
+        "rollback_ai_batch" or "split_multilayer_wall" or "split_multilayer_floor" or
         "purge_unused" or "purge_unused_types" or "clear_clash_markers" or "bim_purge_unused" or
         "bim_delete_views" or "delete_workset" or "replace_wall_device" or "connect_adaptive_duct_junction" or
         "break_mep_curve" or "insert_inline_accessory" or "merge_collinear_mep" or "remove_workset" or
@@ -148,6 +148,12 @@ internal static class RevitCommandRouter
         }
     }
 
+    private static CommandResult RunIsolatedWallEndProbe(UIApplication app,JsonElement parameters,CancellationToken cancellation)
+    {
+        var doc=Active(app);if(HasPendingPlans())throw new BridgeException("wall_end_probe_pending_plan","Cancel or resolve pending plans before isolated diagnostic.");
+        using var capture=new ReceiptCaptureScope(doc);
+        return CommandResult.Success(IsolatedWallEndProbe.Run(doc,parameters,Identity(doc),Revision(doc),()=>Revision(doc),capture.Recorder,cancellation)).PrepareBounded();
+    }
     internal static void Changed(DocumentChangedEventArgs args)
     {
         var doc=args.GetDocument();Documents.Changed(doc);var id=Identity(doc);
@@ -298,7 +304,8 @@ internal static class RevitCommandRouter
 
     internal static void DispatchQueued(UIApplication app, QueuedCommand item)
     {
-        var envelope = item.Envelope;        item.Completion.TrySetResult(Dispatch(app, envelope.Method, envelope.Params, item.Cancellation));
+        var envelope = item.Envelope;
+        item.Completion.TrySetResult(Dispatch(app, envelope.Method, envelope.Params, item.Cancellation));
     }
 
     public static CommandResult Dispatch(UIApplication app, string method, JsonElement parameters, CancellationToken cancellation)
@@ -307,7 +314,7 @@ internal static class RevitCommandRouter
         {
             if (!DocumentLifecycleService.Allows(method))
                 throw new BridgeException("lifecycle_busy", "A local test-copy lifecycle lease rejects this command.");
-            if (method is "revit.view.navigate" or "revit.view.selection_filter" or "revit.export.families" or "revit.parameter_table.resolve" or "revit.parameter_table.export" or "revit.structural.end_contact" or "revit.model.outliers" or "revit.search" or "revit.inspect" or "revit.geometry.inspect" or "revit.type.resolve" or "revit.view.get" or "revit.drawing.source" or "revit.room.get" or "revit.audit.run" or "revit.element.storage_schemas" or "revit.document.version_diff" or "revit.material.quantities" or "revit.links.list" or "revit.links.elements" or "revit.links.cad_geometry" or "revit.export.ifc" or "revit.export.pdf" or "revit.export.dwg" or "revit.export.nwc" or "revit.schedule.data" or "revit.mep.disconnects" or "revit.structural.analytical_audit" or "revit.mep.system_balance" or "revit.cad.trace_index" or "revit.boq.extract")
+            if (method is "revit.view.navigate" or "revit.view.selection_filter" or "revit.export.families" or "revit.parameter_table.resolve" or "revit.parameter_table.export" or "revit.structural.end_contact" or "revit.model.outliers" or "revit.search" or "revit.inspect" or "revit.geometry.inspect" or "revit.geometry.support_top_faces" or "revit.type.resolve" or "revit.view.get" or "revit.drawing.source" or "revit.room.get" or "revit.room.topology" or "revit.audit.run" or "revit.element.storage_schemas" or "revit.document.version_diff" or "revit.material.quantities" or "revit.links.list" or "revit.links.elements" or "revit.links.cad_geometry" or "revit.export.ifc" or "revit.export.pdf" or "revit.export.dwg" or "revit.export.nwc" or "revit.schedule.data" or "revit.mep.disconnects" or "revit.structural.analytical_audit" or "revit.mep.system_balance" or "revit.cad.trace_index" or "revit.boq.extract")
             {
                 if ((method is "revit.view.navigate" or "revit.export.families") &&
                     JsonDefaults.String(parameters, "documentIdentity") is null)
@@ -353,9 +360,12 @@ internal static class RevitCommandRouter
                 "revit.export.families" => ExportBimFamilies(app, parameters),
                 "revit.view.get" => CommandResult.Success(ViewConfigurationService.Get(app,parameters)),
                 "revit.room.get" => CommandResult.Success(RoomService.Get(app, parameters)),
+                "revit.room.topology" => ReadRoomTopology(app, parameters, cancellation),
+                IsolatedWallEndProbe.Method => RunIsolatedWallEndProbe(app, parameters, cancellation),
                 "revit.changes.get" => GetChanges(app,parameters),
                 "revit.inspect" => CommandResult.Success(RevitQueryService.Inspect(app, parameters)),
                 "revit.geometry.inspect" => CommandResult.Success(ModelRelationsAndMeasureService.Inspect(Active(app), parameters)).PrepareBounded(),
+                "revit.geometry.support_top_faces" => CommandResult.Success(SupportTopFaceProbe.Read(Active(app), parameters, Identity(Active(app)), Revision(Active(app)))).PrepareBounded(),
                 "revit.material.quantities" => CommandResult.Success(MaterialQuantitiesService.Read(Active(app), parameters, cancellation)).PrepareBounded(),
                 "revit.cad.facade_catalog" => CommandResult.Success(FacadeCatalogService.Read(Active(app), parameters, cancellation)).PrepareBounded(),
                 "revit.links.list" => CommandResult.Success(LinksReadService.List(Active(app), parameters, cancellation)).PrepareBounded(),
@@ -438,6 +448,19 @@ internal static class RevitCommandRouter
         // empty-history response from being mistaken for an empty JSON object.
         return CommandResult.Success(new { documentIdentity = Identity(doc), currentRevision, history });
     }
+    private static CommandResult ReadRoomTopology(UIApplication app, JsonElement parameters, CancellationToken cancellation)
+    {
+        var doc = Active(app);
+        RoomTopologyReadOnlyRules.Pin Current()
+        {
+            var current = Active(app);
+            if (!ReferenceEquals(current, doc) && Identity(current) != Identity(doc))
+                throw new BridgeException("document_changed", "Active room topology document changed.");
+            return new(Identity(current), Revision(current));
+        }
+        return CommandResult.Success(RoomTopologyReadOnlyService.Read(doc, parameters, Current, cancellation)).PrepareBounded();
+    }
+
     private static Document Active(UIApplication app)
     {
         var doc = app.ActiveUIDocument?.Document ?? throw new BridgeException("no_active_document", "请先在 Revit 中打开项目。Open a Revit project first.");
@@ -484,7 +507,12 @@ internal static class RevitCommandRouter
             throw new BridgeException("invalid_stair", "create_stair must be the only operation in its plan; StairsEditScope is an atomic native scope.");
         var hasExactPin = JsonDefaults.String(parameters,"documentIdentity")==Identity(doc) &&
             JsonDefaults.Int64(parameters,"expectedRevision")==Revision(doc);
-        var nativeOperations = operations.Select(PlanExecutionRules.StripMetadata).ToList();        if(nativeOperations.Any(StrictDeletionRules.Requested) &&
+        var nativeOperations = operations.Select(PlanExecutionRules.StripMetadata).ToList();
+        RoomAreaNativeGuard.ValidatePlan(nativeOperations,executionMode,hasExactPin);
+        if(nativeOperations.Any(o=>JsonDefaults.String(o,"operationType") is FloorProfileRepairRules.Operation or FloorProfileRepairRules.ReplaceOperation)&&
+            (!hasExactPin||executionMode!=PlanExecutionRules.Atomic||nativeOperations.Count!=1))
+            throw new BridgeException("floor_profile_repair_requires_pin","Use one exact pinned atomic floor sketch repair operation.");
+        if(nativeOperations.Any(StrictDeletionRules.Requested) &&
             (!hasExactPin || executionMode!=PlanExecutionRules.Atomic || nativeOperations.Count!=1))
             throw new BridgeException("strict_delete_requires_pin","Exact cascade deletion requires one atomic operation with explicit document identity and revision.");
         if (nativeOperations.Any(IsBatch4ArchitectureOperation) &&
@@ -607,7 +635,12 @@ internal static class RevitCommandRouter
         foreach (var op in nativeOperations.Where(o => JsonDefaults.String(o, "operationType") == "create_structural_column"))
             plan.Warnings.Add("Structural column constraints and type activation preview: " + JsonSerializer.Serialize(executor.PreviewArchitectureColumn(op), JsonDefaults.Options) + "; structural design and all native side effects still require independent verification.");
         foreach (var op in nativeOperations.Where(o => JsonDefaults.String(o, "operationType") is "create_structural_beam" or "create_isolated_foundation"))
-            plan.Warnings.Add("Structural element geometry/type activation preview: " + JsonSerializer.Serialize(StructuralElementService.Preview(doc, op), JsonDefaults.Options) + "; native joins/dependencies and full model effects require inspection; no structural-analysis or engineering certification.");        foreach (var op in nativeOperations.Where(o => JsonDefaults.String(o, "operationType") == "create_wall_foundation"))
+            plan.Warnings.Add("Structural element geometry/type activation preview: " + JsonSerializer.Serialize(StructuralElementService.Preview(doc, op), JsonDefaults.Options) + "; native joins/dependencies and full model effects require inspection; no structural-analysis or engineering certification.");
+        foreach(var op in nativeOperations.Where(o=>JsonDefaults.String(o,"operationType")==FloorProfileRepairRules.ReplaceOperation))
+            plan.Warnings.Add("Destructive floor identity replacement: explicit user approval of all listed old identities and exact approvedPlanId is mandatory. "+JsonSerializer.Serialize(FloorProfileRepairService.PreviewReplacement(doc,op),JsonDefaults.Options));
+        foreach(var op in nativeOperations.Where(o=>JsonDefaults.String(o,"operationType")==FloorProfileRepairRules.Operation))
+            plan.Warnings.Add("Native floor sketch repair preview: "+JsonSerializer.Serialize(FloorProfileRepairService.Preview(doc,op),JsonDefaults.Options));
+        foreach (var op in nativeOperations.Where(o => JsonDefaults.String(o, "operationType") == "create_wall_foundation"))
             plan.Warnings.Add("Wall foundation host/type preview: " + JsonSerializer.Serialize(WallFoundationService.Preview(doc,op),JsonDefaults.Options) + "; final foundation solids, bearing and all model side effects remain independently unverified.");
         foreach (var op in nativeOperations.Where(o => JsonDefaults.String(o, "operationType") is "create_rebar_set" or "create_rebar_stirrup"))
             plan.Warnings.Add("Rebar host/type/layout preview: " + JsonSerializer.Serialize(RebarCreationService.Preview(doc,op),JsonDefaults.Options) + "; cover, anchorage, clashes and engineering design remain unverified.");
@@ -635,7 +668,7 @@ internal static class RevitCommandRouter
         foreach (var op in nativeOperations.Where(o => JsonDefaults.String(o, "operationType") == "delete_element"))
         {
             var element = doc.GetElement(new ElementId(JsonDefaults.Int64(op, "elementId")!.Value));
-            var allowed=StrictDeletionRules.Read(op);
+            var allowed=StrictDeletionRules.Intent(op);
             if(allowed.Length!=0)
             {
                 var reviewed = allowed.Select(id=>doc.GetElement(new ElementId(id))).Select(e=>new { elementId=e.Id.Value,e.UniqueId,e.Name,category=e.Category?.Name,nativeType=e.GetType().FullName }).ToArray();
@@ -719,6 +752,7 @@ internal static class RevitCommandRouter
         if(plan.RfiChanges is not null && (plan.MepRouteGate is not null || plan.Operations.Any(RefinedCoordinationRfi.Required) || plan.Operations.Any(op=>SeismicPlacement(doc,op))) &&
             ModelingModePreference.Read(RuntimeFiles.DirectoryPath).Mode!="coordination")
             throw new BridgeException("coordination_preference_required","Detailed Coordination was disabled after preview.");
+        RoomAreaNativeGuard.ValidatePlan(plan.Operations,plan.ExecutionMode,true);
         if (plan.ExecutionMode == PlanExecutionRules.GroupIsolated)
         {
             PlanLifecycle.ValidateConfirmation(plan, Identity(doc), Revision(doc), DateTime.UtcNow);
@@ -766,6 +800,7 @@ internal static class RevitCommandRouter
         if (operations.Count == 1 && JsonDefaults.String(operations[0], "operationType") == "generate_parametric_family" &&
             ParametricFamilyGeneratorRules.IsIsolatedArtifact(JsonDefaults.String(operations[0], "geometryKind") ?? ""))
             return ConfirmInlineAccessory(plan, executor, operations[0]);
+        var roomAreaGuard = RoomAreaNativeGuard.Capture(doc,operations);
         executor.CaptureArchitectureCopySources(operations);
         var guardedPressureMerge=MepGapBridgeService.ReadIsolatedPressureMerge(doc,operations);
         var watchedTraySymbolUses=MepRouteTransactionGate.ReadWatchedTraySymbolUses(doc,guardedRoute,operations);
@@ -797,9 +832,18 @@ internal static class RevitCommandRouter
         using var capture = new ReceiptCaptureScope(doc, ExtractReferencedElementIds(operations));
         if (plan.Operations.Count == 1 && JsonDefaults.String(plan.Operations[0], "operationType") == "create_stair")
             return ConfirmStair(app, doc, plan, cancellation, executor, capture.Recorder);
+        if(plan.Operations.Count==1&&JsonDefaults.String(plan.Operations[0],"operationType")==FloorProfileRepairRules.ReplaceOperation)
+        {
+            if(JsonDefaults.String(parameters,"approvedPlanId")!=plan.PlanId)
+                throw new BridgeException("exact_floor_replacement_approval_required","Approve the reviewed identity replacement and exact old IDs; provide its approvedPlanId.");
+            return ConfirmFloorProfileReplacement(doc,plan,cancellation,capture.Recorder);
+        }
+        if(plan.Operations.Count==1&&JsonDefaults.String(plan.Operations[0],"operationType")==FloorProfileRepairRules.Operation)
+            return ConfirmFloorProfileRepair(doc,plan,cancellation,capture.Recorder);
         // The trusted MCP client calls Confirm only after approval of this preview in chat.
         // Do not add a second model confirmation dialog or another approval flag here.
-        var created = new List<long>(); var changed = new List<long>(); var declaredDeleted = new List<long>();
+        var deleteIntent = operations.SelectMany(StrictDeletionRules.Intent).ToArray();
+        var created = new List<long>(); var changed = new List<long>(); var declaredDeleted = new List<long>(deleteIntent);
         var operationEvidence = new List<object>();
         var failureCapture = new UnifiedFailureKernel(FailurePolicyMode.GuardedCommit, allowedWarningGuids);
         var warningsBeforeCommit = RevitTransactionRunner.SnapshotDocumentWarningKeys(doc);
@@ -842,11 +886,10 @@ internal static class RevitCommandRouter
                 ObserveTraySymbols("operation_returned",progress.CompletedOperationCount+1,failedOperationType);
                 if (isBim) bimReceipts.Add(receipt);
                 created.AddRange(receipt.Created); changed.AddRange(receipt.Changed);
-                if (IsExplicitDeletingOperation(failedOperationType))
+                if (IsSpecializedDeletingOperation(failedOperationType))
                 {
                     declaredDeleted.AddRange(receipt.Changed);
                     if (JsonDefaults.Int64(op, "elementId") is long delId && delId > 0) declaredDeleted.Add(delId);
-                    if (StrictDeletionRules.Requested(op)) declaredDeleted.AddRange(StrictDeletionRules.Read(op));
                 }
                 if (rollbackBatch is not null) declaredDeleted.AddRange(rollbackBatch.ElementIds);
                 if (receipt.Evidence is not null) operationEvidence.Add(new { operationIndex = progress.CompletedOperationCount + 1, operationType = JsonDefaults.String(op, "operationType"), evidence = receipt.Evidence });
@@ -1075,6 +1118,12 @@ internal static class RevitCommandRouter
             var warnings = plan.Warnings.Concat(failureCapture.Messages).Distinct().ToArray();
             if (auditedPurges.Length > 0) declaredDeleted.AddRange(auditedPurges.Select(q => q.Id));
             var preAssimilateDelta = capture.Recorder.Snapshot(Revision(doc), "pre-assimilate-reconcile", created, changed);
+            if(roomAreaGuard is not null && failureCapture.WarningCount!="0")
+                throw new BridgeException("room_area_scope_unverified","Area-gated Room plan emitted a native warning; rolling back.");
+            var roomAreaScopeEvidence = RoomAreaNativeGuard.Verify(doc,roomAreaGuard,preAssimilateDelta,createdIds,changedIds);
+            if(roomAreaScopeEvidence is not null)operationEvidence.Add(new { operationType="verify_room_area_existing_scope", evidence=roomAreaScopeEvidence });
+            StrictDeletionRules.VerifyIntent(deleteIntent, preAssimilateDelta, plan.DocumentIdentity,
+                plan.DocumentRevision, id => doc.GetElement(new ElementId(id)) is null);
             var reconciliation = SideEffectReconciliationRules.Reconcile(preAssimilateDelta, created, changed, declaredDeleted);
             if (!reconciliation.Passed)
                 throw new BridgeException(reconciliation.FailureCode!, reconciliation.FailureReason!, new
@@ -1255,6 +1304,7 @@ internal static class RevitCommandRouter
         var created = new List<long>();
         var changed = new List<long>();
         var declaredDeleted = new List<long>();
+        var committedDeleteIntent = new List<long>();
         var references = new Dictionary<string, long>(StringComparer.Ordinal);
         var operationEvidence = new List<object>();
         var groupResults = new List<IsolatedGroupResult>();
@@ -1288,6 +1338,7 @@ internal static class RevitCommandRouter
             var localCreated = new List<long>();
             var localChanged = new List<long>();
             var localDeclaredDeleted = new List<long>();
+            var localIntent = spec.Operations.SelectMany(item => StrictDeletionRules.Intent(item.Operation)).ToArray();
             var localEvidence = new List<object>();
             string? type = null;
             long? elementId = null;
@@ -1337,7 +1388,7 @@ internal static class RevitCommandRouter
                     if (hasStepReferences) executor.RecordPlanOutput(op, receipt);
                     localCreated.AddRange(receipt.Created);
                     localChanged.AddRange(receipt.Changed);
-                    if (IsExplicitDeletingOperation(type))
+                    if (IsSpecializedDeletingOperation(type))
                     {
                         localDeclaredDeleted.AddRange(receipt.Changed);
                         if (JsonDefaults.Int64(op, "elementId") is long delId && delId > 0) localDeclaredDeleted.Add(delId);
@@ -1381,6 +1432,8 @@ internal static class RevitCommandRouter
                 return new(spec.Key, "rolled_back", type, elementId, bridge?.Code ?? "group_execution_failed",
                     ex.Message.Length > 1500 ? ex.Message[..1500] : ex.Message, diagnostics);
             }
+            committedDeleteIntent.AddRange(localIntent);
+            declaredDeleted.AddRange(localIntent);
             created.AddRange(localCreated); changed.AddRange(localChanged); declaredDeleted.AddRange(localDeclaredDeleted);
             foreach (var item in local) references.Add(item.Key, item.Value.Value);
             operationEvidence.AddRange(localEvidence);
@@ -1401,6 +1454,8 @@ internal static class RevitCommandRouter
             }, cancellation);
             if (completed == 0) throw new BridgeException("all_groups_failed", "No isolated group succeeded.");
             var preAssimilateIsolated = capture.Recorder.Snapshot(Revision(doc), "isolated-pre-assimilate", created, changed);
+            StrictDeletionRules.VerifyIntent(committedDeleteIntent, preAssimilateIsolated, plan.DocumentIdentity,
+                plan.DocumentRevision, id => doc.GetElement(new ElementId(id)) is null);
             var isolatedReconcile = SideEffectReconciliationRules.Reconcile(preAssimilateIsolated, created, changed, declaredDeleted);
             if (!isolatedReconcile.Passed)
                 throw new BridgeException(isolatedReconcile.FailureCode!, isolatedReconcile.FailureReason!, new
@@ -1447,6 +1502,71 @@ internal static class RevitCommandRouter
             status.End(rolledBack ? "Group-isolated plan rolled back" : "Group-isolated rollback not verified");
             Log.Write($"Group-isolated plan={plan.PlanId}; rolledBack={rolledBack}; error={ex}");
             return CommandResult.Failure((ex as BridgeException)?.Code ?? "execution_failed", ex.Message, plan.Receipt);
+        }
+    }
+
+    private static CommandResult ConfirmFloorProfileReplacement(Document doc,ModelPlan plan,CancellationToken cancellation,NativeChangeReceipt capture)
+    {
+        using var group=new TransactionGroup(doc,"Exactly approved floor identity replacement");
+        try
+        {
+            plan.Status="executing";cancellation.ThrowIfCancellationRequested();
+            if(group.Start()!=TransactionStatus.Started)throw FloorProfileRepairRules.Invalid("Could not start enclosing replacement group.");
+            var result=FloorProfileRepairService.ReplaceInGroup(doc,PlanExecutionRules.StripMetadata(plan.Operations[0]),cancellation);
+            if(FloorProfileRepairRules.IsReplacementDiagnostic(PlanExecutionRules.StripMetadata(plan.Operations[0])))throw FloorProfileRepairRules.Invalid("A diagnostic replacement may never commit.");
+            var provisional=capture.Snapshot(Revision(doc),"floor-replacement-provisional",result.CreatedFloorIds,result.AllowedModified);
+            if(!provisional.CaptureComplete||provisional.ObservedEventCount==0)throw FloorProfileRepairRules.Invalid("Incomplete native replacement change evidence.");
+            FloorProfileRepairRules.RequireExactSet(result.Deleted,provisional.ObservedDeletedElementIds,"Approved old native deletion IDs");
+            if(provisional.ObservedAddedElementIds.Except(result.AllowedAdded).Any()||result.RequiredAdded.Except(provisional.ObservedAddedElementIds).Any()||
+               provisional.ObservedModifiedElementIds.Except(result.AllowedModified).Except(provisional.ObservedAddedElementIds).Except(result.Deleted).Any())
+                throw FloorProfileRepairRules.Invalid("Unexpected native additions/modifications outside explicitly reviewed replacement scope.");
+            object Receipt(NativeChangeEvidence native)=>new{planId=plan.PlanId,status="committed",completedOperationCount=1,createdElementIds=result.CreatedFloorIds,changedElementIds=provisional.ObservedModifiedElementIds,deletedElementIds=result.Deleted,operationEvidence=new[]{new{operationIndex=1,operationType=FloorProfileRepairRules.ReplaceOperation,evidence=result.Evidence}},nativeChanges=native,confirmationMode="chat-exact-plan-approval",saved=false,atomicScope="TransactionGroup+single-Transaction"};
+            CommandResult.Success(Receipt(provisional)).PrepareBounded(capture.ResponseSizeReservationBytes);
+            CommandResult.Success(plan.ProspectiveCommittedView(Receipt(provisional))).PrepareBounded(capture.ResponseSizeReservationBytes);
+            cancellation.ThrowIfCancellationRequested();
+            if(group.Assimilate()!=TransactionStatus.Committed)throw FloorProfileRepairRules.Invalid("Enclosing replacement group did not commit.");
+            plan.Status="committed";plan.Receipt=Receipt(capture.Snapshot(Revision(doc),"committed",result.CreatedFloorIds,provisional.ObservedModifiedElementIds));
+            ConnectionStatus.RecordCommitted(doc,null,result.CreatedFloorIds.Concat(provisional.ObservedModifiedElementIds));
+            return CommandResult.Success(plan.Receipt);
+        }
+        catch(Exception ex)
+        {
+            bool rolledBack=false;
+            try{if(group.GetStatus()==TransactionStatus.Started)rolledBack=group.RollBack()==TransactionStatus.RolledBack;}catch(Exception rollbackError){Log.Write("Floor replacement rollback failed: "+rollbackError);}
+            plan.Status="failed";plan.Receipt=new{planId=plan.PlanId,status="failed",rollbackStatus=rolledBack?"rolled_back":"unknown",rollbackVerified=false,completedOperationCount=0,code=(ex as BridgeException)?.Code??"execution_failed",message=ex.Message,causeDetails=(ex as BridgeException)?.Details,nativeChanges=capture.Snapshot(Revision(doc),"failed",[],[]),saved=false};
+            return CommandResult.Failure((ex as BridgeException)?.Code??"execution_failed",ex.Message,plan.Receipt);
+        }
+    }
+    private static CommandResult ConfirmFloorProfileRepair(Document doc,ModelPlan plan,CancellationToken cancellation,NativeChangeReceipt capture)
+    {
+        using var group=new TransactionGroup(doc,"Reviewed native floor sketch repair");
+        try
+        {
+            plan.Status="executing";cancellation.ThrowIfCancellationRequested();
+            if(group.Start()!=TransactionStatus.Started)throw FloorProfileRepairRules.Invalid("Could not start enclosing transaction group.");
+            var result=FloorProfileRepairService.ApplyInGroup(doc,PlanExecutionRules.StripMetadata(plan.Operations[0]),cancellation);
+            var provisional=capture.Snapshot(Revision(doc),"floor-profile-provisional",result.Added,result.Changed);
+            if(!provisional.CaptureComplete||provisional.ObservedEventCount==0)throw FloorProfileRepairRules.Invalid("Incomplete native change evidence.");
+            FloorProfileRepairRules.RequireExactSet(result.Added,provisional.ObservedAddedElementIds,"Added native sketch elements");
+            FloorProfileRepairRules.RequireExactSet(result.Deleted,provisional.ObservedDeletedElementIds,"Retired native sketch elements");
+            if(provisional.ObservedModifiedElementIds.Except(result.Changed).Except(result.Added).Except(result.Deleted).Any())
+                throw FloorProfileRepairRules.Invalid("Unknown modified elements outside reviewed sketch and cutter scope.");
+            object Receipt(NativeChangeEvidence native)=>new{planId=plan.PlanId,status="committed",completedOperationCount=1,createdElementIds=result.Added,changedElementIds=provisional.ObservedModifiedElementIds,retiredSketchElementIds=result.Deleted,operationEvidence=new[]{new{operationIndex=1,operationType=FloorProfileRepairRules.Operation,evidence=result.Evidence}},nativeChanges=native,confirmationMode="chat",saved=false,atomicScope="TransactionGroup+SketchEditScope"};
+            CommandResult.Success(Receipt(provisional)).PrepareBounded(capture.ResponseSizeReservationBytes);
+            CommandResult.Success(plan.ProspectiveCommittedView(Receipt(provisional))).PrepareBounded(capture.ResponseSizeReservationBytes);
+            cancellation.ThrowIfCancellationRequested();
+            if(group.Assimilate()!=TransactionStatus.Committed)throw FloorProfileRepairRules.Invalid("Enclosing native group did not commit.");
+            plan.Status="committed";plan.Receipt=Receipt(capture.Snapshot(Revision(doc),"committed",result.Added,provisional.ObservedModifiedElementIds));
+            ConnectionStatus.RecordCommitted(doc,null,result.Added.Concat(provisional.ObservedModifiedElementIds));
+            return CommandResult.Success(plan.Receipt);
+        }
+        catch(Exception ex)
+        {
+            bool rolledBack=false;
+            try{if(group.GetStatus()==TransactionStatus.Started)rolledBack=group.RollBack()==TransactionStatus.RolledBack;}catch(Exception rollbackError){Log.Write("Floor profile rollback failed: "+rollbackError);}
+            plan.Status="failed";
+            plan.Receipt=new{planId=plan.PlanId,status="failed",rollbackStatus=rolledBack?"rolled_back":"unknown",rollbackVerified=false,completedOperationCount=0,code=(ex as BridgeException)?.Code??"execution_failed",message=ex.Message,nativeChanges=capture.Snapshot(Revision(doc),"failed",[],[]),saved=false};
+            return CommandResult.Failure((ex as BridgeException)?.Code??"execution_failed",ex.Message,plan.Receipt);
         }
     }
     private static CommandResult ConfirmStair(UIApplication app, Document doc, ModelPlan plan, CancellationToken cancellation, ModelExecutor executor, NativeChangeReceipt capture)

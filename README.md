@@ -30,6 +30,7 @@ Use `install-v27.ps1 -RevitYear <year> -DryRun` for read-only install/bridge dia
 
 These are build checks, not live validation. Portable CI runs contracts without Autodesk SDKs.
 
+## [v6.9.0](docs/release-v6.9.0.md) · Strict deletion intent pinning, hardened kernel arbitration checks, indexed wall vertical continuation & native room/structural topology safeguards
 ## [v6.8.0](docs/release-v6.8.0.md) · Deep engineering hardening: Roslyn analyzers (`RA001–RA005`), unified failure/side-effect kernel, production boundary guards, 16.1× single-process dirty-DWG sharding & live Audit-reopen arbitration
 ## [v6.7.1](docs/release-v6.7.1.md) · Live-verified Windows Named Pipe ACL listener fix
 ## [v6.7.0](docs/release-v6.7.0.md) · Anti-bloat `local`/`compact` MCP modes, Named Pipe ACL transport, durable idempotency, bilingual Revit names, GB code check & native geometry/framing upgrades

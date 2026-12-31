@@ -6,7 +6,7 @@ import {bimOperationNames,validateBimOperation} from './bim-governance.mjs';
 import {isLightingRetrofit,validateLightingRetrofit,isSupportFrame,validateSupportFrame,isAutonomousCoordinationFamily,validateAutonomousCoordinationFamily,isSleeveGeneration,validateSleeveGeneration,isInlineAccessoryGeneration,validateInlineAccessoryGeneration,validateDuctFacePlacement,validatePipeTypeConfiguration} from './mep-authoring-input.mjs';
 import {validateLightingMove} from './lighting-move.mjs';
 import {validateStair} from './stair-rules.mjs';
-import {validateOpening} from './opening-rules.mjs';
+import {validateOpening,validateClosedProfile} from './opening-rules.mjs';
 import {loadFamilyOperationSchema} from './family-load.mjs';
 import {electricalWireOperations} from './electrical-wire.mjs';
 import {electricalCircuitOperations} from './electrical-circuit.mjs';
@@ -31,7 +31,7 @@ export const OPERATIONS = new Set([
   ...archFinishSiteOperations, 'create_family_legend',
   ...bimOperationNames,
   'move_lighting_fixtures','adjust_structural_endpoints','create_family_instance','duplicate_type','duplicate_architecture_type','set_parameter','delete_element','rollback_ai_batch','refresh_qa_coordination_view','place_qa_issue_markers','clear_qa_issue_markers','load_family',
-  'create_level','create_grid','create_structural_column','create_structural_beam','create_isolated_foundation','create_wall_foundation','create_rebar_set','create_rebar_stirrup','create_ceiling','create_wall','create_floor','create_opening','create_room','create_stair','create_railing','configure_curtain_wall_type','configure_railing_type','create_material','duplicate_material','create_footprint_roof','assign_material','set_compound_layer_material','set_compound_layer_width','set_compound_layers','create_fill_pattern','set_material_appearance','paint_face','create_direct_shape','edit_slab_shape','create_toposolid','create_room_separation','create_model_line','create_filled_region','move_elements','rotate_elements','copy_elements','mirror_elements','join_geometry',
+  'create_level','create_grid','create_structural_column','create_structural_beam','create_isolated_foundation','create_wall_foundation','create_rebar_set','create_rebar_stirrup','create_ceiling','create_wall','create_floor','repair_floor_profile_join','replace_floor_profile_join','create_opening','create_room','create_stair','create_railing','configure_curtain_wall_type','configure_railing_type','create_material','duplicate_material','create_footprint_roof','assign_material','set_compound_layer_material','set_compound_layer_width','set_compound_layers','create_fill_pattern','set_material_appearance','paint_face','create_direct_shape','edit_slab_shape','create_toposolid','create_room_separation','create_model_line','create_filled_region','move_elements','rotate_elements','copy_elements','mirror_elements','join_geometry',
   'create_circuit','create_wire','reshape_tray_route_stock','connect_mixed_tray_tee_outward','connect_wall_hydrant_branch','place_cold_water_riser_terminal','connect_adaptive_duct_junction','bridge_mep_crossing_gap','split_and_offset_mep_run','split_and_reduce_duct_run','connect_duct_terminal_branch','create_cable_tray','create_conduit','create_view_plan','create_view_3d','create_coordination_heatmap_view','create_drawing_projection','create_drawing_dimension','create_view_section','set_view_display',
   'create_elevation_views','create_callout_view','apply_view_template','set_view_filter_override',
   'edit_curtain_grid','create_wall_sweep','switch_join_order','unjoin_geometry','cut_geometry_void',
@@ -61,6 +61,10 @@ function commercialId(value, field) {
 const DOTNET_WHITESPACE = /[\u0009-\u000D\u0020\u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]/u;
 function isDotnetWhitespace(character) { return DOTNET_WHITESPACE.test(character); }
 function validateRoomIdentity(op) {
+  const a=Object.hasOwn(op,'expectedAreaM2'), t=Object.hasOwn(op,'areaToleranceM2');
+  if ((a||t) && (!a||!t||!Number.isFinite(op.expectedAreaM2)||!Number.isFinite(op.areaToleranceM2)||
+      op.expectedAreaM2<=0||op.expectedAreaM2>1e8||op.areaToleranceM2<=0||op.areaToleranceM2>Math.min(1,op.expectedAreaM2*0.05)))
+    throw new Error('create_room: expectedAreaM2 and areaToleranceM2 must be supplied together; area must be finite and in (0,1e8], tolerance in (0,min(1 m2,5% of area)].');
   for (const field of ['name','number']) {
     const value=op[field];
     if (typeof value!=='string' || value.length===0 || isDotnetWhitespace(value[0]) || isDotnetWhitespace(value[value.length-1]) || [...value].every(isDotnetWhitespace))
@@ -246,6 +250,14 @@ function stripIdentityGuard(op) {
 export function validateOperations(operations, {mepRouteGate=false}={}) {
   if (!Array.isArray(operations) || operations.length < 1 || operations.length > 1000) throw new Error('A plan needs 1..1000 operations.');
   const normalized = operations.map(stripGroupKey).map(stripIdentityGuard);
+  const probe=o=>o&&(Object.hasOwn(o,'roomTopologyProbeOnly')||(o.operationType==='create_room'&&['reviewedViewId','reviewedPhaseId'].some(k=>Object.hasOwn(o,k))));
+  if(normalized.some(probe)){
+    const [sep,room]=normalized;
+    if(normalized.length!==2||probe(sep)||sep?.operationType!=='create_room_separation'||room?.operationType!=='create_room'||room.roomTopologyProbeOnly!==true||
+       !Object.hasOwn(room,'expectedAreaM2')||!Object.hasOwn(room,'areaToleranceM2')||!Number.isSafeInteger(room.reviewedViewId)||room.reviewedViewId<=0||sep.viewId!==room.reviewedViewId||
+       !Number.isSafeInteger(room.levelId)||room.levelId<=0||!Number.isSafeInteger(room.reviewedPhaseId)||room.reviewedPhaseId<0||sep.path?.length!==2||typeof sep.id!=='string'||!sep.id.trim()||(sep.dependencies!==undefined&&(!Array.isArray(sep.dependencies)||sep.dependencies.length!==0))||!Array.isArray(room.dependencies)||room.dependencies.length!==1||room.dependencies[0]!==sep.id)
+      throw new Error('Room topology probe requires a pinned atomic single separator + area-gated Room in the same reviewed view and phase; it always rolls back.');
+  }
   if(normalized.some(o=>o&&!(o.operationType==='generate_parametric_family'&&o.geometryKind==='hollow_square_pile')&&['holeDiameterMm','holeProfileMm','pilePrestressed'].some(k=>Object.hasOwn(o,k))))
     throw new Error('Explicit hollow pile fields belong only to hollow_square_pile.');
   for (const o of normalized) if(o && Object.hasOwn(o,"allowedDeletionIds")) {
@@ -288,6 +300,7 @@ export function validateOperations(operations, {mepRouteGate=false}={}) {
     if (!op || typeof op !== 'object' || !OPERATIONS.has(op.operationType)) throw new Error(`Unsupported operation '${op?.operationType}'.`);
     for (const [field, value] of Object.entries(op)) {
       if(field==='batchId'&&['rollback_ai_batch','place_qa_issue_markers','clear_qa_issue_markers'].includes(op.operationType))continue;
+      if(field==='reviewedPhaseId'&&op.operationType==='create_room'&&op.roomTopologyProbeOnly===true)continue;
       if(op.operationType==='load_family'&&field==='expectedCategoryId')continue;
       if (op.operationType === 'set_material_appearance' && value === -1 && materialPatternIdFields.includes(field)) continue;
       if (field.endsWith('ConnectorId') && !(Number.isSafeInteger(value) && value >= 0)) throw new Error('Connector ids must be nonnegative integers.');
@@ -803,6 +816,8 @@ export function validateOperations(operations, {mepRouteGate=false}={}) {
       case 'create_opening': validateOpening(op); break;
       case 'create_room': validateRoomIdentity(op); point(op); break;
       case 'create_stair': validateStair(op); break;
+      case 'replace_floor_profile_join': if(operations.length!==1)throw new Error('Floor identity replacement must be a standalone atomic operation.'); validateFloorProfileReplacement(op); break;
+      case 'repair_floor_profile_join': if(operations.length!==1)throw new Error('Floor sketch repair must be a standalone atomic operation.'); validateFloorProfileRepair(op); break;
       case 'duplicate_mep_insulation_type': requireField(op,'sourceTypeId'); requireField(op,'materialId'); requireField(op,'name'); break;
       case 'duplicate_type': requireField(op,'sourceTypeId'); requireField(op,'name'); break;
       case 'refresh_qa_coordination_view': {
@@ -1026,3 +1041,42 @@ export function workflowOperations(name, input = {}) {
   return validateOperations(ops);
 }
 export {planCoordinationBatch} from './coordination-batch.mjs';
+
+function validateFloorProfileRepair(op){
+ const error=()=>{throw new Error('Invalid repair_floor_profile_join: require reviewed exact floor/unique IDs, old and new absolute closed boundaries, dependency IDs and explicit cutters.');};
+ const exact=(o,allowed)=>o&&typeof o==='object'&&!Array.isArray(o)&&Object.keys(o).every(k=>allowed.includes(k));
+ const id=n=>Number.isSafeInteger(n)&&n>0;
+ const unique=s=>typeof s==='string'&&s.trim().length>0&&s.length<=128;
+ const list=(a,min,max)=>Array.isArray(a)&&a.length>=min&&a.length<=max;
+ if(!exact(op,['operationType','id','dependencies','targets'])||!list(op.targets,1,4))error();
+ const floorIds=new Set();
+ const area=p=>Math.abs(p.reduce((sum,a,i)=>{const b=p[(i+1)%p.length],o=p[0];return sum+(a.xMm-o.xMm)*(b.yMm-o.yMm)-(a.yMm-o.yMm)*(b.xMm-o.xMm);},0))/2;
+ const boundary=p=>list(p,3,256)&&p.every(x=>exact(x,['xMm','yMm','zMm'])&&Object.keys(x).length===3&&Object.values(x).every(v=>Number.isFinite(v)&&Math.abs(v)<=1e8)&&Math.abs(x.zMm-p[0].zMm)<=.001);
+ for(const t of op.targets){
+   if(!exact(t,['floorId','uniqueId','beforeBoundary','afterBoundary','expectedDependencyIds','cutters'])||!id(t.floorId)||floorIds.has(t.floorId)||!unique(t.uniqueId)||!boundary(t.beforeBoundary)||!boundary(t.afterBoundary)||Math.abs(t.beforeBoundary[0].zMm-t.afterBoundary[0].zMm)>.001||area(t.afterBoundary)<=area(t.beforeBoundary)+1||!list(t.expectedDependencyIds,1,1024)||t.expectedDependencyIds.some(n=>!id(n))||new Set(t.expectedDependencyIds).size!==t.expectedDependencyIds.length||!list(t.cutters,1,8))error();
+   validateClosedProfile(t.beforeBoundary,true);validateClosedProfile(t.afterBoundary,true);
+   floorIds.add(t.floorId);
+   const ids=new Set();
+   for(const c of t.cutters){if(!exact(c,['elementId','uniqueId'])||!id(c.elementId)||ids.has(c.elementId)||!unique(c.uniqueId))error();ids.add(c.elementId);}
+ }
+ if(op.targets.some(t=>t.cutters.some(c=>floorIds.has(c.elementId))))error();
+}
+
+function validateFloorProfileReplacement(op){
+ const exact=(o,allowed)=>o&&typeof o==='object'&&!Array.isArray(o)&&Object.keys(o).every(k=>allowed.includes(k));
+ const bad=()=>{throw new Error('Floor identity replacement requires explicit allowIdentityReplacement:true and exact old deletion ID/UniqueId approvals.');};
+ const id=n=>Number.isSafeInteger(n)&&n>0;
+ const unique=s=>typeof s==='string'&&s.trim().length>0&&s.length<=128;
+ if(!exact(op,['operationType','id','dependencies','allowIdentityReplacement','diagnosticOnly','targets'])||(Object.hasOwn(op,'diagnosticOnly')&&typeof op.diagnosticOnly!=='boolean')||op.allowIdentityReplacement!==true||!Array.isArray(op.targets)||op.targets.length<1||op.targets.length>4)bad();
+ const approved=new Set();
+ const targets=op.targets.map(t=>{
+  if(!exact(t,['floorId','uniqueId','beforeBoundary','afterBoundary','approvedDeletionDependencies','cutters'])||!Array.isArray(t.approvedDeletionDependencies)||t.approvedDeletionDependencies.length<1||t.approvedDeletionDependencies.length>1024)bad();
+  const identities=new Map();
+  for(const d of t.approvedDeletionDependencies){if(!exact(d,['elementId','uniqueId'])||!id(d.elementId)||!unique(d.uniqueId)||approved.has(d.elementId))bad();approved.add(d.elementId);identities.set(d.elementId,d.uniqueId);}
+  if(identities.get(t.floorId)!==t.uniqueId)bad();
+  const {approvedDeletionDependencies,...rest}=t;
+  return {...rest,expectedDependencyIds:[...identities.keys()]};
+ });
+ validateFloorProfileRepair({operationType:'repair_floor_profile_join',targets});
+ if(targets.some(t=>t.cutters.some(c=>approved.has(c.elementId))))bad();
+}

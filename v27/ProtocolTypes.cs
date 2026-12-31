@@ -249,6 +249,26 @@ internal static class StrictDeletionRules
             throw new BridgeException("invalid_strict_delete","The reviewed deletion set must include the root element.");
         return result.Order().ToArray();
     }
+    // Only the immutable preview operation can declare a delete. Never widen it from Changed.
+    internal static long[] Intent(JsonElement op)
+    {
+        if (JsonDefaults.String(op,"operationType") != "delete_element") return [];
+        if (Requested(op)) return Read(op);
+        if (JsonDefaults.Int64(op,"elementId") is not long root || root is <= 0 or > 9007199254740991L)
+            throw new BridgeException("invalid_strict_delete","Deletion requires an existing positive root ID.");
+        return [root];
+    }
+
+    internal static void VerifyIntent(IReadOnlyCollection<long> ids, NativeChangeEvidence audit,
+        string documentIdentity, long revision, Func<long,bool> absent)
+    {
+        if (ids.Count == 0) return;
+        if (audit.DocumentIdentity != documentIdentity || audit.StartRevision != revision ||
+            !audit.CaptureComplete || !audit.RevisionCoverageComplete || audit.ObservedEventCount == 0 ||
+            ids.Except(audit.ObservedDeletedElementIds).Any() || !ids.All(absent))
+            throw new BridgeException("delete_intent_unverified","Deletion lacks matching document, revision, event or absence evidence.");
+    }
+
     internal static void RequireExact(long[] expected, IEnumerable<long> actual)
     {
         var observed=actual.Distinct().Order().ToArray();
@@ -273,7 +293,7 @@ internal static class PlanRules
     {
         "move_lighting_fixtures", "adjust_structural_endpoints",
         "create_family_instance", "duplicate_type", "duplicate_architecture_type", "set_parameter", "delete_element", "rollback_ai_batch", "refresh_qa_coordination_view", "place_qa_issue_markers", "clear_qa_issue_markers", "load_family",
-        "create_level", "create_grid", "create_structural_column", "create_structural_beam", "create_isolated_foundation", "create_wall_foundation", "create_rebar_set", "create_rebar_stirrup", "create_ceiling", "create_wall", "create_floor", "create_opening", "create_room_finishes", "split_multilayer_wall", "split_multilayer_floor", "excavate_toposolid", LegendGenerationRules.Operation, "create_room", "create_stair", "create_railing", "configure_curtain_wall_type", "configure_railing_type", "create_material", "duplicate_material", "create_footprint_roof", "assign_material", "set_compound_layer_material", "set_compound_layer_width", "set_compound_layers", "create_fill_pattern", "set_material_appearance", "paint_face", "create_direct_shape", "edit_slab_shape", "create_toposolid", "create_room_separation", "create_model_line", "create_filled_region", "move_elements", "rotate_elements", "copy_elements", "mirror_elements", "join_geometry",
+        "create_level", "create_grid", "create_structural_column", "create_structural_beam", "create_isolated_foundation", "create_wall_foundation", "create_rebar_set", "create_rebar_stirrup", "create_ceiling", "create_wall", "create_floor", FloorProfileRepairRules.Operation, FloorProfileRepairRules.ReplaceOperation, "create_opening", "create_room_finishes", "split_multilayer_wall", "split_multilayer_floor", "excavate_toposolid", LegendGenerationRules.Operation, "create_room", "create_stair", "create_railing", "configure_curtain_wall_type", "configure_railing_type", "create_material", "duplicate_material", "create_footprint_roof", "assign_material", "set_compound_layer_material", "set_compound_layer_width", "set_compound_layers", "create_fill_pattern", "set_material_appearance", "paint_face", "create_direct_shape", "edit_slab_shape", "create_toposolid", "create_room_separation", "create_model_line", "create_filled_region", "move_elements", "rotate_elements", "copy_elements", "mirror_elements", "join_geometry",
         "create_circuit", "create_wire", "create_cable_tray", "create_conduit", "create_view_plan", "create_view_3d", Wave2HeatmapViewRules.Operation, "create_drawing_projection", "create_drawing_dimension", "create_view_section", "set_view_display", "create_elevation_views", "create_callout_view", "apply_view_template", "set_view_filter_override", "edit_curtain_grid", "create_wall_sweep", "switch_join_order", "unjoin_geometry", "cut_geometry_void", "create_toposolid_subdivision", "set_toposolid_stability", "bind_shared_parameter", "write_element_storage_metadata", "place_duct_end_cap", ColdWaterRiserTerminalRules.Operation, "break_mep_curve", "insert_inline_accessory", "duplicate_mep_insulation_type", "add_mep_insulation", "create_flex_mep", "create_extrusion_roof", "create_roof_edge_element", "create_shaft_opening", "create_ramp", "create_spot_annotation", "configure_color_fill_scheme", "create_revision_cloud", "configure_schedule_formatting", "configure_project_coordinates", "create_model_group", "place_model_group", "purge_unused_elements", "create_area_reinforcement", "create_path_reinforcement", "create_beam_system", "create_structural_truss", "create_structural_brace", "generate_parametric_family", "configure_pipe_type", "configure_mep_system_type", "adjust_mep_curve_endpoint", "reshape_tray_route_stock", "connect_mixed_tray_tee_outward", RefinedCoordinationRfi.AdaptiveJunction, MepCoordinationExecutionRules.Bridge, MepCoordinationExecutionRules.Offset, MepCoordinationExecutionRules.Branch, MepCoordinationExecutionRules.Reduce, "configure_duct_type", "configure_cable_tray_type", "resize_mep_run", "place_penetration_sleeves", "activate_coordination_sleeve_symbol", "configure_wall_cross_section", "set_coreless_compound_layers", "create_analytical_member", "create_analytical_panel", "create_mep_space", "create_hvac_zone", "create_mep_system", "set_element_phase", "manage_design_option", "create_sheet", "create_schedule",
         "create_panel_schedule", "configure_view", "place_viewport", "move_drawing_placement", "move_viewport_label", "change_titleblock_type", "move_datum_bubble", "change_hosted_opening_type", "create_pipe", "create_duct", "connect_elements", "create_fitting", "create_tag", "create_dimension", "create_text_note", "create_detail_line"
     };
@@ -458,8 +478,11 @@ internal static class PlanRules
                     if (JsonDefaults.Array(op, "boundary").Count() < 3) throw new BridgeException("invalid_geometry", "Floor boundary needs 3+ points.");
                     foreach (var p in JsonDefaults.Array(op, "boundary")) Point(p); break;
                 case "create_opening": OpeningRules.Validate(op); break;
-                case "create_room": RequireRoomIdentity(op, "name"); RequireRoomIdentity(op, "number"); Point(op); break;
-                case "create_stair": StairRules.Validate(op); break;                case "delete_element": Require(op, "elementId"); _ = StrictDeletionRules.Read(op); break;
+                case "create_room": RequireRoomIdentity(op, "name"); RequireRoomIdentity(op, "number"); Point(op); _ = RoomCreationReadbackRules.ValidateAreaExpectation(op); break;
+                case "create_stair": StairRules.Validate(op); break;
+                case FloorProfileRepairRules.Operation: _=FloorProfileRepairRules.Parse(op); break;
+                case FloorProfileRepairRules.ReplaceOperation: _=FloorProfileRepairRules.ParseReplacement(op); break;
+                case "delete_element": Require(op, "elementId"); _ = StrictDeletionRules.Read(op); break;
                 case "set_parameter": Require(op, "elementId"); Require(op, "parameter"); Require(op, "value"); break;
                 case "duplicate_type": Require(op, "sourceTypeId"); Require(op, "name"); break;
                 case "duplicate_architecture_type": ArchitectureTypeCopyRules.Validate(op); break;
@@ -514,6 +537,7 @@ internal static class PlanRules
         foreach (var property in op.EnumerateObject())
         {
             if (property.Name is "expectedUniqueId" or "expectedUniqueIds") continue;
+            if (property.Name=="reviewedPhaseId" && JsonDefaults.String(op,"operationType")=="create_room" && JsonDefaults.Bool(op,"roomTopologyProbeOnly")) continue;
             if (property.Name=="batchId" && JsonDefaults.String(op,"operationType") is ("rollback_ai_batch" or "place_qa_issue_markers" or "clear_qa_issue_markers")) continue;
             if (property.Name == "worksetId" && BimOperationRules.IsWorkset(JsonDefaults.String(op, "operationType") ?? "")) continue;
             // Built-in category IDs are negative constants, not element references. The load schema validates them.

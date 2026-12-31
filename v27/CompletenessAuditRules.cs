@@ -432,18 +432,126 @@ internal static class CompletenessAuditRules
         return max >= -2 ? Math.Max(min, 0) : double.PositiveInfinity;
     }
 
-    internal static IEnumerable<Issue> CheckWalls(IReadOnlyList<WallRow> walls, IReadOnlyList<ColumnRow> columns,
-        IReadOnlyList<WallOpening> openings, IReadOnlyList<WallVerticalContact>? verticalContacts = null)
+    // Broad phase only. Never use a bounding box as a contact or aperture proof.
+    private readonly record struct TargetBox(double X0, double Y0, double Z0, double X1, double Y1, double Z1)
     {
-        var columnTargets = columns.Sum(c => (long)(c.Cells?.Length ?? 1));
-        if ((long)walls.Count * (walls.Count + columnTargets + openings.Count) > 12000000)
-            throw new ArgumentException("Topology pair budget exceeded.");
+        public static TargetBox FromPoints(Point[] p, double lo, double hi)
+        {
+            var b = new TargetBox(p.Min(x => x.XMm), p.Min(x => x.YMm), lo, p.Max(x => x.XMm), p.Max(x => x.YMm), hi);
+            if (new[]{b.X0,b.Y0,b.Z0,b.X1,b.Y1,b.Z1}.Any(x => !double.IsFinite(x)) || lo > hi ||
+                p.Any(x => !double.IsFinite(x.XMm) || !double.IsFinite(x.YMm)))
+                throw new ArgumentException("Invalid topology bounds.");
+            return b;
+        }
+        public TargetBox Union(TargetBox b) => new(Math.Min(X0,b.X0),Math.Min(Y0,b.Y0),Math.Min(Z0,b.Z0),
+            Math.Max(X1,b.X1),Math.Max(Y1,b.Y1),Math.Max(Z1,b.Z1));
+        public bool Intersects(TargetBox b) => X0 <= b.X1 && b.X0 <= X1 && Y0 <= b.Y1 && b.Y0 <= Y1 && Z0 <= b.Z1 && b.Z0 <= Z1;
+        public double Center(int axis) => axis == 0 ? X0/2+X1/2 : axis == 1 ? Y0/2+Y1/2 : Z0/2+Z1/2;
+    }
+
+    private sealed class TargetIndex
+    {
+        private sealed record Entry(int Index, TargetBox Box);
+        private sealed record Node(TargetBox Box, Entry[]? Entries, Node? Left, Node? Right);
+        private readonly Node? root;
+        private long work;
+        internal void Charge()
+        {
+            if (++work > 12000000) throw new ArgumentException("Topology pair budget exceeded.");
+        }
+        internal TargetIndex(IEnumerable<TargetBox> boxes)
+        {
+            var entries = boxes.Select((box,i) => new Entry(i, box)).ToArray();
+            root = entries.Length == 0 ? null : Build(entries);
+        }
+        private static Node Build(Entry[] a)
+        {
+            var b = a.Select(x => x.Box).Aggregate((x,y) => x.Union(y));
+            if (a.Length <= 8) return new(b,a,null,null);
+            var spans = new[]{b.X1-b.X0,b.Y1-b.Y0,b.Z1-b.Z0};
+            var axis = Array.IndexOf(spans,spans.Max());
+            Array.Sort(a,(x,y) => x.Box.Center(axis).CompareTo(y.Box.Center(axis)));
+            var mid = a.Length/2;
+            return new(b,null,Build(a[..mid]),Build(a[mid..]));
+        }
+        internal IEnumerable<int> Query(Point origin, Point dir, double halfWidth, double low, double high)
+        {
+            // Conservative padding only shrinks the set of rejected pairs, never relaxes narrow-phase tolerances.
+            var pad = Math.Max(1e-3, Math.Max(Math.Abs(origin.XMm),Math.Abs(origin.YMm))*1e-12);
+            var n = new Point(-dir.YMm,dir.XMm)*(halfWidth+pad);
+            var a = origin-dir*(2+pad); var b = origin+dir*(ArchitecturalGeometryAuditRules.MaxWallColumnGapMm+pad);
+            return Query(TargetBox.FromPoints([a+n,a-n,b+n,b-n],low,high));
+        }
+        internal IEnumerable<int> Query(TargetBox box)
+        {
+            var found = new List<int>();
+            void Visit(Node? node)
+            {
+                if (node is null) return;
+                Charge();
+                if (!node.Box.Intersects(box)) return;
+                if (node.Entries is not null)
+                    foreach (var e in node.Entries) { Charge(); if (e.Box.Intersects(box)) found.Add(e.Index); }
+                else { Visit(node.Left); Visit(node.Right); }
+            }
+            Visit(root);
+            found.Sort(); // original traversal order is part of tie-breaking
+            return found;
+        }
+    }
+
+
+    internal static IEnumerable<(WallRow Lower, WallRow Upper)> VerticalCandidates(IReadOnlyList<WallRow> walls)
+    {
+        // Index each upper axis at its base Z. No level or region partition: both ends
+        // of an extended or reversed upper axis can lie outside the lower wall.
+        var index = new TargetIndex(walls.Select(w => TargetBox.FromPoints(
+            [new(w.StartXMm,w.StartYMm), new(w.EndXMm,w.EndYMm)], w.BaseZMm, w.BaseZMm)));
+        const double zPad = StackToleranceMm + Eps;
+        // The exact test permits both axial and lateral error. Their sum bounds
+        // either world-coordinate error, including at oblique axis angles.
+        const double xyPad = 2 * zPad;
+        foreach (var lower in walls)
+        {
+            var box = new TargetBox(Math.Min(lower.StartXMm,lower.EndXMm) - xyPad,
+                Math.Min(lower.StartYMm,lower.EndYMm) - xyPad, lower.TopZMm - zPad,
+                Math.Max(lower.StartXMm,lower.EndXMm) + xyPad,
+                Math.Max(lower.StartYMm,lower.EndYMm) + xyPad, lower.TopZMm + zPad);
+            foreach (var i in index.Query(box))
+            {
+                index.Charge();
+                if (VerticallyCoaxial(lower, walls[i])) yield return (lower, walls[i]);
+            }
+        }
+    }
+
+    internal static IEnumerable<Issue> CheckWalls(IReadOnlyList<WallRow> walls, IReadOnlyList<ColumnRow> columns,
+        IReadOnlyList<WallOpening> openings, IReadOnlyList<WallVerticalContact>? verticalContacts = null,
+        IReadOnlyList<WallSideContactRules.Proof>? sideContacts = null) =>
+        ResolveWallContacts(walls, CheckWallEndpoints(walls, columns, openings), verticalContacts, sideContacts);
+
+    // Native contact evidence can clear isolation only. Retain every endpoint diagnostic
+    // from the same full pass that selected the native side-contact targets.
+    internal static IEnumerable<Issue> ResolveWallContacts(IReadOnlyList<WallRow> walls, IReadOnlyList<Issue> endpoints,
+        IReadOnlyList<WallVerticalContact>? verticalContacts, IReadOnlyList<WallSideContactRules.Proof>? sideContacts)
+    {
         var byId = walls.ToDictionary(w => w.Id);
         var continued = (verticalContacts ?? []).Where(v =>
             byId.TryGetValue(v.LowerWallId, out var lower) && byId.TryGetValue(v.UpperWallId, out var upper) &&
             VerticallyCoaxial(lower, upper) && Math.Abs(v.ContactZMm - lower.TopZMm) <= StackToleranceMm + Eps &&
             Math.Abs(v.ContactAreaM2 - Math.Abs(SignedArea(WallFootprint(lower).Outer)) / 1e6) <= .000001)
             .Select(v => v.LowerWallId).ToHashSet();
+        var sideways=(sideContacts ?? []).Where(p=>byId.TryGetValue(p.HostId,out var h)&&byId.TryGetValue(p.BranchId,out var b)&&WallSideContactRules.Verify(h,b,p)).Select(p=>p.HostId).ToHashSet();
+        return endpoints.Where(i => i.Code != "WALL_ISOLATED" || i.ElementId is not long id ||
+            (!continued.Contains(id) && !sideways.Contains(id)));
+    }
+
+    internal static IReadOnlyList<Issue> CheckWallEndpoints(IReadOnlyList<WallRow> walls,
+        IReadOnlyList<ColumnRow> columns, IReadOnlyList<WallOpening> openings, bool exhaustiveForTests = false)
+    {
+        var issues = new List<Issue>();
+        var wallIds = walls.Select(w => w.Id).ToHashSet();
+        if (wallIds.Count != walls.Count) throw new ArgumentException("Duplicate wall.");
         var targets = new List<Target>();
         foreach (var w in walls)
         {
@@ -457,12 +565,15 @@ internal static class CompletenessAuditRules
         foreach (var c in columns)
         {
             var cells = c.Cells ?? [new ColumnCell(c.MinXMm,c.MinYMm,c.MaxXMm,c.MaxYMm,c.BaseZMm,c.TopZMm)];
+            if (cells.Length == 0) throw new ArgumentException("Column has no target geometry.");
             foreach (var cell in cells)
                 targets.Add(new(c.Id, [new(cell.MinXMm,cell.MinYMm), new(cell.MaxXMm,cell.MinYMm),
                     new(cell.MaxXMm,cell.MaxYMm), new(cell.MinXMm,cell.MaxYMm)],
                     cell.BaseZMm, cell.TopZMm, null, c.GeometryVerified));
         }
 
+        var index = new TargetIndex(targets.Select(t => TargetBox.FromPoints(t.Corners, t.Low, t.High)));
+        var byHost = openings.ToLookup(o => o.HostId);
         foreach (var w in walls)
         {
             var a = new Point(w.StartXMm, w.StartYMm); var b = new Point(w.EndXMm, w.EndYMm);
@@ -474,8 +585,12 @@ internal static class CompletenessAuditRules
                 var best = double.PositiveInfinity; long? targetId = null; bool joined = false;
                 long? uncertainColumn = null;
                 double uncertainDistance = double.PositiveInfinity;
-                foreach (var target in targets)
+                var candidates = exhaustiveForTests ? Enumerable.Range(0, targets.Count) :
+                    index.Query(p,dir,w.ThicknessMm/2,w.BaseZMm,w.TopZMm);
+                foreach (var targetIndex in candidates)
                 {
+                    index.Charge();
+                    var target = targets[targetIndex];
                     if (target.Id == w.Id || Math.Min(target.High, w.TopZMm) - Math.Max(target.Low, w.BaseZMm) <= 2) continue;
                     var gap = Gap(target.Corners, p, dir, w.ThicknessMm / 2);
                     if (!target.Verified)
@@ -501,26 +616,31 @@ internal static class CompletenessAuditRules
                 if (uncertainColumn.HasValue && uncertainDistance < best)
                 {
                     uncertainSupport = true;
-                    yield return new("WALL_SUPPORT_UNVERIFIED", "unknown", "Column envelope alone cannot establish wall support.",
-                        p, w.Id, uncertainColumn, Endpoint: endpoint);
+                    issues.Add(new("WALL_SUPPORT_UNVERIFIED", "unknown", "Column envelope alone cannot establish wall support.",
+                        p, w.Id, uncertainColumn, Endpoint: endpoint));
                     continue;
                 }
 
                 // Only a verified opening on this host that spans the exact axial break explains it.
                 // An aperture anywhere else on the wall, or a door count, never dismisses this endpoint.
-                if (targetId.HasValue && openings.Any(o =>
+                if (targetId.HasValue && byHost[w.Id].Any(o =>
                 {
+                    index.Charge();
                     if (o.Id <= 0 || o.HostId != w.Id) return false;
                     var s = o.Start - p; var e = o.End - p;
                     return Math.Abs(dir.Cross(s)) <= 2 && Math.Abs(dir.Cross(e)) <= 2 &&
                            Math.Min(s.Dot(dir), e.Dot(dir)) <= 2 && Math.Max(s.Dot(dir), e.Dot(dir)) >= best - 2;
                 })) { touches++; continue; }
                 if (targetId.HasValue)
-                    yield return new("WALL_END_GAP", "P0", "Unjoined endpoint facing a column or transverse wall.",
-                        p, w.Id, targetId, best, endpoint);
+                    issues.Add(new("WALL_END_GAP", "P0", "Unjoined endpoint facing a column or transverse wall.",
+                        p, w.Id, targetId, best, endpoint));
             }
-            if (touches == 0 && !uncertainSupport && !continued.Contains(w.Id))
-                yield return new("WALL_ISOLATED", "P0", "Neither endpoint touches a wall or column; no coaxial native upper-face continuation was established.", (a + b) * .5, w.Id);
+            if (touches == 0 && !uncertainSupport)
+                issues.Add(new("WALL_ISOLATED", "P0", "Neither endpoint touches a wall or column; no coaxial native upper-face continuation was established.", (a + b) * .5, w.Id));
+            // Account even for walls with no candidates, two supports, or no reported issues.
+            if (!wallIds.Remove(w.Id)) throw new ArgumentException("Unexpected wall audit target.");
         }
+        if (wallIds.Count != 0) throw new ArgumentException("Incomplete wall endpoint coverage.");
+        return issues;
     }
 }

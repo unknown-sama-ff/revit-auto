@@ -12,7 +12,7 @@ export const EXPERIMENTAL_META_KEY = 'revit-auto/experimental';
  * Promote a tool back to the stable surface only after verified live-Revit acceptance.
  * Add names using dot notation (e.g. 'revit.example.beta').
  */
-export const EXPERIMENTAL_TOOL_NAMES = Object.freeze([]);
+export const EXPERIMENTAL_TOOL_NAMES = Object.freeze(["revit.diagnostic.wall_end_topology"]);
 
 function canonical(name) {
   return String(name ?? '').trim().toLowerCase().replaceAll('.', '_');

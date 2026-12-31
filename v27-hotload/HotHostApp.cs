@@ -106,8 +106,10 @@ public sealed class App : IExternalApplication
             var slot = LoadCoreSlot();
             lock (Gate) activeSlot = slot;
             var iconMethod = slot.AppType.GetMethod("HotLoadRibbonIcon", BindingFlags.Public | BindingFlags.Static);
-            largeIcon = iconMethod?.Invoke(null, ["revit-auto-icon-128.png"]) as ImageSource;
-            smallIcon = iconMethod?.Invoke(null, ["revit-auto-icon-32.png"]) as ImageSource;
+            largeIcon = (iconMethod?.Invoke(null, ["revit-auto-ribbon-32.png"])
+                ?? iconMethod?.Invoke(null, ["revit-auto-icon-32.png"])) as ImageSource;
+            smallIcon = (iconMethod?.Invoke(null, ["revit-auto-ribbon-16.png"])
+                ?? iconMethod?.Invoke(null, ["revit-auto-icon-16.png"])) as ImageSource;
         }
         catch (Exception ex)
         {

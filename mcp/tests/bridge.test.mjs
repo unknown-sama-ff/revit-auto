@@ -254,6 +254,38 @@ test('room previews stop before forwarding when native room creation readback is
   assert.deepEqual(requests,[]);
 });
 
+test('reviewed room area stops before forwarding to an older native host',async t=>{
+  const requests=[],f=await fixture((request,socket)=>{requests.push(request);send(socket,{status:'pending'});},{features:['room-creation-readback']});t.after(f.close);
+  const previous=process.env.REVIT_AI_CONFIG;process.env.REVIT_AI_CONFIG=f.config;t.after(()=>{if(previous===undefined)delete process.env.REVIT_AI_CONFIG;else process.env.REVIT_AI_CONFIG=previous;});
+  await assert.rejects(callRevit('revit.plan.create',{operations:[{operationType:'create_room',levelId:311,xMm:1000,yMm:2000,name:'Office',number:'101',expectedAreaM2:16,areaToleranceM2:0.1}]}),error=>error.code==='feature_not_loaded'&&error.details.requiredFeatures.includes('room-expected-area-gate-v1'));
+  assert.deepEqual(requests,[]);
+});
+
+test('area room preview stops at host without existing-boundary seal feature',async t=>{
+  const requests=[],f=await fixture((request,socket)=>{requests.push(request);send(socket,{status:'pending'});},{features:['room-creation-readback','room-expected-area-gate-v1']});t.after(f.close);
+  const previous=process.env.REVIT_AI_CONFIG;process.env.REVIT_AI_CONFIG=f.config;t.after(()=>{if(previous===undefined)delete process.env.REVIT_AI_CONFIG;else process.env.REVIT_AI_CONFIG=previous;});
+  await assert.rejects(callRevit('revit.plan.create',{documentIdentity:'reviewed-room-document',expectedRevision:0,operations:[{operationType:'create_room',levelId:311,xMm:1000,yMm:2000,name:'Office',number:'101',expectedAreaM2:16,areaToleranceM2:0.1}]}),error=>error.code==='feature_not_loaded'&&error.details.requiredFeatures.includes('room-existing-boundary-seal-v1'));
+  assert.deepEqual(requests,[]);
+});
+
+test('area room preview with both gates sends exactly one reviewed write preview',async t=>{
+  const requests=[],f=await fixture((request,socket)=>{requests.push(request);send(socket,{status:'pending'});},{features:['room-creation-readback','room-expected-area-gate-v1','room-existing-boundary-seal-v1']});t.after(f.close);
+  const previous=process.env.REVIT_AI_CONFIG;process.env.REVIT_AI_CONFIG=f.config;t.after(()=>{if(previous===undefined)delete process.env.REVIT_AI_CONFIG;else process.env.REVIT_AI_CONFIG=previous;});
+  const input={documentIdentity:'reviewed-room-document',expectedRevision:0,operations:[{operationType:'create_room',levelId:311,xMm:1000,yMm:2000,name:'Office',number:'101',expectedAreaM2:16,areaToleranceM2:0.1}]};
+  assert.equal((await callRevit('revit.plan.create',input)).status,'pending');
+  assert.deepEqual(requests.map(request=>request.method),['revit.plan.create']);
+  assert.deepEqual(requests[0].params,input);
+});
+
+test('room topology probe stops before forwarding to a native host without diagnostic capability',async t=>{
+  const requests=[],f=await fixture((request,socket)=>{requests.push(request);send(socket,{status:'pending'});},{features:['room-creation-readback','room-expected-area-gate-v1','room-existing-boundary-seal-v1','controlled-room-separation']});t.after(f.close);
+  const previous=process.env.REVIT_AI_CONFIG;process.env.REVIT_AI_CONFIG=f.config;t.after(()=>{if(previous===undefined)delete process.env.REVIT_AI_CONFIG;else process.env.REVIT_AI_CONFIG=previous;});
+  const sep={operationType:'create_room_separation',id:'separator',viewId:21,path:[{xMm:0,yMm:0},{xMm:1000,yMm:0}]};
+  const probe={operationType:'create_room',dependencies:['separator'],levelId:311,xMm:1000,yMm:2000,name:'Office',number:'101',expectedAreaM2:16,areaToleranceM2:0.1,roomTopologyProbeOnly:true,reviewedViewId:21,reviewedPhaseId:0};
+  await assert.rejects(callRevit('revit.plan.create',{documentIdentity:'reviewed-room-document',expectedRevision:0,operations:[sep,probe]}),error=>error.code==='feature_not_loaded'&&error.details.requiredFeatures.includes('native-room-topology-probe-v1'));
+  assert.deepEqual(requests,[]);
+});
+
 test('a capable room host receives exactly one pinned preview without confirmation',async t=>{
   const requests=[],f=await fixture((request,socket)=>{requests.push(request);send(socket,{status:'pending'});},{features:['room-creation-readback']});t.after(f.close);
   const previous=process.env.REVIT_AI_CONFIG;process.env.REVIT_AI_CONFIG=f.config;t.after(()=>{if(previous===undefined)delete process.env.REVIT_AI_CONFIG;else process.env.REVIT_AI_CONFIG=previous;});
@@ -658,6 +690,26 @@ test('foundation RFA and strict placement requests traverse real MCP as separate
  }finally{await client.close();await f.close();}
 });
 
+test('beam material requires a capable host and preserves legacy beam preview',async()=>{
+ const feature='structural-beam-material-v1';
+ const legacy={operationType:'create_structural_beam'};
+ const bound={...legacy,structuralMaterialId:54};
+ for(const capable of [false,true]){
+  const received=[];
+  const f=await fixture((request,socket)=>{received.push(request.params.operations);send(socket,{status:'pending'});},
+   {features:['controlled-structural-elements',...(capable?[feature]:[])]});
+  const old=process.env.REVIT_AI_CONFIG;process.env.REVIT_AI_CONFIG=f.config;
+  try{
+   await callRevit('revit.plan.create',{operations:[legacy]});
+   if(capable)await callRevit('revit.plan.create',{operations:[bound]});
+   else await assert.rejects(callRevit('revit.plan.create',{operations:[bound]}),e=>e.code==='feature_not_loaded'&&e.details.requiredFeatures.includes(feature));
+   assert.deepEqual(received,capable?[[legacy],[bound]]:[[legacy]]);
+  }finally{
+   if(old===undefined)delete process.env.REVIT_AI_CONFIG;else process.env.REVIT_AI_CONFIG=old;
+   await f.close();
+  }
+ }
+});
 test('explicit steel end controls or overlap policy cannot preview on older native plugins',async()=>{
  const feature='steel-creation-end-controls-v1';
  const fixtures=[
@@ -802,4 +854,18 @@ test('native modal policy is passed through the read-only MCP health tool withou
     assert.deepEqual(JSON.parse(out.content[0].text).modalDialogPolicy,sample.modalDialogPolicy);
     assert.equal(f.bridgeInfoCalls,1);
   } finally { await client.close(); await f.close(); }
+});
+
+test('strict cascade deletion will not reach an older native core',async t=>{
+ const requests=[],f=await fixture((request,socket)=>{requests.push(request);send(socket,{status:'pending'});},{features:[]});t.after(f.close);
+ const previous=process.env.REVIT_AI_CONFIG;process.env.REVIT_AI_CONFIG=f.config;t.after(()=>{if(previous===undefined)delete process.env.REVIT_AI_CONFIG;else process.env.REVIT_AI_CONFIG=previous;});
+ await assert.rejects(callRevit('revit.plan.create',{documentIdentity:'synthetic',expectedRevision:3,operations:[{operationType:'delete_element',elementId:10,allowedDeletionIds:[10,11]}]}),e=>e.code==='feature_not_loaded'&&e.details.requiredFeatures.includes('strict-cascade-deletion-v1'));
+ assert.deepEqual(requests,[]);
+});
+
+test('hollow square pile never forwards to a native core missing true hole support',async()=>{
+ const calls=[],f=await fixture((request,socket)=>{calls.push(request);send(socket,{status:'pending'});},{features:['controlled-structural-foundation-family-generation']});
+ const old=process.env.REVIT_AI_CONFIG;process.env.REVIT_AI_CONFIG=f.config;
+ try{await assert.rejects(callRevit('revit.plan.create',{operations:[{operationType:'generate_parametric_family',geometryKind:'hollow_square_pile'}]}),e=>e.code==='feature_not_loaded'&&e.details.requiredFeatures.includes('hollow-square-pile-v1'));
+ assert.deepEqual(calls,[]);}finally{if(old===undefined)delete process.env.REVIT_AI_CONFIG;else process.env.REVIT_AI_CONFIG=old;await f.close();}
 });

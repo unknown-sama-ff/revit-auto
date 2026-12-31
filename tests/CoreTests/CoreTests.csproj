@@ -17,7 +17,7 @@
   <ItemGroup><Compile Include="..\..\v27\GridCreationReadbackRules.cs" Link="GridCreationReadbackRules.cs"/></ItemGroup>
   <ItemGroup><Compile Include="..\..\v27\OpeningProfileFailureDiagnostics.cs" Link="OpeningProfileFailureDiagnostics.cs"/></ItemGroup>
   <ItemGroup><Compile Include="..\..\v27\OpeningHostSurfaceRules.cs" Link="OpeningHostSurfaceRules.cs"/></ItemGroup>
-  <ItemGroup><Compile Include="..\..\v27\RoomCreationReadbackRules.cs" Link="RoomCreationReadbackRules.cs"/></ItemGroup>
+  <ItemGroup><Compile Include="..\..\v27\RoomCreationReadbackRules.cs" Link="RoomCreationReadbackRules.cs"/><Compile Include="..\..\v27\RoomAreaNativeGuardRules.cs" Link="RoomAreaNativeGuardRules.cs"/><Compile Include="..\..\v27\RoomTopologyReadOnlyRules.cs" Link="RoomTopologyReadOnlyRules.cs"/></ItemGroup>
   <ItemGroup><Compile Include="..\..\v27\DocumentationReadbackRules.cs" Link="DocumentationReadbackRules.cs"/></ItemGroup>
   <ItemGroup><Compile Include="..\..\v27\DocumentationCreationReadbackRules.cs" Link="DocumentationCreationReadbackRules.cs"/></ItemGroup>
   <ItemGroup><Compile Include="..\..\v27\DocumentationMetadataReadbackRules.cs" Link="DocumentationMetadataReadbackRules.cs"/></ItemGroup>
@@ -78,7 +78,7 @@
     <Compile Include="../../v27/PlanReferenceRules.cs" Link="PlanReferenceRules.cs" />
   </ItemGroup>
   <ItemGroup><Compile Include="../../v27/StageCheckpointSavePreference.cs" Link="StageCheckpointSavePreference.cs" /><Compile Include="../../v27/StageCheckpointFiles.cs" Link="StageCheckpointFiles.cs" /><Compile Include="../../v27/StageCheckpointSaveRules.cs" Link="StageCheckpointSaveRules.cs" /></ItemGroup>
-  <ItemGroup><Compile Include="../../v27/CompletenessAuditRules.cs" Link="CompletenessAuditRules.cs" /></ItemGroup>
+  <ItemGroup><Compile Include="../../v27/CompletenessAuditRules.cs" Link="CompletenessAuditRules.cs" /><Compile Include="../../v27/VerticalContactBatch.cs" Link="VerticalContactBatch.cs" /><Compile Include="../../v27/WallSideContactRules.cs" Link="WallSideContactRules.cs" /></ItemGroup>
   <ItemGroup><Compile Include="../../v27/ModelAuditScope.cs" Link="ModelAuditScope.cs" /></ItemGroup>
   <ItemGroup>
     <Compile Include="../../v27/ElementIdentityGuardRules.cs" Link="ElementIdentityGuardRules.cs" />
@@ -95,6 +95,7 @@
     <Compile Include="../../v27/ModelRelationsAndMeasureRules.cs" Link="ModelRelationsAndMeasureRules.cs" />
     <Compile Include="../../v27/FramingAndDetailingOpsRules.cs" Link="FramingAndDetailingOpsRules.cs" />
   </ItemGroup>
+  <ItemGroup><Compile Include="../../v27/FloorProfileRepairRules.cs" Link="FloorProfileRepairRules.cs" /></ItemGroup>
   <ItemGroup>
     <Compile Include="..\..\v27\FailurePolicyRules.cs" Link="FailurePolicyRules.cs" />
     <Compile Include="..\..\v27\SideEffectReconciliationRules.cs" Link="SideEffectReconciliationRules.cs" />

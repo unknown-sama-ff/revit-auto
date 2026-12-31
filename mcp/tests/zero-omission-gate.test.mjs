@@ -2,7 +2,7 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import { extractCadSemantics } from '../cad-semantic-extractor.mjs';
-import { evaluateZeroOmission } from '../zero-omission-gate.mjs';
+import { evaluateZeroOmission, nativeCompletenessOptionsSchema } from '../zero-omission-gate.mjs';
 
 const mm = (xMm,yMm) => ({xMm,yMm});
 const documentIdentity = 'a'.repeat(32);
@@ -135,4 +135,49 @@ test('half-paved floor cannot pass from empty issue array, missing region stays 
   assert.equal(gate.status,'Blocker');
   assert.equal(gate.readyForIssue,false);
   assert.deepEqual(gate.findings.find(x=>x.code==='FLOOR_COVERAGE_LOW').boundsMm,{min:mm(0,20),max:mm(300,450)});
+});
+
+
+test('native batch cursor contract rejects malformed token or offset',()=>{
+  const token='a'.repeat(32);
+  assert.equal(nativeCompletenessOptionsSchema.safeParse({}).success,true);
+  assert.equal(nativeCompletenessOptionsSchema.safeParse({wallContactBatchToken:token,wallContactBatchOffset:96}).success,true);
+  for(const invalid of [{wallContactBatchToken:'bad'},{wallContactBatchOffset:-1},{wallContactBatchOffset:1.2},
+    {wallContactBatchOffset:12001}])assert.equal(nativeCompletenessOptionsSchema.safeParse(invalid).success,false);
+});
+test('partial/mismatched native contact batches cannot authorize delivery even with optimistic top-level flags',async()=>{
+  const a=await bundle();
+  const finished={token:'a'.repeat(32),manifestHash:'b'.repeat(64),documentIdentity,revision,total:757,next:757,
+    complete:true,status:'complete',unverified:[],contacts:[]};
+  assert.equal(evaluateZeroOmission({...a,nativeReadback:{...a.nativeReadback,wallContactBatch:finished}}).readyForIssue,true);
+  for(const wallContactBatch of [null,{...finished,next:96},{...finished,complete:false},{...finished,revision:revision+1},
+    {...finished,documentIdentity:'c'.repeat(32)},{...finished,manifestHash:'bad'},{...finished,unverified:[{lowerId:1,upperId:2}]},{...finished,sideContacts:{}},{...finished,total:0,next:0,sideContacts:[{}]}])
+    assert.equal(evaluateZeroOmission({...a,nativeReadback:{...a.nativeReadback,wallContactBatch}}).readyForIssue,false);
+});
+
+test('manifest v2 side proofs are complete, finite, unique, and match the native top-level aggregate',async()=>{
+  const a=await bundle();
+  const p={hostId:11,branchId:12,u0:10,u1:210,z0:0,z1:2900,areaM2:.58};
+  const q={hostId:13,branchId:14,u0:20,u1:220,z0:0,z1:2900,areaM2:.58};
+  const finished={manifestVersion:2,token:'a'.repeat(32),manifestHash:'b'.repeat(64),documentIdentity,revision,total:2,next:2,
+    complete:true,status:'complete',unverified:[],contacts:[],sideContacts:[p,q]};
+  const run=(batch,side)=>evaluateZeroOmission({...a,nativeReadback:{...a.nativeReadback,wallContactBatch:batch,wallSideContinuations:side}});
+  assert.equal(run(finished,[q,p]).readyForIssue,true);
+  assert.equal(run({...finished,total:0,next:0,sideContacts:[]},[]).readyForIssue,true);
+  const {sideContacts:discard,...missing}=finished;
+  for(const [batch,side] of [[missing,[p,q]],[finished,undefined],[{...finished,sideContacts:{}},[p,q]],
+    [{...finished,sideContacts:[{}]},[{}]],[{...finished,sideContacts:[p,p]},[p,p]],[finished,[p,p]],
+    [finished,[p]],[finished,[p,{...q,branchId:15}]],[finished,[p,{...q,areaM2:.59}]],
+    [{...finished,sideContacts:[{...p,hostId:0}]},[{...p,hostId:0}]],
+    [{...finished,sideContacts:[{...p,hostId:12}]},[{...p,hostId:12}]],
+    [{...finished,sideContacts:[{...p,z1:Infinity}]},[{...p,z1:Infinity}]],
+    [{...finished,sideContacts:[{...p,u1:p.u0}]},[{...p,u1:p.u0}]],
+    [{...finished,sideContacts:[{...p,areaM2:.59}]},[{...p,areaM2:.59}]],
+    [{...finished,manifestVersion:3},[p,q]], [{...finished,manifestVersion:undefined},[p,q]]])
+    assert.equal(run(batch,side).readyForIssue,false,JSON.stringify([batch,side]));
+  const {manifestVersion:version,sideContacts:contacts,...legacy}=finished;
+  assert.equal(evaluateZeroOmission({...a,nativeReadback:{...a.nativeReadback,wallContactBatch:legacy}}).readyForIssue,true);
+  assert.equal(run(legacy,[p,q]).readyForIssue,false);
+  assert.equal(evaluateZeroOmission({...a,nativeReadback:{...a.nativeReadback,wallContactBatch:{...legacy,sideContacts:[]}}}).readyForIssue,false);
+  assert.equal(evaluateZeroOmission({...a,nativeReadback:{...a.nativeReadback,wallSideContinuations:[p]}}).readyForIssue,false);
 });

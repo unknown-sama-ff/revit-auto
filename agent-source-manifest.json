@@ -1,17 +1,17 @@
 {
   "schemaVersion": 1,
   "kind": "reusable-agent-source",
-  "generatedAtUtc": "2026-12-29T17:31:12.263Z",
+  "generatedAtUtc": "2026-12-31T07:38:06.945Z",
   "publicationPerformed": false,
   "counts": {
-    "files": 901,
-    "productionModules": 192,
+    "files": 927,
+    "productionModules": 195,
     "auxiliaryModules": 5,
     "includedModules": 341,
-    "nativeSources": 344,
-    "portableTestFiles": 144,
-    "totalFiles": 901,
-    "totalBytes": 11952731
+    "nativeSources": 478,
+    "portableTestFiles": 146,
+    "totalFiles": 927,
+    "totalBytes": 12325814
   },
   "externalPackages": [
     "@modelcontextprotocol/sdk",
@@ -45,16 +45,52 @@
       "sha256": "759046e22678a909d5633086a63d8ba502dfed9dbb74aabfbd459281d393a6b3"
     },
     {
+      "path": "LICENSE",
+      "source": "LICENSE",
+      "bytes": 11560,
+      "sha256": "3ddf9be5c28fe27dad143a5dc76eea25222ad1dd68934a047064e56ed2fa40c5"
+    },
+    {
+      "path": "LICENSING.md",
+      "source": "LICENSING.md",
+      "bytes": 2162,
+      "sha256": "54d445a7c754d56b960cf9d764daab3c63f77604cce5b7345f7b847e995d2f90"
+    },
+    {
+      "path": "NOTICE",
+      "source": "NOTICE",
+      "bytes": 423,
+      "sha256": "a83629ed760f73fb0ff2dad5e7a9c80cb61b85df84871e0743ad0685470bfad3"
+    },
+    {
+      "path": "README.md",
+      "source": "README.md",
+      "bytes": 31083,
+      "sha256": "9a73b7bdc92e539556410e774e6866f4b733d715aa8aa7414ddcb48dc31d60da"
+    },
+    {
+      "path": "README.zh-CN.md",
+      "source": "README.zh-CN.md",
+      "bytes": 29280,
+      "sha256": "b48105ece0220a89634d53879d1ebaf16e1545ffb12e9f53c5d939c8178b5bb3"
+    },
+    {
+      "path": "THIRD_PARTY_NOTICES.md",
+      "source": "THIRD_PARTY_NOTICES.md",
+      "bytes": 25025,
+      "sha256": "697305b10c290616ce778892aaaf63d8f58e52542fa74067f6b5a5d1b9567b17"
+    },
+    {
       "path": "analyzers/RevitAuto.Analyzers/RevitAuto.Analyzers.csproj",
       "source": "analyzers/RevitAuto.Analyzers/RevitAuto.Analyzers.csproj",
-      "bytes": 908,
-      "sha256": "4333a50f7fd0b6a9904dccdac5dc4cf2256e8388058f4175c946f6a618e07048"
+      "bytes": 930,
+      "sha256": "399e9f3d8a54fa616f14cc5235754e977117f22fde6dbce9b9c8192ff7f8f085"
     },
     {
       "path": "analyzers/RevitAuto.Analyzers/RevitAutoArchitectureAnalyzer.cs",
       "source": "analyzers/RevitAuto.Analyzers/RevitAutoArchitectureAnalyzer.cs",
-      "bytes": 17359,
-      "sha256": "7140eec2c92df8030f58c77d508062128293d75a872902cd4a384de952fcc2b1"
+      "bytes": 17736,
+      "sha256": "53de07d266ea7b4cfbef26868aa5515e2c1468bcec111942fc78138b9a9601fa"
     },
     {
       "path": "build-v27.ps1",
@@ -69,6 +105,12 @@
       "sha256": "c3787051cfb3dd9f1696022658684b4e699240703dc5107613e16d72d95e080e"
     },
     {
+      "path": "docs/BENCHMARK-REPORT.md",
+      "source": "docs/BENCHMARK-REPORT.md",
+      "bytes": 3312,
+      "sha256": "3e8ad34b7a5e4ee0a7a1aca9e9cd768b037b91fc7f1db81b442b6eb3e1e416a4"
+    },
+    {
       "path": "docs/agent-modeling-guide.md",
       "source": "public-docs/agent-modeling-guide.md",
       "bytes": 54515,
@@ -79,12 +121,6 @@
       "source": "public-docs/annotation-creation.md",
       "bytes": 1435,
       "sha256": "2491649281bbfc5ecb091f4e75f3a94f584a714eedf4bebdd4a8f45457fcea02"
-    },
-    {
-      "path": "docs/BENCHMARK-REPORT.md",
-      "source": "docs/BENCHMARK-REPORT.md",
-      "bytes": 3312,
-      "sha256": "3e8ad34b7a5e4ee0a7a1aca9e9cd768b037b91fc7f1db81b442b6eb3e1e416a4"
     },
     {
       "path": "docs/benchmarks/cn-bim-30-tasks.json",
@@ -275,8 +311,14 @@
     {
       "path": "docs/release-v6.8.0.md",
       "source": "docs/release-v6.8.0.md",
-      "bytes": 6379,
-      "sha256": "b5f369cabc489d6171d2a103d96a2ba2835f1bad7fba99b528f1a07ddcd2a1fc"
+      "bytes": 6412,
+      "sha256": "b34033d8a729d7dc61e8a36fa02a9f2011eaebeff7a918f4d3b71b61afacabee"
+    },
+    {
+      "path": "docs/release-v6.9.0.md",
+      "source": "docs/release-v6.9.0.md",
+      "bytes": 3025,
+      "sha256": "6e95496f6e74a53d15c4375be35e543233bc592c6d7ec6251bed3ecf4d48e7a7"
     },
     {
       "path": "docs/roof-creation.md",
@@ -339,6 +381,12 @@
       "sha256": "a0ba3618dd11f2bb48fc14c3ea8b0fe877dc9176c2bf9f0e72d1a3bdb651d6c0"
     },
     {
+      "path": "domain/README.md",
+      "source": "domain/README.md",
+      "bytes": 2336,
+      "sha256": "44edfd2847fe57aaf30866325431620d68a4b336ba772087241eae8fbf21fc5f"
+    },
+    {
       "path": "domain/anti-lessons.md",
       "source": "domain/anti-lessons.md",
       "bytes": 4901,
@@ -375,12 +423,6 @@
       "sha256": "b2f4f5dbecc4a609387bc891876c95a5aeca3f1d56b20adf60aabe4534a8fcf6"
     },
     {
-      "path": "domain/README.md",
-      "source": "domain/README.md",
-      "bytes": 2336,
-      "sha256": "44edfd2847fe57aaf30866325431620d68a4b336ba772087241eae8fbf21fc5f"
-    },
-    {
       "path": "domain/roof-parapet-railing-and-stairs.md",
       "source": "domain/roof-parapet-railing-and-stairs.md",
       "bytes": 3163,
@@ -405,22 +447,22 @@
       "sha256": "f546791296c331edffbb4dabe75a22dfb32c2c85bc1a62eb9dfcb27995293a0a"
     },
     {
-      "path": "LICENSE",
-      "source": "LICENSE",
-      "bytes": 11560,
-      "sha256": "3ddf9be5c28fe27dad143a5dc76eea25222ad1dd68934a047064e56ed2fa40c5"
-    },
-    {
-      "path": "LICENSING.md",
-      "source": "LICENSING.md",
-      "bytes": 2162,
-      "sha256": "54d445a7c754d56b960cf9d764daab3c63f77604cce5b7345f7b847e995d2f90"
-    },
-    {
       "path": "licensing/Apache-2.0.txt",
       "source": "licensing/Apache-2.0.txt",
       "bytes": 11560,
       "sha256": "3ddf9be5c28fe27dad143a5dc76eea25222ad1dd68934a047064e56ed2fa40c5"
+    },
+    {
+      "path": "mcp/LICENSE",
+      "source": "mcp/LICENSE",
+      "bytes": 11560,
+      "sha256": "3ddf9be5c28fe27dad143a5dc76eea25222ad1dd68934a047064e56ed2fa40c5"
+    },
+    {
+      "path": "mcp/README.md",
+      "source": "mcp/README.md",
+      "bytes": 49855,
+      "sha256": "29784e7a46114dfc2d8618a0cf3f5cc9a055dca833376f490f596957aa185915"
     },
     {
       "path": "mcp/annotation-creation.mjs",
@@ -503,8 +545,8 @@
     {
       "path": "mcp/bridge.mjs",
       "source": "mcp/bridge.mjs",
-      "bytes": 45871,
-      "sha256": "a5876f785e0b4bfc095bff0ef1cd66b5cbf973066a31226f2915bd44d6b8f235"
+      "bytes": 46669,
+      "sha256": "a9760a17b634dc0be9891d9c9970089985e83b48c43fbb832264ef9450fb0aa2"
     },
     {
       "path": "mcp/cad-build-cli.mjs",
@@ -653,8 +695,8 @@
     {
       "path": "mcp/cad-preflight.mjs",
       "source": "mcp/cad-preflight.mjs",
-      "bytes": 97353,
-      "sha256": "8f8df59e9bc0593d4ac8e2f9a64252643bba576df38eb27f00887f43af070026"
+      "bytes": 99303,
+      "sha256": "ca32c3d0f91203bb20f6ea288ed6cecb19d43c148eb39912890a8b4e96394496"
     },
     {
       "path": "mcp/cad-r19-extensions.mjs",
@@ -671,8 +713,8 @@
     {
       "path": "mcp/cad-revit-emitter.mjs",
       "source": "mcp/cad-revit-emitter.mjs",
-      "bytes": 8842,
-      "sha256": "8b1e2064e9d3e6f95cde74b76f4c7014e5f57358bb64a569d918a79cc624c07a"
+      "bytes": 9100,
+      "sha256": "0344e809ce567996435f201e70e55e8a7ff1992c16049bc49bff50885e5327d5"
     },
     {
       "path": "mcp/cad-room-ceiling-stage.mjs",
@@ -701,8 +743,8 @@
     {
       "path": "mcp/cad-slab-roof-closure.mjs",
       "source": "mcp/cad-slab-roof-closure.mjs",
-      "bytes": 68143,
-      "sha256": "0d309eac8e3f2b846a92b8d066b639ea10d14c6095b49763bf32f3a5d0dd7862"
+      "bytes": 69595,
+      "sha256": "9fd6045de8b54f4d289dc93d99d316d1ddc8b7321a1cbef24cc904abd51d2392"
     },
     {
       "path": "mcp/cad-spatial-query.mjs",
@@ -725,14 +767,14 @@
     {
       "path": "mcp/cad-topology-ir.mjs",
       "source": "mcp/cad-topology-ir.mjs",
-      "bytes": 22899,
-      "sha256": "03e236eab177a06d5fbdeb77b3af6a9ab199e5878ced24242cae542afc6a350f"
+      "bytes": 23414,
+      "sha256": "7910b27783c90f149336a55d19b63d0346d7757138767bb8da16026007aab47d"
     },
     {
       "path": "mcp/cad-topology-solver.mjs",
       "source": "mcp/cad-topology-solver.mjs",
-      "bytes": 222211,
-      "sha256": "2c739babe7240aebd4d7f51b34c5dd211de26c9cfa2bec3fbc24d8135b86cd1a"
+      "bytes": 223198,
+      "sha256": "5dca2cc7596a3cdac3a4681fa712f09ff173423ca9bf02c80e9241973b0d6195"
     },
     {
       "path": "mcp/candidate-planning.mjs",
@@ -815,8 +857,8 @@
     {
       "path": "mcp/delivery-readiness.mjs",
       "source": "mcp/delivery-readiness.mjs",
-      "bytes": 16760,
-      "sha256": "4ff4a4f90cbf5a076f56332a81b40ed12f3b563c1332faceda24549acb57495b"
+      "bytes": 16981,
+      "sha256": "c93578a724f79e391c7940d37918049d4a3c3c545ce25763d88e2c17063b23e7"
     },
     {
       "path": "mcp/diagnostic-results.mjs",
@@ -935,8 +977,8 @@
     {
       "path": "mcp/enterprise-policy.mjs",
       "source": "mcp/enterprise-policy.mjs",
-      "bytes": 3660,
-      "sha256": "07c3d242f44c34be217c0b875548584c009cc569aff832946dc76d263c8619f2"
+      "bytes": 3757,
+      "sha256": "151ee76b1fffae6b1fb56abb9560b7bede165d55eee45168199a77a8733e6aeb"
     },
     {
       "path": "mcp/execution-authorization-setup.mjs",
@@ -953,8 +995,8 @@
     {
       "path": "mcp/experimental-gate.mjs",
       "source": "mcp/experimental-gate.mjs",
-      "bytes": 2972,
-      "sha256": "338f02378edf4d60a3b47b36b3861c5fbb93b98096a105b4b25874a69e496bfe"
+      "bytes": 2931,
+      "sha256": "f1550dec2ce7c2c8d1a53db790ee4a11c0e0b850d38794e3c6f01ca5731df3f2"
     },
     {
       "path": "mcp/export-dwg.ps1",
@@ -1047,16 +1089,16 @@
       "sha256": "9db5b1a27c138b126e44e4daffe31ea8624e94b0af898c7abab53d2e91ff0c76"
     },
     {
+      "path": "mcp/isolated-wall-end-probe.mjs",
+      "source": "mcp/isolated-wall-end-probe.mjs",
+      "bytes": 2027,
+      "sha256": "50b88134aa2655b043a518226457732f9ced7951ba093d0a1cfb63d7b48961a8"
+    },
+    {
       "path": "mcp/landxml-and-schedule.mjs",
       "source": "mcp/landxml-and-schedule.mjs",
       "bytes": 14170,
       "sha256": "460680c49771e9bd1cea018ed58683f7ed073884694e2030caba17e9b223f5da"
-    },
-    {
-      "path": "mcp/LICENSE",
-      "source": "mcp/LICENSE",
-      "bytes": 11560,
-      "sha256": "3ddf9be5c28fe27dad143a5dc76eea25222ad1dd68934a047064e56ed2fa40c5"
     },
     {
       "path": "mcp/lighting-footprint.mjs",
@@ -1247,8 +1289,8 @@
     {
       "path": "mcp/native-036-input.mjs",
       "source": "mcp/native-036-input.mjs",
-      "bytes": 27862,
-      "sha256": "6a25b9ea0ceba48f25d76d2bc40ba48f8041f3e8a8e8527d5479ef46133a606d"
+      "bytes": 27890,
+      "sha256": "b8134a9011286ffe091492af2851ffdb239adf3dde149d2a2b69109cdce87cb2"
     },
     {
       "path": "mcp/native-dwg-export.mjs",
@@ -1277,14 +1319,14 @@
     {
       "path": "mcp/package-lock.json",
       "source": "mcp/package-lock.json",
-      "bytes": 49507,
-      "sha256": "232e2bdf1da35f967ddfcc9ddb368e503dea6ab4096e25899e37bc119ec62038"
+      "bytes": 48141,
+      "sha256": "5c91a313a6961fd434d1f03e2e225f3b6c49adea0385e8662f03919e782dd65b"
     },
     {
       "path": "mcp/package.json",
       "source": "mcp/package.json",
-      "bytes": 733,
-      "sha256": "f671cbb5e17a1bbe115a4ab22bf1099a82da064d52b45c47c0df92a0f5fde65b"
+      "bytes": 705,
+      "sha256": "b7c2349a9454b699395b42cca0c326716e4dd34b164f51d62b2ace0cd57beee0"
     },
     {
       "path": "mcp/parameter-import.mjs",
@@ -1371,10 +1413,10 @@
       "sha256": "959b5499cf1ba669bbef473e41ba874dec0568bd87016bfccbc64e06dac346d4"
     },
     {
-      "path": "mcp/README.md",
-      "source": "mcp/README.md",
-      "bytes": 49855,
-      "sha256": "29784e7a46114dfc2d8618a0cf3f5cc9a055dca833376f490f596957aa185915"
+      "path": "mcp/readonly-batch.mjs",
+      "source": "mcp/readonly-batch.mjs",
+      "bytes": 28632,
+      "sha256": "f1b8a5f6d4b3d8e36c970d8d233f722896ecc785a85b34a99b2522cf88337b13"
     },
     {
       "path": "mcp/rebar-creation.mjs",
@@ -1391,8 +1433,8 @@
     {
       "path": "mcp/registered-planning.mjs",
       "source": "mcp/registered-planning.mjs",
-      "bytes": 15529,
-      "sha256": "70cd3294d69e76431bb7d89a872573a5adeafc6edc79a1169239be388797a081"
+      "bytes": 15458,
+      "sha256": "f8209102cac06a912e29fbe3899601d98873ee290a09240544c013b624a99995"
     },
     {
       "path": "mcp/repair-memory.mjs",
@@ -1409,8 +1451,8 @@
     {
       "path": "mcp/revit-custom.mjs",
       "source": "mcp/revit-custom.mjs",
-      "bytes": 160423,
-      "sha256": "d0ee1a9958d746bec0ff40fb5c6dcef20c1d2e87bd052d81d5aff99e98e86ffe"
+      "bytes": 163835,
+      "sha256": "3ec60adae74f036f1171c7bd81b821cb4a03738a4e8c02a023a185a847bd8ad3"
     },
     {
       "path": "mcp/roof-creation.mjs",
@@ -1423,6 +1465,12 @@
       "source": "mcp/room-lighting.mjs",
       "bytes": 6071,
       "sha256": "647e8fb8c7db7083f54754e10a3d2fec37bba23ca8086c0d12d5839a43618799"
+    },
+    {
+      "path": "mcp/room-topology-read.mjs",
+      "source": "mcp/room-topology-read.mjs",
+      "bytes": 10308,
+      "sha256": "fec6aa29b28ec7653687ba10d766053eae5e20d99a5fd23ffb02e33184b0d6f6"
     },
     {
       "path": "mcp/rvt-file-info.mjs",
@@ -1463,8 +1511,8 @@
     {
       "path": "mcp/stage-checkpoint-save.mjs",
       "source": "mcp/stage-checkpoint-save.mjs",
-      "bytes": 3659,
-      "sha256": "1c06f8c02e2bfd62aead2e08b8f5e9f9e3b34fc24bd7b149765374d685a6b7b9"
+      "bytes": 3715,
+      "sha256": "4cbc708e4d4546a417a217dcb5cd87f92c2764b7cd1df910b768674ea97fdac2"
     },
     {
       "path": "mcp/stair-connections.mjs",
@@ -1487,8 +1535,8 @@
     {
       "path": "mcp/stall-recovery.mjs",
       "source": "mcp/stall-recovery.mjs",
-      "bytes": 12869,
-      "sha256": "20bc03e94a313f1e040526955818e12e195f7e853ad3dde618d626e2687c040c"
+      "bytes": 13130,
+      "sha256": "dd2fec6b03823850599f2e3b9c738f4c2cdeabebfc28a6681552d5ab6e342c57"
     },
     {
       "path": "mcp/steel-bearing.mjs",
@@ -1499,8 +1547,8 @@
     {
       "path": "mcp/structural-elements.mjs",
       "source": "mcp/structural-elements.mjs",
-      "bytes": 5031,
-      "sha256": "bdeee010989bdf145ff36f7e5f9c0f46763c5acdf47f70d5bfcee7c954d71ee7"
+      "bytes": 5199,
+      "sha256": "12bb15962617ac49797f7641eae046e82b459c8a6a075cb41f8b78638b588c59"
     },
     {
       "path": "mcp/support-station-screen.mjs",
@@ -1577,8 +1625,8 @@
     {
       "path": "mcp/tests/bridge.test.mjs",
       "source": "mcp/tests/bridge.test.mjs",
-      "bytes": 63194,
-      "sha256": "dbb10123963b51f43c22e910dfae53cbff41628d91268c73ac63a1e532377718"
+      "bytes": 68828,
+      "sha256": "f31110f3421d0179c8b1eb3c106cfb7b516254de6e13eb0bb9413cb8da0f202c"
     },
     {
       "path": "mcp/tests/cad-build-pipeline.test.mjs",
@@ -1667,8 +1715,8 @@
     {
       "path": "mcp/tests/cad-metamorphic-fuzz.test.mjs",
       "source": "mcp/tests/cad-metamorphic-fuzz.test.mjs",
-      "bytes": 14554,
-      "sha256": "deb627f85ab527488bab095840d1cc10052da0e9deb9cf76665f7e313dce8f48"
+      "bytes": 14873,
+      "sha256": "0f40d1d51a845e190541be51c81c457ae6ca2dc400ba0c911fab6e072cae55c7"
     },
     {
       "path": "mcp/tests/cad-model-review.test.mjs",
@@ -1697,8 +1745,8 @@
     {
       "path": "mcp/tests/cad-preflight.test.mjs",
       "source": "mcp/tests/cad-preflight.test.mjs",
-      "bytes": 30687,
-      "sha256": "eec8e2a9b3351500fd6a2a2e13ecf33a2d6af229c2b705a78316fb53985f1e62"
+      "bytes": 31272,
+      "sha256": "17128d8d769d99273e02296c6dfd8b658206661a8e3c7942b477720fc3283271"
     },
     {
       "path": "mcp/tests/cad-revision-analysis.test.mjs",
@@ -1721,8 +1769,8 @@
     {
       "path": "mcp/tests/cad-slab-roof-closure.test.mjs",
       "source": "mcp/tests/cad-slab-roof-closure.test.mjs",
-      "bytes": 38471,
-      "sha256": "416d53207fedcbbd3aae585c4b779da904c88405aa79d7b9b0867a122f03ed1f"
+      "bytes": 39227,
+      "sha256": "29e25b2915fcf8930abaf2ed53b35fe2bb3eadc97e3f0e3b830f028247d92848"
     },
     {
       "path": "mcp/tests/cad-spatial-query.test.mjs",
@@ -1739,14 +1787,14 @@
     {
       "path": "mcp/tests/cad-structural-solver.test.mjs",
       "source": "mcp/tests/cad-structural-solver.test.mjs",
-      "bytes": 38868,
-      "sha256": "76fb529027688b87a0faee81798a36b5c182702f005a82f08b8a5c114ae5305d"
+      "bytes": 39006,
+      "sha256": "8ffa260c122b77323da5566e88b2199ca18a49b57720758807815a8ac0dd8052"
     },
     {
       "path": "mcp/tests/cad-topology-solver.test.mjs",
       "source": "mcp/tests/cad-topology-solver.test.mjs",
-      "bytes": 16670,
-      "sha256": "e21d7f2696aff7b6d41b28d9baf8cabbe9d7d3d79dcf9a535f52ce35140912b6"
+      "bytes": 21101,
+      "sha256": "e63a898de4118ce2a39dbc8de9bf0f8f8072b32473a137549fab403b5eca686a"
     },
     {
       "path": "mcp/tests/cad-topology-upgrade.test.mjs",
@@ -1937,8 +1985,8 @@
     {
       "path": "mcp/tests/horizun-absorption.test.mjs",
       "source": "mcp/tests/horizun-absorption.test.mjs",
-      "bytes": 15286,
-      "sha256": "8046e7f3317ce8dd128e1278139ad29356d6d92376b090592d53459716a772df"
+      "bytes": 15576,
+      "sha256": "ae3d86c8922b9e339f77876808469dfda4b4b9e95cbc46a69eb5b47816649375"
     },
     {
       "path": "mcp/tests/ifc-ids-validator.test.mjs",
@@ -1963,6 +2011,12 @@
       "source": "mcp/tests/imports.test.mjs",
       "bytes": 3957,
       "sha256": "6ef86e348023c359a5d09fbe6a0331f113896749dbabb71b80b870c405053ff3"
+    },
+    {
+      "path": "mcp/tests/isolated-wall-end-probe.test.mjs",
+      "source": "mcp/tests/isolated-wall-end-probe.test.mjs",
+      "bytes": 3099,
+      "sha256": "78cf6f39723c183be4d991fe6333c5dea227776ce9e365c44553abc8f6b53a1d"
     },
     {
       "path": "mcp/tests/kickoff-strategy.test.mjs",
@@ -2207,14 +2261,14 @@
     {
       "path": "mcp/tests/qa-static-gates.test.mjs",
       "source": "mcp/tests/qa-static-gates.test.mjs",
-      "bytes": 3283,
-      "sha256": "f4995a6bb6077a0da1f11a4ab4d3683821136b6edb4642ce64d3b6db733d3832"
+      "bytes": 3361,
+      "sha256": "2e8ea9f9a35c3ca93fd0a50e049ddfbbfd9f32434cb3e5a5b7a6f1c131241924"
     },
     {
       "path": "mcp/tests/r19-pipeline-integration.test.mjs",
       "source": "mcp/tests/r19-pipeline-integration.test.mjs",
-      "bytes": 10237,
-      "sha256": "a341abac0ead76a59ae293cf3d54c4009b8564a08649e4b2d2a2762a87a36d0c"
+      "bytes": 10383,
+      "sha256": "df913a0df53ba9b8a406e8f6f772ea14907a7c424bc15889f6a1d49b05b86cce"
     },
     {
       "path": "mcp/tests/r20-diff-and-visual-qa.test.mjs",
@@ -2259,6 +2313,12 @@
       "sha256": "e0b837c98f40e74c72f9a6852ceec98d70d37e3b3f040f5cf560cd4fe582e94c"
     },
     {
+      "path": "mcp/tests/room-topology-read.test.mjs",
+      "source": "mcp/tests/room-topology-read.test.mjs",
+      "bytes": 10526,
+      "sha256": "86f216d962b0840723b14f601508bfb67bfa8daa0721dd3aff86ae3d79c9fff7"
+    },
+    {
       "path": "mcp/tests/rvt-file-info.test.mjs",
       "source": "mcp/tests/rvt-file-info.test.mjs",
       "bytes": 8580,
@@ -2285,14 +2345,14 @@
     {
       "path": "mcp/tests/stage-checkpoint-save.test.mjs",
       "source": "mcp/tests/stage-checkpoint-save.test.mjs",
-      "bytes": 4644,
-      "sha256": "32a8ea245cf633eb28dbb80700a36f22532d10eae9ea56fc7e61bdfebd2e1ae9"
+      "bytes": 4703,
+      "sha256": "20ec4c3168b936d821890dff6de21e7064f2cf8a6ce87a5eed9556158011c048"
     },
     {
       "path": "mcp/tests/stall-recovery.test.mjs",
       "source": "mcp/tests/stall-recovery.test.mjs",
-      "bytes": 23954,
-      "sha256": "b3363bfc8ffbc63a7d2dd5b10412e2c1902e82087520006306be185d516a6524"
+      "bytes": 24461,
+      "sha256": "621c320190425688f9bf06c0a9b321277f54e397eec0615ccf422ae46de436b7"
     },
     {
       "path": "mcp/tests/status-panel-v020.test.mjs",
@@ -2309,8 +2369,8 @@
     {
       "path": "mcp/tests/structural-elements.test.mjs",
       "source": "mcp/tests/structural-elements.test.mjs",
-      "bytes": 7433,
-      "sha256": "ccc315ca1de45f3e2e3c326b9f54135c45f6cdb3147feed54b9ddbf934adcafe"
+      "bytes": 8828,
+      "sha256": "b2f7039913ff80fa185faa36bfd3baf165d207adb7dc26a8c18a320e4d7d7bb7"
     },
     {
       "path": "mcp/tests/structural-endpoint.test.mjs",
@@ -2323,6 +2383,12 @@
       "source": "mcp/tests/support-station-screen.test.mjs",
       "bytes": 3940,
       "sha256": "25024f7963451253037be70fbdad88a9fddafd722b3c15aacc1fba7e75e356e0"
+    },
+    {
+      "path": "mcp/tests/support-top-face-contract.test.mjs",
+      "source": "mcp/tests/support-top-face-contract.test.mjs",
+      "bytes": 1965,
+      "sha256": "e5138d9d08b5ab3e0a8ea38347bb50d7cf651faf82221ae0eb81dcf2d2f14670"
     },
     {
       "path": "mcp/tests/token-budget-ledger.test.mjs",
@@ -2375,8 +2441,8 @@
     {
       "path": "mcp/tests/zero-omission-gate.test.mjs",
       "source": "mcp/tests/zero-omission-gate.test.mjs",
-      "bytes": 7852,
-      "sha256": "12585104a6eb475ba40c75e8917239c68b40030bab68d637b8f505be47ea12b0"
+      "bytes": 11412,
+      "sha256": "58ca17143ae619512e49e82201e6ff465ad212d62273cfe1b0ccb2a8e003fb08"
     },
     {
       "path": "mcp/titleblock-change.mjs",
@@ -2387,8 +2453,8 @@
     {
       "path": "mcp/tool-annotations.mjs",
       "source": "mcp/tool-annotations.mjs",
-      "bytes": 6161,
-      "sha256": "8e4a28f0aed3dd1eaadba35799bb047d47984672cd2209b5ae2dbaa1c4e2193e"
+      "bytes": 6080,
+      "sha256": "d4ccf97a78a6bdeceb676a8cdfb91d33cfc9ff4e7d65b5144a9fffc059faa83c"
     },
     {
       "path": "mcp/tool-finder.mjs",
@@ -2399,8 +2465,8 @@
     {
       "path": "mcp/tool-profiles.mjs",
       "source": "mcp/tool-profiles.mjs",
-      "bytes": 17595,
-      "sha256": "cf20767e5a6c73afdd38eba066c63e619fc0ea7aa3a2281429eb69ca2648cc8e"
+      "bytes": 17373,
+      "sha256": "7b4d483b80bfb1cbe8b7c362776eb903aa4dce99b269815b553e5aa0d7135461"
     },
     {
       "path": "mcp/view-export.mjs",
@@ -2447,8 +2513,8 @@
     {
       "path": "mcp/workflows.mjs",
       "source": "mcp/workflows.mjs",
-      "bytes": 84315,
-      "sha256": "e2fcc287ec77a6ffaa96e64312f225bff83f683c869a383f37b144c1b8dfe087"
+      "bytes": 89062,
+      "sha256": "70af408a0a7c8a1a3e317a42e9dfb3be438b4a10fb239088f1686e71be8a5a13"
     },
     {
       "path": "mcp/xlsx-reader.mjs",
@@ -2465,26 +2531,8 @@
     {
       "path": "mcp/zero-omission-gate.mjs",
       "source": "mcp/zero-omission-gate.mjs",
-      "bytes": 12420,
-      "sha256": "e6609147cf21979c8d52e9b88f93a0feee1a9285f864c0e1a88a73d7999db302"
-    },
-    {
-      "path": "NOTICE",
-      "source": "NOTICE",
-      "bytes": 423,
-      "sha256": "a83629ed760f73fb0ff2dad5e7a9c80cb61b85df84871e0743ad0685470bfad3"
-    },
-    {
-      "path": "README.md",
-      "source": "README.md",
-      "bytes": 30896,
-      "sha256": "52a53899f10b24bc7cd1a5e79f9b4e3ebe62a9de68c289d0f50084082a117916"
-    },
-    {
-      "path": "README.zh-CN.md",
-      "source": "README.zh-CN.md",
-      "bytes": 29106,
-      "sha256": "7c797bef3017595d86e4b56b45546587caefb4b649ae8515d4c5c4eb8524197a"
+      "bytes": 14817,
+      "sha256": "ab5e8b6a6d1bd1d4c5791248e8601853af33d8842a2c1ecf2e988bffd9fa7e67"
     },
     {
       "path": "scripts/apply-enterprise-policy.ps1",
@@ -2507,8 +2555,8 @@
     {
       "path": "scripts/revit2027-mcp.example.json",
       "source": "scripts/revit2027-mcp.example.json",
-      "bytes": 216,
-      "sha256": "1efae608cef067c95e24ac9b246538e2b91e622e4d2b3293f1895b02e7d3bf0c"
+      "bytes": 226,
+      "sha256": "d96070eb2868bbb7eaf4778796f6be581453a4e988402d8230bd62a512688a4c"
     },
     {
       "path": "scripts/revit2027-registration.ps1",
@@ -2567,8 +2615,8 @@
     {
       "path": "tests/CoreTests/ArchitecturePrimaryReadbackRulesTests.cs",
       "source": "tests/CoreTests/ArchitecturePrimaryReadbackRulesTests.cs",
-      "bytes": 18700,
-      "sha256": "81c3358c86d0525f6b5453871c125140660227a8e6ab41072034e113852e7fa3"
+      "bytes": 18887,
+      "sha256": "876a1019abdf680a117be1251abb0f29fea14d9ad424643c1374862b49638c55"
     },
     {
       "path": "tests/CoreTests/ArchitectureRulesTests.cs",
@@ -2681,8 +2729,8 @@
     {
       "path": "tests/CoreTests/CompletenessAuditRulesTests.cs",
       "source": "tests/CoreTests/CompletenessAuditRulesTests.cs",
-      "bytes": 13974,
-      "sha256": "54aef3c27430e7ffd44268090bf879f00870f1fe0851713d1a355dfb648944cb"
+      "bytes": 19048,
+      "sha256": "16d3ef796d988a199bae05bf322b102408d6b1a7ee1a2a5f8b4af2430bdffbf7"
     },
     {
       "path": "tests/CoreTests/ConfigurePipeTypeRulesTests.cs",
@@ -2699,8 +2747,8 @@
     {
       "path": "tests/CoreTests/CoreTests.csproj",
       "source": "tests/CoreTests/CoreTests.csproj",
-      "bytes": 17971,
-      "sha256": "7e56288317cf72c309dde6bc188a15827bdcd487f2cfe73f223d1a2cb5b3b66c"
+      "bytes": 18448,
+      "sha256": "76a4a39774a245a8ef790fbe1e28d61eed36efdeb3e7a5d6976461abb079bbdc"
     },
     {
       "path": "tests/CoreTests/CreationSourceProtectionTests.cs",
@@ -2721,24 +2769,6 @@
       "sha256": "100ab22254781d2e9ceeebf8fbb77fbbc012f191bc9aa9bd99ec928443179f67"
     },
     {
-      "path": "tests/CoreTests/DocumentationCreationReadbackRulesTests.cs",
-      "source": "tests/CoreTests/DocumentationCreationReadbackRulesTests.cs",
-      "bytes": 16712,
-      "sha256": "cfae4b15202630181cfc1606853d283dd6368aa3e6c7c9ae18ba7c8be02a4780"
-    },
-    {
-      "path": "tests/CoreTests/DocumentationMetadataReadbackRulesTests.cs",
-      "source": "tests/CoreTests/DocumentationMetadataReadbackRulesTests.cs",
-      "bytes": 1810,
-      "sha256": "75822d2b6e30fbef2eb8a5291965f6b452767d3f1a6cce581315f3f5d1383716"
-    },
-    {
-      "path": "tests/CoreTests/DocumentationReadbackRulesTests.cs",
-      "source": "tests/CoreTests/DocumentationReadbackRulesTests.cs",
-      "bytes": 2440,
-      "sha256": "f7f093bb96636593859de6dbb34028e2d66691867d9a55397b2c906b086f900f"
-    },
-    {
       "path": "tests/CoreTests/DocumentLifecycleRulesTests.cs",
       "source": "tests/CoreTests/DocumentLifecycleRulesTests.cs",
       "bytes": 18744,
@@ -2755,6 +2785,24 @@
       "source": "tests/CoreTests/DocumentVersionDiffRulesTests.cs",
       "bytes": 3520,
       "sha256": "4dd0c30eb106977b59707ed37c95ee1c2442c5502dde771ea73512fc0bde5871"
+    },
+    {
+      "path": "tests/CoreTests/DocumentationCreationReadbackRulesTests.cs",
+      "source": "tests/CoreTests/DocumentationCreationReadbackRulesTests.cs",
+      "bytes": 16712,
+      "sha256": "cfae4b15202630181cfc1606853d283dd6368aa3e6c7c9ae18ba7c8be02a4780"
+    },
+    {
+      "path": "tests/CoreTests/DocumentationMetadataReadbackRulesTests.cs",
+      "source": "tests/CoreTests/DocumentationMetadataReadbackRulesTests.cs",
+      "bytes": 1810,
+      "sha256": "75822d2b6e30fbef2eb8a5291965f6b452767d3f1a6cce581315f3f5d1383716"
+    },
+    {
+      "path": "tests/CoreTests/DocumentationReadbackRulesTests.cs",
+      "source": "tests/CoreTests/DocumentationReadbackRulesTests.cs",
+      "bytes": 2440,
+      "sha256": "f7f093bb96636593859de6dbb34028e2d66691867d9a55397b2c906b086f900f"
     },
     {
       "path": "tests/CoreTests/DomesticColdRouteRulesTests.cs",
@@ -2829,6 +2877,12 @@
       "sha256": "1923d57d0bf7c24e683c8863fe2f42cfd4878c5d13e0970604562bbff919c035"
     },
     {
+      "path": "tests/CoreTests/FloorProfileRepairRulesTests.cs",
+      "source": "tests/CoreTests/FloorProfileRepairRulesTests.cs",
+      "bytes": 9001,
+      "sha256": "745a2cbaa9be99547ceb5af6672cf57dc02e0895d63fcf72833ecc2e36c8afb3"
+    },
+    {
       "path": "tests/CoreTests/FlushTerminalFamilyTests.cs",
       "source": "tests/CoreTests/FlushTerminalFamilyTests.cs",
       "bytes": 5285,
@@ -2855,8 +2909,8 @@
     {
       "path": "tests/CoreTests/HorizunAbsorptionRulesTests.cs",
       "source": "tests/CoreTests/HorizunAbsorptionRulesTests.cs",
-      "bytes": 18732,
-      "sha256": "865ccc31baed83337f85ab31fd8b7315ff56aa11b74ab55953e5cc58aa89d5af"
+      "bytes": 20830,
+      "sha256": "7162662a42196f1a190eafa5d0699af28c14997f506cef8036a6b254c081dcf7"
     },
     {
       "path": "tests/CoreTests/InlineAccessoryFamilyRulesTests.cs",
@@ -2973,12 +3027,6 @@
       "sha256": "a95834456173df0f2d7ef34f6d45574299a0e6f773ac7f11a4abde0185d607b6"
     },
     {
-      "path": "tests/CoreTests/ModelingKickoffTests.cs",
-      "source": "tests/CoreTests/ModelingKickoffTests.cs",
-      "bytes": 3982,
-      "sha256": "fb2a373a9cf752163be5c98f14bd69e22eac1bc74bd5ee47fc7c49c21c1e022c"
-    },
-    {
       "path": "tests/CoreTests/ModelPreflightTests.cs",
       "source": "tests/CoreTests/ModelPreflightTests.cs",
       "bytes": 2586,
@@ -2989,6 +3037,12 @@
       "source": "tests/CoreTests/ModelWarningSummaryTests.cs",
       "bytes": 5124,
       "sha256": "9085f6a1dfe587dfa7009c829fb9752d64ca647ba35dde7f0caf36f77e9fdabe"
+    },
+    {
+      "path": "tests/CoreTests/ModelingKickoffTests.cs",
+      "source": "tests/CoreTests/ModelingKickoffTests.cs",
+      "bytes": 3982,
+      "sha256": "fb2a373a9cf752163be5c98f14bd69e22eac1bc74bd5ee47fc7c49c21c1e022c"
     },
     {
       "path": "tests/CoreTests/MultiportFittingReadbackRulesTests.cs",
@@ -3029,26 +3083,26 @@
     {
       "path": "tests/CoreTests/P0HostStabilityTests.cs",
       "source": "tests/CoreTests/P0HostStabilityTests.cs",
-      "bytes": 8824,
-      "sha256": "533c96f69e705d0522f98d824da1cb4c1cdf1353ab4a0d667fc352d5b87c16ce"
+      "bytes": 9019,
+      "sha256": "7872974e02b03af707e85ea8fd59116705122b1b7779de619ebde0c4aa8ba3f3"
     },
     {
       "path": "tests/CoreTests/P1KernelInvariantsTests.cs",
       "source": "tests/CoreTests/P1KernelInvariantsTests.cs",
-      "bytes": 9043,
-      "sha256": "170c3659ac2692ae9385de71b4467ace89cf70ceaa81895b9780e18a256f0f03"
+      "bytes": 9171,
+      "sha256": "534d62383d888634537fe0539e5b46c29317d4c7fe0c66ef50b3c596315340a4"
     },
     {
       "path": "tests/CoreTests/P2ProductionBoundaryTests.cs",
       "source": "tests/CoreTests/P2ProductionBoundaryTests.cs",
-      "bytes": 6528,
-      "sha256": "b512ca5ff8823baaf085f44b07097c23c5d0fc5ee35fd5a434466034f6fa0f3f"
+      "bytes": 6631,
+      "sha256": "29c9ab5d5484fbd279c6cfa9849490abf096a1ae7c9e60154727c53a7613df3d"
     },
     {
       "path": "tests/CoreTests/P3AnalyzerTests.cs",
       "source": "tests/CoreTests/P3AnalyzerTests.cs",
-      "bytes": 13113,
-      "sha256": "5fb3ea62b4d30a9769eaf14e4b8dd670243f99bb8533e5f01da5986efb58107d"
+      "bytes": 13384,
+      "sha256": "3886dbbea18fce616bd7ad3cd925a4ec7573bb6614472fb95698a07d4339f760"
     },
     {
       "path": "tests/CoreTests/Phase1UpgradeRulesTests.cs",
@@ -3083,8 +3137,8 @@
     {
       "path": "tests/CoreTests/Program.cs",
       "source": "tests/CoreTests/Program.cs",
-      "bytes": 131178,
-      "sha256": "d856f051a93d6bb75589758908d5b36b47604080272c58b4665ad8ece5bb0359"
+      "bytes": 132059,
+      "sha256": "6116aaac351baef513c46f5ca63749cf5863cee71153484fa1bff0ce16be782a"
     },
     {
       "path": "tests/CoreTests/QaCoordinationRulesTests.cs",
@@ -3111,16 +3165,28 @@
       "sha256": "3385ecb97c4a13ae13213498e20cafb0d14665471bed6bea7af637b467294f12"
     },
     {
+      "path": "tests/CoreTests/RoomAreaNativeGuardRulesTests.cs",
+      "source": "tests/CoreTests/RoomAreaNativeGuardRulesTests.cs",
+      "bytes": 2678,
+      "sha256": "24c1412b31f3b34673df1bff9810e8e6cd02020d07adb8ef7c6044618ca3b468"
+    },
+    {
       "path": "tests/CoreTests/RoomCreationReadbackRulesTests.cs",
       "source": "tests/CoreTests/RoomCreationReadbackRulesTests.cs",
-      "bytes": 6555,
-      "sha256": "8341d0b906861a15327a49e296fe936278d553c24701d31109bed9157ff43865"
+      "bytes": 9827,
+      "sha256": "4bcb27cff842ebd6ad378b573895271d94bb31c91b66480a48b9058e19f9368d"
     },
     {
       "path": "tests/CoreTests/RoomTagLeaderGeometryRulesTests.cs",
       "source": "tests/CoreTests/RoomTagLeaderGeometryRulesTests.cs",
       "bytes": 5228,
       "sha256": "5e75c9ad51a31e5c5169d537c533fe4714bfcb78df9920a880f10024302ef1a6"
+    },
+    {
+      "path": "tests/CoreTests/RoomTopologyReadOnlyRulesTests.cs",
+      "source": "tests/CoreTests/RoomTopologyReadOnlyRulesTests.cs",
+      "bytes": 5826,
+      "sha256": "fed16a32565610169a97b931006d80f6dcfe6385b034ccdf31840bc27f6dd7fb"
     },
     {
       "path": "tests/CoreTests/ScheduleDataRulesTests.cs",
@@ -3137,20 +3203,20 @@
     {
       "path": "tests/CoreTests/StageCheckpointFilesTests.cs",
       "source": "tests/CoreTests/StageCheckpointFilesTests.cs",
-      "bytes": 8882,
-      "sha256": "aaa0b0d82558f2c5c7704975d6ff925d93eeff284582d87cf5eb370ce1320dad"
+      "bytes": 9017,
+      "sha256": "eda434f8d5592bead9abf93a83b32201d1b8f6ac76576cedbaf2b5b9d5181367"
     },
     {
       "path": "tests/CoreTests/StageCheckpointSaveRulesTests.cs",
       "source": "tests/CoreTests/StageCheckpointSaveRulesTests.cs",
-      "bytes": 12718,
-      "sha256": "ed762138a20173dbc6cbe90d079bf247a4e07c2dc50f7d49538f7ec32adbb9d3"
+      "bytes": 12874,
+      "sha256": "5caf3cf152212a740474d52b98db4fafd6d08244e7784ca62fa56f30790807d9"
     },
     {
       "path": "tests/CoreTests/StairConnectionRulesTests.cs",
       "source": "tests/CoreTests/StairConnectionRulesTests.cs",
-      "bytes": 10164,
-      "sha256": "9a1c9b8b07f9bc7ddf29c51c12302244e51d4baa066fc5ecf6a53d940873b9bb"
+      "bytes": 10257,
+      "sha256": "05444e6ba2ca801b7637739930ed75287a2427e58683eeddde23341e51a38f75"
     },
     {
       "path": "tests/CoreTests/StatusViewModelTests.cs",
@@ -3161,8 +3227,8 @@
     {
       "path": "tests/CoreTests/StructuralElementRulesTests.cs",
       "source": "tests/CoreTests/StructuralElementRulesTests.cs",
-      "bytes": 13349,
-      "sha256": "18ee3c7c15c565709511db16c5d540b71f2dcec1eb991b1bb3f750169a322c82"
+      "bytes": 14046,
+      "sha256": "e6cd82229a1f6e4c34ff711371be43e2282c6e07053643112fb48610329d63ac"
     },
     {
       "path": "tests/CoreTests/TitleBlockChangeRulesTests.cs",
@@ -3177,6 +3243,12 @@
       "sha256": "4d30f4b79b1730bcddd96d62521b0372415114ad27c72206792965cdfe385b4a"
     },
     {
+      "path": "tests/CoreTests/VerticalContactBatchTests.cs",
+      "source": "tests/CoreTests/VerticalContactBatchTests.cs",
+      "bytes": 4858,
+      "sha256": "ae89fa80ad1fdf6f96e9cbb1c7e885b76181c9c407c5ffc8b56a17c6c5d8aab9"
+    },
+    {
       "path": "tests/CoreTests/ViewDocumentationUpgradeRulesTests.cs",
       "source": "tests/CoreTests/ViewDocumentationUpgradeRulesTests.cs",
       "bytes": 4830,
@@ -3187,6 +3259,12 @@
       "source": "tests/CoreTests/ViewExportRulesTests.cs",
       "bytes": 3574,
       "sha256": "71f5bfdbeff97f02d390cbf22f384b7561581775a511dee536f57c78b7afef96"
+    },
+    {
+      "path": "tests/CoreTests/ViewRegionInspectRulesTests.cs",
+      "source": "tests/CoreTests/ViewRegionInspectRulesTests.cs",
+      "bytes": 10204,
+      "sha256": "c004f6075a207f9281bf1e6821d06c9190fe4457214c87f774d0b66de80d404f"
     },
     {
       "path": "tests/CoreTests/ViewportLabelRulesTests.cs",
@@ -3201,16 +3279,16 @@
       "sha256": "7a953b2fcae19eac29b359dad5d0f174519d39f685ed5a83f8ae71ad19bae9f6"
     },
     {
-      "path": "tests/CoreTests/ViewRegionInspectRulesTests.cs",
-      "source": "tests/CoreTests/ViewRegionInspectRulesTests.cs",
-      "bytes": 10204,
-      "sha256": "c004f6075a207f9281bf1e6821d06c9190fe4457214c87f774d0b66de80d404f"
-    },
-    {
       "path": "tests/CoreTests/WallFoundationRulesTests.cs",
       "source": "tests/CoreTests/WallFoundationRulesTests.cs",
       "bytes": 2860,
       "sha256": "bbbe6266ee252158da7d77bcf7a132144037e303b14192145ac8f4dd724db657"
+    },
+    {
+      "path": "tests/CoreTests/WallSideContactRulesTests.cs",
+      "source": "tests/CoreTests/WallSideContactRulesTests.cs",
+      "bytes": 6177,
+      "sha256": "ef8cbe9cf8d02e346ca889fd2a9104a2967f5756f735310f987c1573b8e81300"
     },
     {
       "path": "tests/CoreTests/Wave2FlowRulesTests.cs",
@@ -3243,22 +3321,16 @@
       "sha256": "a9ba93c754172186089b983d6bfd363d5f1656d7361ed96c6722c9b78ba18a37"
     },
     {
-      "path": "THIRD_PARTY_NOTICES.md",
-      "source": "THIRD_PARTY_NOTICES.md",
-      "bytes": 25025,
-      "sha256": "697305b10c290616ce778892aaaf63d8f58e52542fa74067f6b5a5d1b9567b17"
+      "path": "third_party/licenses/RevitMCP-MIT.txt",
+      "source": "third_party/licenses/RevitMCP-MIT.txt",
+      "bytes": 1086,
+      "sha256": "a793691b48373ea5526496f5eeca3b154b6304f2ab811eba8809626c4ab394df"
     },
     {
       "path": "third_party/licenses/revit-mcp-next-MIT.txt",
       "source": "third_party/licenses/revit-mcp-next-MIT.txt",
       "bytes": 1088,
       "sha256": "38a55066f1450b184e18efdfb617eb6692fafb4d3e30e832b3ebf6bf5b0956c4"
-    },
-    {
-      "path": "third_party/licenses/RevitMCP-MIT.txt",
-      "source": "third_party/licenses/RevitMCP-MIT.txt",
-      "bytes": 1086,
-      "sha256": "a793691b48373ea5526496f5eeca3b154b6304f2ab811eba8809626c4ab394df"
     },
     {
       "path": "third_party/licenses/rvt-mcp-APACHE-2.0.txt",
@@ -3269,14 +3341,14 @@
     {
       "path": "tools/ApiCompatTool/ApiCompatTool.csproj",
       "source": "tools/ApiCompatTool/ApiCompatTool.csproj",
-      "bytes": 332,
-      "sha256": "cd1bb78981d37daab7a2031e0d071e90643406b3031fbb86353dd3d0ee5a9f6c"
+      "bytes": 342,
+      "sha256": "b49d9f673dc9da6dee6676e898e95fff849919153189bda2b092eb9453d5addb"
     },
     {
       "path": "tools/ApiCompatTool/Program.cs",
       "source": "tools/ApiCompatTool/Program.cs",
-      "bytes": 12584,
-      "sha256": "a03cef2d9a82b95c0925d2fe9323ed08d0688207a64ebbc32f7a8d79edef18ba"
+      "bytes": 12880,
+      "sha256": "9b532dff22a5916cc6195bf9b13143d147e26b1d4cead1c3b542cc40cf4c2682"
     },
     {
       "path": "tools/cad-preflight-readonly.lsp",
@@ -3287,8 +3359,8 @@
     {
       "path": "tools/check-revit-api-compat.mjs",
       "source": "tools/check-revit-api-compat.mjs",
-      "bytes": 3264,
-      "sha256": "b59ca9bd58efa232d9d1bbeb0316e692fbe51d24ad04bb258bbcd3b8e7871a8d"
+      "bytes": 3346,
+      "sha256": "71a012d838dd3e2518be4a92535341689adfbcc4ab9d7d03faa7d2e193cf3886"
     },
     {
       "path": "tools/export-dwg-native.ps1",
@@ -3299,8 +3371,8 @@
     {
       "path": "tools/inspect-cad-preflight.ps1",
       "source": "tools/inspect-cad-preflight.ps1",
-      "bytes": 34913,
-      "sha256": "0c09330a0529ff934c476579e2ce8bdd3b42fefe49c59cf84d79759d9f1d1f7b"
+      "bytes": 35414,
+      "sha256": "cf0003f3f761f857d8a7b023d76806633f9e4e7b00efab5cb04c27f0f375ad9e"
     },
     {
       "path": "tools/native-dwg-readonly.lsp",
@@ -3311,8 +3383,14 @@
     {
       "path": "tools/qa-static-gates.mjs",
       "source": "tools/qa-static-gates.mjs",
-      "bytes": 13959,
-      "sha256": "79e5909472a7fb7fabdaa5f85c6a8955d602797f390f3be214f34f67c3ab87e9"
+      "bytes": 14281,
+      "sha256": "481013f6695f12d37243200def024d697d0bd68d84cce7d294baa20d696a8f6b"
+    },
+    {
+      "path": "tools/revit-kernel-arbitration-checks.mjs",
+      "source": "tools/revit-kernel-arbitration-checks.mjs",
+      "bytes": 11209,
+      "sha256": "ab43004d55c817491c3ab2c43f3b77fde026f47acf1fc338a9a43f6eb6a71266"
     },
     {
       "path": "tools/tests/native-dwg-export.test.mjs",
@@ -3321,22 +3399,28 @@
       "sha256": "5d3ba4da1e97aced382cc8d4f1f15e1772b5d9a5b02dd7bcffc357d7e272bddc"
     },
     {
+      "path": "tools/tests/revit-kernel-arbitration-checks.test.mjs",
+      "source": "tools/tests/revit-kernel-arbitration-checks.test.mjs",
+      "bytes": 9464,
+      "sha256": "a466b20ff55d108ecf54a06574f5ff71f0b439d6d15c282bd5c6045b01d21be4"
+    },
+    {
       "path": "tools/verify-clean-coldstart.mjs",
       "source": "tools/verify-clean-coldstart.mjs",
-      "bytes": 15098,
-      "sha256": "a157d30a45e49d9eba5a41a4b6b35468fe4590433386e387f8cae21856df41c9"
+      "bytes": 15404,
+      "sha256": "6a03d512da00139f9f2626197be1d34dc931a1afbb380e6bc936bd88239272f7"
     },
     {
       "path": "tools/verify-revit-kernel-arbitration.mjs",
       "source": "tools/verify-revit-kernel-arbitration.mjs",
-      "bytes": 19422,
-      "sha256": "980db70b22e81512ba7805c368c523579c605ffd2b7ac87cf999dece6ded15c7"
+      "bytes": 15800,
+      "sha256": "6207462e98edb842267ee33aed2cf54f10c88b67c0fb3d68534c3755db3fd12a"
     },
     {
       "path": "v27-hotload/HotHostApp.cs",
       "source": "v27-hotload/HotHostApp.cs",
-      "bytes": 19156,
-      "sha256": "cd7a2a520699c4bde6891040834ddea4d00154595d7373d0f9d3966aaf3e228d"
+      "bytes": 18851,
+      "sha256": "31506f0c8911eac7112f26c4642faafe6fa23be7a1adc45c4decbbec31027ada"
     },
     {
       "path": "v27-hotload/RevitAutoV27.HotHost.csproj",
@@ -3383,8 +3467,8 @@
     {
       "path": "v27/App.cs",
       "source": "v27/App.cs",
-      "bytes": 13141,
-      "sha256": "64d08f6e18cfe1128eebcab5684756b9c140a85e171862e5b7932b4a2f027c0a"
+      "bytes": 12906,
+      "sha256": "fa89214d6f3e13c5c11ed7e7e0249047bc051eaaf6a4146cc8807a3045dac094"
     },
     {
       "path": "v27/ArchitecturalGeometryAuditRules.cs",
@@ -3395,8 +3479,8 @@
     {
       "path": "v27/ArchitecturalGeometryAuditService.cs",
       "source": "v27/ArchitecturalGeometryAuditService.cs",
-      "bytes": 67172,
-      "sha256": "5c3b89023e0eb45752fcf1014c807b0c13e30b8533a9543143901ee4f86a57b2"
+      "bytes": 68295,
+      "sha256": "ece9547c73167c2877ba09aa58731dcbbd6e345d9e80fcca93aa4d91f3bd3e42"
     },
     {
       "path": "v27/ArchitectureFinishAndSiteRules.cs",
@@ -3407,8 +3491,8 @@
     {
       "path": "v27/ArchitectureFinishAndSiteService.cs",
       "source": "v27/ArchitectureFinishAndSiteService.cs",
-      "bytes": 30855,
-      "sha256": "c191443f06713c6800d3a2f7e01b72279d7ea469c4d2f29497b852c875f438c7"
+      "bytes": 31411,
+      "sha256": "052913d4cbbb81a4276bd69ac932307f3b8f74b5853f52c004daaeb72da14d05"
     },
     {
       "path": "v27/ArchitecturePlacementReadbackRules.cs",
@@ -3419,14 +3503,14 @@
     {
       "path": "v27/ArchitecturePrimaryReadbackRules.cs",
       "source": "v27/ArchitecturePrimaryReadbackRules.cs",
-      "bytes": 27941,
-      "sha256": "aeb21a0a47b287fb185f3b5bad5fc729afd9080a63cf07cd1e51d1347e182a4a"
+      "bytes": 28415,
+      "sha256": "f3beb15ef926202a88bb897b15ac02201b3c7694eeafe78223efa72df4d47f7b"
     },
     {
       "path": "v27/ArchitecturePrimaryReadbackService.cs",
       "source": "v27/ArchitecturePrimaryReadbackService.cs",
-      "bytes": 22314,
-      "sha256": "a17f837e152a2b4f78bfd5cdf1597a7778a65f6312e592af8b94cf42c8c5d7df"
+      "bytes": 22315,
+      "sha256": "2d4a47b703c38e4d040e12d6f811b567a18c98ed5d592519bbbdcf276887bc12"
     },
     {
       "path": "v27/ArchitectureRules.cs",
@@ -3479,8 +3563,8 @@
     {
       "path": "v27/BimDrawingOperations.cs",
       "source": "v27/BimDrawingOperations.cs",
-      "bytes": 28959,
-      "sha256": "e8b186304d65bd982b75d2667b1cd6cd6e057ce24d36d0b617c43dae6bcfa6f9"
+      "bytes": 29425,
+      "sha256": "a5a4dab0df66066bb79d1b0d0171ee27790531428b83dea90006c1c258bf8861"
     },
     {
       "path": "v27/BimGovernanceRules.cs",
@@ -3491,8 +3575,8 @@
     {
       "path": "v27/BimGovernanceService.cs",
       "source": "v27/BimGovernanceService.cs",
-      "bytes": 13452,
-      "sha256": "5ba6d938fb6a9e41474ece8c64ca9feacc4d5eb0af5a84b4b898ce6421ead017"
+      "bytes": 13652,
+      "sha256": "8a2c705a056a2175b5ec7836b45231a02f976ffcefe3fb0a41ee65d92a7e6578"
     },
     {
       "path": "v27/BimOperationRules.cs",
@@ -3503,8 +3587,8 @@
     {
       "path": "v27/BimParameterOperations.cs",
       "source": "v27/BimParameterOperations.cs",
-      "bytes": 12167,
-      "sha256": "2d81bc72dcfc78d81f37da5809e54348000c0b8a57101c82bbf5e717dff79fcc"
+      "bytes": 12369,
+      "sha256": "6d2719568835f6792d9d86a8459fc9ec703de4f7488519e02bc661d4c37af0f2"
     },
     {
       "path": "v27/BimParameterRules.cs",
@@ -3515,8 +3599,8 @@
     {
       "path": "v27/BimVisualOperations.cs",
       "source": "v27/BimVisualOperations.cs",
-      "bytes": 16410,
-      "sha256": "1bd5fc4dae6186c7ada407c4ed981bd4d08000c7acd01e0a58dc8fcdd4885f89"
+      "bytes": 16669,
+      "sha256": "f4c3313d9b32fbf6524aa1e0c016b105382b0d95db24394bf421a5087353125f"
     },
     {
       "path": "v27/BimVisualRules.cs",
@@ -3527,8 +3611,8 @@
     {
       "path": "v27/BimWorksets.cs",
       "source": "v27/BimWorksets.cs",
-      "bytes": 8049,
-      "sha256": "20053180d183fd7b41d025059129a6d3f791472bbd6381ae16fa53ae81135221"
+      "bytes": 8195,
+      "sha256": "f24ae4a9fd2dbde35f28e052bda4fc4919d6c40a25f7f5e2b7938c9f2e01d757"
     },
     {
       "path": "v27/BimWorksetsRules.cs",
@@ -3545,8 +3629,8 @@
     {
       "path": "v27/BoqExtractService.cs",
       "source": "v27/BoqExtractService.cs",
-      "bytes": 30000,
-      "sha256": "6fe938401a7e17ef6f9127cca0afd51935d98cb2fcbb48c2bdad39985d7c06d7"
+      "bytes": 30625,
+      "sha256": "821b60e6b15f2786ba9b6e850f0311ff40b30ba26df861aa1f118dd5db57694c"
     },
     {
       "path": "v27/BridgeInstanceRules.cs",
@@ -3581,8 +3665,8 @@
     {
       "path": "v27/CadTraceIndexService.cs",
       "source": "v27/CadTraceIndexService.cs",
-      "bytes": 4272,
-      "sha256": "e90fb541bd0225afb510ade91adf66dc5bee42e3c41d670d0183d2a3a6cdfe81"
+      "bytes": 4384,
+      "sha256": "273c904902ad54973991d1040a8583c7e2fb0467488ea7371b767a9376542853"
     },
     {
       "path": "v27/CadWallEndOverlapRules.cs",
@@ -3629,20 +3713,20 @@
     {
       "path": "v27/CollisionCheckService.cs",
       "source": "v27/CollisionCheckService.cs",
-      "bytes": 56390,
-      "sha256": "0e94abba117da2f0f5f4f7ee97e5d648fad9a8d95667450c229477eca3573d95"
+      "bytes": 57252,
+      "sha256": "90ee6ae288a5c3fb1fc62aa1d3067fbd883751a88cf337e938c306f0ec741417"
     },
     {
       "path": "v27/CompletenessAuditRules.cs",
       "source": "v27/CompletenessAuditRules.cs",
-      "bytes": 30493,
-      "sha256": "9ee253f8822e242734e4a145f1148403d6eafda305efe479d22312d943777e56"
+      "bytes": 36703,
+      "sha256": "212558f9f73f1aff0566058b0da948c5a66062ab92f7f9c666cdd57855bf282f"
     },
     {
       "path": "v27/CompletenessAuditService.cs",
       "source": "v27/CompletenessAuditService.cs",
-      "bytes": 31870,
-      "sha256": "942aec09cf720b5b3957dcc8ea6bdcea7e0c5e59839ff8793402acf33fe92814"
+      "bytes": 36657,
+      "sha256": "b35d0e3db6a8375cc3fed304cc7db55ff869683862d1c8666cfb04869070d477"
     },
     {
       "path": "v27/ConfigurePipeTypeRules.cs",
@@ -3661,6 +3745,12 @@
       "source": "v27/ConnectDuctTerminalBranchService.cs",
       "bytes": 12375,
       "sha256": "6b82171f01a5ae5c7bd887c215d1cc66be4709f11331dfdbd82f431d43f90c13"
+    },
+    {
+      "path": "v27/ConnectWallHydrantBranchService.cs",
+      "source": "v27/ConnectWallHydrantBranchService.cs",
+      "bytes": 24991,
+      "sha256": "340d809a2e3d3ec9abde4c13ff2e7c68e5b49fb9d9ec6c83add4a75faf8d096c"
     },
     {
       "path": "v27/ConnectedTrayMainInsert.cs",
@@ -3699,12 +3789,6 @@
       "sha256": "423d3f4f7f03585c2a7060b40dd73f200e2a813e1139dae8610cbec3da4c59d2"
     },
     {
-      "path": "v27/ConnectWallHydrantBranchService.cs",
-      "source": "v27/ConnectWallHydrantBranchService.cs",
-      "bytes": 24991,
-      "sha256": "340d809a2e3d3ec9abde4c13ff2e7c68e5b49fb9d9ec6c83add4a75faf8d096c"
-    },
-    {
       "path": "v27/CooperativeBudgetRules.cs",
       "source": "v27/CooperativeBudgetRules.cs",
       "bytes": 7602,
@@ -3719,14 +3803,14 @@
     {
       "path": "v27/CoordinationDevicePlacementService.cs",
       "source": "v27/CoordinationDevicePlacementService.cs",
-      "bytes": 62200,
-      "sha256": "6a7b71a52a912d290a9365ffd6ae0e8074c80fa05fa89bf4a56def8e763d00b3"
+      "bytes": 62651,
+      "sha256": "e7d7356baf9c87b968572aee604b1b60ffff0f635db0fcba6e03cc09be7899cc"
     },
     {
       "path": "v27/CoordinationLightingFamilyPrototype.cs",
       "source": "v27/CoordinationLightingFamilyPrototype.cs",
-      "bytes": 6038,
-      "sha256": "5a98ee290f6b77f8d4ff58c1f15d85be6f78ea3cb157212f473081508ed829c1"
+      "bytes": 6129,
+      "sha256": "6e69f312f970824659304a4028e20d68fbb9fbb092a14d3fa9b02f2fee603a9b"
     },
     {
       "path": "v27/CoordinationRoutingRules.cs",
@@ -3743,8 +3827,8 @@
     {
       "path": "v27/CurtainAndRailingService.cs",
       "source": "v27/CurtainAndRailingService.cs",
-      "bytes": 20461,
-      "sha256": "51b4fea579d2f79a17051b82f6f2d9d180d4c15ae54fd2c7fb2e542bb8f0741e"
+      "bytes": 20819,
+      "sha256": "e826c70312292793917c2271830ff9df23f6331a64b319c27d9bbf038e20c523"
     },
     {
       "path": "v27/CurtainGridEditRules.cs",
@@ -3755,8 +3839,8 @@
     {
       "path": "v27/CurtainGridEditService.cs",
       "source": "v27/CurtainGridEditService.cs",
-      "bytes": 12145,
-      "sha256": "83ef46b773661caa5d5fe32525e044ff2169813e7d5d839a7bbfb23a4ba619ec"
+      "bytes": 12384,
+      "sha256": "acace5974b732c87c16f948c6d1486bfe1262b5d1d075f9568e15b73c01576b0"
     },
     {
       "path": "v27/DatumBubbleRules.cs",
@@ -3773,14 +3857,8 @@
     {
       "path": "v27/DatumLayoutEvidenceService.cs",
       "source": "v27/DatumLayoutEvidenceService.cs",
-      "bytes": 4997,
-      "sha256": "60727d4c166729ed22c1b751c3f4a6ef8e2297f7d4543cedac7821e0463ce66e"
-    },
-    {
-      "path": "v27/deployment.ps1",
-      "source": "v27/deployment.ps1",
-      "bytes": 18677,
-      "sha256": "551993f902451539add6f483aad4968e8a9b8cf2fb8cc1e97b16efbae5433463"
+      "bytes": 5079,
+      "sha256": "2b32abafd55852e751d1851c3b8449424fc16ff6c73b646dcbc0ed0f137f301a"
     },
     {
       "path": "v27/DimensionCreationReadbackRules.cs",
@@ -3795,42 +3873,6 @@
       "sha256": "7a2c24be044833aa29f0a8fa7e72a77202ade2ae43218d7f06359b2c29bc58d3"
     },
     {
-      "path": "v27/DocumentationAdvancedRules.cs",
-      "source": "v27/DocumentationAdvancedRules.cs",
-      "bytes": 8622,
-      "sha256": "5e5fd7f3c7bc28a5328b1474477a1414f49e51a7b51dbc5465797626d234ddfe"
-    },
-    {
-      "path": "v27/DocumentationAdvancedService.cs",
-      "source": "v27/DocumentationAdvancedService.cs",
-      "bytes": 13402,
-      "sha256": "d8d5a55f5f5b9c2b8ad9f772b5cd863ef149fdeb3cbdc7435e69bd9094e2954d"
-    },
-    {
-      "path": "v27/DocumentationCreationReadbackRules.cs",
-      "source": "v27/DocumentationCreationReadbackRules.cs",
-      "bytes": 8769,
-      "sha256": "f5066ea98562efed666a74f1871c1ad4dc773384029338f807d41e573602cd10"
-    },
-    {
-      "path": "v27/DocumentationCreationReadbackService.cs",
-      "source": "v27/DocumentationCreationReadbackService.cs",
-      "bytes": 14618,
-      "sha256": "481e8d5d30ba34ee6eed6d857954edb96ecb4b0d678cd733e50bd5a06b94c76b"
-    },
-    {
-      "path": "v27/DocumentationMetadataReadbackRules.cs",
-      "source": "v27/DocumentationMetadataReadbackRules.cs",
-      "bytes": 1348,
-      "sha256": "e1bec6c8afeb83d35dfce8c8fe008332c7ded7dadec7e858d5c805401ec43e10"
-    },
-    {
-      "path": "v27/DocumentationReadbackRules.cs",
-      "source": "v27/DocumentationReadbackRules.cs",
-      "bytes": 2054,
-      "sha256": "e438c6d6727cbbc2ba68ef88959f993a340d4310146c34777fd97773120c2537"
-    },
-    {
       "path": "v27/DocumentBatchRules.cs",
       "source": "v27/DocumentBatchRules.cs",
       "bytes": 8459,
@@ -3839,8 +3881,8 @@
     {
       "path": "v27/DocumentBatchService.cs",
       "source": "v27/DocumentBatchService.cs",
-      "bytes": 9763,
-      "sha256": "3cbbac54d53a7eb26e7d8aef918875a61053d86ab112e5ecdb1695bb4a4fd2b7"
+      "bytes": 10014,
+      "sha256": "049ae48fb9b6d48ed26edee5c2ddcf3da60302e2a234dd9d3380214fbbe2edfc"
     },
     {
       "path": "v27/DocumentChangeJournal.cs",
@@ -3881,8 +3923,8 @@
     {
       "path": "v27/DocumentSessionRegistry.cs",
       "source": "v27/DocumentSessionRegistry.cs",
-      "bytes": 1787,
-      "sha256": "32094e3bbea5f1c162e64e3b87949aac50aae5784e55ca3b5a3766b500eadc62"
+      "bytes": 1833,
+      "sha256": "8c45e732ff5fe481e2ba86e818843a28c75c7a68f8ea89da765e996d26ff2905"
     },
     {
       "path": "v27/DocumentVersionDiffRules.cs",
@@ -3895,6 +3937,42 @@
       "source": "v27/DocumentVersionDiffService.cs",
       "bytes": 5384,
       "sha256": "f7cc7ddad28cf3d86c3180d8b5e282b547e3b87ebab30754b07c47ff459b9809"
+    },
+    {
+      "path": "v27/DocumentationAdvancedRules.cs",
+      "source": "v27/DocumentationAdvancedRules.cs",
+      "bytes": 8622,
+      "sha256": "5e5fd7f3c7bc28a5328b1474477a1414f49e51a7b51dbc5465797626d234ddfe"
+    },
+    {
+      "path": "v27/DocumentationAdvancedService.cs",
+      "source": "v27/DocumentationAdvancedService.cs",
+      "bytes": 13688,
+      "sha256": "3ec894d099a9056aa4e8bbac7996917c835e3bceacd8336826227cb3ac37541a"
+    },
+    {
+      "path": "v27/DocumentationCreationReadbackRules.cs",
+      "source": "v27/DocumentationCreationReadbackRules.cs",
+      "bytes": 8769,
+      "sha256": "f5066ea98562efed666a74f1871c1ad4dc773384029338f807d41e573602cd10"
+    },
+    {
+      "path": "v27/DocumentationCreationReadbackService.cs",
+      "source": "v27/DocumentationCreationReadbackService.cs",
+      "bytes": 14897,
+      "sha256": "357807e88e7040221799d78fd1922eaeb80823582c5b04c424b68fb4355a5d52"
+    },
+    {
+      "path": "v27/DocumentationMetadataReadbackRules.cs",
+      "source": "v27/DocumentationMetadataReadbackRules.cs",
+      "bytes": 1348,
+      "sha256": "e1bec6c8afeb83d35dfce8c8fe008332c7ded7dadec7e858d5c805401ec43e10"
+    },
+    {
+      "path": "v27/DocumentationReadbackRules.cs",
+      "source": "v27/DocumentationReadbackRules.cs",
+      "bytes": 2054,
+      "sha256": "e438c6d6727cbbc2ba68ef88959f993a340d4310146c34777fd97773120c2537"
     },
     {
       "path": "v27/DomesticColdRouteGuard.cs",
@@ -3923,8 +4001,8 @@
     {
       "path": "v27/Drawing040Source.cs",
       "source": "v27/Drawing040Source.cs",
-      "bytes": 18592,
-      "sha256": "c38f4bd06a6ffb06bd82fad76db21a07ed6a0c32113c13d69c45be84b71807a9"
+      "bytes": 18623,
+      "sha256": "d7aa5b82cfe77c0535ad93753294e0bb473c4f38226b81e654c514d59513a30e"
     },
     {
       "path": "v27/DrawingPlacementRules.cs",
@@ -3941,8 +4019,8 @@
     {
       "path": "v27/DuctFacePlacementService.cs",
       "source": "v27/DuctFacePlacementService.cs",
-      "bytes": 5553,
-      "sha256": "a8f1175815382c1984412d0f53f25578c6c20ae735a2867cdfe76ced1060d487"
+      "bytes": 5646,
+      "sha256": "0a5bbe034f3e6b6d158f4b82da05f2dca4b5ea33046485290819f9b287c8e9ff"
     },
     {
       "path": "v27/ElectricalAuditRules.cs",
@@ -3953,8 +4031,8 @@
     {
       "path": "v27/ElectricalAuditService.cs",
       "source": "v27/ElectricalAuditService.cs",
-      "bytes": 9630,
-      "sha256": "ac6d9960428a3f1ebb5e8d6c4d045e14dbb993a84c207f0191d6bd079d0ce70c"
+      "bytes": 9743,
+      "sha256": "50666035b6b9634589808e78bb3e7bbe78321afc758e9f6720207cb9fd89071e"
     },
     {
       "path": "v27/ElectricalRunRules.cs",
@@ -4049,8 +4127,8 @@
     {
       "path": "v27/ExternalFamilyMetadataService.cs",
       "source": "v27/ExternalFamilyMetadataService.cs",
-      "bytes": 63384,
-      "sha256": "420ea0335f67be9dab3def31651988105c35ba82de69f54a5beecde06edaf149"
+      "bytes": 64211,
+      "sha256": "d90fb3e647359fd29a23367f187e7155f137fd8b43981e20e52f05158f695e9a"
     },
     {
       "path": "v27/FacadeCatalogService.cs",
@@ -4061,8 +4139,8 @@
     {
       "path": "v27/FailurePolicyRules.cs",
       "source": "v27/FailurePolicyRules.cs",
-      "bytes": 4649,
-      "sha256": "7493e297b51c9354d3ef0e0e78cf44975aa82f911dcfe8d0b203bbced1419461"
+      "bytes": 4762,
+      "sha256": "b9abd84f30fe4f0636815610e59774ead829e748cdc968f2a94434d299cca604"
     },
     {
       "path": "v27/FamilyCatalogSnapshot.cs",
@@ -4073,8 +4151,8 @@
     {
       "path": "v27/FamilyDatumService.cs",
       "source": "v27/FamilyDatumService.cs",
-      "bytes": 23534,
-      "sha256": "0aefd1d4970309374ed8da2b59af9843da782131cabd76d7884bcaca041896e4"
+      "bytes": 23998,
+      "sha256": "f1b2d2dab18c327f35cf8e924e72e10a2028432059eed08d29b32eef39e25299"
     },
     {
       "path": "v27/FamilyEditRules.cs",
@@ -4085,8 +4163,8 @@
     {
       "path": "v27/FamilyEditService.cs",
       "source": "v27/FamilyEditService.cs",
-      "bytes": 12058,
-      "sha256": "3a7318ecf61d357caa8501fdbd6cdacc2aa750c3a04f11516f4f13aaf3d7edbf"
+      "bytes": 12347,
+      "sha256": "0dc79a5d3ed32101b13cb5ee46796a1bc085650750575ebc0d82281ef110de0a"
     },
     {
       "path": "v27/FamilyHostGeometryRules.cs",
@@ -4127,8 +4205,8 @@
     {
       "path": "v27/FederationAndCoordService.cs",
       "source": "v27/FederationAndCoordService.cs",
-      "bytes": 13352,
-      "sha256": "907b8661d8a6bdc4231d6956d0987de10b3d82d75067ecc493e686ddfe75ef8d"
+      "bytes": 13623,
+      "sha256": "058ab169acf31cf58e2f794204598303e4890e629350a8d390be4e628d74a2a6"
     },
     {
       "path": "v27/FittingConnectionReadbackRules.cs",
@@ -4143,6 +4221,18 @@
       "sha256": "19eb80b45a31de64f54a801b0cb93b485e40f21a8f7fca4d77cbf597bfc73305"
     },
     {
+      "path": "v27/FloorProfileRepairRules.cs",
+      "source": "v27/FloorProfileRepairRules.cs",
+      "bytes": 14681,
+      "sha256": "d3b1585afb3ed8de791972c0368403b29c4efd1ec0013c8b2f0249974dbd689e"
+    },
+    {
+      "path": "v27/FloorProfileRepairService.cs",
+      "source": "v27/FloorProfileRepairService.cs",
+      "bytes": 67215,
+      "sha256": "85a6fb546f7d6835a31c590ef4a5a1a198f2875ea2b89660abf3269f8b28bc14"
+    },
+    {
       "path": "v27/FlowDirectionDiagnostic.cs",
       "source": "v27/FlowDirectionDiagnostic.cs",
       "bytes": 7319,
@@ -4151,8 +4241,8 @@
     {
       "path": "v27/FlushTerminalFamilyService.cs",
       "source": "v27/FlushTerminalFamilyService.cs",
-      "bytes": 9536,
-      "sha256": "dd989be0b53337aeae65a1e39e1d453ab9014a470463150d30d4c0d864f18de1"
+      "bytes": 9684,
+      "sha256": "e0bdf6717c9048cf45153e8b77387c22637b1e64e43ab002d07a255a67b7be67"
     },
     {
       "path": "v27/FramingAndDetailingOpsRules.cs",
@@ -4163,8 +4253,8 @@
     {
       "path": "v27/FramingAndDetailingOpsService.cs",
       "source": "v27/FramingAndDetailingOpsService.cs",
-      "bytes": 26218,
-      "sha256": "0df066f5932d51a1278e17004a00a688dc8aa9a10ebfe96f4e0d0c94c1b4c643"
+      "bytes": 26716,
+      "sha256": "75a0a87ab5da8e3069d699874e6c8650eb2df32b7ea4dc75d1a7240311b0cfb7"
     },
     {
       "path": "v27/GeometryCutAndJoinRules.cs",
@@ -4229,8 +4319,8 @@
     {
       "path": "v27/HorizunInspiredOpsService.cs",
       "source": "v27/HorizunInspiredOpsService.cs",
-      "bytes": 27043,
-      "sha256": "5267745ad8ea9621705c25fb8de82c526ebbcd5218db13219aa179b4b225270d"
+      "bytes": 27632,
+      "sha256": "adf44f7e1c729c67c9b63257fb8915dfce2f834358779fabf431bfa2186092a8"
     },
     {
       "path": "v27/HostedOpeningTypeChangeService.cs",
@@ -4247,8 +4337,8 @@
     {
       "path": "v27/HouseGenerationService.cs",
       "source": "v27/HouseGenerationService.cs",
-      "bytes": 4817,
-      "sha256": "9d72144e6ad9f41bf62d0bcb05a97c8efbcc421e5d6fa7b8d108bf64c6495f4c"
+      "bytes": 4917,
+      "sha256": "ffdae7bca7471fb7436d1fb2af564658d7e07fe8db81777b07f64f39983ce54d"
     },
     {
       "path": "v27/IfcExportRules.cs",
@@ -4265,14 +4355,26 @@
     {
       "path": "v27/Infrastructure.cs",
       "source": "v27/Infrastructure.cs",
-      "bytes": 20459,
-      "sha256": "0e25b427c0fbbb68f26ced4d20bb00ace4c3143ecbb9fb3d8e9f90c9a69204f4"
+      "bytes": 20874,
+      "sha256": "22af4df64b1553b73bb3912563c9eb19c8229e4acc44d7b0dd4ac2fb6ba9ba78"
     },
     {
       "path": "v27/InlineAccessoryFamilyService.cs",
       "source": "v27/InlineAccessoryFamilyService.cs",
-      "bytes": 13816,
-      "sha256": "62581a9ce8ce612d97b52783bbcfbeb52decd37c830fb13535a58d4567b6c80a"
+      "bytes": 14033,
+      "sha256": "d9d9734bfb945e3d24d8998857f4f8931b5305b26a3531ad05554fe80be1956f"
+    },
+    {
+      "path": "v27/IsolatedWallEndProbe.cs",
+      "source": "v27/IsolatedWallEndProbe.cs",
+      "bytes": 24277,
+      "sha256": "d128832cf4c6527018895d360a92380425adf396a7b072ee6a5bc3fa56bc3a88"
+    },
+    {
+      "path": "v27/IsolatedWallEndProbeRules.cs",
+      "source": "v27/IsolatedWallEndProbeRules.cs",
+      "bytes": 1364,
+      "sha256": "399946deb5bfc2f89b28a1ad862e5c5cd9d825d601795df2e463713072258bb3"
     },
     {
       "path": "v27/LegendGenerationRules.cs",
@@ -4319,8 +4421,8 @@
     {
       "path": "v27/LinksReadService.cs",
       "source": "v27/LinksReadService.cs",
-      "bytes": 18802,
-      "sha256": "ca93838b289c17247e11334286b2cab5bd1f19484aca5acd9f8f76b7c6156f8d"
+      "bytes": 19256,
+      "sha256": "54a706dd377b632d8c8fe0864da1cd27f1ba7ce428869768fc7ee13e0a2c36a8"
     },
     {
       "path": "v27/MaterialCreationRules.cs",
@@ -4355,8 +4457,8 @@
     {
       "path": "v27/MepAdvancedRoutingService.cs",
       "source": "v27/MepAdvancedRoutingService.cs",
-      "bytes": 32370,
-      "sha256": "6128cf08b4fee1720135f2d253cece4d9cf4f3c515ac214b8da182538dd8e123"
+      "bytes": 32928,
+      "sha256": "3fb7cdfef7fb920a0abc74f6f0aae816a2144330a71f49ba81ab90eabe9903c5"
     },
     {
       "path": "v27/MepConnectionInputRules.cs",
@@ -4373,8 +4475,8 @@
     {
       "path": "v27/MepCoordinationExecutionGuard.cs",
       "source": "v27/MepCoordinationExecutionGuard.cs",
-      "bytes": 17866,
-      "sha256": "870730543f8bf8ee000b91662589948803570c9e0ef3ddaa2708d1f4160bf9f2"
+      "bytes": 17898,
+      "sha256": "dfdebd4d5a55d64f44f57c8dfbd60fc9b21c1afffdd23b8bc509cb92b513a6f8"
     },
     {
       "path": "v27/MepCoordinationExecutionRules.cs",
@@ -4481,8 +4583,8 @@
     {
       "path": "v27/MepPenetrationSleevesService.cs",
       "source": "v27/MepPenetrationSleevesService.cs",
-      "bytes": 38634,
-      "sha256": "6e53e0ff9ae50052cc2459d5ceaba656a8857c5db7b9c1aff8ed9033b90409ed"
+      "bytes": 39144,
+      "sha256": "c8986fdc436d66d867d27cca8c6b124fd40cc7af03ac4885d8a3f5c52b7b7a3a"
     },
     {
       "path": "v27/MepRouteTransactionGate.cs",
@@ -4527,18 +4629,6 @@
       "sha256": "d58b8a215c137095be6e635561eb1528337298b95d1b01a57665a1877a5b0319"
     },
     {
-      "path": "v27/MepSystemsAndSpacesRules.cs",
-      "source": "v27/MepSystemsAndSpacesRules.cs",
-      "bytes": 5320,
-      "sha256": "82c62457c1cc595693aead0cbc67f688952de72408b7a71cb8d9baa77ab4a54d"
-    },
-    {
-      "path": "v27/MepSystemsAndSpacesService.cs",
-      "source": "v27/MepSystemsAndSpacesService.cs",
-      "bytes": 13539,
-      "sha256": "f877fe829286b80e36e0ed9b1bb8900a74940965ef9d6242490349e3e5c820a1"
-    },
-    {
       "path": "v27/MepSystemTypeConfigRules.cs",
       "source": "v27/MepSystemTypeConfigRules.cs",
       "bytes": 4703,
@@ -4551,16 +4641,28 @@
       "sha256": "4cdda85822f8d02c820c01802a3de4d16091b1e52cb28bb0cb846a7091154fb4"
     },
     {
+      "path": "v27/MepSystemsAndSpacesRules.cs",
+      "source": "v27/MepSystemsAndSpacesRules.cs",
+      "bytes": 5320,
+      "sha256": "82c62457c1cc595693aead0cbc67f688952de72408b7a71cb8d9baa77ab4a54d"
+    },
+    {
+      "path": "v27/MepSystemsAndSpacesService.cs",
+      "source": "v27/MepSystemsAndSpacesService.cs",
+      "bytes": 13539,
+      "sha256": "f877fe829286b80e36e0ed9b1bb8900a74940965ef9d6242490349e3e5c820a1"
+    },
+    {
       "path": "v27/MepTrayReshapeService.cs",
       "source": "v27/MepTrayReshapeService.cs",
-      "bytes": 23380,
-      "sha256": "23b0c1f57238483a8138eaf7a3664479aa57d30f4cb732f69663d83f469124be"
+      "bytes": 23382,
+      "sha256": "46a4e6ecba79dff36e5520d0a6933be9da8270acbda6582ae7afc6f4dea154db"
     },
     {
       "path": "v27/MixedTrayTeeFamilyService.cs",
       "source": "v27/MixedTrayTeeFamilyService.cs",
-      "bytes": 8112,
-      "sha256": "601be3afb74c859ff93fc45e24fc0b44c0ddd4f554d92081f46b0c21ab312e48"
+      "bytes": 8223,
+      "sha256": "b65c5f5403a51d136383bf6fc6fb386c28be0278f3dd401d52646eb435c8ce58"
     },
     {
       "path": "v27/MixedTrayTeeRouteService.cs",
@@ -4577,14 +4679,14 @@
     {
       "path": "v27/ModalDialogPolicyRules.cs",
       "source": "v27/ModalDialogPolicyRules.cs",
-      "bytes": 7528,
-      "sha256": "1c52c1fa543a51729414850427a5476105918d2623577e69b8e7038fcb637004"
+      "bytes": 7692,
+      "sha256": "47ffbf251f789e1308d87f6e237a354f9ade04687e40c9723e51ca0f42aa2fa4"
     },
     {
       "path": "v27/ModalDialogPolicyService.cs",
       "source": "v27/ModalDialogPolicyService.cs",
-      "bytes": 3022,
-      "sha256": "854c1f93ed0890d6ec479bbefc909633d015d1954714d50a6e269240f857d7f2"
+      "bytes": 3096,
+      "sha256": "dd6a86f40b8fa8b8ebd7d86254974ef0a268d4303ee97dd96c4e9c67a3056163"
     },
     {
       "path": "v27/ModelAuditScope.cs",
@@ -4595,26 +4697,8 @@
     {
       "path": "v27/ModelExecutor.cs",
       "source": "v27/ModelExecutor.cs",
-      "bytes": 179406,
-      "sha256": "018bb85f900dc97e351a5d2e811ac8f4791ed79fac35207d50f159e647057664"
-    },
-    {
-      "path": "v27/ModelingKickoff.cs",
-      "source": "v27/ModelingKickoff.cs",
-      "bytes": 6233,
-      "sha256": "fd615d9afca6328b6aa587c98ddbc6bc32dce2b9221cf036fda418218fac0075"
-    },
-    {
-      "path": "v27/ModelingKickoffService.cs",
-      "source": "v27/ModelingKickoffService.cs",
-      "bytes": 2972,
-      "sha256": "b255f1f878bc490f63f97549e9661531723d0500107fbf827daeaac5dca140f7"
-    },
-    {
-      "path": "v27/ModelingModePreference.cs",
-      "source": "v27/ModelingModePreference.cs",
-      "bytes": 2035,
-      "sha256": "f316fe686b53390e7e5442501cceb334f4d82b110755dcf0d5ea2832163d9a8a"
+      "bytes": 177798,
+      "sha256": "8e3005eaea259aa0ba438354f415fe7e0168f2c37b1e1e6404c35f452942eb20"
     },
     {
       "path": "v27/ModelOutlierService.cs",
@@ -4631,14 +4715,32 @@
     {
       "path": "v27/ModelRelationsAndMeasureService.cs",
       "source": "v27/ModelRelationsAndMeasureService.cs",
-      "bytes": 15102,
-      "sha256": "dd6633204cdab39a25e009d890ab38e774745567cf8b0d777452f6d5583a75c5"
+      "bytes": 15473,
+      "sha256": "f9c1644b15ea6e61a5963b0ac9457ea9e80c7974d28e015102382234c2dd6c82"
     },
     {
       "path": "v27/ModelWarningSummary.cs",
       "source": "v27/ModelWarningSummary.cs",
       "bytes": 2090,
       "sha256": "c3e64bba9a120f9f463899b1d1eff3850cc4bee4924ccd7ba11e38f7e7895a01"
+    },
+    {
+      "path": "v27/ModelingKickoff.cs",
+      "source": "v27/ModelingKickoff.cs",
+      "bytes": 6347,
+      "sha256": "5759e21e908f6d0d82572be7de773a0193830484142e102a3a28cd6665289a91"
+    },
+    {
+      "path": "v27/ModelingKickoffService.cs",
+      "source": "v27/ModelingKickoffService.cs",
+      "bytes": 2972,
+      "sha256": "b255f1f878bc490f63f97549e9661531723d0500107fbf827daeaac5dca140f7"
+    },
+    {
+      "path": "v27/ModelingModePreference.cs",
+      "source": "v27/ModelingModePreference.cs",
+      "bytes": 2035,
+      "sha256": "f316fe686b53390e7e5442501cceb334f4d82b110755dcf0d5ea2832163d9a8a"
     },
     {
       "path": "v27/MultiportFittingReadbackRules.cs",
@@ -4661,20 +4763,20 @@
     {
       "path": "v27/NamedPipeCommandServer.cs",
       "source": "v27/NamedPipeCommandServer.cs",
-      "bytes": 11072,
-      "sha256": "84545a8954d70f322c9305e76a5292f8879fb093026db915d1f4ea30c2e43a4c"
+      "bytes": 11323,
+      "sha256": "c524657afc13295ba7971a617e7138627fce6dd5694132fcc28bd44a1aad0232"
     },
     {
       "path": "v27/NativeChangeReceipt.cs",
       "source": "v27/NativeChangeReceipt.cs",
-      "bytes": 9054,
-      "sha256": "81f38327a34c11eb3292b968496df900d2457a11278433358b0c2854404140c4"
+      "bytes": 9056,
+      "sha256": "3e7bbeb9d0e3cb3ab4033f5fd1faac5d1984fe65c358aa9a8b53a78fbdcbe3e0"
     },
     {
       "path": "v27/NativeCollector.cs",
       "source": "v27/NativeCollector.cs",
-      "bytes": 1011,
-      "sha256": "655053a4f5f5d33b6e620d38fe046e197776a6b2c04f80aeb511e25ab6a9359e"
+      "bytes": 1042,
+      "sha256": "c2cd3664cf9f7ed407f1fe3a9f82354495b750751c222933551370da3cab46ed"
     },
     {
       "path": "v27/NativeDeletionEvidence.cs",
@@ -4715,8 +4817,8 @@
     {
       "path": "v27/ObsidianPrismTheme.cs",
       "source": "v27/ObsidianPrismTheme.cs",
-      "bytes": 46933,
-      "sha256": "7580897ecae9cb2fd84dcf1bc07c3a2ab461879174a20787d155687a1e2e2667"
+      "bytes": 47828,
+      "sha256": "0af3b08527846d53b6a6b503f0548e7d4f87326368110bef7864925dba9e25ff"
     },
     {
       "path": "v27/OpeningHostSurfaceReadbackService.cs",
@@ -4745,8 +4847,8 @@
     {
       "path": "v27/OpeningService.cs",
       "source": "v27/OpeningService.cs",
-      "bytes": 17856,
-      "sha256": "3151778928110ff9dfaed0714e5f6ae277ff1cd4abadc4c8fad0a9e850519301"
+      "bytes": 18069,
+      "sha256": "fb3920ea4595f40a1d591e26a7c10b0daea00b813877f91960f17c60fbd92732"
     },
     {
       "path": "v27/OperationReceipt.cs",
@@ -4787,8 +4889,8 @@
     {
       "path": "v27/PhaseAndDesignOptionService.cs",
       "source": "v27/PhaseAndDesignOptionService.cs",
-      "bytes": 5908,
-      "sha256": "e527b8019106abd9ec5a1b142f4f65d629c53aba816e9c7bab5afbea4aac9098"
+      "bytes": 6034,
+      "sha256": "f1f5a2c30a579a427eb4b57b7f4b1fa0de37801c7bce4a42a91f7a7accf7ab87"
     },
     {
       "path": "v27/PipingCompatibilityRules.cs",
@@ -4823,26 +4925,26 @@
     {
       "path": "v27/PluginIconLoader.cs",
       "source": "v27/PluginIconLoader.cs",
-      "bytes": 1525,
-      "sha256": "c9c593c1afab7b6a2a266583abd4a6f014e7063737c42bbe4289a8c89de98396"
+      "bytes": 3588,
+      "sha256": "dd68ac89880a88dcad34483784455bcbf466ada3ac557a808d40bce24c57dd0a"
     },
     {
       "path": "v27/PointCloudReadService.cs",
       "source": "v27/PointCloudReadService.cs",
-      "bytes": 4630,
-      "sha256": "c73bb0915128c0ffcb502df1d82c0f5b9283837481f89b2b0331a04b115bc234"
+      "bytes": 4729,
+      "sha256": "189241a661469c37f36a2d2931fc3a2f8bb143d6c1d22c81ac707020b140c224"
     },
     {
       "path": "v27/ProductionBoundaryRules.cs",
       "source": "v27/ProductionBoundaryRules.cs",
-      "bytes": 8493,
-      "sha256": "cd63687ce92315d0760d7a60e346d908311f2f2bf29bffa0495ec73d6e82927f"
+      "bytes": 8691,
+      "sha256": "1d31571890e0f49fc321610fb2c6036592ace296bc558a3e39e8d1dd5eb8941f"
     },
     {
       "path": "v27/ProductionBoundaryService.cs",
       "source": "v27/ProductionBoundaryService.cs",
-      "bytes": 7752,
-      "sha256": "64d09ae5c8d9f861e9153b239d21209cbc26f29336a63d05046deeb7eb0ea45f"
+      "bytes": 7930,
+      "sha256": "6cd781908e96ec25f056a45871e52b16aadf9b19af863e8101ef94075d45ea9b"
     },
     {
       "path": "v27/ProjectCoordinationAndPurgeRules.cs",
@@ -4853,14 +4955,14 @@
     {
       "path": "v27/ProjectCoordinationAndPurgeService.cs",
       "source": "v27/ProjectCoordinationAndPurgeService.cs",
-      "bytes": 7409,
-      "sha256": "5ba9a06cd4dad33433d66652d4df30ed84568ed56cf941b0e04f804ff7983257"
+      "bytes": 7580,
+      "sha256": "942532a6a36ee9ffb6b137059db9dac28714abab68bcc7d518323a4b140cfff8"
     },
     {
       "path": "v27/ProtocolTypes.cs",
       "source": "v27/ProtocolTypes.cs",
-      "bytes": 49722,
-      "sha256": "34494e2e739cce55db6d5c9b400f403d8fdd7938228e07413ac052390a155b8f"
+      "bytes": 50810,
+      "sha256": "912c5140e6bbeed670bc95bd6744627f6aa5f2e33a0dcaf179c43be5c961079a"
     },
     {
       "path": "v27/QaCoordinationRules.cs",
@@ -4871,8 +4973,8 @@
     {
       "path": "v27/QaCoordinationService.cs",
       "source": "v27/QaCoordinationService.cs",
-      "bytes": 6611,
-      "sha256": "c7dc4bcd437e0df75d03743a95e0574fe7003d5d0314438fd4850f20c3d12666"
+      "bytes": 6653,
+      "sha256": "654c77eff3235d298274f353bf7c34e769e6108fe465cb1b85bf281befeb0180"
     },
     {
       "path": "v27/RailingCreationRules.cs",
@@ -4883,8 +4985,8 @@
     {
       "path": "v27/RebarAuditService.cs",
       "source": "v27/RebarAuditService.cs",
-      "bytes": 5034,
-      "sha256": "3709afa462242ae0c75fc430104d8f6d97a4115b71e7cc32d75fbce3bce2e489"
+      "bytes": 5154,
+      "sha256": "89075a90eb02c78a8e137180f4df48c1501f52e1f6cf7a79e2d97c9b652df82f"
     },
     {
       "path": "v27/RebarCreationRules.cs",
@@ -4905,12 +5007,6 @@
       "sha256": "1634f0cc43e81986a60767d97e4df1456c4e1d3132ced7b5896e06a1d7075e41"
     },
     {
-      "path": "v27/registration-switch.ps1",
-      "source": "v27/registration-switch.ps1",
-      "bytes": 20562,
-      "sha256": "2147b7805a11843149956a8eea13add459f54f42308becbf02747596b11ae3f5"
-    },
-    {
       "path": "v27/RevitAutoV27.addin.example",
       "source": "v27/RevitAutoV27.addin.example",
       "bytes": 415,
@@ -4920,31 +5016,31 @@
       "path": "v27/RevitAutoV27.csproj",
       "source": "v27/RevitAutoV27.csproj",
       "bytes": 7059,
-      "sha256": "c6c67b1c9037a33897147e722ae0db367fe94ded901cd029c037401061404289"
+      "sha256": "4de3701c3986b34f655ac89c2fa0cbc343853c7ba07bd4ee61341949247839e4"
     },
     {
       "path": "v27/RevitCommandRouter.cs",
       "source": "v27/RevitCommandRouter.cs",
-      "bytes": 127719,
-      "sha256": "32cda9f5919f7d61ece45bb57cb5ae7151c69f1709e7d50d0ab067670bab7265"
+      "bytes": 138420,
+      "sha256": "84b1886362a56c31555e3ef5e6e4935a36fda2603707be5550fced1572afa3ed"
     },
     {
       "path": "v27/RevitCoordinateFrame.cs",
       "source": "v27/RevitCoordinateFrame.cs",
-      "bytes": 5166,
-      "sha256": "f3fb1f9e14ce540f0f7c93707725aebf90db0766c14d038985906052a2f7f30d"
+      "bytes": 5281,
+      "sha256": "1a5dc9b84b9d0f6761239f7ebb23415de8c5ab86acfb93282cf32435dd4befd7"
     },
     {
       "path": "v27/RevitCoordinates.cs",
       "source": "v27/RevitCoordinates.cs",
-      "bytes": 5524,
-      "sha256": "0e7f479a16f1955c5e2b17704cfb896f49211c5a6026281e6f0397816c585d29"
+      "bytes": 5661,
+      "sha256": "424c355dff3e695c7b1158ee14592320f6a80e2192091db002f50e39ace7308b"
     },
     {
       "path": "v27/RevitFeatureCatalog.cs",
       "source": "v27/RevitFeatureCatalog.cs",
-      "bytes": 10909,
-      "sha256": "07eed5b823f37ef6fdf01b99d6a309eea8b679ad68db2e1c9537d6eb66b11f69"
+      "bytes": 11217,
+      "sha256": "8d81ecacfc8befb5e7443f4c0d839416ca691669fd42380704bbb7c8e8951ae9"
     },
     {
       "path": "v27/RevitQueryService.cs",
@@ -4961,8 +5057,8 @@
     {
       "path": "v27/RibbonIconEnhancer.cs",
       "source": "v27/RibbonIconEnhancer.cs",
-      "bytes": 8002,
-      "sha256": "bc31ef3cb89e727a7b04e0eae4aed4f80901d26690aef9406b5cf2ab13a4cf81"
+      "bytes": 9388,
+      "sha256": "7d59bfda289b61c5f1a916b63ec18cef38d07976cc7400bd7394b6985e25bd78"
     },
     {
       "path": "v27/RoofCreationRules.cs",
@@ -4985,14 +5081,26 @@
     {
       "path": "v27/RoofShaftRampService.cs",
       "source": "v27/RoofShaftRampService.cs",
-      "bytes": 12848,
-      "sha256": "cc67551fde8a35dce5141f15299c65989a0ac5b41dc634ad1d129f2340da802f"
+      "bytes": 13128,
+      "sha256": "e01b3d98a5dcda0c2586aab830b63a0d5a2bdb3b379cd84c867b0ad90fc1f910"
+    },
+    {
+      "path": "v27/RoomAreaNativeGuard.cs",
+      "source": "v27/RoomAreaNativeGuard.cs",
+      "bytes": 7331,
+      "sha256": "60669b4a7cad4106b8f97a082ff36de2f0aed28f4b2a3ec0d045a0ada5e49670"
+    },
+    {
+      "path": "v27/RoomAreaNativeGuardRules.cs",
+      "source": "v27/RoomAreaNativeGuardRules.cs",
+      "bytes": 1007,
+      "sha256": "e2768518fc9e259efd1fe08edcb6ff3f42d0313dae8fb59c861219eb620e5e8b"
     },
     {
       "path": "v27/RoomCreationReadbackRules.cs",
       "source": "v27/RoomCreationReadbackRules.cs",
-      "bytes": 4864,
-      "sha256": "3357b6423081b41e914728a67e9673f3c3c3eea17cdaae5899ee0a30bd53895d"
+      "bytes": 7924,
+      "sha256": "8c75eacda17f55b32043760ecd65f7273160fe829d4178dae6f0686691364ac8"
     },
     {
       "path": "v27/RoomService.cs",
@@ -5011,6 +5119,18 @@
       "source": "v27/RoomTagLeaderGeometryService.cs",
       "bytes": 1578,
       "sha256": "db4f3abbb76c1e3bfe2f1b335afde1861d07449edb9e361aa8b3511ebf8cec35"
+    },
+    {
+      "path": "v27/RoomTopologyReadOnlyRules.cs",
+      "source": "v27/RoomTopologyReadOnlyRules.cs",
+      "bytes": 8317,
+      "sha256": "d9c1299b4d660609f5c1238a2f7d5e411121b9d14b2a1cd25dd6a02ffe2b9807"
+    },
+    {
+      "path": "v27/RoomTopologyReadOnlyService.cs",
+      "source": "v27/RoomTopologyReadOnlyService.cs",
+      "bytes": 20502,
+      "sha256": "dbba330050ab1eadb559430fd088f34bafc577664545a68057aada15149913e0"
     },
     {
       "path": "v27/ScheduleDataRules.cs",
@@ -5039,8 +5159,8 @@
     {
       "path": "v27/SideEffectReconciliationRules.cs",
       "source": "v27/SideEffectReconciliationRules.cs",
-      "bytes": 5325,
-      "sha256": "a76f3efee3a66427636af78e66dca2e0d4db6ad783d8167e839b5715c426c108"
+      "bytes": 5433,
+      "sha256": "4b7d566ac5a1a20c92e53e5c70aea7118b5a60ca41c2e89294adb0b46eba9697"
     },
     {
       "path": "v27/SiteAndMetadataUpgradeRules.cs",
@@ -5069,8 +5189,8 @@
     {
       "path": "v27/StageCheckpointCollision.cs",
       "source": "v27/StageCheckpointCollision.cs",
-      "bytes": 13944,
-      "sha256": "06c7509541493c2e9aaaa2af2073a3be06cee69b02e8ce1e43acf4eec5cd78f6"
+      "bytes": 14163,
+      "sha256": "fc62a239247359c515ea90c8be31365b8d18dd421f63ccdeb08bb1e23ed74817"
     },
     {
       "path": "v27/StageCheckpointFiles.cs",
@@ -5081,20 +5201,20 @@
     {
       "path": "v27/StageCheckpointSavePreference.cs",
       "source": "v27/StageCheckpointSavePreference.cs",
-      "bytes": 2819,
-      "sha256": "2c401dba14431d3871db2fbafd4d7e9426b900d9effdeb03269ee878ddd6a641"
+      "bytes": 2870,
+      "sha256": "888307ffe2884fe41605ded92ddff52c568d0e73370f6aed8f1b76e9a5fd1cac"
     },
     {
       "path": "v27/StageCheckpointSaveRules.cs",
       "source": "v27/StageCheckpointSaveRules.cs",
-      "bytes": 11437,
-      "sha256": "f74cbb2c3a7c819b8f6e07958cb557973430b020cd940f4fac2975cbd22d82e4"
+      "bytes": 11637,
+      "sha256": "b500f6812b7956dc079733a646084c6c906ed8d62958947a4a8750c97d416b6d"
     },
     {
       "path": "v27/StageCheckpointSaveService.cs",
       "source": "v27/StageCheckpointSaveService.cs",
-      "bytes": 17100,
-      "sha256": "fc2d564d54568a30550b2f753c5f3d4fdc9ce8bab24e4a2e323e793c6c6f0eb6"
+      "bytes": 17357,
+      "sha256": "6b58fea093bd616b529605b7db61e85184e52d9dd070a7ca726fa90b0f89ab6f"
     },
     {
       "path": "v27/StairConnectionRules.cs",
@@ -5141,8 +5261,8 @@
     {
       "path": "v27/StructuralAdvancedService.cs",
       "source": "v27/StructuralAdvancedService.cs",
-      "bytes": 12878,
-      "sha256": "e1c38de83784eb26cd5e7cc399c4f2c279af5791049754924340b86bcc23beb1"
+      "bytes": 13119,
+      "sha256": "7f2326b5e57b9279e8ca8ade9368c058ebde790c194c823c22fdd6a639fd2293"
     },
     {
       "path": "v27/StructuralAnalyticalRules.cs",
@@ -5153,20 +5273,20 @@
     {
       "path": "v27/StructuralAnalyticalService.cs",
       "source": "v27/StructuralAnalyticalService.cs",
-      "bytes": 5655,
-      "sha256": "80f09407bbb93399368bd247885d818788ec5a4dc5e74c01d84a26c036183c9c"
+      "bytes": 5794,
+      "sha256": "3350f042623641f666c39ab6d2132047a9fece103746b85455a36aebf1afd797"
     },
     {
       "path": "v27/StructuralElementRules.cs",
       "source": "v27/StructuralElementRules.cs",
-      "bytes": 15747,
-      "sha256": "82c6773fb3655d0ccf35e054194102bf7e88d89c6dce8c5d202de57af3e0834a"
+      "bytes": 15909,
+      "sha256": "92ac8ecbee1070acba11d4c4bb0388e7562f3c3fb01317e015cd98c57b8ab5b2"
     },
     {
       "path": "v27/StructuralElementService.cs",
       "source": "v27/StructuralElementService.cs",
-      "bytes": 32827,
-      "sha256": "1f9ad7acb04cab8196d0bcf1fb5ddb28824f5924fa608cf9f885c2073309adf7"
+      "bytes": 34879,
+      "sha256": "3dd85cb3e8bd9b62d404758f9bcb29608fa7bdbf293b6fbc052a9f2c4e19924d"
     },
     {
       "path": "v27/StructuralEndpointRules.cs",
@@ -5179,6 +5299,18 @@
       "source": "v27/StructuralEndpointService.cs",
       "bytes": 10096,
       "sha256": "652e6a1f5dc1b86e4f047f9692e57db16ace5b8e7dd7363a2e81c23c85ab97b7"
+    },
+    {
+      "path": "v27/SupportTopFaceProbe.cs",
+      "source": "v27/SupportTopFaceProbe.cs",
+      "bytes": 10778,
+      "sha256": "61aa341feb878cbee0961243c5a95aecddd87cc6f868d4d91d914af971e5356a"
+    },
+    {
+      "path": "v27/SupportTopFaceRules.cs",
+      "source": "v27/SupportTopFaceRules.cs",
+      "bytes": 328,
+      "sha256": "80af4b5ac28ad14aa3308f16a80c05ca9c7db30e2cbea034cc2d11d4efc26672"
     },
     {
       "path": "v27/SurfaceAlarmFamilyGeneratorService.cs",
@@ -5219,8 +5351,8 @@
     {
       "path": "v27/TitleBlockChangeService.cs",
       "source": "v27/TitleBlockChangeService.cs",
-      "bytes": 13329,
-      "sha256": "389ea0d3a2c83b38d633ca6ce9ebe8333b7c5cbc843aca005f7f0ce66ff951c0"
+      "bytes": 13475,
+      "sha256": "f71ea28641b1c834be768e407de81a607bfe18fe3470db22d876bd9983cf5880"
     },
     {
       "path": "v27/TrayRegisteredPartitionService.cs",
@@ -5231,8 +5363,8 @@
     {
       "path": "v27/TypeService.cs",
       "source": "v27/TypeService.cs",
-      "bytes": 2257,
-      "sha256": "f7cba6471b35a6f135c5b25c1fbcbbceb789a988f071a7a84ad447c0758279b6"
+      "bytes": 2288,
+      "sha256": "a14f1af35b2c5ec1021248cdfa5bf9ff4234010c89526a3498f4d71960e80576"
     },
     {
       "path": "v27/UnassignedEquipmentConnectionRules.cs",
@@ -5249,8 +5381,8 @@
     {
       "path": "v27/UnifiedFailureKernel.cs",
       "source": "v27/UnifiedFailureKernel.cs",
-      "bytes": 15186,
-      "sha256": "b4f29804cd8fb77850f23acdc6815e39565eb8ca0fd92747649721868c03c5cc"
+      "bytes": 15467,
+      "sha256": "ff5a23b21c3e50f789f1abd9742e5b1bb749f4a589d74a2f3380dba845361a0c"
     },
     {
       "path": "v27/UnitSanityRules.cs",
@@ -5259,10 +5391,16 @@
       "sha256": "cc325f0d861e7e661b0968f311fef2cfa91db3a00777d1c07d08944ba507023b"
     },
     {
+      "path": "v27/VerticalContactBatch.cs",
+      "source": "v27/VerticalContactBatch.cs",
+      "bytes": 5847,
+      "sha256": "0707f313e2734f439f011595aedf79ada52c168a4f5ad821474a6735c970e4d2"
+    },
+    {
       "path": "v27/ViewConfigurationService.cs",
       "source": "v27/ViewConfigurationService.cs",
-      "bytes": 13694,
-      "sha256": "77b686ab3f56eec6eb838e25c5e66ad18e875941846a58deec59569814a981a8"
+      "bytes": 13875,
+      "sha256": "995c3289e586fb8f69069b9966fb27535823374d191b1cd93f2451eebe3ee9a3"
     },
     {
       "path": "v27/ViewCreationAndDisplayRules.cs",
@@ -5273,8 +5411,8 @@
     {
       "path": "v27/ViewCreationAndDisplayService.cs",
       "source": "v27/ViewCreationAndDisplayService.cs",
-      "bytes": 11763,
-      "sha256": "d7e0da686b4d87b77f7f8521e35eea18b16de4f6641b869f53f9042f0f215e7d"
+      "bytes": 12006,
+      "sha256": "58238a982c30b13fb6b5bfe1e91a1932f073c7756179cd529a064cd4ecc37135"
     },
     {
       "path": "v27/ViewDocumentationUpgradeRules.cs",
@@ -5301,6 +5439,18 @@
       "sha256": "06122e3a0139bcd6a8d11a5ab963868b0744c4392dab37c0c8e5d64d4d8b78e6"
     },
     {
+      "path": "v27/ViewRegionInspectRules.cs",
+      "source": "v27/ViewRegionInspectRules.cs",
+      "bytes": 9710,
+      "sha256": "69e786d4a96a0738cf242745cc7125d5c39d658526d7cfa89900cf90fa3670a8"
+    },
+    {
+      "path": "v27/ViewRegionInspectService.cs",
+      "source": "v27/ViewRegionInspectService.cs",
+      "bytes": 11333,
+      "sha256": "1108779a8aa212a2edbf4c00b43811e60c09b5b310a51c8ef644de128455103d"
+    },
+    {
       "path": "v27/ViewportLabelRules.cs",
       "source": "v27/ViewportLabelRules.cs",
       "bytes": 4338,
@@ -5317,18 +5467,6 @@
       "source": "v27/ViewportReadPolicy.cs",
       "bytes": 1341,
       "sha256": "c419fee740f0099b1a0754654236ff37253940b8e4274cfb06673d75a16a06bc"
-    },
-    {
-      "path": "v27/ViewRegionInspectRules.cs",
-      "source": "v27/ViewRegionInspectRules.cs",
-      "bytes": 9710,
-      "sha256": "69e786d4a96a0738cf242745cc7125d5c39d658526d7cfa89900cf90fa3670a8"
-    },
-    {
-      "path": "v27/ViewRegionInspectService.cs",
-      "source": "v27/ViewRegionInspectService.cs",
-      "bytes": 11145,
-      "sha256": "64ae15f8b00f0998d6b23609e1734d0866566c650a8dac80323764b051166824"
     },
     {
       "path": "v27/WallCrossSectionUpgradeRules.cs",
@@ -5351,14 +5489,20 @@
     {
       "path": "v27/WallFoundationService.cs",
       "source": "v27/WallFoundationService.cs",
-      "bytes": 7002,
-      "sha256": "d9c6c91badc3a22c502d2e760b68621a210029e715e90bed90040ac4a4612771"
+      "bytes": 7090,
+      "sha256": "d88c6282634304e8b185257497bf3f681b9f988e55ec85230db6bbd825c7b63d"
     },
     {
       "path": "v27/WallPenetrationRegistryRules.cs",
       "source": "v27/WallPenetrationRegistryRules.cs",
       "bytes": 3975,
       "sha256": "0ad99c607ed3943b34e7184478480738a30ac5c889ca9ce81c0189536b443fed"
+    },
+    {
+      "path": "v27/WallSideContactRules.cs",
+      "source": "v27/WallSideContactRules.cs",
+      "bytes": 6922,
+      "sha256": "5797127ceeaa8d53248c2aac2ccd6620ef8b72bc4000c382cb1727d9fc9faf04"
     },
     {
       "path": "v27/WallSweepRules.cs",
@@ -5369,8 +5513,8 @@
     {
       "path": "v27/WallSweepService.cs",
       "source": "v27/WallSweepService.cs",
-      "bytes": 6004,
-      "sha256": "b685f46a4ac077b997dc4ecde2dadd8883fdde8e91616cc4f67726dca3edc0ea"
+      "bytes": 6132,
+      "sha256": "1e6cffb04e3eb85f23ded44b529b8def5862e9cdd41aa41c97b955bb5c96ce7c"
     },
     {
       "path": "v27/WallTopologyOrderRules.cs",
@@ -5381,8 +5525,8 @@
     {
       "path": "v27/Wave2ComplianceRules.cs",
       "source": "v27/Wave2ComplianceRules.cs",
-      "bytes": 14388,
-      "sha256": "1e5dd5ea06e52aa6f51bb154df07bd65c9cb982b116c125d8ffadf57b694a786"
+      "bytes": 14637,
+      "sha256": "b2ea362565cc93f49bb19da717b2f51fd9b8acc9d8f75d9ceeb13303dae1cac8"
     },
     {
       "path": "v27/Wave2ComplianceService.cs",
@@ -5399,14 +5543,14 @@
     {
       "path": "v27/Wave2HeatmapService.cs",
       "source": "v27/Wave2HeatmapService.cs",
-      "bytes": 18419,
-      "sha256": "65302b5845b8683cf647cbe0726c6102002bc0c629e6b4f719ffeaff77cbb11d"
+      "bytes": 18686,
+      "sha256": "22a98ec37113ee1db8444000c0c20fecfd61f5e41aa6c91efd9a8459135a373d"
     },
     {
       "path": "v27/Wave2SpaceService.cs",
       "source": "v27/Wave2SpaceService.cs",
-      "bytes": 33685,
-      "sha256": "6489f54bbd0ba49dfa934e2be698d7a20421fdb98695d3cf479fc6dedf0170df"
+      "bytes": 34100,
+      "sha256": "23a13c64dbbe05dd2b00dd7f2cb533066eb0f585827084fa56864d0735511ec3"
     },
     {
       "path": "v27/Wave2SprinklerRules.cs",
@@ -5417,8 +5561,8 @@
     {
       "path": "v27/Wave2SprinklerService.cs",
       "source": "v27/Wave2SprinklerService.cs",
-      "bytes": 16065,
-      "sha256": "7785f60342c3e3adaf1bff616fc80500792b7ad5a818e04e0b07488a25f2f94f"
+      "bytes": 16257,
+      "sha256": "93e164c8c1baf91021b83da2d6ceee55d666460da4cbffac29b8003b50ea9fd9"
     },
     {
       "path": "v27/WorksharedAndValidateRules.cs",
@@ -5431,6 +5575,18 @@
       "source": "v27/WorksharedAndValidateService.cs",
       "bytes": 11640,
       "sha256": "e078cec133a9664ffd44df990dcb31a5972d70726bf4b15c376219319f186bcc"
+    },
+    {
+      "path": "v27/deployment.ps1",
+      "source": "v27/deployment.ps1",
+      "bytes": 18677,
+      "sha256": "551993f902451539add6f483aad4968e8a9b8cf2fb8cc1e97b16efbae5433463"
+    },
+    {
+      "path": "v27/registration-switch.ps1",
+      "source": "v27/registration-switch.ps1",
+      "bytes": 20562,
+      "sha256": "2147b7805a11843149956a8eea13add459f54f42308becbf02747596b11ae3f5"
     }
   ]
 }

@@ -1119,6 +1119,16 @@ function mergeCollinearWalls(walls, { bridgeGapRangeMm = [0, 1500], noBridgeZone
   return merged;
 }
 
+// Search extension is not endpoint tolerance. A finite-axis interior meeting is T,
+// including the midpoint of a short target. Keep original snapping/ranking intact.
+export function classifyWallAxisIntersection(uOnTargetMm, targetLengthMm) {
+  const tol = Math.min(5, targetLengthMm / 10);
+  if (!Number.isFinite(uOnTargetMm) || !Number.isFinite(targetLengthMm) || targetLengthMm <= 0) return null;
+  const nearJStart = Math.abs(uOnTargetMm) <= tol;
+  const nearJEnd = Math.abs(uOnTargetMm - targetLengthMm) <= tol;
+  const interior=uOnTargetMm > tol && uOnTargetMm < targetLengthMm - tol;
+  return { nearJStart, nearJEnd, kind: interior ? 'T_ABUT' : 'L_MITER', axisMeetingEvidence:interior?'finite_interior':nearJStart||nearJEnd?'endpoint_tolerance':'extension_candidate' };
+}
 function solveCornerGraph(walls, columns, { cornerExtendMaxMm = 450, columnSnapMaxMm = 400, minWallLengthMm = 150 } = {}) {
   // Single-pass immutable snapshot: evaluate every endpoint against original wall geometry
   // so no parallel wall pulls an outer wall endpoint inward during iteration.
@@ -1168,9 +1178,7 @@ function solveCornerGraph(walls, columns, { cornerExtendMaxMm = 450, columnSnapM
 
         const dist = hypot(hit.x - ex, hit.y - ey);
         const isOnInteriorJ = uOnJ >= -wj.thicknessMm * 0.6 && uOnJ <= wj.len + wj.thicknessMm * 0.6;
-        const nearJStart = Math.abs(uOnJ) <= maxExtJ;
-        const nearJEnd = Math.abs(uOnJ - wj.len) <= maxExtJ;
-        const cornerKind = isOnInteriorJ && !nearJStart && !nearJEnd ? 'T_ABUT' : 'L_MITER';
+        const { nearJStart, nearJEnd, kind: cornerKind, axisMeetingEvidence } = classifyWallAxisIntersection(uOnJ, wj.len);
         const score = dist + (isOnInteriorJ ? 0 : 15);
 
         if (!best || score < best.score) {
@@ -1183,7 +1191,8 @@ function solveCornerGraph(walls, columns, { cornerExtendMaxMm = 450, columnSnapM
             score,
             uOnJ,
             nearJStart,
-            nearJEnd
+            nearJEnd,
+            axisMeetingEvidence
           };
         }
       }
@@ -1760,10 +1769,33 @@ function cleanWallSegments(regularWalls, curtainWalls, columns, openings, { mixe
     curtainWalls: curtainWalls.filter(w => remaining.has(w)), duplicateCount, stubCount };
 }
 
-function analyzeConnectivity(orderedWalls, columns) {
+// Exact for axis-aligned centerline footprint projection only, never native Room proof.
+function projectedWallRectangle(w, locationLine) {
+  if (locationLine && locationLine !== 'WallCenterline') return null;
+  const {x1, y1, x2, y2, thicknessMm: thickness}=w;
+  if (![x1,y1,x2,y2,thickness].every(Number.isFinite) || thickness <= 0) return null;
+  const eps=.02, dx=Math.abs(x2-x1),dy=Math.abs(y2-y1),h=thickness/2;
+  if (dy<=eps && dx>eps) return {axis:0, b:[Math.min(x1,x2),(y1+y2)/2-h,Math.max(x1,x2),(y1+y2)/2+h]};
+  if (dx<=eps && dy>eps) return {axis:1, b:[(x1+x2)/2-h,Math.min(y1,y2),(x1+x2)/2+h,Math.max(y1,y2)]};
+  return null;
+}
+function projectedEndFaceContact(w, other, endpoint, px, py) {
+  if (!w || !other) return null;
+  const a=w.b,b=other.b,axis=w.axis,n=1-axis,eps=.02,station=axis===0?px:py;
+  // No penetrating rectangles or corner-only contact. Positive length must lie
+  // on a finite face of the other solid, not on an infinite line or parallel lining.
+  const overlap=(d)=>Math.min(a[d+2],b[d+2])-Math.max(a[d],b[d]);
+  if (overlap(0)>eps && overlap(1)>eps) return null;
+  if (Math.min(Math.abs(station-b[axis]), Math.abs(station-b[axis+2]))>eps) return null;
+  const shared=overlap(n);
+  return shared>eps ? round2(shared) : null;
+}
+export function analyzeConnectivity(orderedWalls, columns, options={}) {
   const sealedVertices = [];
   const openEnds = [];
   const suspiciousGaps = [];
+  const roomTopologyRisks = [];
+  const footprints=orderedWalls.map(w=>projectedWallRectangle(w,options.locationLine));
 
   for (let i = 0; i < orderedWalls.length; i++) {
     const w = orderedWalls[i];
@@ -1773,7 +1805,8 @@ function analyzeConnectivity(orderedWalls, columns) {
     ]) {
       let minDist = Infinity;
       let minClear = Infinity;
-      let nearestWallId = null;
+      let nearestWallId = null, nearestWallIndex=-1;
+      let contactCandidate=null;
       for (let j = 0; j < orderedWalls.length; j++) {
         if (i === j) continue;
         const ow = orderedWalls[j];
@@ -1782,7 +1815,13 @@ function analyzeConnectivity(orderedWalls, columns) {
         if (d < minDist) {
           minDist = d;
           minClear = clear;
-          nearestWallId = ow.opId;
+          nearestWallId = ow.opId; nearestWallIndex=j;
+        }
+        if (d>5) {
+          const contact=projectedEndFaceContact(footprints[i],footprints[j],endKey,px,py);
+          if (contact!=null && (!contactCandidate || contact>contactCandidate.contact || (contact===contactCandidate.contact && j<contactCandidate.j))) {
+            contactCandidate={j,d,contact};
+          }
         }
       }
       const inCol = columns.some(c => Math.abs(px - c.cx) <= c.halfX + 120 && Math.abs(py - c.cy) <= c.halfY + 120);
@@ -1794,6 +1833,13 @@ function analyzeConnectivity(orderedWalls, columns) {
         const entry = { wallId: w.opId, endpoint: endKey, xMm: round2(px), yMm: round2(py), nearestWallId, clearGapMm: round2(minClear) };
         openEnds.push(entry);
         if (minClear >= 20 && minClear <= 450) suspiciousGaps.push(entry);
+        if (contactCandidate) {
+          const ow=orderedWalls[contactCandidate.j];
+          const inferred=w.paired===false||ow.paired===false||w.centerlineFallback===true||ow.centerlineFallback===true;
+          roomTopologyRisks.push({ code:'room_topology_face_contact_axis_disconnected', wallId:w.opId, relatedWallId:ow.opId, endpoint:endKey, xMm:round2(px), yMm:round2(py), axisDistanceMm:round2(contactCandidate.d), projectedContactLengthMm:contactCandidate.contact, evidenceStatus:inferred?'unknown_inferred_wall_width':'candidate_projected_orthogonal_face', nativeFaceContactProven:false, requiresNativeRoomReview:true, joinDisallowed:options.wallDisallowJoin===true||w.len<=Math.max(450,w.thicknessMm*2.5)||(endKey==='start'?!!w.disallowJoinStart:!!w.disallowJoinEnd), cadHandles:[...new Set([...(w.handles??(w.handle?[w.handle]:[])),...(ow.handles??(ow.handle?[ow.handle]:[]))])] });
+        } else if (nearestWallIndex>=0 && minClear<=.02 && (!footprints[i]||!footprints[nearestWallIndex])) {
+          roomTopologyRisks.push({code:'room_topology_face_contact_axis_disconnected',wallId:w.opId,relatedWallId:nearestWallId,endpoint:endKey,xMm:round2(px),yMm:round2(py),axisDistanceMm:round2(minDist),projectedContactLengthMm:null,evidenceStatus:'unknown_nonorthogonal_or_location_line',nativeFaceContactProven:false,requiresNativeRoomReview:true});
+        }
       }
     }
   }
@@ -1804,7 +1850,8 @@ function analyzeConnectivity(orderedWalls, columns) {
     openEndCount: openEnds.length,
     openEnds,
     suspiciousGapCount: suspiciousGaps.length,
-    suspiciousGaps
+    suspiciousGaps,
+    roomTopologyRisks
   };
 }
 
@@ -4044,7 +4091,7 @@ export async function solveCadTopology(input) {
     .map((rail, idx) => ({ ...rail, opId: `rail_${idx + 1}` }));
 
 
-  const connectivity = analyzeConnectivity(orderedWalls, columns);
+  const connectivity = analyzeConnectivity(orderedWalls, columns, {locationLine:input.wallLocationLine,wallDisallowJoin:input.wallDisallowJoin});
   const table = buildComponentTable(orderedWalls, columns, boundOpenings, orderedBeams, foundations, floors);
   const canRouteFireShutter = (Number.isSafeInteger(input.fireShutterSymbolId) && input.fireShutterSymbolId > 0) ||
     (Number.isSafeInteger(input.fireShutterWallTypeId) && input.fireShutterWallTypeId > 0);
@@ -4574,6 +4621,18 @@ export async function solveCadTopology(input) {
           roomPlacementIssues.push({ name: rl.name, xMm: rl.xMm, yMm: rl.yMm, reason: 'room_label_outside_crop' });
           continue;
         }
+        // Do not guess which enclosure owns an isolated label point. A caller-supplied
+        // reviewed wall-id scope can, however, explicitly tie this room to risky endpoints.
+        const boundaryWallIds=Array.isArray(rl.boundaryWallIds) && rl.boundaryWallIds.length>0
+          && rl.boundaryWallIds.every(id=>typeof id==='string' && orderedWalls.some(w=>w.opId===id))
+          ? new Set(rl.boundaryWallIds):null;
+        const relevant=boundaryWallIds ? connectivity.roomTopologyRisks.filter(r=>boundaryWallIds.has(r.wallId)&&boundaryWallIds.has(r.relatedWallId)) : [];
+        if (relevant.length) {
+          roomPlacementIssues.push({name:rl.name,xMm:rl.xMm,yMm:rl.yMm,
+            reason:'room_topology_face_contact_axis_disconnected',requiresNativeRoomReview:true,
+            reviewedBoundaryWallIds:[...boundaryWallIds],risks:relevant});
+          continue;
+        }
         operations.push({
           operationType: 'create_room',
           id: `room_${rIdx}`,
@@ -4685,6 +4744,16 @@ export async function solveCadTopology(input) {
     }
   );
 
+  // This diagnostic does not change accepted wall geometry or infer room ownership from
+  // a label point. A native room topology/approved join review is still mandatory.
+  for (const risk of connectivity.roomTopologyRisks) {
+    topologyIR.reviewQueue.push({ reviewId: 'room_axis_contact_'+(topologyIR.reviewQueue.length+1),
+      kind:risk.code, elementRef:risk.wallId, severity:'review_required',
+      detail:'Projected end-face contact with disconnected wall axis; native Room topology and join strategy require review.',
+      evidence:risk });
+  }
+  topologyIR.summary.reviewQueueCount=topologyIR.reviewQueue.length;
+  topologyIR.summary.roomTopologyReviewRequired=connectivity.roomTopologyRisks.length>0;
   const irEmission = input.emitFromIR === true
     ? emitRevitOperationsFromIR(topologyIR, {
         levelId,
@@ -4776,6 +4845,7 @@ export async function solveCadTopology(input) {
       sealedCornerVertexCount: connectivity.sealedVertexCount,
       openEndCount: connectivity.openEndCount,
       suspiciousCornerGapCount: connectivity.suspiciousGapCount,
+      roomTopologyRiskCount: connectivity.roomTopologyRisks.length,
       beamSealedVertexCount: beamResult.beamConnectivity.sealedVertexCount,
       beamSuspiciousGapCount: beamResult.beamConnectivity.suspiciousGapCount,
       emittedOperationCount: operations.length,
@@ -4793,7 +4863,9 @@ export async function solveCadTopology(input) {
       sealedVertexCount: connectivity.sealedVertexCount,
       openEndCount: connectivity.openEndCount,
       suspiciousGapCount: connectivity.suspiciousGapCount,
-      suspiciousGaps: connectivity.suspiciousGaps.slice(0, 50)
+      suspiciousGaps: connectivity.suspiciousGaps.slice(0, 50),
+      roomTopologyRiskCount:connectivity.roomTopologyRisks.length,
+      roomTopologyRisks:connectivity.roomTopologyRisks.slice(0,50)
     },
     beamConnectivity: {
       sealedVertexCount: beamResult.beamConnectivity.sealedVertexCount,

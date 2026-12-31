@@ -23,36 +23,57 @@ internal static class RibbonIconEnhancer
             var targetButton = FindRibbonButton(ribbon, buttonName);
             if (targetButton is null) return;
 
-            // Hide the text label below the icon so the enlarged mascot fills the tile cleanly
-            SetProperty(targetButton, "ShowText", false);
-            SetProperty(targetButton, "ShowImage", true);
-
-            if (ribbon is FrameworkElement ribbonElement)
+            void ApplyModelAndVisual(FrameworkElement? ribbonElement)
             {
-                void TryEnlarge()
+                try
                 {
-                    try { EnlargeButtonImageInVisualTree(ribbonElement, targetButton); }
-                    catch { /* Never interrupt Revit Ribbon layout. */ }
-                }
+                    // Hide the text label below the icon so the enlarged mascot fills the tile cleanly.
+                    SetProperty(targetButton, "ShowText", false);
+                    SetProperty(targetButton, "ShowImage", true);
 
-                // Run on initial load and whenever the Add-Ins tab is switched into view.
-                // Store an explicit delegate reference so HotStop/OnShutdown detaches it
-                // cleanly and never pins a collectible AssemblyLoadContext in memory.
-                ribbonElement.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(TryEnlarge));
-                EventHandler handler = (_, _) => TryEnlarge();
-                lock (Gate)
-                {
-                    for (var i = ActiveHandlers.Count - 1; i >= 0; i--)
+                    var largeIcon = PluginIconLoader.LoadRibbonLargeIcon();
+                    if (largeIcon is not null)
+                        SetProperty(targetButton, "LargeImage", largeIcon);
+
+                    var smallIcon = PluginIconLoader.LoadRibbonSmallIcon();
+                    if (smallIcon is not null)
+                        SetProperty(targetButton, "Image", smallIcon);
+
+                    if (ribbonElement is null) return;
+
+                    void TryEnlarge()
                     {
-                        var existing = ActiveHandlers[i];
-                        if (!string.Equals(existing.ButtonName, buttonName, StringComparison.OrdinalIgnoreCase)) continue;
-                        if (existing.Ribbon.TryGetTarget(out var prevRibbon))
-                            prevRibbon.LayoutUpdated -= existing.Handler;
-                        ActiveHandlers.RemoveAt(i);
+                        try { EnlargeButtonImageInVisualTree(ribbonElement, targetButton); }
+                        catch { /* Never interrupt Revit Ribbon layout. */ }
                     }
-                    ribbonElement.LayoutUpdated += handler;
-                    ActiveHandlers.Add((buttonName, new WeakReference<FrameworkElement>(ribbonElement), handler));
+
+                    // Run immediately if already realized, plus whenever the Add-Ins tab is switched
+                    // into view or rebuilt. Store an explicit delegate reference so HotStop/OnShutdown
+                    // detaches it cleanly and never pins a collectible AssemblyLoadContext in memory.
+                    TryEnlarge();
+                    ribbonElement.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(TryEnlarge));
+
+                    EventHandler handler = (_, _) => TryEnlarge();
+                    lock (Gate)
+                    {
+                        DetachHandlerUnlocked(buttonName);
+                        ribbonElement.LayoutUpdated += handler;
+                        ActiveHandlers.Add((buttonName, new WeakReference<FrameworkElement>(ribbonElement), handler));
+                    }
                 }
+                catch { /* Never interrupt Revit Ribbon layout. */ }
+            }
+
+            if (ribbon is FrameworkElement fe)
+            {
+                if (fe.Dispatcher.CheckAccess())
+                    ApplyModelAndVisual(fe);
+                else
+                    fe.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() => ApplyModelAndVisual(fe)));
+            }
+            else
+            {
+                ApplyModelAndVisual(null);
             }
         }
         catch (Exception ex)
@@ -78,6 +99,22 @@ internal static class RibbonIconEnhancer
                     ribbonElement.LayoutUpdated -= handler;
             }
             catch { /* Best-effort detachment during hot-reload or shutdown. */ }
+        }
+    }
+
+    private static void DetachHandlerUnlocked(string buttonName)
+    {
+        for (var i = ActiveHandlers.Count - 1; i >= 0; i--)
+        {
+            var existing = ActiveHandlers[i];
+            if (!string.Equals(existing.ButtonName, buttonName, StringComparison.OrdinalIgnoreCase)) continue;
+            try
+            {
+                if (existing.Ribbon.TryGetTarget(out var prevRibbon))
+                    prevRibbon.LayoutUpdated -= existing.Handler;
+            }
+            catch { }
+            ActiveHandlers.RemoveAt(i);
         }
     }
 
@@ -134,10 +171,12 @@ internal static class RibbonIconEnhancer
         var image = FindFirstDescendant<Image>(container);
         if (image is null) return;
 
-        if (Math.Abs(image.Width - EnlargedIconDip) < 0.5 && Math.Abs(image.Height - EnlargedIconDip) < 0.5)
+        if (Math.Abs(image.Width - EnlargedIconDip) < 0.5 &&
+            Math.Abs(image.Height - EnlargedIconDip) < 0.5 &&
+            image.Stretch == Stretch.Uniform)
             return;
 
-        // Lift any 32px default size caps between the button container and the Image
+        // Lift any 32px default size caps between the button container and the Image.
         DependencyObject? current = image;
         while (current is not null && !ReferenceEquals(current, container))
         {
@@ -160,6 +199,8 @@ internal static class RibbonIconEnhancer
         image.VerticalAlignment = VerticalAlignment.Center;
         image.HorizontalAlignment = HorizontalAlignment.Center;
         RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.HighQuality);
+        container.InvalidateMeasure();
+        container.InvalidateVisual();
     }
 
     private static FrameworkElement? FindVisualByDataContext(DependencyObject root, object targetDataContext)

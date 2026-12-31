@@ -48,6 +48,39 @@ internal static class RoomCreationReadbackRulesTests
                 native.Location with { Zmm = 3998 }, native.Location with { Zmm = double.PositiveInfinity } })
                 Reject(() => RoomCreationReadbackRules.Require(Resolved(), native with { Location = location }));
         });
+        test("reviewed room area requires paired explicit finite reasonable values and preserves legacy behavior", () =>
+        {
+            RoomCreationReadbackRules.Require(Resolved(), Valid());
+            JsonElement Area(string fields) => Json(Operation.GetRawText()[..^1] + "," + fields + "}");
+            var good = Area("\"expectedAreaM2\":16,\"areaToleranceM2\":0.125");
+            var resolved = RoomCreationReadbackRules.Resolve(good, 311, 4000);
+            RoomCreationReadbackRules.Require(resolved, Valid() with { AreaM2 = 16.125 });
+            RoomCreationReadbackRules.Require(resolved, Valid() with { AreaM2 = 15.875 });
+            Reject(() => RoomCreationReadbackRules.Require(resolved, Valid() with { AreaM2 = 16.126 }));
+            Reject(() => RoomCreationReadbackRules.Require(resolved, Valid() with { AreaM2 = 15.874 }));
+            foreach (var invalid in new[] { "\"expectedAreaM2\":16", "\"areaToleranceM2\":0.1",
+                "\"expectedAreaM2\":null,\"areaToleranceM2\":0.1", "\"expectedAreaM2\":16,\"areaToleranceM2\":null",
+                "\"expectedAreaM2\":16,\"areaToleranceM2\":0", "\"expectedAreaM2\":16,\"areaToleranceM2\":0.81",
+                "\"expectedAreaM2\":100,\"areaToleranceM2\":1.01", "\"expectedAreaM2\":1e999,\"areaToleranceM2\":0.1",
+                "\"expectedAreaM2\":-1,\"areaToleranceM2\":0.1", "\"expectedAreaM2\":16,\"areaToleranceM2\":-0.1", "\"expectedAreaM2\":\"16\",\"areaToleranceM2\":0.1" })
+            {
+                Reject(() => RoomCreationReadbackRules.Resolve(Area(invalid), 311, 4000));
+                Reject(() => RoomCreationReadbackRules.ValidateAreaExpectation(Area(invalid)));
+            }
+        });
+        test("Room topology probe requires exact atomic two-operation separator and phase context", () =>
+        {
+            var sep=Json("""{"operationType":"create_room_separation","id":"separator","viewId":21,"path":[{"xMm":0,"yMm":0},{"xMm":1000,"yMm":0}]}""");
+            var room=Json("""{"operationType":"create_room","dependencies":["separator"],"levelId":311,"name":"Office","number":"101","xMm":10,"yMm":20,"expectedAreaM2":16,"areaToleranceM2":0.125,"roomTopologyProbeOnly":true,"reviewedViewId":21,"reviewedPhaseId":0}""");
+            RoomCreationReadbackRules.ValidateProbePlan([sep,room],PlanExecutionRules.Atomic,true);
+            RoomCreationReadbackRules.ValidateProbePlan([Operation],PlanExecutionRules.Atomic,false);
+            Reject(()=>RoomCreationReadbackRules.ValidateProbePlan([sep,room],PlanExecutionRules.Atomic,false));
+            Reject(()=>RoomCreationReadbackRules.ValidateProbePlan([sep,room],PlanExecutionRules.GroupIsolated,true));
+            Reject(()=>RoomCreationReadbackRules.ValidateProbePlan([room,sep],PlanExecutionRules.Atomic,true));
+            Reject(()=>RoomCreationReadbackRules.ValidateProbePlan([room],PlanExecutionRules.Atomic,true));
+            foreach(var text in new[]{room.GetRawText().Replace("\"reviewedViewId\":21","\"reviewedViewId\":22"),room.GetRawText().Replace("\"reviewedPhaseId\":0","\"reviewedPhaseId\":-1"),room.GetRawText().Replace("\"roomTopologyProbeOnly\":true","\"roomTopologyProbeOnly\":false"),room.GetRawText().Replace("\"expectedAreaM2\":16,","")})
+                Reject(()=>RoomCreationReadbackRules.ValidateProbePlan([sep,Json(text)],PlanExecutionRules.Atomic,true));
+        });
         test("room readback rejects zero negative and nonfinite native area", () =>
         {
             foreach (var area in new[] { 0, -1, double.NaN, double.PositiveInfinity })

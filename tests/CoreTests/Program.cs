@@ -5,6 +5,10 @@ if (args is ["--bridge-framing-benchmark"]) { BridgeRuntimeHealthTests.Benchmark
 
 int tests = 0;
 void Test(string name, Action action) { action(); tests++; Console.WriteLine("PASS " + name); }
+if (args is ["--native-completeness"]) { CompletenessAuditRulesTests.Run(Test); VerticalContactBatchTests.Run(Test); WallSideContactRulesTests.Run(Test); Console.WriteLine($"PASS {tests} native completeness tests"); return; }
+if (args is ["--room-area-native-guard"]) { RoomAreaNativeGuardRulesTests.Run(Test); Console.WriteLine($"PASS {tests} room area native guard tests"); return; }
+if (args is ["--room-topology-read"]) { RoomTopologyReadOnlyRulesTests.Run(Test); Console.WriteLine($"PASS {tests} room topology read-only tests"); return; }
+if (args is ["--floor-repair"]) { FloorProfileRepairRulesTests.Run(Test); Console.WriteLine($"PASS {tests} floor repair tests"); return; }
 JsonElement Json(string s) => JsonDocument.Parse(s).RootElement.Clone();
 void Throws(string code, Action action) { try { action(); } catch (BridgeException e) when (e.Code == code) { return; } throw new Exception("Expected " + code); }
 string RoomJson(string? name = "\"办公室\"", string? number = "\"101\"") =>
@@ -265,6 +269,8 @@ Test("native duct shape rejects diameter on nonround types and requires diameter
 OpeningProfileFailureDiagnosticsTests.Run(Test);
 OpeningHostSurfaceRulesTests.Run(Test);
 RoomCreationReadbackRulesTests.Run(Test);
+RoomTopologyReadOnlyRulesTests.Run(Test);
+RoomAreaNativeGuardRulesTests.Run(Test);
 DocumentationReadbackRulesTests.Run(Test);
 DocumentationCreationReadbackRulesTests.Run(Test);
 DimensionCreationReadbackRulesTests.Run(Test);
@@ -279,7 +285,9 @@ DocumentationMetadataReadbackRulesTests.Run(Test);
 ElementDependencyRulesTests.Run(Test);
 ElementBoundsRulesTests.Run(Test);
 LightingMoveRulesTests.Run(Test);
-StairConnectionRulesTests.Run(Test);FamilyTextRulesTests.Run(Test);
+StairConnectionRulesTests.Run(Test);
+FloorProfileRepairRulesTests.Run(Test);
+FamilyTextRulesTests.Run(Test);
 FamilyReplacementReceiptRulesTests.Run(Test);
 ExternalFamilyMetadataRulesTests.Run(Test);
 FamilyHostGeometryRulesTests.Run(Test);
@@ -1212,6 +1220,7 @@ ViewRegionInspectRulesTests.Run(Test);
 RevitVersionCompatRulesTests.Run(Test);
 PlanReferenceRulesTests.Run(Test);
 CompletenessAuditRulesTests.Run(Test);
+VerticalContactBatchTests.Run(Test); WallSideContactRulesTests.Run(Test);
 HorizunAbsorptionRulesTests.Run(Test);
 NamedPipeBridgeRulesTests.Run(Test);
 BilingualAndMeasureRulesTests.Run(Test);

@@ -31,6 +31,7 @@ export const TITLE_OVERRIDES = Object.freeze({
   'revit.target.list': 'List Local Revit Instances',
   'revit.target.switch': 'Switch Target Revit Instance',
   'revit.geometry.inspect': 'Inspect Relations & Solid Geometry',
+  'revit.geometry.support_top_faces': 'Verify Native Horizontal Support Faces',
   'revit.gb.code_check': 'Check Chinese GB Building Codes',
   'revit.excel.table': 'Read/Write Excel Workbook (No COM)',
   'revit.model.snapshot_diff': 'Compare Model Snapshots & Trends',

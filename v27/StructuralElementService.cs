@@ -32,6 +32,7 @@ internal sealed class StructuralElementService
         if (!double.IsFinite(level.ProjectElevation)) throw Invalid("Native project level elevation is unknown or non-finite.");
         if (beam)
         {
+            if (op.TryGetProperty("structuralMaterialId", out _)) _ = Existing<Material>(doc, op, "structuralMaterialId");
             var start = Point(StructuralElementRules.Point(op, "start")); var end = Point(StructuralElementRules.Point(op, "end"));
             if (!double.IsFinite(start.DistanceTo(end)) || start.DistanceTo(end) <= doc.Application.ShortCurveTolerance)
                 throw Invalid("Beam length must exceed the current Revit native short-curve tolerance.");
@@ -64,7 +65,9 @@ internal sealed class StructuralElementService
         Validate(doc, op);
         var symbol = Existing<FamilySymbol>(doc, op, "symbolId"); var level = Existing<Level>(doc, op, "levelId");
         var beam = StructuralElementRules.IsBeam(op);
-        return new { operationType = JsonDefaults.String(op, "operationType"), symbolId = symbol.Id.Value, family = symbol.FamilyName, type = symbol.Name,
+        var material = beam && op.TryGetProperty("structuralMaterialId", out _) ? Existing<Material>(doc, op, "structuralMaterialId") : null;
+        return new { structuralMaterialId = material?.Id.Value, structuralMaterialName = material?.Name,
+            operationType = JsonDefaults.String(op, "operationType"), symbolId = symbol.Id.Value, family = symbol.FamilyName, type = symbol.Name,
             categoryId = symbol.Category!.Id.Value, placementType = symbol.Family.FamilyPlacementType.ToString(), levelId = level.Id.Value,
             levelName = level.Name, projectLevelElevationMm = JsonDefaults.InternalToMm(level.ProjectElevation),
             start = beam ? StructuralElementRules.Point(op, "start") : null, end = beam ? StructuralElementRules.Point(op, "end") : null,
@@ -79,7 +82,7 @@ internal sealed class StructuralElementService
             typeMutationRequested = false, nativeReadbackVerified = false, engineeringComplianceVerified = false };
     }
 
-    public OperationReceipt Create(Document doc, JsonElement op)
+    public OperationReceipt Create(Document doc, JsonElement op, MaterialCreationService materials)
     {
         BindDocument(doc); Validate(doc, op);
         var symbol = Existing<FamilySymbol>(doc, op, "symbolId"); var level = Existing<Level>(doc, op, "levelId");
@@ -93,7 +96,11 @@ internal sealed class StructuralElementService
             var (disallowStart, disallowEnd) = GeometryJoinRules.ResolveEndDisallow(op);
             if (disallowStart) StructuralFramingUtils.DisallowJoinAtEnd(instance, 0);
             if (disallowEnd) StructuralFramingUtils.DisallowJoinAtEnd(instance, 1);
+            // Bind only the newly created instance. The executor re-verifies this assignment before and after commit.
+            if (op.TryGetProperty("structuralMaterialId", out _))
+                materials.Assign(doc, instance, "BIP:STRUCTURAL_MATERIAL_PARAM", Existing<Material>(doc, op, "structuralMaterialId"));
             doc.Regenerate();
+            BindReviewedBeamLevel(doc, instance, level, line);
             SetAngle(instance, StructuralElementRules.Rotation(op));
             SetBeamEndControls(instance, op);
         }
@@ -114,6 +121,26 @@ internal sealed class StructuralElementService
             SetLevelOffset(instance, Mm(desiredOffsetMm), desiredOffsetMm);
         }
         return Remember(doc, instance, op, wasActive);
+    }
+
+    // Strictly local to the newly created instance; a rejected normalization must roll back the batch.
+    private static void BindReviewedBeamLevel(Document doc, FamilyInstance beam, Level reviewed, Line desired)
+    {
+        const BuiltInParameter key = BuiltInParameter.INSTANCE_REFERENCE_LEVEL_PARAM;
+        var p = ReadParameter(beam, key, StorageType.ElementId);
+        if (p.AsElementId() == reviewed.Id) return;
+        if (p.IsReadOnly || !p.Set(reviewed.Id)) throw Invalid("Cannot bind new framing to its reviewed reference level.");
+        doc.Regenerate();
+        bool Aligned(Line l) => l.IsBound && ((l.GetEndPoint(0).DistanceTo(desired.GetEndPoint(0)) <= 1e-7
+            && l.GetEndPoint(1).DistanceTo(desired.GetEndPoint(1)) <= 1e-7) ||
+            (l.GetEndPoint(0).DistanceTo(desired.GetEndPoint(1)) <= 1e-7
+            && l.GetEndPoint(1).DistanceTo(desired.GetEndPoint(0)) <= 1e-7));
+        if (beam.Location is not LocationCurve loc || loc.Curve is not Line current)
+            throw Invalid("New framing lost its native line during reference-level binding.");
+        if (!Aligned(current)) { loc.Curve = desired; doc.Regenerate(); }
+        if (ReadParameter(beam, key, StorageType.ElementId).AsElementId() != reviewed.Id
+            || beam.Location is not LocationCurve { Curve: Line checkedLine } || !Aligned(checkedLine))
+            throw Invalid("New framing reference level or world endpoints drifted after native normalization.");
     }
 
     internal OperationReceipt Remember(Document doc, FamilyInstance element, JsonElement op, bool symbolWasActive)
@@ -144,7 +171,12 @@ internal sealed class StructuralElementService
         var strictPlan = strictVertical && StructuralElementRules.ExpectedPlanSize(binding.Reviewed) is not null;
         var actual = Read(instance, strictVertical, strictPlan);
         if (StructuralElementRules.IsBeam(binding.Reviewed))
-            actual = actual with { BeamEndControls = ReadBeamEndControls(instance, binding.Reviewed) };
+            actual = actual with
+            {
+                BeamEndControls = ReadBeamEndControls(instance, binding.Reviewed),
+                StructuralMaterialId = binding.Reviewed.TryGetProperty("structuralMaterialId", out _)
+                    ? instance.get_Parameter(BuiltInParameter.STRUCTURAL_MATERIAL_PARAM)?.AsElementId().Value : null
+            };
         StructuralElementRules.Require(binding.Reviewed, actual, binding.UniqueId,
             (long)(StructuralElementRules.IsBeam(binding.Reviewed) ? BuiltInCategory.OST_StructuralFraming : BuiltInCategory.OST_StructuralFoundation));
         return new { elementId = binding.ElementId, reviewedOperation = binding.Reviewed, native = actual, nativeReadbackVerified = true,

@@ -56,7 +56,12 @@ internal static class RevitFeatureCatalog
             "architecture-type-copy",
             "architecture-primary-readback",
             "room-boundaries",
+            RoomTopologyReadOnlyRules.Feature,
             "room-creation-readback",
+            "room-expected-area-gate-v1",
+            "native-room-topology-probe-v1",
+            IsolatedWallEndProbe.Feature,
+            "room-existing-boundary-seal-v1",
             "grid-creation-readback",
             "explicit-grid-geometry",
             "opening-creation-readback",
@@ -103,12 +108,14 @@ internal static class RevitFeatureCatalog
             "legacy-point-placement",
             "native-type-resolver",
             HorizunInspiredOpsRules.Feature,
-            ModelRelationsAndMeasureRules.Feature
+            ModelRelationsAndMeasureRules.Feature,
+            "native-support-top-faces-v1"
         ],
         ["structure"] =
         [
             "controlled-structural-columns",
             "controlled-structural-elements",
+            "structural-beam-material-v1",
             "structural-floor-readback",
             "steel-creation-end-controls-v1",
             "steel-geometry-audit-v1",

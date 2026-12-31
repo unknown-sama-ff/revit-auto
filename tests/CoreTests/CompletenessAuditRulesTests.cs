@@ -1,3 +1,4 @@
+using RevitAutoV27;
 using static RevitAutoV27.CompletenessAuditRules;
 
 internal static class CompletenessAuditRulesTests
@@ -209,6 +210,81 @@ internal static class CompletenessAuditRulesTests
             Check(!CheckWalls([wall], [col], [door]).Any());
             Check(CheckWalls([wall], [col], [door with { HostId = 2 }]).Count() == 2);
             Check(CheckWalls([wall], [col], [door with { End = new(0, 1450) }]).Count() == 2);
+        });
+        test("completeness: indexed endpoint diagnostics equal exhaustive checks across levels, strip edges and openings", () =>
+        {
+            var tangent = col with { LevelId=8, MinXMm=100, MinYMm=1700, BaseZMm=2997.99 };
+            var tie = tangent with { Id=4, MinXMm=-200, MaxXMm=-100 };
+            var door = new WallOpening(7, wall.Id, new(0,1200), new(0,1700));
+            var far = Enumerable.Range(0,20).Select(i => wall with
+                { Id=i+100, StartXMm=(i-10.5)*3000, EndXMm=(i-10.5)*3000 }).ToArray();
+            WallRow[] scene = [wall, ..far];
+            foreach (var pair in new[] { new[]{tangent,tie}, new[]{tie,tangent} })
+            foreach (var holes in new WallOpening[][] { [], [door], [door with { HostId=2 }], [door with { End=new(0,1697) }] })
+            {
+                var exact = CheckWallEndpoints(scene, pair, holes, exhaustiveForTests:true);
+                Check(CheckWalls(scene, pair, holes).SequenceEqual(exact));
+                var first = exact.Where(i => i.ElementId == wall.Id).ToArray();
+                if (holes.Contains(door)) Check(first.Length == 0);
+                else Check(first.Length == 2 && first[0].MeasuredMm == 500 && first[0].RelatedId == pair[0].Id);
+            }
+            var across = wall with { Id=27, LevelId=40, StartXMm=-5000, EndXMm=5000, StartYMm=1300, EndYMm=1300 };
+            WallRow[] joined = [..scene, across];
+            Check(CheckWalls(joined, [], []).SequenceEqual(CheckWallEndpoints(joined, [], [], exhaustiveForTests:true)));
+            Check(!CheckWalls(joined, [], []).Any(i => i.ElementId == wall.Id));
+            Invalid(() => CheckWallEndpoints(scene, [col with { Cells=[] }], []));
+        });
+        test("completeness: oblique walls and stepped column targets agree with exhaustive pairs", () =>
+        {
+            var rng = new Random(7921);
+            for (var sample=0; sample<12; sample++)
+            {
+                var scene = Enumerable.Range(1,40).Select(id => {
+                    double x=rng.Next(-2500,2500), y=rng.Next(-2500,2500), angle=rng.NextDouble()*Math.PI*2;
+                    return new WallRow(id, id%3, x, y, x+1800*Math.Cos(angle), y+1800*Math.Sin(angle),
+                        rng.Next(50,350), id%4*900, id%4*900+2500);
+                }).ToArray();
+                var targets = Enumerable.Range(1,20).Select(id => {
+                    double x=rng.Next(-2500,2500), y=rng.Next(-2500,2500);
+                    return new ColumnRow(id+100, 5, x, y, x+300, y+300, 0, 3500, id%4!=0,
+                        [new(x,y,x+300,y+300,0,1500), new(x+120,y+120,x+300,y+300,1500,3500)]);
+                }).ToArray();
+                Check(CheckWalls(scene, targets, []).SequenceEqual(
+                    CheckWallEndpoints(scene, targets, [], exhaustiveForTests:true)));
+            }
+        });
+        test("completeness: continuation manifest matches all directed pairs at stack and bucket boundaries", () =>
+        {
+            var lower = wall with { TopZMm=300, StartXMm=899.95, EndXMm=899.95 };
+            var upper = lower with { Id=2, StartXMm=900.05, EndXMm=900.05, StartYMm=9000, EndYMm=-9000,
+                BaseZMm=300.1, TopZMm=3000 };
+            var branch = new WallRow(3, lower.LevelId, 1000, 600, 2200, 600, 200, 0, 300);
+            WallRow[] scene = [branch, upper, lower, upper with { Id=4, BaseZMm=300.11 },
+                upper with { Id=5, LevelId=77 }, upper with { Id=6, StartXMm=900.06, EndXMm=900.06 },
+                ..Enumerable.Range(10,20).Select(id => wall with { Id=id, StartXMm=-id*1800, EndXMm=-id*1800 })];
+            var ids = scene.Select(w => w.Id).ToHashSet();
+            var ordered = scene.OrderBy(w => w.Id).ToArray();
+            var vertical = from a in ordered from b in ordered where VerticallyCoaxial(a,b)
+                           select new VerticalContactBatch.Pair(a.Id,b.Id);
+            var side = from a in ordered from b in ordered where WallSideContactRules.Get(a,b) != null
+                       select new VerticalContactBatch.Pair(a.Id,b.Id,"side");
+            var manifest = VerticalContactBatch.Build("doc", 1, null, scene, ids);
+            Check(manifest.Candidates.SequenceEqual(vertical.Concat(side)));
+            Check(manifest.Candidates.Contains(new(1,2)) && manifest.Candidates.Contains(new(1,3,"side")));
+        });
+        test("completeness: all 7000 sparse targets survive a 3500 by 3500 same-elevation bucket", () =>
+        {
+            var scene = Enumerable.Range(0,3500).SelectMany(i => new[] {
+                new WallRow(i*2+1,1,i*3000,0,i*3000+1000,0,200,0,300),
+                new WallRow(i*2+2,1,i*3000,0,i*3000+1000,0,200,300,2900)
+            }).ToArray();
+            var endpoints = CheckWallEndpoints(scene, [], []);
+            Check(endpoints.All(i => i.Code == "WALL_ISOLATED") &&
+                endpoints.Select(i => i.ElementId).SequenceEqual(scene.Select(w => (long?)w.Id)));
+            var ids = endpoints.Select(i => i.ElementId!.Value).ToHashSet();
+            var manifest = VerticalContactBatch.Build("doc", 1, null, scene, ids);
+            Check(manifest.Candidates.SequenceEqual(Enumerable.Range(0,3500)
+                .Select(i => new VerticalContactBatch.Pair(i*2+1, i*2+2))));
         });
     }
 }

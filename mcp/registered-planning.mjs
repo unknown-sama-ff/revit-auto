@@ -119,6 +119,7 @@ export async function previewRegisteredWriteWorkflow(args, workflow, call, signa
   const pinnedRevision = before.document.revision;
   if(args.name==='structure.build'){
     const extra=[];
+    if(input.beams?.some(beam=>Object.hasOwn(beam,'structuralMaterialId')))extra.push('structural-beam-material-v1');
     if(input.wallFoundations?.length)extra.push('controlled-wall-foundation');
     if(input.isolatedFoundations?.some(footing=>Object.hasOwn(footing,'expectedPlanSize')))extra.push('foundation-plan-size-readback');
     if(input.isolatedFoundations?.some(footing=>Object.hasOwn(footing,'expectedVerticalExtent')))extra.push('foundation-vertical-extent-readback');

@@ -5,7 +5,7 @@
 //   --mode live-readonly-probe (default): safe on any open Revit session; verifies bridge health,
 //     production boundaries, full plan.create -> plan.get -> plan.cancel preview lifecycle (0 writes),
 //     pinned audit, and proves isModified & revision are 100% unchanged.
-//   --mode scratch-write --expect-title <substr>: ONLY on a scratch test copy .rvt; commits 1 minimal
+//   --mode scratch-write --expect-path <absolute.rvt> --expect-identity <current>: ONLY in work/kernel-arbitration-scratch; commits 1 minimal
 //     wall, verifies DocumentChanged 100% reconciliation & 0 persistent warning delta, saves state.
 //   --mode verify-undo: after user presses Ctrl+Z once in Revit, verifies 0 element residue & 0 warning delta.
 //   --mode verify-audit: after user Save -> Close -> Restart -> Audit Reopen, verifies 0 audit/warning regressions.
@@ -14,30 +14,31 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { callRevit, listRevitTargets, switchRevitTarget } from '../mcp/bridge.mjs';
+import { check as assertCheck, guardWrite, inspectWall, processPin, scratchFile, verifyRun } from './revit-kernel-arbitration-checks.mjs';
 
 const repoRoot = path.resolve(import.meta.dirname, '..');
 const stateFile = path.join(repoRoot, 'work', 'kernel-arbitration-state.json');
 
+const io = {
+  fs, call: callRevit, now: Date.now,
+  root: path.join(repoRoot, 'work', 'kernel-arbitration-scratch'),
+  localAppData: process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'),
+};
+
 function parseArgs(argv) {
-  const opts = { mode: 'live-readonly-probe', target: null, expectTitle: null, expectPath: null, allowTemplate: false, kickoffChat: false, xMm: 200000, yMm: 200000 };
+  const opts = { mode: 'live-readonly-probe', target: null, expectIdentity: null, expectPath: null, kickoffChat: false, xMm: 200000, yMm: 200000 };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--mode') opts.mode = argv[++i];
     else if (a === '--target') opts.target = argv[++i];
-    else if (a === '--expect-title') opts.expectTitle = argv[++i];
+    else if (a === '--expect-identity') opts.expectIdentity = argv[++i];
     else if (a === '--expect-path') opts.expectPath = argv[++i];
-    else if (a === '--allow-template') opts.allowTemplate = true;
     else if (a === '--kickoff-chat') opts.kickoffChat = true;
     else if (a === '--x-mm') opts.xMm = Number(argv[++i]);
     else if (a === '--y-mm') opts.yMm = Number(argv[++i]);
     else throw new Error(`Unknown argument: ${a}`);
   }
   return opts;
-}
-
-function assertCheck(checks, name, pass, detail) {
-  checks.push({ name, pass: Boolean(pass), detail });
-  if (!pass) throw new Error(`Arbitration check failed [${name}]: ${typeof detail === 'string' ? detail : JSON.stringify(detail)}`);
 }
 
 async function selectActiveTarget(requestedTarget) {
@@ -64,7 +65,7 @@ async function findFirstWallSpec() {
   const basicWalls = elemTypes.filter(w => w && w.className === 'WallType' && w.wallKind === 'Basic' && Number.isSafeInteger(w.id) && w.id > 0);
   let wt = basicWalls.find(w => /200mm|200/i.test(String(w.name || ''))) || basicWalls[0] || null;
   if (!wt) {
-    const wallTypes = await callRevit('revit.type.resolve', { category: 'OST_Walls', limit: 5 }).catch(() => null);
+    const wallTypes = await callRevit('revit.type.resolve', { category: 'OST_Walls', limit: 5 });
     wt = wallTypes?.matches?.[0] || wallTypes?.types?.[0] || wallTypes?.items?.[0] || null;
   }
   return {
@@ -188,8 +189,8 @@ async function runLiveReadOnlyProbe(opts) {
     planLifecycle,
     checks,
     manualScratchArbitrationNextSteps: [
-      '1. In Revit, Save As a disposable scratch copy (e.g., audit-test-copy.rvt) so your template is untouched.',
-      '2. Run: node tools/verify-revit-kernel-arbitration.mjs --mode scratch-write --expect-title audit-test-copy',
+      '1. Manually save a disposable non-workshared .rvt directly in ' + io.root + ' and re-run this read-only probe for its identity.',
+      '2. Run: node tools/verify-revit-kernel-arbitration.mjs --mode scratch-write --expect-path "<full scratch file path>" --expect-identity "<scratch identity>"',
       '3. Press Ctrl+Z ONCE in Revit, then run: node tools/verify-revit-kernel-arbitration.mjs --mode verify-undo',
       '4. Re-run step 2, manually Save in Revit, Close & Restart Revit, reopen with Audit checked, then run: node tools/verify-revit-kernel-arbitration.mjs --mode verify-audit',
     ],
@@ -197,31 +198,21 @@ async function runLiveReadOnlyProbe(opts) {
 }
 
 async function runScratchWrite(opts) {
-  if ((!opts.expectTitle || opts.expectTitle.trim().length < 3) && (!opts.expectPath || opts.expectPath.trim().length < 3)) {
-    throw new Error('Safety guard: --mode scratch-write requires --expect-title <substr> or --expect-path <substr> matching an explicit scratch copy .rvt.');
-  }
   const checks = [];
+  if (!opts.expectPath || !opts.expectIdentity) throw new Error('scratch-write requires --expect-path and --expect-identity.');
   const targetId = await selectActiveTarget(opts.target);
   const { ctx: beforeCtx, doc: beforeDoc, levelId, wallTypeId, wallTypeName } = await findFirstWallSpec();
-  const title = String(beforeDoc.title || '');
-  const docPath = String(beforeDoc.path || '');
-  if (opts.expectTitle && !title.toLowerCase().includes(opts.expectTitle.toLowerCase())) {
-    throw new Error(`Safety guard refused write: active document "${title}" does not match --expect-title "${opts.expectTitle}".`);
-  }
-  if (opts.expectPath && !docPath.toLowerCase().includes(opts.expectPath.toLowerCase())) {
-    throw new Error(`Safety guard refused write: active document path "${docPath}" does not match --expect-path "${opts.expectPath}".`);
-  }
-  if (!opts.allowTemplate && /样板|template/i.test(title)) {
-    throw new Error(`Safety guard refused write on template document "${title}". Save a scratch copy first (or pass --allow-template explicitly with --expect-path).`);
-  }
+  const pin = processPin(checks, await callRevit('revit.bridge.info', {}), targetId, beforeCtx, io.now());
+  const docPath = await scratchFile(checks, fs, io.root, opts.expectPath, beforeDoc, opts.expectIdentity);
+  const guardedCall = (method, params) => guardWrite(checks, io, opts, beforeDoc, () => callRevit(method, params));
   assertCheck(checks, 'scratch_level_and_walltype_available', Number.isSafeInteger(levelId) && levelId > 0 && Number.isSafeInteger(wallTypeId) && wallTypeId > 0, { levelId, wallTypeId, wallTypeName });
 
   let modelingKickoffId = null;
   let modelingScope = null;
   if (opts.kickoffChat) {
     const mode = beforeCtx.modelingMode || 'precision';
-    modelingScope = `Revit kernel arbitration scratch write on ${path.basename(docPath || title)}`;
-    const kickoff = await callRevit('revit.modeling.kickoff.request', {
+    modelingScope = `Revit kernel arbitration scratch write on ${path.basename(docPath)}`;
+    const kickoff = await guardedCall('revit.modeling.kickoff.request', {
       documentIdentity: beforeDoc.identity,
       expectedRevision: beforeDoc.revision,
       confirmationSource: 'user_chat',
@@ -239,7 +230,8 @@ async function runScratchWrite(opts) {
     auditScope: 'overview',
   });
 
-  const plan = await callRevit('revit.plan.create', {
+  assertCheck(checks, 'scratch_baseline_warnings', Number.isSafeInteger(auditBefore.warningCount) && auditBefore.warningCount >= 0, auditBefore.warningCount);
+  const plan = await guardedCall('revit.plan.create', {
     summary: 'Kernel arbitration scratch write (1 isolated deterministic 2000mm wall)',
     documentIdentity: beforeDoc.identity,
     expectedRevision: beforeDoc.revision,
@@ -256,10 +248,10 @@ async function runScratchWrite(opts) {
       },
     ],
   });
-  assertCheck(checks, 'scratch_plan_created', plan.status === 'pending', { planId: plan.planId });
+  assertCheck(checks, 'scratch_plan_created', plan.status === 'pending' && typeof plan.planId === 'string' && plan.planId.trim(), { planId: plan.planId });
 
-  const receipt = await callRevit('revit.plan.confirm', { planId: plan.planId });
-  assertCheck(checks, 'confirm_committed', receipt.status === 'committed', { status: receipt.status, planId: receipt.planId });
+  const receipt = await guardedCall('revit.plan.confirm', { planId: plan.planId });
+  assertCheck(checks, 'confirm_committed', receipt.status === 'committed' && receipt.planId === plan.planId, { status: receipt.status, planId: receipt.planId });
   assertCheck(checks, 'confirm_created_exact_one', Array.isArray(receipt.createdElementIds) && receipt.createdElementIds.length === 1, receipt.createdElementIds);
   assertCheck(checks, 'side_effect_reconciliation_100pct',
     receipt.sideEffectReconciliation?.passed === true &&
@@ -270,6 +262,9 @@ async function runScratchWrite(opts) {
 
   const after = await callRevit('revit.context.get', {});
   const afterDoc = after.document || {};
+  await scratchFile(checks, fs, io.root, docPath, afterDoc, opts.expectIdentity);
+  assertCheck(checks, 'post_write_revision', afterDoc.revision > beforeDoc.revision, afterDoc.revision);
+  const createdElementUniqueId = await inspectWall(checks, callRevit, receipt.createdElementIds[0]);
   const auditAfter = await callRevit('revit.audit.run', {
     documentIdentity: afterDoc.identity,
     expectedRevision: afterDoc.revision,
@@ -282,8 +277,9 @@ async function runScratchWrite(opts) {
 
   const state = {
     timestampUtc: new Date().toISOString(),
-    targetId,
-    documentTitle: title,
+    ...pin,
+    createdElementUniqueId,
+    documentTitle: beforeDoc.title,
     documentPath: docPath,
     documentIdentity: beforeDoc.identity,
     baselineRevision: beforeDoc.revision,
@@ -309,82 +305,13 @@ async function runScratchWrite(opts) {
   };
 }
 
-async function runVerifyUndo(opts) {
+async function runVerification(opts) {
   const checks = [];
+  const undo = opts.mode === 'verify-undo';
   const state = JSON.parse(await fs.readFile(stateFile, 'utf8'));
-  const targetId = await selectActiveTarget(opts.target || state.targetId);
-  const ctx = await callRevit('revit.context.get', {});
-  const doc = ctx.document || {};
-  const inspected = await callRevit('revit.inspect', { elementIds: [state.createdElementId] }).catch(err => ({ errorCode: err.code, message: err.message }));
-  const elements = inspected?.items || inspected?.elements || [];
-  const found = elements.some(e => {
-    const eid = e?.summary?.id ?? e?.id ?? e?.elementId;
-    return eid === state.createdElementId && e.exists !== false && !e.missing && !e.deleted;
-  });
-  assertCheck(checks, 'single_ctrl_z_zero_residue', !found, { createdElementId: state.createdElementId, inspected });
-
-  const audit = await callRevit('revit.audit.run', {
-    documentIdentity: doc.identity,
-    expectedRevision: doc.revision,
-    auditScope: 'overview',
-  });
-  assertCheck(checks, 'undo_warning_count_restored', audit.warningCount === state.baselineWarningCount, {
-    baseline: state.baselineWarningCount,
-    afterUndo: audit.warningCount,
-  });
-
-  return { mode: 'verify-undo', verdict: 'PASS', targetId, checks };
-}
-
-async function runVerifyAudit(opts) {
-  const checks = [];
-  const state = JSON.parse(await fs.readFile(stateFile, 'utf8'));
-  const targetId = await selectActiveTarget(opts.target);
-  const ctx = await callRevit('revit.context.get', {});
-  const doc = ctx.document || {};
-  assertCheck(checks, 'audit_reopen_same_file_clean',
-    (!state.documentPath || String(doc.path || '').toLowerCase() === state.documentPath.toLowerCase()) &&
-    doc.isModified === false,
-    { expectedPath: state.documentPath, actualPath: doc.path, isModified: doc.isModified });
-
-  const inspected = await callRevit('revit.inspect', { elementIds: [state.createdElementId] });
-  const items = inspected?.items || inspected?.elements || [];
-  const survived = items.some(e => {
-    const eid = e?.summary?.id ?? e?.id ?? e?.elementId;
-    return eid === state.createdElementId && e.exists !== false && !e.missing && !e.deleted;
-  });
-  assertCheck(checks, 'audit_reopen_committed_element_intact', survived, { createdElementId: state.createdElementId, inspected });
-
-  const audit = await callRevit('revit.audit.run', {
-    documentIdentity: doc.identity,
-    expectedRevision: doc.revision,
-    auditScope: 'overview',
-  });
-  assertCheck(checks, 'audit_reopen_warning_zero_delta', audit.warningCount <= state.baselineWarningCount, {
-    baseline: state.baselineWarningCount,
-    afterAuditReopen: audit.warningCount,
-  });
-
-  // Inspect latest Revit 2027/2025 journal file for Audit corruption markers
-  const journalDir = path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'Autodesk', 'Revit', 'Autodesk Revit 2027', 'Journals');
-  let journalSummary = { checked: false };
-  try {
-    const entries = (await fs.readdir(journalDir)).filter(f => /^journal\.\d+\.txt$/i.test(f));
-    if (entries.length > 0) {
-      const stats = await Promise.all(entries.map(async f => ({ f, mtime: (await fs.stat(path.join(journalDir, f))).mtimeMs })));
-      stats.sort((a, b) => b.mtime - a.mtime);
-      const latest = path.join(journalDir, stats[0].f);
-      const content = await fs.readFile(latest, 'utf8');
-      const hasAuditOpen = /Audit/i.test(content);
-      const corruptLines = content.split(/\r?\n/).filter(l => /corrupt|schema conflict|missing elements|fatal error|Audit.*error/i.test(l)).slice(0, 10);
-      journalSummary = { checked: true, file: latest, hasAuditOpen, corruptLineCount: corruptLines.length, corruptLines };
-      assertCheck(checks, 'journal_zero_corrupt_markers', corruptLines.length === 0, journalSummary);
-    }
-  } catch (err) {
-    journalSummary = { checked: false, reason: err.message };
-  }
-
-  return { mode: 'verify-audit', verdict: 'PASS', targetId, document: { title: doc.title, path: doc.path, revision: doc.revision, isModified: doc.isModified }, journalSummary, checks };
+  const targetId = await selectActiveTarget(opts.target || (undo ? state.targetId : null));
+  const result = await verifyRun(checks, io, state, targetId, undo);
+  return { mode: opts.mode, verdict: 'PASS', targetId, ...result, checks };
 }
 
 async function main() {
@@ -392,8 +319,7 @@ async function main() {
   let result;
   if (opts.mode === 'live-readonly-probe') result = await runLiveReadOnlyProbe(opts);
   else if (opts.mode === 'scratch-write') result = await runScratchWrite(opts);
-  else if (opts.mode === 'verify-undo') result = await runVerifyUndo(opts);
-  else if (opts.mode === 'verify-audit') result = await runVerifyAudit(opts);
+  else if (opts.mode === 'verify-undo' || opts.mode === 'verify-audit') result = await runVerification(opts);
   else throw new Error(`Unsupported mode: ${opts.mode}`);
   console.log(JSON.stringify(result, null, 2));
 }

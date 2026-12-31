@@ -26,6 +26,16 @@ internal static class StructuralElementRulesTests
 
     public static void Run(Action<string, Action> test)
     {
+        test("beam structural material requires a safe existing ID and exact native readback", () =>
+        {
+            var op = Set(Beam, "structuralMaterialId", "54");
+            StructuralElementRules.Require(op, BeamNative with { StructuralMaterialId = 54 }, BeamNative.UniqueId, -10);
+            Reject(() => StructuralElementRules.Require(op, BeamNative, BeamNative.UniqueId, -10));
+            Reject(() => StructuralElementRules.Require(op, BeamNative with { StructuralMaterialId = 55 }, BeamNative.UniqueId, -10));
+            foreach (var invalid in new[] { "null", "0", "-1", "1.5", "9007199254740992", "\"54\"", "\"@mat\"", "true" })
+                Reject(() => StructuralElementRules.Validate(Set(Beam, "structuralMaterialId", invalid)));
+            Reject(() => StructuralElementRules.Validate(Set(Footing, "structuralMaterialId", "54")));
+        });
         test("beam end controls require finite inputs and exact reviewed native evidence", () =>
         {
             var op = Set(Beam, "startJoinCutbackMm", "0");

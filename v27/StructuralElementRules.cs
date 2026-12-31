@@ -8,7 +8,8 @@ internal sealed record FoundationVerticalExtent(double TopMm, double BottomMm, d
 internal sealed record StructuralElementReadback(long ElementId, string UniqueId, long SymbolId, long LevelId,
     long CategoryId, string CategoryKind, string StructuralType, string PlacementType, bool SymbolIsActive,
     StructuralPointReadback? Start, StructuralPointReadback? End, StructuralPointReadback? Point, double RotationRadians,
-    FoundationPlanSize? PlanSize = null, FoundationVerticalExtent? VerticalExtent = null, IReadOnlyDictionary<string, double>? BeamEndControls = null);
+    FoundationPlanSize? PlanSize = null, FoundationVerticalExtent? VerticalExtent = null, IReadOnlyDictionary<string, double>? BeamEndControls = null,
+    long? StructuralMaterialId = null);
 
 // Pure validation and comparison; no Revit API references, inference, or deferred IDs.
 internal static class StructuralElementRules
@@ -24,11 +25,12 @@ internal static class StructuralElementRules
         var kind = JsonDefaults.String(op, "operationType");
         if (kind is not ("create_structural_beam" or "create_isolated_foundation")) throw Invalid("Unsupported structural operationType.");
         var beam = IsBeam(op);
-        Shape(op, beam ? ["operationType", "id", "dependencies", "symbolId", "levelId", "start", "end", "rotationDegrees", "disallowJoin", "disallowJoinStart", "disallowJoinEnd", "topologyPriority", "allowOverlap", "startJoinCutbackMm", "endJoinCutbackMm", "startExtensionMm", "endExtensionMm", "yJustification", "zJustification"] :
+        Shape(op, beam ? ["operationType", "id", "dependencies", "symbolId", "levelId", "start", "end", "rotationDegrees", "structuralMaterialId", "disallowJoin", "disallowJoinStart", "disallowJoinEnd", "topologyPriority", "allowOverlap", "startJoinCutbackMm", "endJoinCutbackMm", "startExtensionMm", "endExtensionMm", "yJustification", "zJustification"] :
             ["operationType", "id", "dependencies", "symbolId", "levelId", "point", "rotationDegrees", "expectedPlanSize", "expectedVerticalExtent"]);
         Id(op, "symbolId"); Id(op, "levelId");
         if (beam)
         {
+            if (op.TryGetProperty("structuralMaterialId", out _)) Id(op, "structuralMaterialId");
             var start = Point(op, "start"); var end = Point(op, "end");
             var dx = end.XMm - start.XMm; var dy = end.YMm - start.YMm; var dz = end.ZMm - start.ZMm;
             var projection = Math.Sqrt(dx * dx + dy * dy);
@@ -199,6 +201,8 @@ internal static class StructuralElementRules
         if (beam)
         {
             var start = Point(op, "start"); var end = Point(op, "end");
+            if (op.TryGetProperty("structuralMaterialId", out _) && actual.StructuralMaterialId != Id(op, "structuralMaterialId"))
+                throw Invalid("Native beam structural material differs from the reviewed material.");
             var direct = Matches(start, actual.Start) && Matches(end, actual.End);
             var reversed = Matches(start, actual.End) && Matches(end, actual.Start);
             if (actual.Point is not null || !(direct || reversed))

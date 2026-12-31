@@ -51,8 +51,8 @@ public sealed class App : IExternalApplication
             typeof(ConnectionStatus).FullName!)
         {
             ToolTip = "查看 Revit-Auto 本地桥接与当前模型状态",
-            LargeImage = PluginIconLoader.LoadEmbeddedIcon("revit-auto-icon-128.png"),
-            Image = PluginIconLoader.LoadEmbeddedIcon("revit-auto-icon-32.png")
+            LargeImage = PluginIconLoader.LoadRibbonLargeIcon(),
+            Image = PluginIconLoader.LoadRibbonSmallIcon()
         };
         panel.AddItem(buttonData);
         RibbonIconEnhancer.Apply("RevitAutoStatus");
@@ -142,6 +142,7 @@ public sealed class App : IExternalApplication
             throw new InvalidOperationException("Revit API major does not match the current core.");
         HotReloadPreference.HostAvailable = true;
         Initialize(null, null!);
+        RibbonIconEnhancer.Apply("RevitAutoStatus");
     }
     public void HotSetHostUnloadStats(int reloadCount, int survivingOldAlcs, bool? lastUnloadCollected) =>
         RevitCommandRouter.SetHostUnloadStats(reloadCount, survivingOldAlcs, lastUnloadCollected);

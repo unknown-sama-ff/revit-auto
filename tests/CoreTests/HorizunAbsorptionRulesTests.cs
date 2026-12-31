@@ -13,6 +13,31 @@ internal static class HorizunAbsorptionRulesTests
             throw new Exception($"Expected BridgeException '{code}'.");
         }
 
+        test("ordinary deletion freezes preview roots before native return and checks pinned evidence", () => {
+            var op = Json("""{"operationType":"delete_element","elementId":10}""");
+            var strict = Json("""{"operationType":"delete_element","elementId":10,"allowedDeletionIds":[11,10]}""");
+            var root=StrictDeletionRules.Intent(op);
+            var exact=StrictDeletionRules.Intent(strict);
+            StrictDeletionRules.RequireExact(root,[10]);
+            Throws("strict_delete_set_mismatch",()=>StrictDeletionRules.RequireExact(root,[10,11]));
+            Throws("strict_delete_set_mismatch",()=>StrictDeletionRules.RequireExact(exact,[10,11,12]));
+            StrictDeletionRules.RequireExact(exact,[10,11]);
+            var capture=new NativeChangeReceipt("doc",1);
+            capture.Record("doc",2,"Commit",["test"],[],[],[10,11]);
+            var good=capture.Snapshot(2,"pre",[],[10,11]);
+            if(SideEffectReconciliationRules.Reconcile(good,[],[10,11],root).Passed ||
+               !SideEffectReconciliationRules.Reconcile(good,[],[10,11],exact).Passed)
+                throw new Exception("Changed IDs must never become approved deletion IDs.");
+            StrictDeletionRules.VerifyIntent(exact,good,"doc",1,_=>true);
+            StrictDeletionRules.VerifyEffects(exact,good,true,true);
+            foreach(var bad in new[]{good with {DocumentIdentity="other"},good with {StartRevision=2},
+                good with {CaptureComplete=false},good with {ObservedEventCount=0},
+                good with {ObservedDeletedElementIds=[10]},good with {RevisionCoverageComplete=false}})
+                Throws("delete_intent_unverified",()=>StrictDeletionRules.VerifyIntent(exact,bad,"doc",1,_=>true));
+            Throws("delete_intent_unverified",()=>StrictDeletionRules.VerifyIntent(root,good,"doc",1,_=>false));
+            var plan=new ModelPlan{DocumentIdentity="doc",DocumentRevision=1,Summary="synthetic",Operations=[strict]};
+            Throws("stale_plan",()=>PlanLifecycle.ValidateConfirmation(plan,"doc",2,DateTime.UtcNow));
+        });
         test("strict deletion is opt-in, rejects malformed or partial approval and exact set drift", () => {
             var op=Json("""{"operationType":"delete_element","elementId":10,"allowedDeletionIds":[12,10,11]}""");
             var allowed=StrictDeletionRules.Read(op);

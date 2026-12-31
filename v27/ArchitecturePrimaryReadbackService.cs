@@ -300,7 +300,7 @@ internal sealed class ArchitecturePrimaryReadbackService
             new(JsonDefaults.InternalToMm(point.Point.X), JsonDefaults.InternalToMm(point.Point.Y), JsonDefaults.InternalToMm(point.Point.Z),point.Rotation));
     }
 
-    private static RoomCreationReadback ReadRoom(Room room)
+    internal static RoomCreationReadback ReadRoom(Room room)
     {
         if (room.Location is not LocationPoint point) throw Invalid("Native room placement point is unavailable.");
         using var options = new SpatialElementBoundaryOptions { SpatialElementBoundaryLocation = SpatialElementBoundaryLocation.Finish };
