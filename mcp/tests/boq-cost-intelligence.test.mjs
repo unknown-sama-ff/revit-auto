@@ -241,7 +241,7 @@ test('revit_boq_export MCP schema advertises regional modifiers and HTML dashboa
   try {
     await client.connect(new StdioClientTransport({
       command: process.execPath,
-      args: [path.resolve(import.meta.dirname, '../revit-custom.mjs')],
+      args: [path.resolve(import.meta.dirname, '../revit-custom.mjs'), '--profile=full'],
       stderr: 'ignore',
       env: { REVIT_AI_CONFIG: path.join(tempOut, 'unused.json') }
     }));

@@ -76,13 +76,14 @@ export function parseToolProfileConfig(argv=[],env={}) {
     if (!cli || cli.startsWith('--')) fail('invalid_tool_profile_option','--profile needs a profile name.');
     groupsFor(cli);
   }
-  const selection=cli ?? env.REVIT_AUTO_TOOL_PROFILE ?? 'full';
+  const requestedProfile=cli ?? env.REVIT_AUTO_TOOL_PROFILE;
+  const selection=requestedProfile ?? 'full';
   const initial=selection.includes(',') || (!Object.hasOwn(TOOL_PROFILES,selection) && TOOL_GROUPS.includes(selection))
     ? new Set(['core',...selection.split(',').map(s=>group(s.trim()))]) : groupsFor(selection);
   const explicitMode=env.REVIT_AUTO_SCHEMA_MODE;
   const mode=(explicitMode !== undefined && String(explicitMode).trim() !== '')
     ? String(explicitMode).trim()
-    : (selection === 'local' ? 'local' : 'direct');
+    : requestedProfile == null ? 'facade' : (selection === 'local' ? 'local' : 'direct');
   if (!['direct','facade','compact','local'].includes(mode))
     fail('unknown_tool_schema_mode','Expected direct, facade, compact, or local schema mode.');
   return {initial,mode};

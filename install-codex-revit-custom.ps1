@@ -188,6 +188,7 @@ try {
     ('command = "' + $escapedNode + '"'),
     ('args = ["' + $escapedServer + '"]'),
     'startup_timeout_sec = 120',
+    'env = { REVIT_AUTO_SCHEMA_MODE = "facade" }',
     '# END RevitAuto 2027 revit-custom MCP (managed)',
     ''
   ) -join $newline
@@ -199,6 +200,8 @@ try {
 
   [pscustomobject]@{
     status = 'INSTALLED'
+    schemaMode = 'facade'
+    cadNote = 'Direct DWG preflight requires AutoCAD Core Console (accoreconsole.exe). Set REVIT_AI_DWG_CONSOLE_PATH or pass consolePath. No CAD MCP is required.'
     entryState = 'CONFIGURED'
     configPath = $configPath
     serverPath = $serverPath

@@ -86,7 +86,7 @@ test('read-only runtime health performs only an authenticated bridge-info query'
   t.after(f.close);
   const client=new Client({name:'health-test',version:'1'});
   t.after(()=>client.close());
-  await client.connect(new StdioClientTransport({command:process.execPath,args:[path.join(import.meta.dirname,'../revit-custom.mjs')],env:{REVIT_AI_CONFIG:f.config}}));
+  await client.connect(new StdioClientTransport({command:process.execPath,args:[path.join(import.meta.dirname,'../revit-custom.mjs'), '--profile=full'],env:{REVIT_AI_CONFIG:f.config}}));
   const tools=await client.listTools();
   assert.equal(tools.tools.find(v=>v.name==='revit_bridge_health')?.annotations?.readOnlyHint,true);
   const outcome=await client.callTool({name:'revit_bridge_health',arguments:{}});
@@ -105,7 +105,7 @@ test('quantity tool requires document pins and distinguishes unavailable quantit
   t.after(f.close);
   const client=new Client({name:'quantity-test',version:'1'});
   t.after(()=>client.close());
-  await client.connect(new StdioClientTransport({command:process.execPath,args:[path.join(import.meta.dirname,'../revit-custom.mjs')],env:{REVIT_AI_CONFIG:f.config}}));
+  await client.connect(new StdioClientTransport({command:process.execPath,args:[path.join(import.meta.dirname,'../revit-custom.mjs'), '--profile=full'],env:{REVIT_AI_CONFIG:f.config}}));
   const name='revit_material_quantities';
   const invalid=await client.callTool({name,arguments:{elementIds:[5],documentIdentity:'fixture'}});
   assert.equal(invalid.isError,true);
@@ -389,7 +389,7 @@ test('SDK client completes authenticated tool round-trip with Chinese UTF-8 spli
     let i=0;const timer=setInterval(()=>{if(i===bytes.length){clearInterval(timer);socket.end();return;}socket.write(bytes.subarray(i,i+1));i++;},1);
     socket.on('close',()=>clearInterval(timer));
   });t.after(f.close);
-  const transport=new StdioClientTransport({command:process.execPath,args:[path.resolve(import.meta.dirname,'../revit-custom.mjs')],env:{REVIT_AI_CONFIG:f.config},stderr:'pipe'});
+  const transport=new StdioClientTransport({command:process.execPath,args:[path.resolve(import.meta.dirname,'../revit-custom.mjs'), '--profile=full'],env:{REVIT_AI_CONFIG:f.config},stderr:'pipe'});
   const client=new Client({name:'Claude-compatible-test',version:'1.0'});t.after(()=>client.close());
   await client.connect(transport);
   const tools=await client.listTools();assert.ok(tools.tools.some(tool=>tool.name==='revit_plan_get'));
@@ -403,7 +403,7 @@ test('Claude and Codex compatible clients share one serialized plan host and con
   });t.after(f.close);
   const clients=[];for(const name of ['Claude','Codex']){
     const c=new Client({name,version:'1.0'});clients.push(c);t.after(()=>c.close());
-    await c.connect(new StdioClientTransport({command:process.execPath,args:[path.resolve(import.meta.dirname,'../revit-custom.mjs')],env:{REVIT_AI_CONFIG:f.config},stderr:'pipe'}));
+    await c.connect(new StdioClientTransport({command:process.execPath,args:[path.resolve(import.meta.dirname,'../revit-custom.mjs'), '--profile=full'],env:{REVIT_AI_CONFIG:f.config},stderr:'pipe'}));
   }
   await Promise.all(clients.map(c=>c.callTool({name:'revit_plan_confirm',arguments:{planId:'same'}})));
   assert.equal(commits,1);
@@ -433,7 +433,7 @@ test('SDK preserves titleblock replacement self-dependency evidence without retr
     else {assert.equal(request.method,'revit.plan.get');send(socket,committedPlan);}
   },{features:['controlled-titleblock-change','native-change-receipts']});t.after(f.close);
   const client=new Client({name:'titleblock-receipt-test',version:'1.0'});t.after(()=>client.close());
-  await client.connect(new StdioClientTransport({command:process.execPath,args:[path.resolve(import.meta.dirname,'../revit-custom.mjs')],env:{REVIT_AI_CONFIG:f.config},stderr:'pipe'}));
+  await client.connect(new StdioClientTransport({command:process.execPath,args:[path.resolve(import.meta.dirname,'../revit-custom.mjs'), '--profile=full'],env:{REVIT_AI_CONFIG:f.config},stderr:'pipe'}));
   const confirmed=await client.callTool({name:'revit_plan_confirm',arguments:{planId}});
   assert.notEqual(confirmed.isError,true);assert.deepEqual(JSON.parse(confirmed.content[0].text),receipt);
   const original=await client.callTool({name:'revit_plan_get',arguments:{planId}});
@@ -526,7 +526,7 @@ test('explicit crop is blocked on an otherwise capable old plugin before plannin
 });
 test('explicit crop traverses the real MCP SDK to native preview only; malformed crop never forwards',async t=>{
  const calls=[];const f=await fixture((request,socket)=>{calls.push(request);assert.equal(request.method,'revit.plan.create');send(socket,{planId:'explicit-crop-preview',status:'pending',operations:request.params.operations});},{features:['view-configuration','explicit-crop-bounds']});t.after(f.close);
- const client=new Client({name:'explicit-crop-test',version:'1.0'});t.after(()=>client.close());await client.connect(new StdioClientTransport({command:process.execPath,args:[path.resolve(import.meta.dirname,'../revit-custom.mjs')],env:{REVIT_AI_CONFIG:f.config},stderr:'pipe'}));
+ const client=new Client({name:'explicit-crop-test',version:'1.0'});t.after(()=>client.close());await client.connect(new StdioClientTransport({command:process.execPath,args:[path.resolve(import.meta.dirname,'../revit-custom.mjs'), '--profile=full'],env:{REVIT_AI_CONFIG:f.config},stderr:'pipe'}));
  const op={operationType:'configure_view',viewId:2,referenceViewId:1,settings:['crop'],cropBounds:{min:{xMm:32000,yMm:16000},max:{xMm:38000,yMm:22000}}};
  const result=await client.callTool({name:'revit_plan_create',arguments:{documentIdentity:'test-copy',expectedRevision:2,summary:'explicit crop preview',operations:[op]}});assert.ok(!result.isError);assert.deepEqual(calls[0].params.operations,[op]);assert.equal(calls[0].params.expectedRevision,2);assert.equal(JSON.parse(result.content[0].text).status,'pending');
  const invalid=await client.callTool({name:'revit_plan_create',arguments:{documentIdentity:'test-copy',summary:'invalid crop',operations:[{...op,cropBounds:{...op.cropBounds,rotation:90}}]}});assert.equal(invalid.isError,true);assert.equal(calls.length,1);
@@ -540,7 +540,7 @@ test('criteria plan refuses a resolver-only old plugin before forwarding any pre
 });
 test('criteria selectors survive SDK planning without generated port IDs or writes',async t=>{
  const calls=[];const f=await fixture((request,socket)=>{calls.push(request);send(socket,{planId:'criteria-only-preview',status:'pending',operations:request.params.operations});},{features:['connector-criteria-connections']});t.after(f.close);
- const client=new Client({name:'criteria-preview-test',version:'1.0'});t.after(()=>client.close());await client.connect(new StdioClientTransport({command:process.execPath,args:[path.resolve(import.meta.dirname,'../revit-custom.mjs')],env:{REVIT_AI_CONFIG:f.config},stderr:'pipe'}));
+ const client=new Client({name:'criteria-preview-test',version:'1.0'});t.after(()=>client.close());await client.connect(new StdioClientTransport({command:process.execPath,args:[path.resolve(import.meta.dirname,'../revit-custom.mjs'), '--profile=full'],env:{REVIT_AI_CONFIG:f.config},stderr:'pipe'}));
  const point={xMm:34000,yMm:18772,zMm:495.312};const ops=[{operationType:'create_pipe',id:'stub',pipeTypeId:1887580,systemTypeId:1887577,levelId:311,start:point,end:{...point,yMm:19772},diameterMm:100},{operationType:'connect_elements',firstElementId:2295837,firstConnectorId:3,secondElementId:'@stub',secondConnector:{domain:'DomainPiping',shape:'Round',point,toleranceMm:1}}];
  const result=await client.callTool({name:'revit_plan_create',arguments:{documentIdentity:'copy-session',expectedRevision:0,summary:'criteria connection preview',operations:ops}});assert.ok(!result.isError,result.content[0].text);assert.deepEqual(calls[0].params.operations,ops);assert.equal(calls[0].method,'revit.plan.create');assert.equal(calls.length,1);
  const invalid=await client.callTool({name:'revit_plan_create',arguments:{documentIdentity:'copy-session',summary:'invalid',operations:[{...ops[1],secondElementId:2,secondConnectorId:0}]}});assert.equal(invalid.isError,true);assert.equal(calls.length,1);
@@ -676,7 +676,7 @@ test('foundation RFA and strict placement requests traverse real MCP as separate
   features:['controlled-structural-foundation-family-generation','controlled-structural-elements','foundation-plan-size-readback','foundation-vertical-extent-readback']});
  const client=new Client({name:'foundation-preview-test',version:'1'});
  try{
-  await client.connect(new StdioClientTransport({command:process.execPath,args:[path.resolve(import.meta.dirname,'../revit-custom.mjs')],env:{REVIT_AI_CONFIG:f.config},stderr:'pipe'}));
+  await client.connect(new StdioClientTransport({command:process.execPath,args:[path.resolve(import.meta.dirname,'../revit-custom.mjs'), '--profile=full'],env:{REVIT_AI_CONFIG:f.config},stderr:'pipe'}));
   const generation={operationType:'generate_parametric_family',geometryKind:'round_pile',familyName:'FixturePile',widthMm:700,depthMm:700,heightMm:51000,
    templatePath:'C:/synthetic/foundation.rft',saveRfaPath:'C:/synthetic/generated/pile.rfa',loadIntoProject:false};
   const placement={operationType:'create_isolated_foundation',symbolId:31,levelId:51,point:{xMm:0,yMm:0,zMm:-2000},
@@ -743,7 +743,7 @@ test('isolated plan uses the real MCP schema, preserves group metadata and requi
     f=await fixture((request,socket)=>{requests.push(request);send(socket,{planId:'preview',status:'pending'});},{features:['plan-group-isolated-v1']});
     legacy=await fixture(()=>assert.fail('Legacy plugin must not receive an isolated plan'));
     client=new Client({name:'grouped-plan-test',version:'1'});
-    await client.connect(new StdioClientTransport({command:process.execPath,args:[path.resolve(import.meta.dirname,'../revit-custom.mjs')],env:{REVIT_AI_CONFIG:f.config},stderr:'pipe'}));
+    await client.connect(new StdioClientTransport({command:process.execPath,args:[path.resolve(import.meta.dirname,'../revit-custom.mjs'), '--profile=full'],env:{REVIT_AI_CONFIG:f.config},stderr:'pipe'}));
     const args={summary:'Group preview',documentIdentity:'test-copy',expectedRevision:2,
       executionMode:'group_isolated',operations:[{operationType:'create_level',name:'Test',elevationMm:3000,groupKey:'run-a'}]};
     const result=await client.callTool({name:'revit_plan_create',arguments:args});
@@ -779,7 +779,7 @@ test('MCP reroute preflight returns a tray setback hold without contacting nativ
   const f=await fixture(()=>assert.fail('Read-only local preflight must not send native requests'));
   const client=new Client({name:'reroute-preflight-test',version:'1'});
   try {
-    await client.connect(new StdioClientTransport({command:process.execPath,args:[path.resolve(import.meta.dirname,'../revit-custom.mjs')],env:{REVIT_AI_CONFIG:f.config},stderr:'pipe'}));
+    await client.connect(new StdioClientTransport({command:process.execPath,args:[path.resolve(import.meta.dirname,'../revit-custom.mjs'), '--profile=full'],env:{REVIT_AI_CONFIG:f.config},stderr:'pipe'}));
     const documentIdentity='copy', documentRevision=7;
     const boundsMm={min:{xMm:0,yMm:0,zMm:2240},max:{xMm:1000,yMm:100,zMm:2350}};
     const args={documentIdentity,documentRevision,runs:[
@@ -844,7 +844,7 @@ test('native modal policy is passed through the read-only MCP health tool withou
     features:['bridge-runtime-health-v1','modal-dialog-policy-v1'],runtimeHealth:sample});
   const client=new Client({name:'modal-health-contract',version:'1.0'});
   try {
-    await client.connect(new StdioClientTransport({command:process.execPath,args:[path.resolve(import.meta.dirname,'../revit-custom.mjs')],
+    await client.connect(new StdioClientTransport({command:process.execPath,args:[path.resolve(import.meta.dirname,'../revit-custom.mjs'), '--profile=full'],
       env:{REVIT_AI_CONFIG:f.config},stderr:'pipe'}));
     const tool=(await client.listTools()).tools.find(t=>t.name==='revit_bridge_health');
     assert.equal(tool?.annotations.readOnlyHint,true);

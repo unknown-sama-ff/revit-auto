@@ -97,7 +97,7 @@ test('revit_boq_export advertises template, rejects invalid values and writes of
   const client = new Client({ name: 'boq-template-contract', version: '1' });
   try {
     await client.connect(new StdioClientTransport({ command: process.execPath,
-      args: [path.resolve(import.meta.dirname, '../revit-custom.mjs')], stderr: 'ignore',
+      args: [path.resolve(import.meta.dirname, '../revit-custom.mjs'), '--profile=full'], stderr: 'ignore',
       env: { REVIT_AI_CONFIG: path.join(tempOut, 'unused.json') } }));
     const tool = (await client.listTools()).tools.find(t => t.name === 'revit_boq_export');
     assert.deepEqual(tool.inputSchema.properties.template.enum, ['standard', 'gb50500']);

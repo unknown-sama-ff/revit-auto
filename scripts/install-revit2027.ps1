@@ -3,6 +3,7 @@ param([string]$RevitInstallDir,[ValidateSet('2025','2026','2027')][string]$Revit
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'revit2027-registration.ps1')
 $root = Split-Path -Parent $PSScriptRoot
+Write-Host (Get-V27McpInstallNote)
 $target = Get-LocalRevitRegistration $RevitYear
 if (-not $PSCmdlet.ShouldProcess($target, "Restore MCP dependencies, build, test and install the per-user Revit $RevitYear add-in")) { return }
 Assert-RevitClosed

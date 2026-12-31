@@ -194,7 +194,7 @@ test('workflow registry exposes imports.cad_preflight as read-only', () => {
 test('revit-custom MCP exposes revit_cad_preflight tool and cad-preflight-guide resource offline', async () => {
   const transport = new StdioClientTransport({
     command: process.execPath,
-    args: [path.join(repoRoot, 'mcp', 'revit-custom.mjs')],
+    args: [path.join(repoRoot, 'mcp', 'revit-custom.mjs'), '--profile=full'],
     cwd: repoRoot,
     stderr: 'pipe'
   });

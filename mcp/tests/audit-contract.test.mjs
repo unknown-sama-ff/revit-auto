@@ -61,7 +61,7 @@ async function auditClient(t, features, payload, contexts = [{active:true,docume
   client = new Client({name:'audit-contract-test', version:'1.0'});
   await client.connect(new StdioClientTransport({
     command:process.execPath,
-    args:[path.join(root, 'mcp/revit-custom.mjs')],
+    args:[path.join(root, 'mcp/revit-custom.mjs'), '--profile=full'],
     env:{REVIT_AI_CONFIG:config},
     stderr:'pipe'
   }));

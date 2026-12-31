@@ -979,7 +979,7 @@ test('revit.cad.build_pipeline is registered in live MCP stdio server tool list'
   const mcpDir = path.resolve(import.meta.dirname, '..');
   const transport = new StdioClientTransport({
     command: process.execPath,
-    args: [path.join(mcpDir, 'revit-custom.mjs')],
+    args: [path.join(mcpDir, 'revit-custom.mjs'), '--profile=full'],
     cwd: mcpDir
   });
   const client = new Client({ name: 'cad-build-pipeline-test', version: '1.0.0' });

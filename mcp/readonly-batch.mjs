@@ -478,7 +478,7 @@ async function runCli() {
   try {
     await client.connect(new StdioClientTransport({
       command: process.execPath,
-      args: [path.join(root, 'mcp/revit-custom.mjs')],
+      args: [path.join(root, 'mcp/revit-custom.mjs'), '--profile=full'],
       stderr: 'pipe',
       env: { REVIT_AI_READONLY_BRIDGE_INFO_CACHE_MS: '120000' }
     }));

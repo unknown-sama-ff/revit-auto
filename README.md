@@ -30,6 +30,8 @@ Use `install-v27.ps1 -RevitYear <year> -DryRun` for read-only install/bridge dia
 
 These are build checks, not live validation. Portable CI runs contracts without Autodesk SDKs.
 
+## [v6.10.0](docs/release-v6.10.0.md) · On-demand MCP tools by default and optional CAD setup guidance
+
 ## [v6.9.0](docs/release-v6.9.0.md) · Strict deletion intent pinning, hardened kernel arbitration checks, indexed wall vertical continuation & native room/structural topology safeguards
 ## [v6.8.0](docs/release-v6.8.0.md) · Deep engineering hardening: Roslyn analyzers (`RA001–RA005`), unified failure/side-effect kernel, production boundary guards, 16.1× single-process dirty-DWG sharding & live Audit-reopen arbitration
 ## [v6.7.1](docs/release-v6.7.1.md) · Live-verified Windows Named Pipe ACL listener fix
@@ -176,6 +178,15 @@ When the active template or document lacks a required family, the agent must sea
 
 ## Quick start
 
+### On-demand tools and optional CAD software
+
+Register `mcp/revit-custom.mjs` directly. The default `facade` lists core tools and three controls. No external skill library, MCP gateway or separate CAD MCP server is required. Preserve existing client settings, including hot-reload launchers and custom environment variables.
+
+For DWG preflight, search with `revit_toolsets` using `{"action":"search","query":"cad preflight"}`, request the schema with `revit_describe_tool` using `{"name":"revit_cad_preflight"}`, then pass `name` and the actual `arguments` to `revit_call_tool`. The visible list stays fixed. Validation, experimental opt-ins and write approvals still apply.
+
+- **Revit-only work** can skip AutoCAD. **Direct DWG preflight** requires AutoCAD Core Console. Pass the full path to `accoreconsole.exe` as `consolePath` or set `REVIT_AI_DWG_CONSOLE_PATH` in the MCP server environment. You can also reuse extracted preflight JSON.
+- **Legacy clients or scripts that need all standard tools listed** can set `REVIT_AUTO_SCHEMA_MODE=direct` and `REVIT_AUTO_TOOL_PROFILE=full` and reconnect. Without an explicit mode, an existing `--profile` or `REVIT_AUTO_TOOL_PROFILE` keeps its previous behavior. See the [MCP guide](mcp/README.md).
+
 ### One-click deployment with an AI Agent (Recommended)
 
 Send this prompt to your AI coding agent (Claude Code, Codex, Cursor, Windsurf, Cline, etc.):
@@ -211,6 +222,7 @@ When asked to install or deploy `revit-auto` locally, follow these steps in orde
    - If Revit is in a non-standard directory, append `-RevitInstallDir "<REVIT_INSTALL_DIR>"` (for example `-RevitYear 2025 -RevitInstallDir "<REVIT_2025_INSTALL_DIR>" -HotReload`).
    - The script restores `mcp` dependencies (`npm ci --ignore-scripts`), builds the add-in (including the hot-reload host when `-HotReload` is set), runs all C# CoreTests and Node MCP tests, generates private per-user bridge credentials (`runtime/bridge.json`), and installs `%APPDATA%\Autodesk\Revit\Addins\<YEAR>\RevitAutoV27.addin`. It refuses to overwrite an existing registration.
 4. **Register the `revit-custom` MCP server (and optional CAD skill) in the user's AI client**
+   - Check the path and mode of any existing registration and preserve it. Use the commands below for new registrations only.
    - Back up the client's existing MCP config before editing, then register `revit-custom` pointing to `<ABSOLUTE_CHECKOUT_DIRECTORY>/mcp/revit-custom.mjs`:
      - **Claude Code:**
        ```powershell
@@ -218,7 +230,7 @@ When asked to install or deploy `revit-auto` locally, follow these steps in orde
        ```
      - **Codex CLI:**
        ```powershell
-       codex mcp add revit-custom -- node "<ABSOLUTE_CHECKOUT_DIRECTORY>\mcp\revit-custom.mjs"
+       codex mcp add revit-custom --env REVIT_AUTO_SCHEMA_MODE=facade -- node "<ABSOLUTE_CHECKOUT_DIRECTORY>\mcp\revit-custom.mjs"
        ```
      - **Claude Desktop / Cursor / Windsurf / other MCP clients:** merge [scripts/revit2027-mcp.example.json](scripts/revit2027-mcp.example.json) into the client's MCP configuration with `<ABSOLUTE_CHECKOUT_DIRECTORY>` replaced by the actual repo path.
    - *(Optional)* Install the bundled skill [skills/revit-cad-auto-modeling/SKILL.md](skills/revit-cad-auto-modeling/SKILL.md) into the agent's skills directory for guided CAD-to-BIM preflight checks.

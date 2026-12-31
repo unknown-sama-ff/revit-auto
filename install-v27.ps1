@@ -184,16 +184,13 @@ if($RegisterCodex){
   $codex=(Get-Command codex -ErrorAction Stop).Source
   $codexConfig=if($env:CODEX_HOME){Join-Path $env:CODEX_HOME 'config.toml'}else{Join-Path $env:USERPROFILE '.codex\config.toml'}
   if(Test-Path -LiteralPath $codexConfig){Copy-Item -LiteralPath $codexConfig -Destination ($codexConfig+'.backup-'+(Get-Date -Format 'yyyyMMddHHmmss'))}
-  $existing=$null
-  $prevErrorPref=$ErrorActionPreference;$ErrorActionPreference='Continue'
-  try{$existing=& $codex mcp get revit-custom --json 2>$null}catch{}finally{$ErrorActionPreference=$prevErrorPref}
-  $matches=$false
-  if($LASTEXITCODE -eq 0){$entry=$existing|ConvertFrom-Json;$matches=($entry.transport.command -eq $node -and $entry.transport.args[0] -eq $script)}
-  if(-not $matches){
-    & $codex mcp add revit-custom -- $node $script
+  $servers=& $codex mcp list --json
+  if($LASTEXITCODE -ne 0 -or -not $servers){throw 'Could not inspect Codex MCP registrations.'}
+  if(@(($servers | ConvertFrom-Json) | Where-Object { $_.name -eq 'revit-custom' }).Count){
+    Write-Host 'Existing Codex revit-custom registration preserved. Verify its path if you moved the checkout.'
+  }else{
+    & $codex mcp add revit-custom --env REVIT_AUTO_SCHEMA_MODE=facade -- $node $script
     if($LASTEXITCODE -ne 0){throw 'Codex MCP registration failed.'}
-  }
-  if(Test-Path -LiteralPath $codexConfig){
     $toml=Get-Content -LiteralPath $codexConfig -Raw
     $pattern='(?ms)(\[mcp_servers\.revit-custom\]\r?\n)(.*?)(?=^\[|\z)'
     $toml=[regex]::Replace($toml,$pattern,{param($m) $body=[regex]::Replace($m.Groups[2].Value,'(?m)^\s*(startup_timeout_sec|tool_timeout_sec)\s*=.*\r?\n?','');$m.Groups[1].Value+$body.TrimEnd()+"`r`nstartup_timeout_sec = 15`r`ntool_timeout_sec = 180`r`n`r`n"})
@@ -208,8 +205,13 @@ if($RegisterClaudeDesktop){
   if(-not $data.PSObject.Properties['mcpServers']){$data|Add-Member -NotePropertyName mcpServers -NotePropertyValue ([pscustomobject]@{})}
   if(Test-Path -LiteralPath $file){Copy-Item -LiteralPath $file -Destination ($file+'.backup-'+(Get-Date -Format 'yyyyMMddHHmmss'))}
   if($DisableLegacyClaudeRevit -and $data.mcpServers.PSObject.Properties['revit-mcp']){$data.mcpServers.PSObject.Properties.Remove('revit-mcp')}
-  $data.mcpServers|Add-Member -NotePropertyName 'revit-custom' -NotePropertyValue ([pscustomobject]@{command=$node;args=@($script)}) -Force
+  if($data.mcpServers.PSObject.Properties['revit-custom']){
+    Write-Host 'Existing Claude Desktop revit-custom registration preserved. Verify its path if you moved the checkout.'
+  }else{
+    $data.mcpServers|Add-Member -NotePropertyName 'revit-custom' -NotePropertyValue ([pscustomobject]@{command=$node;args=@($script);env=@{REVIT_AUTO_SCHEMA_MODE='facade'}})
+  }
   $data|ConvertTo-Json -Depth 30|Set-Content -LiteralPath $file -Encoding UTF8
 }
+Write-Host (Get-V27McpInstallNote)
 Write-Output "RevitAutoV27 manifest installed for Revit $RevitYear. Other year registrations are unchanged."
 Write-Output 'Load the add-in on the next manual Revit start. Reload the MCP connection when its Node code or tools change; restarting the agent application is only needed if its tool list remains cached.'

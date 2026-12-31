@@ -19,7 +19,7 @@ async function session(fn,{args=[],env={},invalidAuthorization=false,notificatio
     await client.connect(new StdioClientTransport({command:process.execPath,
       args:[path.resolve(import.meta.dirname,'../revit-custom.mjs'),...args],stderr:'pipe',
       env:{REVIT_AI_CONFIG:path.join(dir,'unused.json'),REVIT_AI_EXECUTION_AUTHORIZATION:policy,
-        REVIT_AUTO_SCHEMA_MODE:'direct',REVIT_AUTO_TOOL_PROFILE:'full',...env}}));
+        ...env}}));
     return await fn(client);
   } finally {
     await client.close();
@@ -31,6 +31,10 @@ const call=(client,name,args)=>client.callTool({name,arguments:args});
 const data=res=>JSON.parse(res.content[0].text);
 
 test('startup profile selection and schema mode are fail closed',()=>{
+  assert.equal(parseToolProfileConfig().mode,'facade');
+  assert.equal(parseToolProfileConfig(['--profile=full']).mode,'direct');
+  assert.equal(parseToolProfileConfig([],{REVIT_AUTO_TOOL_PROFILE:'cad_modeling'}).mode,'direct');
+  assert.equal(parseToolProfileConfig(['--profile=full'],{REVIT_AUTO_SCHEMA_MODE:'facade'}).mode,'facade');
   assert.deepEqual([...parseToolProfileConfig().initial],TOOL_GROUPS);
   assert.deepEqual([...parseToolProfileConfig(['--profile','mep_coord'],{REVIT_AUTO_TOOL_PROFILE:'core'}).initial],TOOL_PROFILES.mep_coord);
   assert.deepEqual([...parseToolProfileConfig([],{REVIT_AUTO_TOOL_PROFILE:'cad,structure'}).initial],['core','cad','structure']);
@@ -42,16 +46,17 @@ test('startup profile selection and schema mode are fail closed',()=>{
 
 test('real MCP lists all registered tools exactly once and reduced profiles meet schema budgets',async t=>{
   const [full,core,cad,facade]=await Promise.all([
-    session(async client=>{
-      const full=await list(client);
+    session(list,{args:['--profile=full']}),session(list,{args:['--profile','core']}),session(list,{env:{REVIT_AUTO_TOOL_PROFILE:'cad_modeling'}}),
+    session(list)]);
+  await session(async client=>{
       for(const row of full.tools){
+        const search=data(await call(client,'revit_toolsets',{action:'search',query:row.name}));
+        assert.equal(search.matches[0]?.name,row.name);
         const description=await call(client,'revit_describe_tool',{name:row.name});
         assert.equal(description.isError,undefined,row.name+': '+JSON.stringify(description.content));
         assert.equal(data(description).inputSchema.type,'object',row.name);
       }
-      return full;
-    }),session(list,{args:['--profile','core']}),session(list,{env:{REVIT_AUTO_TOOL_PROFILE:'cad_modeling'}}),
-    session(list,{env:{REVIT_AUTO_SCHEMA_MODE:'facade'}})]);
+  });
   const names=full.tools.map(t=>t.name);
   assert.equal(names.length,new Set(names).size);
   assert.deepEqual(names.toSorted(),Object.keys(TOOL_GROUP_BY_NAME).map(x=>x.replaceAll('.','_')).toSorted());
@@ -88,6 +93,9 @@ test('session visibility activates and deactivates a group, notifies, then resto
 test('facade resolves exact aliases, enforces target schema and honors blocked write policy',async()=>{
   await session(async client=>{
     const hidden='revit_delivery_readiness';
+    const search=data(await call(client,'revit_toolsets',{action:'search',query:hidden}));
+    assert.equal(search.matches[0].name,hidden);
+    assert.equal(search.matches[0].visible,false);
     const inspected=data(await call(client,'revit_describe_tool',{name:hidden}));
     assert.equal(inspected.logicalName,'revit.delivery.readiness');
     assert.equal(inspected.group,'delivery');
@@ -105,5 +113,5 @@ test('facade resolves exact aliases, enforces target schema and honors blocked w
     assert.equal(data(hiddenWrite).code,'execution_authorization_blocked');
     const nested=await call(client,'revit_call_tool',{name:'revit_call_tool',arguments:{}});
     assert.equal(data(nested).code,'nested_tool_control_denied');
-  },{env:{REVIT_AUTO_SCHEMA_MODE:'facade'},invalidAuthorization:true});
+  },{invalidAuthorization:true});
 });

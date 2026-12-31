@@ -5,6 +5,8 @@ description: Agent 驱动 RevitAuto (revit-custom) MCP 看图自动建模标准�
 
 # Revit CAD 看图驱动 MCP 自动建模
 
+默认 `facade` 下，未列出的工具先用 `revit_toolsets`（`action=search`）搜索，再用 `revit_describe_tool` 查参数，通过 `revit_call_tool` 调用。无需单独安装 CAD MCP。直接预检 DWG 要提供 AutoCAD Core Console 的 `consolePath` 或设置 `REVIT_AI_DWG_CONSOLE_PATH`，也可复用已有预检 JSON。
+
 本技能规范 **Agent 驱动 `revit-custom` MCP 从 CAD 参考图纸自动建模** 的强制流程。当前阶段优先通过外部 Agent + `revit-custom` MCP 完成自动建模，不依赖插件内置 AI API 直连。
 
 ## 核心硬规则（不得跳过）

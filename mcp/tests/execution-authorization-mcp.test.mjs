@@ -78,7 +78,7 @@ async function fixture(t, outside = false, broad = false) {
     assert.equal(path.dirname(dir), path.resolve(os.tmpdir())); assert.ok(path.basename(dir).startsWith('revit-auth-mcp-'));
     await fs.rm(dir, { recursive: true, force: true });
   });
-  await client.connect(new StdioClientTransport({ command: process.execPath, args: [path.join(root, 'mcp/revit-custom.mjs')],
+  await client.connect(new StdioClientTransport({ command: process.execPath, args: [path.join(root, 'mcp/revit-custom.mjs'), '--profile=full'],
     env: { REVIT_AI_CONFIG: config, REVIT_AI_EXECUTION_AUTHORIZATION: policy }, stderr: 'pipe' }));
   return { client, calls, id, plan, modelingKickoffId, modelingScope, approveKickoff:()=>{operatorKickoffApproved=true;
         strategyPreset=request.params.strategyPreset;} };

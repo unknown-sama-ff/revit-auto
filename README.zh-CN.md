@@ -30,6 +30,8 @@ flowchart LR
 
 隔离编译不等于实机验收。公开 CI 在没有 Autodesk SDK 的环境中执行便携契约测试。
 
+## [v6.10.0](docs/release-v6.10.0.md) · 默认按需调用 MCP 工具，安装时提示可选 CAD 依赖
+
 ## [v6.9.0](docs/release-v6.9.0.md) · 严格删除意图锁定、仲裁脚本与多版本 Audit 校验加固、墙体同标高空间索引及原生房间/结构拓扑护栏
 ## [v6.8.0](docs/release-v6.8.0.md) · 深度工程化加固：Roslyn 编译期门禁（`RA001–RA005`）、统一 Failure/副作用核对内核、生产深水区边界守卫、16.1× 脏 DWG 单进程流式分片与实机 Audit 重开仲裁
 ## [v6.7.1](docs/release-v6.7.1.md) · 实机验证修复 Windows Named Pipe ACL 监听启动参数冲突
@@ -176,6 +178,15 @@ flowchart LR
 
 ## 快速开始
 
+### 按需调用与 CAD 依赖
+
+直接注册 `mcp/revit-custom.mjs` 即可。默认 `facade` 只列出核心工具和三个控制入口，无需外部技能库、MCP Gateway 或独立 CAD MCP。已有客户端配置请保留，尤其是热重载入口和自定义环境变量。
+
+以 DWG 预检为例，先用 `revit_toolsets` 搜索 `{"action":"search","query":"CAD 预检"}`，再用 `revit_describe_tool` 查询 `{"name":"revit_cad_preflight"}` 的参数，最后把工具名和实际参数作为 `name` 和 `arguments` 传给 `revit_call_tool`。工具不会自动出现在列表里。参数校验、实验功能开关和写入审批照常生效。
+
+- **只操作 Revit** 可跳过 AutoCAD。**直接预检原始 DWG** 需要 AutoCAD Core Console。把 `accoreconsole.exe` 的完整路径传给 `consolePath`，或在 MCP 服务环境中设置 `REVIT_AI_DWG_CONSOLE_PATH`。已有预检 JSON 时可直接复用。
+- **旧客户端或脚本需要直接列出全部常规工具** 时，设置 `REVIT_AUTO_SCHEMA_MODE=direct` 和 `REVIT_AUTO_TOOL_PROFILE=full` 后重连。未显式设置模式时，已有 `--profile` 或 `REVIT_AUTO_TOOL_PROFILE` 仍按原档案启动。详见 [MCP 说明](mcp/README.md)。
+
 ### AI Agent 一键部署（推荐）
 
 直接把下面这句话发给你的 AI 编程助手（Claude Code、Codex、Cursor、Windsurf、Cline 等）：
@@ -211,6 +222,7 @@ flowchart LR
    - 若 Revit 安装在非默认目录，请追加参数 `-RevitInstallDir "<REVIT_INSTALL_DIR>"`（例如 `-RevitYear 2025 -RevitInstallDir "<REVIT_2025_INSTALL_DIR>" -HotReload`）。
    - 脚本会自动还原 `mcp` 依赖（`npm ci --ignore-scripts`）、编译插件（含热重载宿主，若传入 `-HotReload`）、运行全部 C# CoreTests 与 Node MCP 测试、生成当前用户私有的本地桥接凭据（`runtime/bridge.json`），并写入 `%APPDATA%\Autodesk\Revit\Addins\<年份>\RevitAutoV27.addin`。脚本不会覆盖已有注册。
 4. **在用户的 AI 客户端中注册 `revit-custom` MCP（及可选建模技能）**
+   - 已注册时先核对路径和模式，保留已有配置。下列命令仅用于新注册。
    - 修改客户端配置前请先备份原配置，然后注册 `revit-custom` 指向 `<ABSOLUTE_CHECKOUT_DIRECTORY>/mcp/revit-custom.mjs`：
      - **Claude Code：**
        ```powershell
@@ -218,7 +230,7 @@ flowchart LR
        ```
      - **Codex CLI：**
        ```powershell
-       codex mcp add revit-custom -- node "<ABSOLUTE_CHECKOUT_DIRECTORY>\mcp\revit-custom.mjs"
+       codex mcp add revit-custom --env REVIT_AUTO_SCHEMA_MODE=facade -- node "<ABSOLUTE_CHECKOUT_DIRECTORY>\mcp\revit-custom.mjs"
        ```
      - **Claude Desktop / Cursor / Windsurf / 其他 MCP 客户端：** 参考 [scripts/revit2027-mcp.example.json](scripts/revit2027-mcp.example.json)，将 `<ABSOLUTE_CHECKOUT_DIRECTORY>` 替换为实际仓库绝对路径后合并进客户端 MCP 配置文件。
    - *（可选）* 将仓库自带的 [skills/revit-cad-auto-modeling/SKILL.md](skills/revit-cad-auto-modeling/SKILL.md) 安装到你的 Agent 技能目录，以便在 CAD 转 BIM 时自动启用 4 步前置预检闸门。

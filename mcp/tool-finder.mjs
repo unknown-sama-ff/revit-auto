@@ -127,6 +127,6 @@ export function searchToolEntries(entries, query, { limit = 5, groupFilter = nul
     query: q,
     totalMatches: scored.length,
     matches: scored.slice(0, maxLimit).map(({ score: _score, ...rest }) => rest),
-    hint: 'Use revit_describe_tool(name) or read schemaUri for full parameters, then invoke via revit_call_tool or activate its group via revit_toolsets.',
+    hint: 'Use revit_describe_tool(name) or read schemaUri for full parameters, then invoke via revit_call_tool.',
   };
 }

@@ -272,6 +272,10 @@ function Get-V27BridgeDiagnostics([string]$Root,[ValidateSet('2025','2026','2027
   return $summary
 }
 
+function Get-V27McpInstallNote {
+  'MCP defaults to facade (on-demand tools). No external skill library, gateway or CAD MCP is required. Only direct DWG preflight needs AutoCAD Core Console (accoreconsole.exe). Set REVIT_AI_DWG_CONSOLE_PATH in the MCP environment, pass consolePath, or supply extracted preflight JSON.'
+}
+
 function Get-V27EnvironmentReport([string]$Root,[ValidateSet('2025','2026','2027')][string]$Year,[string]$InstallDir,[bool]$RequireHot=$false,[string]$AssemblyPath=''){
   $ErrorActionPreference='Stop'
   $checks=[Collections.Generic.List[object]]::new()
@@ -315,5 +319,5 @@ function Get-V27EnvironmentReport([string]$Root,[ValidateSet('2025','2026','2027
   $connected=$bridge.scanComplete -and (($legacy -and $bridge.legacy.loopbackTcp) -or $bridge.listeningInstanceCount -gt 0)
   Add-Check 'bridge.configuration' $valid "Check local settings, registration files for Revit $Year and permissions; keep credentials private."
   Add-Check 'bridge.loopbackTcp' $connected 'Verify the local listener and configured port. TCP only, not an authenticated handshake.'
-  [ordered]@{schemaVersion=1;dryRun=$true;revitYear=$Year;apiDirectory=$api;hotReload=$isHot;ok=(@($checks | Where-Object {!$_.ok}).Count -eq 0);checks=$checks;bridgeDiagnostics=$bridge} | ConvertTo-Json -Depth 5
+  [ordered]@{schemaVersion=1;dryRun=$true;mcpInstallNote=(Get-V27McpInstallNote);revitYear=$Year;apiDirectory=$api;hotReload=$isHot;ok=(@($checks | Where-Object {!$_.ok}).Count -eq 0);checks=$checks;bridgeDiagnostics=$bridge} | ConvertTo-Json -Depth 5
 }

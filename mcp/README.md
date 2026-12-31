@@ -174,7 +174,9 @@ Thresholds affect this **report only**. They never relax a native transaction ga
 
 ### 工具档案和按需 Schema
 
-默认 `full` 继续注册全部工具。通过 `node revit-custom.mjs --profile core` 或 `REVIT_AUTO_TOOL_PROFILE=cad_modeling` 可以缩小会话初始工具清单。预置档有 `core`、`cad_modeling`、`mep_coord`、`audit_delivery` 和 `full`；环境变量也支持 `cad,structure` 这类分组组合（始终加上 `core`）。启动参数优先，配置拼错时拒绝启动。
+未指定模式和档案时默认使用 `facade`。无需外部技能库或网关。用 `revit_toolsets` 搜索 `{"action":"search","query":"audit"}`，再通过下述入口查参数并调用。激活分组不会扩大 facade 列表。
+
+需要直接列出全部常规工具时用 `REVIT_AUTO_SCHEMA_MODE=direct` 配合 `REVIT_AUTO_TOOL_PROFILE=full`。显式模式优先。未指定模式时，`--profile` 优先于 `REVIT_AUTO_TOOL_PROFILE`，显式档案沿用直接列出模式（`local` 仍使用极简模式）。例如 `node revit-custom.mjs --profile core` 或 `REVIT_AUTO_TOOL_PROFILE=cad_modeling`。可用档案包括 `core`、`cad_modeling`、`mep_coord`、`audit_delivery`、`full`、`local`，环境变量也接受 `cad,structure` 等组合。配置拼错时拒绝启动。
 
 - `revit_toolsets`：以 `action` 选择 `list`、`activate` / `deactivate`（另须 `group`）、`profile`（另须 `profile`）或 `reset`。只影响本个 MCP 会话；可见集合实际改变时通知客户端。
 - `REVIT_AUTO_SCHEMA_MODE=facade` 固定只列核心与三个工具控制入口。用 `revit_describe_tool` 获取目标工具完整输入 Schema；用 `revit_call_tool` 传 `{ name, arguments }` 按需调用。两者的 `name` 都接受逻辑 API 名或 MCP 工具名。

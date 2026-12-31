@@ -45,6 +45,7 @@ test('dry-run reports invalid API, stale manifest, absent core and unreachable l
   assert.ok(!result.stdout.includes(token));
   const report=JSON.parse(result.stdout);
   assert.equal(report.dryRun,true);
+  assert.match(report.mcpInstallNote,/facade.*accoreconsole\.exe.*REVIT_AI_DWG_CONSOLE_PATH/);
   assert.equal(report.revitYear,'2026');
   assert.equal(report.ok,false);
   assert.ok(report.checks.length>=5);

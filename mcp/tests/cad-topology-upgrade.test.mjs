@@ -464,7 +464,7 @@ test('bridge gates cad_geometry, ifc export, join_geometry, and per-end join fea
 
 test('revit-custom MCP server registers all 5 new auto-modeling tools and executes revit_cad_solve_topology live over stdio', async t => {
   const entry = path.resolve(import.meta.dirname, '..', 'revit-custom.mjs');
-  const transport = new StdioClientTransport({ command: process.execPath, args: [entry] });
+  const transport = new StdioClientTransport({ command: process.execPath, args: [entry, '--profile=full'] });
   const client = new Client({ name: 'upgrade-test', version: '1.0.0' });
   await client.connect(transport);
   t.after(async () => { await client.close(); });

@@ -203,7 +203,7 @@ test('public offline tool lists read-only and returns a report with no bridge co
   const client=new Client({name:'readiness-contract',version:'1.0.0'});
   try {
     await client.connect(new StdioClientTransport({command:process.execPath,
-      args:[path.resolve(import.meta.dirname,'../revit-custom.mjs')],stderr:'pipe',
+      args:[path.resolve(import.meta.dirname,'../revit-custom.mjs'), '--profile=full'],stderr:'pipe',
       env:{REVIT_AI_CONFIG:path.join(dir,'not-configured.json')}}));
     // getTool must succeed without a native backend
     const tools=(await client.listTools()).tools;
