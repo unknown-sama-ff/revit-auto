@@ -547,6 +547,52 @@ async function executeWithStallRecovery(route,method, params, signal, { observed
   }
 }
 
+// Iterative zero-allocation credential scanner for parsed JSON bridge payloads.
+// Replaces JSON.stringify(payload).includes(...) to avoid multi-MB transient string
+// allocations on large element trees / base64 images while failing closed on invalid tokens.
+export function payloadContainsCredential(payload, token) {
+  if (typeof token !== 'string' || token.length === 0) return true;
+  const tokenLen = token.length;
+  const checkPrimitives = tokenLen <= 24;
+  if (typeof payload === 'string') return payload.length >= tokenLen && payload.includes(token);
+  if (payload === null || typeof payload !== 'object') {
+    return checkPrimitives && payload !== undefined && String(payload).includes(token);
+  }
+  const cleanObjProto = Object.keys(Object.prototype).length === 0;
+  const stack = [payload];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (Array.isArray(current)) {
+      for (let i = 0, len = current.length; i < len; i++) {
+        const value = current[i];
+        if (typeof value === 'string') {
+          if (value.length >= tokenLen && value.includes(token)) return true;
+        } else if (value !== null && typeof value === 'object') {
+          stack.push(value);
+        } else if (checkPrimitives && value !== undefined && String(value).includes(token)) {
+          return true;
+        }
+      }
+    } else {
+      const proto = Object.getPrototypeOf(current);
+      const allOwn = proto === null || (cleanObjProto && proto === Object.prototype);
+      for (const key in current) {
+        if (!allOwn && !Object.hasOwn(current, key)) continue;
+        if (key.length >= tokenLen && key.includes(token)) return true;
+        const value = current[key];
+        if (typeof value === 'string') {
+          if (value.length >= tokenLen && value.includes(token)) return true;
+        } else if (value !== null && typeof value === 'object') {
+          stack.push(value);
+        } else if (checkPrimitives && value !== undefined && String(value).includes(token)) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
 async function exchange({port,pipeName,token,targetIdentity},method,params = {},signal,{timeoutOverrideMs=null,skipGrace=false}={}) {
   const transportMode = parseTransportMode();
   const useNamedPipe = Boolean(pipeName) && process.platform === 'win32' && transportMode !== 'tcp_only';
@@ -595,7 +641,7 @@ async function exchange({port,pipeName,token,targetIdentity},method,params = {},
       try {
         const payload = JSON.parse(buffer.slice(0,i));
         // The bridge must never echo transport credentials, even in a native rejection.
-        if (JSON.stringify(payload).includes(JSON.stringify(token).slice(1,-1)))
+        if (payloadContainsCredential(payload, token))
           return finish(reject,transportError('invalid_bridge_response','Credential-bearing bridge response refused.'));
         if (payload.protocol !== 'revit-auto-2027-v2') return finish(reject,transportError('bridge_protocol_mismatch','An old/incompatible Revit add-in answered. Verify the original plan status before changing the connection or retrying a write.'));
         if (payload.ok) finish(resolve,payload.result || {});
