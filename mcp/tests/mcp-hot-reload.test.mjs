@@ -47,6 +47,166 @@ test('computeWatchFingerprint detects same-size file content changes and trigger
   }
 });
 
+test('computeWatchFingerprint bypasses fileCache within the 2s racy-git recency window and for future timestamps', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'revit-hot-fp-racy-'));
+  try {
+    const mod = path.join(dir, 'sample.mjs');
+    const trigger = path.join(dir, 'mcp-hot-reload.trigger');
+    const fileCache = new Map();
+
+    // Immediate back-to-back same-size overwrites with fileCache enabled
+    await fs.writeFile(mod, 'export const v = "v1";\n', 'utf8');
+    const fp1 = computeWatchFingerprint({ watchDir: dir, triggerPath: trigger, fileCache });
+    assert.equal(fileCache.has('sample.mjs'), false);
+    assert.equal(fp1, computeWatchFingerprint({ watchDir: dir, triggerPath: trigger }));
+
+    await fs.writeFile(mod, 'export const v = "v2";\n', 'utf8');
+    const fp2 = computeWatchFingerprint({ watchDir: dir, triggerPath: trigger, fileCache });
+    assert.notEqual(fp1, fp2);
+    assert.equal(fileCache.has('sample.mjs'), false);
+    assert.equal(fp2, computeWatchFingerprint({ watchDir: dir, triggerPath: trigger }));
+
+    // Even when a later scan arrives >2s afterward, the un-aged write must not have poisoned fileCache
+    const st = await fs.stat(mod, { bigint: true });
+    const maxTs = st.mtimeNs > st.ctimeNs ? st.mtimeNs : st.ctimeNs;
+    const fpAgedAfterRacy = computeWatchFingerprint({
+      watchDir: dir,
+      triggerPath: trigger,
+      fileCache,
+      nowNs: maxTs + 5_000_000_000n,
+    });
+    assert.equal(fpAgedAfterRacy, fp2);
+    assert.equal(fileCache.has('sample.mjs'), true);
+
+    // Exact 2s boundary and future timestamps must bypass and evict the stat cache
+    const fpAtBoundary = computeWatchFingerprint({
+      watchDir: dir,
+      triggerPath: trigger,
+      fileCache,
+      nowNs: maxTs + 2_000_000_000n,
+    });
+    assert.equal(fpAtBoundary, fp2);
+    assert.equal(fileCache.has('sample.mjs'), false);
+
+    // Repopulate aged cache, then simulate a file timestamp in the future relative to scanNowNs
+    computeWatchFingerprint({
+      watchDir: dir,
+      triggerPath: trigger,
+      fileCache,
+      nowNs: maxTs + 5_000_000_000n,
+    });
+    assert.equal(fileCache.has('sample.mjs'), true);
+    const fpFuture = computeWatchFingerprint({
+      watchDir: dir,
+      triggerPath: trigger,
+      fileCache,
+      nowNs: maxTs - 5_000_000_000n,
+    });
+    assert.equal(fpFuture, fp2);
+    assert.equal(fileCache.has('sample.mjs'), false);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('computeWatchFingerprint reuses cached hashes for aged files with deterministic parity and never caches triggerPath', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'revit-hot-fp-aged-'));
+  try {
+    const fileA = path.join(dir, 'alpha.mjs');
+    const fileB = path.join(dir, 'beta.json');
+    const trigger = path.join(dir, 'mcp-hot-reload.trigger');
+    await fs.writeFile(fileA, 'export const a = 1;\n', 'utf8');
+    await fs.writeFile(fileB, '{"b":2}\n', 'utf8');
+    await fs.writeFile(trigger, 'trigger-v1', 'utf8');
+
+    const [stA, stB, stT] = await Promise.all([
+      fs.stat(fileA, { bigint: true }),
+      fs.stat(fileB, { bigint: true }),
+      fs.stat(trigger, { bigint: true }),
+    ]);
+    const maxTs = [stA.mtimeNs, stA.ctimeNs, stB.mtimeNs, stB.ctimeNs, stT.mtimeNs, stT.ctimeNs]
+      .reduce((acc, cur) => (cur > acc ? cur : acc), 0n);
+    const agedNowNs = maxTs + 5_000_000_000n;
+
+    const fileCache = new Map();
+    const fpUncached = computeWatchFingerprint({ watchDir: dir, triggerPath: trigger });
+    const fpCold = computeWatchFingerprint({ watchDir: dir, triggerPath: trigger, fileCache, nowNs: agedNowNs });
+    assert.equal(fpCold, fpUncached);
+    assert.equal(fileCache.size, 2);
+    assert.equal(fileCache.has('alpha.mjs'), true);
+    assert.equal(fileCache.has('beta.json'), true);
+    assert.equal(fileCache.has('mcp-hot-reload.trigger'), false);
+
+    // Warm hit preserves cached entry and returns identical digest
+    const cachedA = fileCache.get('alpha.mjs');
+    const fpWarm = computeWatchFingerprint({ watchDir: dir, triggerPath: trigger, fileCache, nowNs: agedNowNs });
+    assert.equal(fpWarm, fpUncached);
+    assert.equal(fileCache.get('alpha.mjs'), cachedA);
+
+    // Prove the cached fileHash is actually consumed without re-reading disk on aged cache hits
+    fileCache.set('alpha.mjs', { ...cachedA, fileHash: '0'.repeat(64) });
+    const fpSentinel = computeWatchFingerprint({ watchDir: dir, triggerPath: trigger, fileCache, nowNs: agedNowNs });
+    assert.notEqual(fpSentinel, fpUncached);
+    fileCache.set('alpha.mjs', cachedA);
+    assert.equal(
+      computeWatchFingerprint({ watchDir: dir, triggerPath: trigger, fileCache, nowNs: agedNowNs }),
+      fpUncached
+    );
+
+    // Trigger updates are always observed even when agedNowNs is far in the future
+    await fs.writeFile(trigger, 'trigger-v2', 'utf8');
+    const fpTriggerUpdated = computeWatchFingerprint({
+      watchDir: dir,
+      triggerPath: trigger,
+      fileCache,
+      nowNs: agedNowNs + 60_000_000_000n,
+    });
+    assert.notEqual(fpTriggerUpdated, fpUncached);
+    assert.equal(fpTriggerUpdated, computeWatchFingerprint({ watchDir: dir, triggerPath: trigger }));
+    assert.equal(fileCache.has('mcp-hot-reload.trigger'), false);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('computeWatchFingerprint prunes deleted files and clears unreadable directories from fileCache', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'revit-hot-fp-prune-'));
+  try {
+    const fileA = path.join(dir, 'keep.mjs');
+    const fileB = path.join(dir, 'remove.json');
+    await fs.writeFile(fileA, 'export const keep = true;\n', 'utf8');
+    await fs.writeFile(fileB, '{"remove":true}\n', 'utf8');
+
+    const [stA, stB] = await Promise.all([
+      fs.stat(fileA, { bigint: true }),
+      fs.stat(fileB, { bigint: true }),
+    ]);
+    const maxTs = [stA.mtimeNs, stA.ctimeNs, stB.mtimeNs, stB.ctimeNs]
+      .reduce((acc, cur) => (cur > acc ? cur : acc), 0n);
+    const agedNowNs = maxTs + 5_000_000_000n;
+
+    const fileCache = new Map();
+    const fpBefore = computeWatchFingerprint({ watchDir: dir, fileCache, nowNs: agedNowNs });
+    assert.equal(fileCache.size, 2);
+    assert.equal(fileCache.has('remove.json'), true);
+
+    await fs.unlink(fileB);
+    const fpAfterDelete = computeWatchFingerprint({ watchDir: dir, fileCache, nowNs: agedNowNs });
+    assert.notEqual(fpAfterDelete, fpBefore);
+    assert.equal(fpAfterDelete, computeWatchFingerprint({ watchDir: dir }));
+    assert.equal(fileCache.has('remove.json'), false);
+    assert.equal(fileCache.has('keep.mjs'), true);
+    assert.equal(fileCache.size, 1);
+
+    await fs.rm(dir, { recursive: true, force: true });
+    const fpUnreadable = computeWatchFingerprint({ watchDir: dir, fileCache, nowNs: agedNowNs });
+    assert.equal(fpUnreadable, computeWatchFingerprint({ watchDir: dir }));
+    assert.equal(fileCache.size, 0);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('revit-custom-hot.mjs transparently wraps real revit-custom.mjs, reloads on trigger, and preserves toolset state', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'revit-hot-real-'));
   const token = 'hot-proxy-test-token-'.repeat(3);
