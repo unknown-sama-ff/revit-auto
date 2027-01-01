@@ -12,6 +12,7 @@ const DEFAULT_RETENTION_DAYS = 30;
 const DEFAULT_MAX_BYTES = 64 * 1024 * 1024;
 const MAX_KEY_LENGTH = 160;
 const MAX_RECEIPT_BYTES = 64 * 1024;
+const STAT_CACHE_MIN_AGE_NS = 2_000_000_000n;
 
 function stableJson(value) {
   if (value === null || value === undefined || typeof value !== 'object') {
@@ -65,9 +66,25 @@ function trimReceiptForLedger(receipt) {
   }
 }
 
+function toSummaryEntry(parsed) {
+  return {
+    state: parsed.state,
+    key: parsed.key,
+    method: parsed.method ?? null,
+    planId: parsed.planId ?? null,
+    claimedAtUtc: parsed.claimedAtUtc ?? null,
+    corrupt: Boolean(parsed.corrupt),
+  };
+}
+
 function parseLedgerFile(filePath) {
-  if (!fs.existsSync(filePath)) return null;
-  const raw = fs.readFileSync(filePath, 'utf8');
+  let raw;
+  try {
+    raw = fs.readFileSync(filePath, 'utf8');
+  } catch (err) {
+    if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') return null;
+    throw err;
+  }
   const lines = raw.split(/\r?\n/).filter(l => l.trim().length > 0);
   if (lines.length === 0) {
     return { state: 'corrupt', corruptReason: 'empty_file', events: [] };
@@ -209,8 +226,10 @@ export function createIdempotencyLedger(directoryPath, {
   retentionDays = DEFAULT_RETENTION_DAYS,
   maxBytes = DEFAULT_MAX_BYTES,
   clock = () => new Date(),
+  metaCache = null,
 } = {}) {
   const activeKeys = new Set();
+  const scanMetaCache = metaCache instanceof Map ? metaCache : new Map();
 
   function ensureDir() {
     fs.mkdirSync(directoryPath, { recursive: true });
@@ -235,7 +254,9 @@ export function createIdempotencyLedger(directoryPath, {
   function claim(rawKey, { method, payload, planId = null } = {}) {
     const key = validateKey(rawKey);
     const fingerprint = computeRequestFingerprint(method, payload);
-    const fp = filePathFor(key);
+    const file = keyFileName(key);
+    const fp = path.join(directoryPath, file);
+    scanMetaCache.delete(file);
 
     if (activeKeys.has(key)) {
       return {
@@ -329,7 +350,9 @@ export function createIdempotencyLedger(directoryPath, {
     if (!['committed', 'not_applied', 'rolled_back', 'failed'].includes(outcome)) {
       throw new Error(`Invalid idempotency terminal outcome: ${outcome}`);
     }
-    const fp = filePathFor(key);
+    const file = keyFileName(key);
+    const fp = path.join(directoryPath, file);
+    scanMetaCache.delete(file);
     appendEvent(fp, {
       event: 'terminal',
       key,
@@ -343,12 +366,15 @@ export function createIdempotencyLedger(directoryPath, {
   function leaveInDoubt(rawKey) {
     const key = validateKey(rawKey);
     activeKeys.delete(key);
+    scanMetaCache.delete(keyFileName(key));
   }
 
   function abortNotStarted(rawKey) {
     const key = validateKey(rawKey);
     activeKeys.delete(key);
-    const fp = filePathFor(key);
+    const file = keyFileName(key);
+    const fp = path.join(directoryPath, file);
+    scanMetaCache.delete(file);
     try {
       const parsed = parseLedgerFile(fp);
       if (parsed && parsed.state === 'in_doubt' && parsed.events.length === 1) {
@@ -376,7 +402,8 @@ export function createIdempotencyLedger(directoryPath, {
         code: 'idempotency_in_flight',
       });
     }
-    const fp = filePathFor(key);
+    const file = keyFileName(key);
+    const fp = path.join(directoryPath, file);
     const existing = parseLedgerFile(fp);
     if (!existing) {
       throw Object.assign(new Error(`No idempotency record found for key "${key}".`), {
@@ -389,6 +416,7 @@ export function createIdempotencyLedger(directoryPath, {
       });
     }
     const resolvedAtUtc = clock().toISOString();
+    scanMetaCache.delete(file);
     appendEvent(fp, {
       event: 'resolved',
       key,
@@ -400,17 +428,93 @@ export function createIdempotencyLedger(directoryPath, {
   }
 
   function scanAll() {
-    if (!fs.existsSync(directoryPath)) return [];
-    const entries = fs.readdirSync(directoryPath).filter(f => f.endsWith('.jsonl')).sort();
+    let dirEntries;
+    try {
+      dirEntries = fs.readdirSync(directoryPath);
+    } catch (err) {
+      if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') {
+        scanMetaCache.clear();
+        return [];
+      }
+      throw err;
+    }
+    const entries = dirEntries.filter(f => f.endsWith('.jsonl')).sort();
+    // Always compare stat timestamps against real OS wall clock, never the injected clock().
+    const nowNs = BigInt(Date.now()) * 1_000_000n;
+    const seenFiles = new Set();
     const records = [];
+
     for (const file of entries) {
+      seenFiles.add(file);
       const fp = path.join(directoryPath, file);
       let stat;
-      try { stat = fs.lstatSync(fp); } catch { continue; }
-      if (!stat.isFile() || stat.isSymbolicLink()) continue;
-      const parsed = parseLedgerFile(fp);
-      if (parsed) {
-        records.push({ file, filePath: fp, sizeBytes: stat.size, mtimeMs: stat.mtimeMs, ...parsed });
+      try {
+        stat = fs.lstatSync(fp, { bigint: true });
+      } catch {
+        scanMetaCache.delete(file);
+        continue;
+      }
+      if (!stat.isFile() || stat.isSymbolicLink()) {
+        scanMetaCache.delete(file);
+        continue;
+      }
+
+      const isAged = stat.mtimeNs <= nowNs
+        && stat.ctimeNs <= nowNs
+        && (nowNs - stat.mtimeNs) >= STAT_CACHE_MIN_AGE_NS
+        && (nowNs - stat.ctimeNs) >= STAT_CACHE_MIN_AGE_NS;
+
+      let entry = null;
+      if (isAged) {
+        const cached = scanMetaCache.get(file);
+        if (
+          cached
+          && cached.dev === stat.dev
+          && cached.ino === stat.ino
+          && cached.size === stat.size
+          && cached.mtimeNs === stat.mtimeNs
+          && cached.ctimeNs === stat.ctimeNs
+        ) {
+          entry = cached.entry;
+        }
+      } else {
+        scanMetaCache.delete(file);
+      }
+
+      if (!entry) {
+        const parsed = parseLedgerFile(fp);
+        if (!parsed) {
+          scanMetaCache.delete(file);
+          continue;
+        }
+        entry = toSummaryEntry(parsed);
+        if (isAged && (entry.state === 'terminal' || entry.state === 'resolved')) {
+          scanMetaCache.set(file, {
+            dev: stat.dev,
+            ino: stat.ino,
+            size: stat.size,
+            mtimeNs: stat.mtimeNs,
+            ctimeNs: stat.ctimeNs,
+            entry,
+          });
+        } else {
+          scanMetaCache.delete(file);
+        }
+      }
+
+      const mtimeMs = Number(stat.mtimeNs / 1_000_000n) + Number(stat.mtimeNs % 1_000_000n) / 1e6;
+      records.push({
+        file,
+        filePath: fp,
+        sizeBytes: Number(stat.size),
+        mtimeMs,
+        ...entry,
+      });
+    }
+
+    for (const cachedFile of scanMetaCache.keys()) {
+      if (!seenFiles.has(cachedFile)) {
+        scanMetaCache.delete(cachedFile);
       }
     }
     return records;
@@ -457,10 +561,12 @@ export function createIdempotencyLedger(directoryPath, {
       if (!expired && !overBudget) continue;
       try {
         fs.unlinkSync(rec.filePath);
+        scanMetaCache.delete(rec.file);
         removedCount += 1;
         freedBytes += rec.sizeBytes;
         remainingBytes -= rec.sizeBytes;
       } catch {
+        scanMetaCache.delete(rec.file);
         // Ignore transient cleanup failure; keep durable ledger safe.
       }
     }
