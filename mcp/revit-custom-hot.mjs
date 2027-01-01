@@ -11,6 +11,8 @@ const DEFAULT_RELOAD_TIMEOUT_MS = 20000;
 const MAX_STDERR_BYTES = 8192;
 const WATCH_FILE_PATTERN = /\.(?:m?js|cjs|json)$/i;
 const DEFAULT_EXCLUDES = new Set(['package-lock.json', 'revit-custom-hot.mjs']);
+const MAX_HASHED_FILE_BYTES = 4n * 1024n * 1024n;
+const STAT_CACHE_MIN_AGE_NS = 2_000_000_000n;
 
 class LineSplitter {
   constructor(maxBytes = DEFAULT_MAX_BUFFER_BYTES) {
@@ -52,9 +54,17 @@ export function computeWatchFingerprint({
   watchDir,
   triggerPath,
   excludeNames = DEFAULT_EXCLUDES,
+  fileCache = null,
+  nowNs = null,
 } = {}) {
   const hash = createHash('sha256');
+  const scanNowNs = nowNs === null || nowNs === undefined
+    ? BigInt(Date.now()) * 1_000_000n
+    : (typeof nowNs === 'bigint' ? nowNs : BigInt(Math.trunc(nowNs)));
+  const cutoffNs = scanNowNs - STAT_CACHE_MIN_AGE_NS;
+
   if (watchDir) {
+    const seen = fileCache ? new Set() : null;
     try {
       const names = fs.readdirSync(watchDir)
         .filter(name => !excludeNames.has(name) && WATCH_FILE_PATTERN.test(name))
@@ -64,20 +74,64 @@ export function computeWatchFingerprint({
         try {
           const st = fs.statSync(full, { bigint: true });
           if (!st.isFile()) continue;
-          hash.update(`F|${name}|${st.size}|`);
-          if (st.size <= 4n * 1024n * 1024n) {
-            hash.update(fs.readFileSync(full));
+          if (st.size <= MAX_HASHED_FILE_BYTES) {
+            const isAged = st.mtimeNs < cutoffNs
+              && st.ctimeNs < cutoffNs
+              && st.mtimeNs <= scanNowNs
+              && st.ctimeNs <= scanNowNs;
+            let fileHash = null;
+            if (fileCache && isAged) {
+              const cached = fileCache.get(name);
+              if (
+                cached
+                && cached.full === full
+                && cached.dev === st.dev
+                && cached.ino === st.ino
+                && cached.size === st.size
+                && cached.mtimeNs === st.mtimeNs
+                && cached.ctimeNs === st.ctimeNs
+              ) {
+                fileHash = cached.fileHash;
+              }
+            }
+            if (fileHash === null) {
+              fileHash = createHash('sha256').update(fs.readFileSync(full)).digest('hex');
+              if (fileCache) {
+                if (isAged) {
+                  fileCache.set(name, {
+                    full,
+                    dev: st.dev,
+                    ino: st.ino,
+                    size: st.size,
+                    mtimeNs: st.mtimeNs,
+                    ctimeNs: st.ctimeNs,
+                    fileHash,
+                  });
+                } else {
+                  fileCache.delete(name);
+                }
+              }
+            }
+            if (seen && isAged) seen.add(name);
+            hash.update(`F|${name}|${st.size}|${fileHash}\n`);
           } else {
-            hash.update(`${st.mtimeNs}|${st.ctimeNs}`);
+            hash.update(`F|${name}|${st.size}|${st.mtimeNs}|${st.ctimeNs}\n`);
           }
-          hash.update('\n');
         } catch {
           // File may be mid-rename during atomic save; next scan picks it up.
         }
       }
+      if (fileCache) {
+        for (const cachedName of fileCache.keys()) {
+          if (!seen.has(cachedName)) fileCache.delete(cachedName);
+        }
+      }
     } catch {
+      fileCache?.clear();
       hash.update('watchDir:unreadable\n');
     }
+  } else if (fileCache) {
+    fileCache.clear();
   }
 
   if (triggerPath) {
@@ -189,12 +243,14 @@ export function startMcpHotProxy({
 
   const inflightClientRequests = new Map();
   const workerOriginatedRequests = new Map();
+  const fileCache = new Map();
   const incomingQueue = [];
   let pumping = false;
 
   const getFingerprint = () => computeWatchFingerprint({
     watchDir,
     triggerPath,
+    fileCache,
   });
 
   const hotStatusSnapshot = () => ({
