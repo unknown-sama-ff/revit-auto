@@ -3,6 +3,8 @@ import path from 'node:path';
 
 const instance = /^bridge-(20\d\d)-([1-9]\d{0,9})\.json$/;
 const pipeInstance = /^pipe-(20\d\d)-([1-9]\d{0,9})\.json$/;
+const RACY_STAT_WINDOW_NS = 2_000_000_000n;
+const MAX_READONLY_RESOLVE_CACHE_MS = 600000;
 const validPipeName = name => typeof name==='string' && /^revit-auto-20\d\d-[1-9]\d{0,9}-[a-f0-9]{16}$/.test(name);
 export function parseTransportMode(raw = process.env.REVIT_AUTO_TRANSPORT) {
   if (raw === undefined || raw === null || String(raw).trim() === '') return 'pipe_preferred';
@@ -65,10 +67,10 @@ async function checkDirectory(dir) {
   }
 }
 
-async function readConfig(file,fileName) {
+async function readConfig(file,fileName,{dirChecked=false}={}) {
   let handle;
   try {
-    await checkDirectory(path.dirname(file));
+    if (!dirChecked) await checkDirectory(path.dirname(file));
     const stats=await fs.lstat(file);
     if (!stats.isFile() || stats.size>65536) throw invalid();
     handle=await fs.open(file,'r');
@@ -118,10 +120,10 @@ function validatePipeDescriptor(settings, fileName, raw) {
   return {token,pipeName,targetIdentity:identity(settings),revitYear};
 }
 
-async function readPipeDescriptor(file, fileName) {
+async function readPipeDescriptor(file, fileName, {dirChecked=false}={}) {
   let handle;
   try {
-    await checkDirectory(path.dirname(file));
+    if (!dirChecked) await checkDirectory(path.dirname(file));
     const stats=await fs.lstat(file);
     if (!stats.isFile() || stats.size>65536) return null;
     handle=await fs.open(file,'r');
@@ -133,13 +135,80 @@ async function readPipeDescriptor(file, fileName) {
   finally { await handle?.close(); }
 }
 
+function statSignature(stat, nowNs) {
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.size>65536n) {
+    return {cacheable:false,missing:false,key:null};
+  }
+  const aged=stat.mtimeNs<=nowNs && stat.ctimeNs<=nowNs &&
+    (nowNs-stat.mtimeNs)>=RACY_STAT_WINDOW_NS && (nowNs-stat.ctimeNs)>=RACY_STAT_WINDOW_NS;
+  if (!aged) return {cacheable:false,missing:false,key:null};
+  return {cacheable:true,missing:false,key:`${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`};
+}
+
+async function snapshotTargetFiles(bridgeFile, pipeFile) {
+  const nowMs=Date.now();
+  const nowNs=BigInt(nowMs)*1_000_000n;
+  let bridgeStat;
+  try {
+    bridgeStat=await fs.lstat(bridgeFile,{bigint:true});
+  } catch {
+    return {cacheable:false,nowMs};
+  }
+  const bridge=statSignature(bridgeStat,nowNs);
+  if (!bridge.cacheable) return {cacheable:false,nowMs};
+  let pipe;
+  try {
+    const pipeStat=await fs.lstat(pipeFile,{bigint:true});
+    pipe=statSignature(pipeStat,nowNs);
+    if (!pipe.cacheable) return {cacheable:false,nowMs};
+  } catch (error) {
+    if (error?.code==='ENOENT') pipe={cacheable:true,missing:true,key:null};
+    else return {cacheable:false,nowMs};
+  }
+  return {cacheable:true,nowMs,bridgeKey:bridge.key,pipeMissing:pipe.missing,pipeKey:pipe.key};
+}
+
+function cloneRoute(route) {
+  return {...route,...(route.targetIdentity?{targetIdentity:{...route.targetIdentity}}:{})};
+}
+
+function freezeRoute(route) {
+  const copy=cloneRoute(route);
+  if (copy.targetIdentity) Object.freeze(copy.targetIdentity);
+  return Object.freeze(copy);
+}
+
+function deepFreeze(value) {
+  if (value===null || typeof value!=='object') return value;
+  if (!Object.isFrozen(value)) Object.freeze(value);
+  for (const key of Object.keys(value)) deepFreeze(value[key]);
+  return value;
+}
+
 const publicTarget = route => ({...route.targetIdentity,revitYear:route.revitYear,port:route.port,...(route.pipeName?{transport:parseTransportMode()==='tcp_only'?'tcp':'named_pipe'}:{})});
 const unavailable = () => failure('target_unavailable','No verified Revit bridge matches the selection. Check revit_target_list.');
 
 // One coordinator per MCP session. probe is the authenticated, bounded bridge.info transport.
 export function createTargetRouter(runtimeDirectory,probe) {
   let bound=null, pinned=null, active=0, switching=false;
+  let resolveCache=null, cacheEpoch=0;
   const planOwners=new Map();
+
+  function invalidateCache() {
+    resolveCache=null;
+    cacheEpoch++;
+  }
+
+  function filterBySelector(files, selector) {
+    if (!selector) return files;
+    return files.filter(({name})=>{
+      if (!name) return true;
+      const match=instance.exec(name);
+      if (!match) return false;
+      return selector.targetId ? targetId(match[1],match[2])===selector.targetId :
+        Number(match[2])===selector.pid && (!selector.revitYear || Number(match[1])===selector.revitYear);
+    });
+  }
 
   async function catalog() {
     const explicit=process.env.REVIT_AI_CONFIG;
@@ -157,16 +226,16 @@ export function createTargetRouter(runtimeDirectory,probe) {
     return {source:'registry',files:names.map(name=>({file:path.join(runtimeDirectory,name),name}))};
   }
 
-  async function inspect({file,name},signal) {
+  async function inspect({file,name},signal,{dirChecked=false}={}) {
     let route;
     try {
       if (name && !instance.test(name)) throw invalid();
-      route=await readConfig(file,name);
+      route=await readConfig(file,name,{dirChecked});
       const transportMode=parseTransportMode();
       if (name && transportMode!=='tcp_only' && process.platform==='win32') {
         const pipeFileName=name.replace(/^bridge-/,'pipe-');
         if (pipeInstance.test(pipeFileName)) {
-          const pipeDesc=await readPipeDescriptor(path.join(path.dirname(file),pipeFileName),pipeFileName);
+          const pipeDesc=await readPipeDescriptor(path.join(path.dirname(file),pipeFileName),pipeFileName,{dirChecked:true});
           if (pipeDesc && route.targetIdentity && same(pipeDesc.targetIdentity,route.targetIdentity) && pipeDesc.token===route.token) {
             route.pipeName=pipeDesc.pipeName;
           }
@@ -184,23 +253,27 @@ export function createTargetRouter(runtimeDirectory,probe) {
     }
   }
 
-  async function discover(files,signal,selector) {
-    if (selector) files=files.filter(({name})=>{
-      if (!name) return true;
-      const match=instance.exec(name);
-      if (!match) return false;
-      return selector.targetId ? targetId(match[1],match[2])===selector.targetId :
-        Number(match[2])===selector.pid && (!selector.revitYear || Number(match[1])===selector.revitYear);
-    });
+  async function discover(files,signal,selector,{dirChecked=false}={}) {
+    files=filterBySelector(files,selector);
     const result=[];
-    for (let i=0;i<files.length;i+=8)
-      result.push(...await Promise.all(files.slice(i,i+8).map(file=>inspect(file,signal))));
+    for (let i=0;i<files.length;i+=8) {
+      let batchDirChecked=dirChecked && i===0;
+      if (dirChecked && i>0) {
+        try {
+          await checkDirectory(runtimeDirectory);
+          batchDirChecked=true;
+        } catch {
+          batchDirChecked=false;
+        }
+      }
+      result.push(...await Promise.all(files.slice(i,i+8).map(file=>inspect(file,signal,{dirChecked:batchDirChecked}))));
+    }
     return result;
   }
 
   async function list(signal) {
     const {source,files}=await catalog();
-    const targets=(await discover(files,signal)).map(row=>row.summary);
+    const targets=(await discover(files,signal,undefined,{dirChecked:source!=='explicit'})).map(row=>row.summary);
     return {source,targets,boundTarget:bound && {...bound},pinnedTarget:pinned?.targetIdentity?{...pinned.targetIdentity}:null};
   }
 
@@ -223,11 +296,12 @@ export function createTargetRouter(runtimeDirectory,probe) {
     if (active || switching) throw failure('target_busy','Finish active Revit requests before switching targets.');
     switching=true;
     try {
+      invalidateCache();
       if (input.reset) {
         bound=null; pinned=null;
       } else {
-        const {files}=await catalog();
-        const {route}=select(await discover(files,signal,input),input);
+        const {source,files}=await catalog();
+        const {route}=select(await discover(files,signal,input,{dirChecked:source!=='explicit'}),input);
         if (!route.targetIdentity) throw mismatch();
         bound=route.targetIdentity; pinned=route;
       }
@@ -241,23 +315,119 @@ export function createTargetRouter(runtimeDirectory,probe) {
     try {return await fn();} finally {active--;}
   }
 
-  async function resolve(signal) {
+  async function resolve(signal,{readonlyCacheMs=0}={}) {
+    const cacheMs=Number.isFinite(readonlyCacheMs) && readonlyCacheMs>0
+      ? Math.min(MAX_READONLY_RESOLVE_CACHE_MS,readonlyCacheMs)
+      : 0;
+    if (!cacheMs) invalidateCache();
+    const epochAtStart=cacheEpoch;
+
     const {source,files}=await catalog();
-    if (source!=='registry' && !bound && !pinned?.targetIdentity) {
-      const route=await readConfig(files[0].file);
-      return {route,source};
+    if (source!=='registry') {
+      invalidateCache();
+      if (!bound && !pinned?.targetIdentity) {
+        const route=await readConfig(files[0].file,undefined,{dirChecked:source!=='explicit'});
+        return {route,source};
+      }
+      const {route,info}=select(await discover(files,signal,bound,{dirChecked:source!=='explicit'}),bound);
+      return {route,info,source};
     }
-    const {route,info}=select(await discover(files,signal,bound),bound);
+
+    let candidate=null;
+    let transportMode=null;
+    let boundKey='';
+    let bridgeFilesKey='';
+    let pipeFile=null;
+    let preSnapshot=null;
+
+    // Stale-sibling wake-up guard: when unpinned (bound === null), only allow cache when exactly one bridge-*.json exists.
+    const unpinnedSingle=bound===null && files.length===1;
+    const boundSingle=bound!==null;
+    if (cacheMs>0 && process.env.REVIT_AI_CONFIG===undefined && (unpinnedSingle || boundSingle)) {
+      const matched=bound ? filterBySelector(files,bound) : files;
+      if (matched.length===1 && matched[0].name && instance.test(matched[0].name)) {
+        try {
+          transportMode=parseTransportMode();
+        } catch {
+          transportMode=null;
+        }
+        if (transportMode!==null) {
+          candidate=matched[0];
+          const pipeFileName=candidate.name.replace(/^bridge-/,'pipe-');
+          if (pipeInstance.test(pipeFileName)) {
+            pipeFile=path.join(path.dirname(candidate.file),pipeFileName);
+            boundKey=bound ? `${bound.targetId}|${bound.pid}|${utc(bound.processStartUtc)}` : '';
+            bridgeFilesKey=files.map(entry=>entry.name).join('\0');
+            preSnapshot=await snapshotTargetFiles(candidate.file,pipeFile);
+          } else {
+            candidate=null;
+          }
+        }
+      }
+    }
+
+    if (candidate && preSnapshot?.cacheable && resolveCache &&
+        process.env.REVIT_AI_CONFIG===undefined &&
+        preSnapshot.nowMs>=resolveCache.cachedAtMs &&
+        preSnapshot.nowMs<resolveCache.expiresAt &&
+        (preSnapshot.nowMs-resolveCache.cachedAtMs)<cacheMs &&
+        resolveCache.transportMode===transportMode &&
+        resolveCache.boundKey===boundKey &&
+        resolveCache.bridgeFilesKey===bridgeFilesKey &&
+        resolveCache.bridgeFile===candidate.file &&
+        resolveCache.pipeFile===pipeFile &&
+        resolveCache.bridgeKey===preSnapshot.bridgeKey &&
+        resolveCache.pipeMissing===preSnapshot.pipeMissing &&
+        resolveCache.pipeKey===preSnapshot.pipeKey &&
+        (!pinned || (pinned.targetIdentity && resolveCache.route.targetIdentity &&
+          same(pinned.targetIdentity,resolveCache.route.targetIdentity)))) {
+      if (signal?.aborted) throw failure('bridge_cancelled','Target discovery was cancelled.');
+      return {route:cloneRoute(resolveCache.route),info:structuredClone(resolveCache.info),source};
+    }
+
+    resolveCache=null;
+
+    const {route,info}=select(await discover(files,signal,bound,{dirChecked:true}),bound);
+
+    if (candidate && preSnapshot?.cacheable && cacheEpoch===epochAtStart &&
+        process.env.REVIT_AI_CONFIG===undefined &&
+        route.targetIdentity &&
+        (!pinned || (pinned.targetIdentity && same(pinned.targetIdentity,route.targetIdentity)))) {
+      const postSnapshot=await snapshotTargetFiles(candidate.file,pipeFile);
+      if (postSnapshot.cacheable &&
+          postSnapshot.bridgeKey===preSnapshot.bridgeKey &&
+          postSnapshot.pipeMissing===preSnapshot.pipeMissing &&
+          postSnapshot.pipeKey===preSnapshot.pipeKey &&
+          cacheEpoch===epochAtStart) {
+        resolveCache={
+          transportMode,
+          boundKey,
+          bridgeFilesKey,
+          bridgeFile:candidate.file,
+          pipeFile,
+          bridgeKey:postSnapshot.bridgeKey,
+          pipeMissing:postSnapshot.pipeMissing,
+          pipeKey:postSnapshot.pipeKey,
+          cachedAtMs:postSnapshot.nowMs,
+          expiresAt:postSnapshot.nowMs+cacheMs,
+          route:freezeRoute(route),
+          info:deepFreeze(structuredClone(info)),
+        };
+      }
+    }
+
     return {route,info,source};
   }
 
   function confirm({route,source},info,planId) {
-    if (route.targetIdentity || info?.targetId || info?.processStartUtc) verify(route,info);
+    if (route.targetIdentity || info?.targetId || info?.processStartUtc) {
+      try { verify(route,info); } catch (error) { invalidateCache(); throw error; }
+    }
     const compatible=other=>other.targetIdentity
       ? route.targetIdentity && same(other.targetIdentity,route.targetIdentity)
       : !route.targetIdentity && route.port===other.port && route.token===other.token && info.pid===other.legacyPid;
-    if (pinned && !compatible(pinned)) throw mismatch();
-    if (planId && planOwners.has(planId) && !compatible(planOwners.get(planId))) throw mismatch();
+    if (pinned && !compatible(pinned)) { invalidateCache(); throw mismatch(); }
+    if (planId && planOwners.has(planId) && !compatible(planOwners.get(planId))) { invalidateCache(); throw mismatch(); }
     if (!route.targetIdentity) route.legacyPid=info.pid;
     if (route.targetIdentity || source!=='explicit') pinned=route;
   }
@@ -269,6 +439,6 @@ export function createTargetRouter(runtimeDirectory,probe) {
     planOwners.set(planId,{targetIdentity:route.targetIdentity});
   }
 
-  return {list,change,scope,resolve,confirm,remember,
+  return {list,change,scope,resolve,confirm,remember,invalidateCache,
     pinnedIdentity:()=>pinned?.targetIdentity ? {...pinned.targetIdentity} : null};
 }
