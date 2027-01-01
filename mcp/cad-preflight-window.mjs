@@ -1,3 +1,4 @@
+import { resolveCadConsole } from './cad-console.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
@@ -30,8 +31,7 @@ export async function runCadWindow(args, signal, deps = {}) {
   const {filePath, modelWindowLimit, timeoutSeconds, resumeManifestPath} = schema.parse(args);
   if (path.extname(filePath).toLowerCase()!=='.dwg') fail('invalid_cad_window_source','A local, readable DWG is required.');
   const sourcePath = await (deps.permittedPath ?? permittedPath)(filePath,{includePackageRoot:true});
-  const consolePath = deps.consolePath ?? process.env.REVIT_AI_DWG_CONSOLE_PATH;
-  if (!consolePath) fail('missing_cad_console_path','Configure REVIT_AI_DWG_CONSOLE_PATH before running a CAD window.');
+  const consolePath = await resolveCadConsole(deps.consolePath, signal, deps.discoverCadConsole);
   const outputDirectory = deps.outputDirectory ?? fixedOutputRoot;
   await assertPhysicalAncestors(outputDirectory);
   let prior;

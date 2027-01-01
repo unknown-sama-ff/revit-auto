@@ -30,6 +30,8 @@ flowchart LR
 
 隔离编译不等于实机验收。公开 CI 在没有 Autodesk SDK 的环境中执行便携契约测试。
 
+## [v6.11.0](docs/release-v6.11.0.md) · 双热重载、AutoCAD 自动识别、可选建模技能与一键体检
+
 ## [v6.10.0](docs/release-v6.10.0.md) · 默认按需调用 MCP 工具，安装时提示可选 CAD 依赖
 
 ## [v6.9.0](docs/release-v6.9.0.md) · 严格删除意图锁定、仲裁脚本与多版本 Audit 校验加固、墙体同标高空间索引及原生房间/结构拓扑护栏
@@ -178,13 +180,29 @@ flowchart LR
 
 ## 快速开始
 
+### 安装预览与一键体检
+
+在仓库根目录打开 Windows PowerShell，先预览，再选择一种安装模式。下例启用热重载，注册 Codex 并安装建模技能。去掉最后两个选项即可保留客户端原状。
+
+```powershell
+.\scripts\install-revit2027.ps1 -RevitYear 2027 -HotReload -WhatIf
+.\scripts\install-revit2027.ps1 -RevitYear 2027 -HotReload -RegisterCodex -InstallSkillFor Codex
+# 手动启动对应年份的 Revit 后执行
+.\scripts\revit-doctor.ps1 -RevitYear 2027
+```
+
+- **已有安装**可直接运行体检。加 `-Offline` 会在独立 MCP 会话中验证工具搜索、参数读取和只读调用，不连接 Revit。安装结束会自动执行这一步。加 `-Json` 返回结构化结果。联机体检验证当前目录对应的桥接身份和版本，不检查文档，也不代表当前 AI 客户端已连接。
+- **按需安装技能**。安装或体检时追加 `-InstallSkillFor Codex,ClaudeCode,Cursor`，也可只选其中一项。`-WhatIf` 只预览。脚本在用户目录创建指向[仓库内完整流程](skills/revit-cad-auto-modeling/SKILL.md)的入口，保留已有文件，跳过重定向目录。Codex 使用 `~/.agents/skills`，Claude Code 使用 `~/.claude/skills` 或 `CLAUDE_CONFIG_DIR` 下的技能目录，Cursor 使用 `~/.cursor/skills` 或复用 Codex 的共享入口。请保留仓库路径，必要时重新打开客户端。安装技能和注册 MCP 是两步独立操作。
+- **双热重载**。`-HotReload` 选择 Revit 热重载宿主，并让 `-RegisterCodex` 或 `-RegisterClaudeDesktop` 新注册的 MCP 使用 `mcp/revit-custom-hot.mjs`。标准模式使用 `mcp/revit-custom.mjs`。旧注册不会自动更改。需要升级时，先备份配置，仅替换脚本路径并重连。详见[热重载与异常恢复](mcp/README.md#hot-reload)。
+- **直接预检 DWG**。整图优先使用 `consolePath`，其次使用 `REVIT_AI_DWG_CONSOLE_PATH`，两者均未设置时自动识别。局部窗口预检使用环境变量或自动识别。脚本检查机器注册表和本地固定磁盘的常见目录，支持非系统盘，选择版本最高且 Autodesk 签名有效的程序。最高版本并列、指定路径失效或无法验证签名时请手动核对。体检不会启动 AutoCAD，检测通过也不能证明授权有效或图纸可读。
+
 ### 按需调用与 CAD 依赖
 
-直接注册 `mcp/revit-custom.mjs` 即可。默认 `facade` 只列出核心工具和三个控制入口，无需外部技能库、MCP Gateway 或独立 CAD MCP。已有客户端配置请保留，尤其是热重载入口和自定义环境变量。
+按安装模式注册对应的 Node 入口。默认 `facade` 只列出核心工具和三个控制入口，无需外部技能库、MCP Gateway 或独立 CAD MCP。已有客户端配置请保留，尤其是热重载入口和自定义环境变量。
 
 以 DWG 预检为例，先用 `revit_toolsets` 搜索 `{"action":"search","query":"CAD 预检"}`，再用 `revit_describe_tool` 查询 `{"name":"revit_cad_preflight"}` 的参数，最后把工具名和实际参数作为 `name` 和 `arguments` 传给 `revit_call_tool`。工具不会自动出现在列表里。参数校验、实验功能开关和写入审批照常生效。
 
-- **只操作 Revit** 可跳过 AutoCAD。**直接预检原始 DWG** 需要 AutoCAD Core Console。把 `accoreconsole.exe` 的完整路径传给 `consolePath`，或在 MCP 服务环境中设置 `REVIT_AI_DWG_CONSOLE_PATH`。已有预检 JSON 时可直接复用。
+- **只操作 Revit** 可跳过 AutoCAD。**直接预检原始 DWG** 需要 AutoCAD Core Console。若需手动指定，可把 `accoreconsole.exe` 的完整路径传给 `consolePath`，或在 MCP 服务环境中设置 `REVIT_AI_DWG_CONSOLE_PATH`。已有预检 JSON 时可直接复用。
 - **旧客户端或脚本需要直接列出全部常规工具** 时，设置 `REVIT_AUTO_SCHEMA_MODE=direct` 和 `REVIT_AUTO_TOOL_PROFILE=full` 后重连。未显式设置模式时，已有 `--profile` 或 `REVIT_AUTO_TOOL_PROFILE` 仍按原档案启动。详见 [MCP 说明](mcp/README.md)。
 
 ### AI Agent 一键部署（推荐）
@@ -198,7 +216,7 @@ flowchart LR
 当用户要求在本地安装或部署 `revit-auto` 时，AI Agent 请按以下顺序自动执行：
 
 1. **环境预检与安装模式确认（仅限 Windows）**
-   - 检查是否已安装对应 `.NET SDK`（Revit 2027 需 `.NET 10 SDK`，Revit 2025/2026 需 `.NET 8+ SDK`；通过 `dotnet --version` 核验）与 `Node.js 20+`（`node --version`、`npm --version`）。
+   - 检查是否已安装对应 `.NET SDK`（Revit 2027 需 `.NET 10 SDK`，Revit 2025/2026 需 `.NET 8+ SDK`；通过 `dotnet --version` 核验）与 `Node.js 20.11+`（`node --version`、`npm --version`）。
    - 自动探测本地 Autodesk Revit 安装目录（支持 `2025` / `2026` / `2027`，默认位于 `$env:ProgramW6432\Autodesk\Revit <年份>`；若安装在其他路径，可查询注册表 `HKLM:\SOFTWARE\Autodesk\Revit\<年份>` 或向用户确认路径）。
    - **主动询问用户选择安装模式**（在开始注册前确认）：
      - **热重载模式（推荐）**：安装热重载宿主，AI Agent 在建模时可免重启 Revit 自动改善与修复插件，且随时可在 Revit 内 `Revit-Auto` 面板中一键开关。
@@ -223,18 +241,19 @@ flowchart LR
    - 脚本会自动还原 `mcp` 依赖（`npm ci --ignore-scripts`）、编译插件（含热重载宿主，若传入 `-HotReload`）、运行全部 C# CoreTests 与 Node MCP 测试、生成当前用户私有的本地桥接凭据（`runtime/bridge.json`），并写入 `%APPDATA%\Autodesk\Revit\Addins\<年份>\RevitAutoV27.addin`。脚本不会覆盖已有注册。
 4. **在用户的 AI 客户端中注册 `revit-custom` MCP（及可选建模技能）**
    - 已注册时先核对路径和模式，保留已有配置。下列命令仅用于新注册。
-   - 修改客户端配置前请先备份原配置，然后注册 `revit-custom` 指向 `<ABSOLUTE_CHECKOUT_DIRECTORY>/mcp/revit-custom.mjs`：
+   - 先备份配置。下例用于热重载模式，标准模式将文件名换成 `revit-custom.mjs`。若安装时已注册，请勿重复执行。
      - **Claude Code：**
        ```powershell
-       claude mcp add revit-custom -- node "<ABSOLUTE_CHECKOUT_DIRECTORY>\mcp\revit-custom.mjs"
+       claude mcp add revit-custom -- node "<ABSOLUTE_CHECKOUT_DIRECTORY>\mcp\revit-custom-hot.mjs"
        ```
      - **Codex CLI：**
        ```powershell
-       codex mcp add revit-custom --env REVIT_AUTO_SCHEMA_MODE=facade -- node "<ABSOLUTE_CHECKOUT_DIRECTORY>\mcp\revit-custom.mjs"
+       codex mcp add revit-custom --env REVIT_AUTO_SCHEMA_MODE=facade -- node "<ABSOLUTE_CHECKOUT_DIRECTORY>\mcp\revit-custom-hot.mjs"
        ```
      - **Claude Desktop / Cursor / Windsurf / 其他 MCP 客户端：** 参考 [scripts/revit2027-mcp.example.json](scripts/revit2027-mcp.example.json)，将 `<ABSOLUTE_CHECKOUT_DIRECTORY>` 替换为实际仓库绝对路径后合并进客户端 MCP 配置文件。
-   - *（可选）* 将仓库自带的 [skills/revit-cad-auto-modeling/SKILL.md](skills/revit-cad-auto-modeling/SKILL.md) 安装到你的 Agent 技能目录，以便在 CAD 转 BIM 时自动启用 4 步前置预检闸门。
+   - 如果需要技能，请先确认目标客户端，再运行 `.\scripts\revit-doctor.ps1 -Offline -InstallSkillFor Codex`，也可选择 `ClaudeCode` 或 `Cursor`。
 5. **联机验证**
+   - Revit 启动后运行 `.\scripts\revit-doctor.ps1 -RevitYear 2027`，年份按实际情况修改。再通过当前 AI 客户端调用 `revit_toolsets`（`action=list`）和 `revit_bridge_health`，分别检查 MCP 代理与 C# 宿主状态。
    - 提示用户**手动启动 Revit**，在插件加载提示框中选择 **“始终加载（Always Load）”** 或 **“加载一次（Load Once）”**，并打开一份**可丢弃的 `.rvt` 模型副本**。
    - 在 AI 客户端中重载/连接 `revit-custom` MCP，先调用 `revit_context_get` 确认本地桥接连通后再执行任何写入操作。
 6. **安装完成提示语（AI Agent 必须执行）**
@@ -259,7 +278,7 @@ cd revit-auto
 .\scripts\install-revit2027.ps1
 ```
 
-安装完成后，再按上方第 4 步将 `mcp/revit-custom.mjs` 注册到你的 AI 客户端即可。
+按上方第 4 步核对客户端入口，再执行第 5 步联机验证。
 
 ### 卸载
 

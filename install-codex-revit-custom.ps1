@@ -5,6 +5,7 @@ param(
   [string]$ConfigPath = '',
   [string]$BackupPath = '',
   [switch]$DryRun,
+  [switch]$HotReload,
   [ValidateSet('2025','2026','2027')][string]$RevitYear='2027',
   [string]$RevitInstallDir
 )
@@ -13,7 +14,7 @@ $ErrorActionPreference = 'Stop'
 
 if($DryRun){
   . (Join-Path $PSScriptRoot 'v27\deployment.ps1')
-  Get-V27EnvironmentReport $PSScriptRoot $RevitYear $RevitInstallDir
+  Get-V27EnvironmentReport $PSScriptRoot $RevitYear $RevitInstallDir $HotReload.IsPresent
   return
 }
 
@@ -116,7 +117,8 @@ function Assert-NoForbiddenEntries([string]$Text) {
 
 try {
   $root = Get-FullPath $PSScriptRoot
-  $serverPath = Get-FullPath (Join-Path $root 'mcp\revit-custom.mjs')
+  . (Join-Path $root 'v27\deployment.ps1')
+  $serverPath = Get-V27McpEntry $root $HotReload.IsPresent
   $nodePath = Get-NodePath
   $configPath = if ($ConfigPath) { Get-FullPath $ConfigPath } else { Get-FullPath (Get-DefaultConfigPath) }
   $configDir = Split-Path -Parent $configPath
@@ -144,6 +146,13 @@ try {
   $raw = Get-Text $configPath
   Assert-NoForbiddenEntries $raw
   $state = Get-EntryState $raw $nodePath $serverPath
+  if ($state -eq 'CONFLICT') {
+    $alternate = Get-V27McpEntry $root (!$HotReload.IsPresent)
+    if ((Get-EntryState $raw $nodePath $alternate) -eq 'CONFIGURED') {
+      $serverPath = $alternate
+      $state = 'CONFIGURED'
+    }
+  }
 
   if ($Mode -eq 'CheckOnly') {
     [pscustomobject]@{
@@ -201,7 +210,7 @@ try {
   [pscustomobject]@{
     status = 'INSTALLED'
     schemaMode = 'facade'
-    cadNote = 'Direct DWG preflight requires AutoCAD Core Console (accoreconsole.exe). Set REVIT_AI_DWG_CONSOLE_PATH or pass consolePath. No CAD MCP is required.'
+    cadNote = 'Direct DWG preflight requires AutoCAD Core Console (accoreconsole.exe). Automatic discovery checks signed installations. Set REVIT_AI_DWG_CONSOLE_PATH or pass consolePath to override. No CAD MCP is required.'
     entryState = 'CONFIGURED'
     configPath = $configPath
     serverPath = $serverPath

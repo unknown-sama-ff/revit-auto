@@ -68,18 +68,26 @@ function Assert-V27ApiReferences([string]$Dll,[ValidateSet('2025','2026','2027')
   if($PSVersionTable.PSEdition -eq 'Desktop'){
     # Desktop's reflection-only context refuses two same-name DLLs. Isolate each
     # metadata read so hot host and core cannot alias or poison a later check.
-    $references=& (Join-Path $PSHOME 'powershell.exe') -NoProfile -NonInteractive -Command {
-      param([string]$File)
+    # Use text instead of the nested scriptblock CLIXML transport, which can stall
+    # when stdin is owned by an agent. No DLL path is interpolated into code.
+    $reader = {
       $ErrorActionPreference='Stop'
-      $metadata=[Reflection.Assembly]::ReflectionOnlyLoad([IO.File]::ReadAllBytes($File))
+      $metadata=[Reflection.Assembly]::ReflectionOnlyLoad([IO.File]::ReadAllBytes($env:REVIT_AUTO_METADATA_FILE))
       foreach($reference in $metadata.GetReferencedAssemblies()){
         if($reference.Name -in @('RevitAPI','RevitAPIUI')){
-          [pscustomobject]@{Name=$reference.Name;Major=$reference.Version.Major}
+          $reference.Name+'='+$reference.Version.Major
         }
       }
-    } -Args $Dll
-    if($LASTEXITCODE -ne 0){throw 'Plugin metadata inspection failed.'}
-    foreach($reference in $references){$majors[$reference.Name]=$reference.Major}
+    }
+    $oldFile=$env:REVIT_AUTO_METADATA_FILE
+    try {
+      $env:REVIT_AUTO_METADATA_FILE=$Dll
+      $references=& (Join-Path $PSHOME 'powershell.exe') -NoProfile -NonInteractive -InputFormat Text -OutputFormat Text -Command $reader.ToString()
+      if($LASTEXITCODE -ne 0){throw "Plugin metadata inspection failed ($LASTEXITCODE)."}
+    } finally { $env:REVIT_AUTO_METADATA_FILE=$oldFile }
+    foreach($reference in $references){
+      if($reference -cmatch '^(RevitAPI|RevitAPIUI)=([0-9]+)$'){$majors[$Matches[1]]=[int]$Matches[2]}
+    }
   }else{
     $stream=[IO.File]::OpenRead($Dll)
     $pe=$null
@@ -272,8 +280,13 @@ function Get-V27BridgeDiagnostics([string]$Root,[ValidateSet('2025','2026','2027
   return $summary
 }
 
+function Get-V27McpEntry([string]$Root,[bool]$HotReload) {
+  $entry=if($HotReload){'mcp\revit-custom-hot.mjs'}else{'mcp\revit-custom.mjs'}
+  return Resolve-V27PackagePath $Root $entry
+}
+
 function Get-V27McpInstallNote {
-  'MCP defaults to facade (on-demand tools). No external skill library, gateway or CAD MCP is required. Only direct DWG preflight needs AutoCAD Core Console (accoreconsole.exe). Set REVIT_AI_DWG_CONSOLE_PATH in the MCP environment, pass consolePath, or supply extracted preflight JSON.'
+  'MCP defaults to facade (on-demand tools). No external skill library, gateway or CAD MCP is required. Only direct DWG preflight needs AutoCAD Core Console (accoreconsole.exe). Signed installations are detected automatically. Set REVIT_AI_DWG_CONSOLE_PATH, pass consolePath or reuse preflight JSON. Run scripts/revit-doctor.ps1 to check.'
 }
 
 function Get-V27EnvironmentReport([string]$Root,[ValidateSet('2025','2026','2027')][string]$Year,[string]$InstallDir,[bool]$RequireHot=$false,[string]$AssemblyPath=''){

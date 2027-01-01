@@ -48,8 +48,10 @@ if($addin.RevitAddIns.AddIn.FullClassName -ne 'RevitAutoV27.App' -or $addin.Revi
 }
 $addin.RevitAddIns.AddIn.Assembly=$dll
 $node=Get-V27Node
-$script=Join-Path $root 'mcp\revit-custom.mjs'
-if(-not(Test-Path -LiteralPath $script -PathType Leaf)){throw 'MCP entry point is missing.'}
+$script=Get-V27McpEntry $root $HotReload.IsPresent
+if(!(Test-Path -LiteralPath $script -PathType Leaf) -or !(Test-Path -LiteralPath (Get-V27McpEntry $root $false) -PathType Leaf)){
+  throw 'MCP entry or worker is missing.'
+}
 # Dependency resolution uses the package directory, independent of caller cwd.
 Push-Location (Join-Path $root 'mcp')
 try{
@@ -183,12 +185,12 @@ Copy-Item -LiteralPath $manifest -Destination $target -Force
 if($RegisterCodex){
   $codex=(Get-Command codex -ErrorAction Stop).Source
   $codexConfig=if($env:CODEX_HOME){Join-Path $env:CODEX_HOME 'config.toml'}else{Join-Path $env:USERPROFILE '.codex\config.toml'}
-  if(Test-Path -LiteralPath $codexConfig){Copy-Item -LiteralPath $codexConfig -Destination ($codexConfig+'.backup-'+(Get-Date -Format 'yyyyMMddHHmmss'))}
   $servers=& $codex mcp list --json
   if($LASTEXITCODE -ne 0 -or -not $servers){throw 'Could not inspect Codex MCP registrations.'}
   if(@(($servers | ConvertFrom-Json) | Where-Object { $_.name -eq 'revit-custom' }).Count){
     Write-Host 'Existing Codex revit-custom registration preserved. Verify its path if you moved the checkout.'
   }else{
+    if(Test-Path -LiteralPath $codexConfig){Copy-Item -LiteralPath $codexConfig -Destination ($codexConfig+'.backup-'+[guid]::NewGuid().ToString('N'))}
     & $codex mcp add revit-custom --env REVIT_AUTO_SCHEMA_MODE=facade -- $node $script
     if($LASTEXITCODE -ne 0){throw 'Codex MCP registration failed.'}
     $toml=Get-Content -LiteralPath $codexConfig -Raw
@@ -203,15 +205,21 @@ if($RegisterClaudeDesktop){
   $file=Join-Path $claudeDir 'claude_desktop_config.json'
   $data=if(Test-Path -LiteralPath $file){Get-Content -LiteralPath $file -Raw|ConvertFrom-Json}else{[pscustomobject]@{}}
   if(-not $data.PSObject.Properties['mcpServers']){$data|Add-Member -NotePropertyName mcpServers -NotePropertyValue ([pscustomobject]@{})}
-  if(Test-Path -LiteralPath $file){Copy-Item -LiteralPath $file -Destination ($file+'.backup-'+(Get-Date -Format 'yyyyMMddHHmmss'))}
-  if($DisableLegacyClaudeRevit -and $data.mcpServers.PSObject.Properties['revit-mcp']){$data.mcpServers.PSObject.Properties.Remove('revit-mcp')}
+  $removeLegacy=$DisableLegacyClaudeRevit -and $data.mcpServers.PSObject.Properties['revit-mcp']
+  $addEntry= -not $data.mcpServers.PSObject.Properties['revit-custom']
+  if(($addEntry -or $removeLegacy) -and (Test-Path -LiteralPath $file)){
+    Copy-Item -LiteralPath $file -Destination ($file+'.backup-'+[guid]::NewGuid().ToString('N'))
+  }
+  if($removeLegacy){$data.mcpServers.PSObject.Properties.Remove('revit-mcp')}
   if($data.mcpServers.PSObject.Properties['revit-custom']){
     Write-Host 'Existing Claude Desktop revit-custom registration preserved. Verify its path if you moved the checkout.'
   }else{
     $data.mcpServers|Add-Member -NotePropertyName 'revit-custom' -NotePropertyValue ([pscustomobject]@{command=$node;args=@($script);env=@{REVIT_AUTO_SCHEMA_MODE='facade'}})
   }
-  $data|ConvertTo-Json -Depth 30|Set-Content -LiteralPath $file -Encoding UTF8
+  if($addEntry -or $removeLegacy){$data|ConvertTo-Json -Depth 30|Set-Content -LiteralPath $file -Encoding UTF8}
 }
 Write-Host (Get-V27McpInstallNote)
 Write-Output "RevitAutoV27 manifest installed for Revit $RevitYear. Other year registrations are unchanged."
-Write-Output 'Load the add-in on the next manual Revit start. Reload the MCP connection when its Node code or tools change; restarting the agent application is only needed if its tool list remains cached.'
+Write-Output "Suggested MCP entry: $script. Existing registrations keep their own settings."
+Write-Output "Load the add-in on the next manual Revit start, then run .\scripts\revit-doctor.ps1 -RevitYear $RevitYear."
+if($HotReload){Write-Output 'Use the hot MCP entry for idle worker reloads. Reconnect after changing the proxy itself or client configuration.'}

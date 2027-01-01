@@ -30,6 +30,8 @@ Use `install-v27.ps1 -RevitYear <year> -DryRun` for read-only install/bridge dia
 
 These are build checks, not live validation. Portable CI runs contracts without Autodesk SDKs.
 
+## [v6.11.0](docs/release-v6.11.0.md) · Dual hot reload, AutoCAD discovery, optional client skills and setup checks
+
 ## [v6.10.0](docs/release-v6.10.0.md) · On-demand MCP tools by default and optional CAD setup guidance
 
 ## [v6.9.0](docs/release-v6.9.0.md) · Strict deletion intent pinning, hardened kernel arbitration checks, indexed wall vertical continuation & native room/structural topology safeguards
@@ -178,13 +180,29 @@ When the active template or document lacks a required family, the agent must sea
 
 ## Quick start
 
+### Check setup and choose client skills
+
+From the checkout in Windows PowerShell, preview first. Run **one** installation mode. The example below opts in to the hot host, a new Codex MCP registration and a modeling skill. Omit the last two switches to leave client settings alone.
+
+```powershell
+.\scripts\install-revit2027.ps1 -RevitYear 2027 -HotReload -WhatIf
+.\scripts\install-revit2027.ps1 -RevitYear 2027 -HotReload -RegisterCodex -InstallSkillFor Codex
+# After starting the matching Revit manually
+.\scripts\revit-doctor.ps1 -RevitYear 2027
+```
+
+- **Already installed?** Run the doctor without reinstalling. `-Offline` exercises a fresh MCP session without contacting Revit. `-Json` returns structured results. The installer runs the offline check automatically. A successful probe verifies the checkout. Check the actual AI client's connection separately. No project is inspected or changed.
+- **Optional skills**. Select `-InstallSkillFor Codex,ClaudeCode,Cursor` or a subset during setup or when running the doctor. Preview with `-WhatIf`. Only requested user-level entries are created. Each points to the [bundled workflow](skills/revit-cad-auto-modeling/SKILL.md). Keep the checkout in place. Existing files are preserved and redirected folders are skipped. Codex uses `~/.agents/skills`, Claude Code uses `~/.claude/skills` (or `CLAUDE_CONFIG_DIR`), and Cursor uses `~/.cursor/skills` or the shared Codex entry. Restart the client if needed. Skill discovery does not register an MCP server.
+- **Two hot-reload layers**. `-HotReload` selects the Revit host and `mcp/revit-custom-hot.mjs` for new `-RegisterCodex` or `-RegisterClaudeDesktop` entries. Standard mode uses `mcp/revit-custom.mjs`. Existing entries are left alone. To opt an old entry in, back it up, change only the script path and reconnect. See [reload behavior and recovery](mcp/README.md#hot-reload).
+- **Reading DWG**. A full preflight prefers `consolePath`, then `REVIT_AI_DWG_CONSOLE_PATH`, then automatic detection. Window preflight uses the environment or detection. The resolver checks machine registrations and common fixed-drive directories, including non-system drives. It selects the newest verified Autodesk-signed console. For a tie, invalid override or unavailable signature, review the path manually. The doctor never launches AutoCAD. A verified executable does not prove licensing or DWG extraction.
+
 ### On-demand tools and optional CAD software
 
-Register `mcp/revit-custom.mjs` directly. The default `facade` lists core tools and three controls. No external skill library, MCP gateway or separate CAD MCP server is required. Preserve existing client settings, including hot-reload launchers and custom environment variables.
+Register the Node entry matching your installation mode. The default `facade` lists core tools and three controls. No external skill library, MCP gateway or separate CAD MCP server is required. Preserve existing client settings, including hot-reload launchers and custom environment variables.
 
 For DWG preflight, search with `revit_toolsets` using `{"action":"search","query":"cad preflight"}`, request the schema with `revit_describe_tool` using `{"name":"revit_cad_preflight"}`, then pass `name` and the actual `arguments` to `revit_call_tool`. The visible list stays fixed. Validation, experimental opt-ins and write approvals still apply.
 
-- **Revit-only work** can skip AutoCAD. **Direct DWG preflight** requires AutoCAD Core Console. Pass the full path to `accoreconsole.exe` as `consolePath` or set `REVIT_AI_DWG_CONSOLE_PATH` in the MCP server environment. You can also reuse extracted preflight JSON.
+- **Revit-only work** can skip AutoCAD. **Direct DWG preflight** requires AutoCAD Core Console. To override discovery, pass the full path to `accoreconsole.exe` as `consolePath` or set `REVIT_AI_DWG_CONSOLE_PATH` in the MCP server environment. You can also reuse extracted preflight JSON.
 - **Legacy clients or scripts that need all standard tools listed** can set `REVIT_AUTO_SCHEMA_MODE=direct` and `REVIT_AUTO_TOOL_PROFILE=full` and reconnect. Without an explicit mode, an existing `--profile` or `REVIT_AUTO_TOOL_PROFILE` keeps its previous behavior. See the [MCP guide](mcp/README.md).
 
 ### One-click deployment with an AI Agent (Recommended)
@@ -198,7 +216,7 @@ Send this prompt to your AI coding agent (Claude Code, Codex, Cursor, Windsurf, 
 When asked to install or deploy `revit-auto` locally, follow these steps in order:
 
 1. **Preflight checks & install mode prompt (Windows only)**
-   - Confirm the required `.NET SDK` (`.NET 10 SDK` for Revit 2027; `.NET 8+ SDK` for Revit 2025/2026 via `dotnet --version`) and `Node.js 20+` (`node --version`, `npm --version`) are installed.
+   - Confirm the required `.NET SDK` (`.NET 10 SDK` for Revit 2027; `.NET 8+ SDK` for Revit 2025/2026 via `dotnet --version`) and `Node.js 20.11+` (`node --version`, `npm --version`) are installed.
    - Locate Autodesk Revit (`2025`, `2026`, or `2027`; default: `$env:ProgramW6432\Autodesk\Revit <YEAR>`; if installed elsewhere, check Windows Registry `HKLM:\SOFTWARE\Autodesk\Revit\<YEAR>` or ask the user for the install path).
    - **Proactively ask the user to choose the install mode** before registering:
      - **Hot-Reload Mode (Recommended):** Installs the hot-reload host so AI agents can improve and fix the plugin while modeling without restarting Revit; can be toggled anytime inside the `Revit-Auto` panel.
@@ -223,18 +241,19 @@ When asked to install or deploy `revit-auto` locally, follow these steps in orde
    - The script restores `mcp` dependencies (`npm ci --ignore-scripts`), builds the add-in (including the hot-reload host when `-HotReload` is set), runs all C# CoreTests and Node MCP tests, generates private per-user bridge credentials (`runtime/bridge.json`), and installs `%APPDATA%\Autodesk\Revit\Addins\<YEAR>\RevitAutoV27.addin`. It refuses to overwrite an existing registration.
 4. **Register the `revit-custom` MCP server (and optional CAD skill) in the user's AI client**
    - Check the path and mode of any existing registration and preserve it. Use the commands below for new registrations only.
-   - Back up the client's existing MCP config before editing, then register `revit-custom` pointing to `<ABSOLUTE_CHECKOUT_DIRECTORY>/mcp/revit-custom.mjs`:
+   - Back up your config. These examples use hot reload. For standard mode replace the filename with `revit-custom.mjs`. Skip registration if the installer already registered the server.
      - **Claude Code:**
        ```powershell
-       claude mcp add revit-custom -- node "<ABSOLUTE_CHECKOUT_DIRECTORY>\mcp\revit-custom.mjs"
+       claude mcp add revit-custom -- node "<ABSOLUTE_CHECKOUT_DIRECTORY>\mcp\revit-custom-hot.mjs"
        ```
      - **Codex CLI:**
        ```powershell
-       codex mcp add revit-custom --env REVIT_AUTO_SCHEMA_MODE=facade -- node "<ABSOLUTE_CHECKOUT_DIRECTORY>\mcp\revit-custom.mjs"
+       codex mcp add revit-custom --env REVIT_AUTO_SCHEMA_MODE=facade -- node "<ABSOLUTE_CHECKOUT_DIRECTORY>\mcp\revit-custom-hot.mjs"
        ```
      - **Claude Desktop / Cursor / Windsurf / other MCP clients:** merge [scripts/revit2027-mcp.example.json](scripts/revit2027-mcp.example.json) into the client's MCP configuration with `<ABSOLUTE_CHECKOUT_DIRECTORY>` replaced by the actual repo path.
-   - *(Optional)* Install the bundled skill [skills/revit-cad-auto-modeling/SKILL.md](skills/revit-cad-auto-modeling/SKILL.md) into the agent's skills directory for guided CAD-to-BIM preflight checks.
+   - For an optional skill, confirm the client first. Run `.\scripts\revit-doctor.ps1 -Offline -InstallSkillFor Codex` or choose `ClaudeCode` or `Cursor`.
 5. **Verify the live bridge**
+   - Once Revit is open, run `.\scripts\revit-doctor.ps1 -RevitYear 2027` with the matching year. In the actual AI client, call `revit_toolsets` (`action=list`) and `revit_bridge_health` to check the proxy and native host.
    - Ask the user to **manually launch Revit**, accept the `RevitAutoV27` add-in load prompt (**Always Load** or **Load Once**), and open a **disposable `.rvt` copy**.
    - Reload/reconnect `revit-custom` in the AI client and call `revit_context_get` to verify the bridge is connected before attempting any write operation.
 6. **Post-install message (mandatory for AI Agents)**
@@ -259,7 +278,7 @@ cd revit-auto
 .\scripts\install-revit2027.ps1
 ```
 
-Then register `mcp/revit-custom.mjs` in your AI client as shown in step 4 above.
+Check the client entry in step 4 and verify the live bridge in step 5.
 
 ### Manual uninstall
 

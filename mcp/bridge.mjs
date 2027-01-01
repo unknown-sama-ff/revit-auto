@@ -163,6 +163,7 @@ export function createBridgeSession(runtimeDirectory=runtime) {
   const session={targets};
   return {
     listRevitTargets:targets.list,
+    pinnedRevitIdentity:targets.pinnedIdentity,
     async switchRevitTarget(input,signal) {
       const result=await targets.change(input,signal);
       session.cachedReadOnlyBridgeInfo=undefined;
@@ -174,7 +175,7 @@ export function createBridgeSession(runtimeDirectory=runtime) {
   };
 }
 
-export const {callRevit,listRevitTargets,switchRevitTarget,withRevitTargetScope}=createBridgeSession();
+export const {callRevit,listRevitTargets,switchRevitTarget,withRevitTargetScope,pinnedRevitIdentity}=createBridgeSession();
 
 function requireFeatures(info, required, describe = missing =>
   'The loaded plugin lacks required capabilities: '+missing.join(', ')+'. No target query was sent.') {

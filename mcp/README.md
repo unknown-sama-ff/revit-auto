@@ -172,6 +172,15 @@ Thresholds affect this **report only**. They never relax a native transaction ga
 - 遇断连、超时或 `save_outcome_unknown`，只读 `revit_lifecycle_checkpoint_get({operationId, requestSha256})`；不得重发保存。核心重载后若会话收据不可用，人工核对磁盘文件、备份及私有尝试记录。此流程不关闭、重启或重新打开 Revit。
 
 
+<a id="hot-reload"></a>
+### 双热重载和体检
+
+- 标准入口 `node mcp/revit-custom.mjs`。已选择热重载时，用 `node mcp/revit-custom-hot.mjs`，原有 `--profile` 和显式模式保持有效。修改代理入口、依赖或客户端环境变量后需要重连。将 `REVIT_AUTO_MCP_HOT_RELOAD` 设为 `0` 可关闭自动切换。
+- 代理在请求间隙检查 `mcp/` 顶层模块和配置，或响应 `runtime/mcp-hot-reload.trigger`。已有请求完成后才切换。新进程须通过初始化、目标身份、工具分组和清单校验。只恢复目标及工具选择，不重发建模请求。进程内临时句柄可能失效。工具清单改变时发送 `notifications/tools/list_changed`。
+- `revit_toolsets` 的 `{"action":"list"}` 和 `revit_bridge_health` 返回的 `mcpHotReload` 可核对进程号、切换次数及失败状态。直接入口没有这个字段。候选进程失败时，旧进程保留，常规工具返回 `mcp_hot_reload_failed`。修正代码或核对目标后再试。若原进程已重启，先用 `revit_target_list` 核实身份，再显式切换。部分写入未核实时推迟热重载，先按现有流程复核。写入超时或结果不明时不得直接重发。
+- C# 宿主是独立的一层。使用 `dev-hot-reload.ps1 -RevitYear 2027` 前核实对应年份、宿主和面板开关。只编译时追加 `-NoTrigger`。联机核对 `loadedVersion`、`hotReloadHostAvailable` 和 `hotReloadReady`。
+- `.\scripts\revit-doctor.ps1 -RevitYear 2027 -Json` 在本目录新建独立会话，用合成的空证据调用隐藏的只读工具，然后核对对应年份的桥接，不读取模型。`-Offline` 跳过联机，`-WhatIf` 也跳过 MCP 启动和技能写入。`bridge_verified` 仅代表该目录已通过检查。`ambiguous` 要求核实多实例，`version_mismatch` 需要核对已加载版本，`review_required` 提示先复核未决写入。
+
 ### 工具档案和按需 Schema
 
 未指定模式和档案时默认使用 `facade`。无需外部技能库或网关。用 `revit_toolsets` 搜索 `{"action":"search","query":"audit"}`，再通过下述入口查参数并调用。激活分组不会扩大 facade 列表。

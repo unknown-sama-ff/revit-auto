@@ -1,3 +1,4 @@
+import { resolveCadConsole } from './cad-console.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
@@ -1650,10 +1651,7 @@ export async function runCadPreflight(args = {}, signal, dependencies = {}) {
         readOnly: true
       };
     } else if (ext === '.dwg') {
-      const consolePath = args.consolePath || process.env.REVIT_AI_DWG_CONSOLE_PATH;
-      if (!consolePath) {
-        fail('missing_cad_console_path', 'Reading .dwg directly requires consolePath or REVIT_AI_DWG_CONSOLE_PATH pointing to accoreconsole.exe.');
-      }
+      const consolePath = await resolveCadConsole(args.consolePath, signal, dependencies.discoverCadConsole);
       const outputDirectory = args.outputDirectory
         ? path.resolve(args.outputDirectory)
         : path.join(REPO_ROOT, 'imports', 'cad-preflight');

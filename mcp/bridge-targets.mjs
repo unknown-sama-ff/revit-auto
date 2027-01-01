@@ -269,5 +269,6 @@ export function createTargetRouter(runtimeDirectory,probe) {
     planOwners.set(planId,{targetIdentity:route.targetIdentity});
   }
 
-  return {list,change,scope,resolve,confirm,remember};
+  return {list,change,scope,resolve,confirm,remember,
+    pinnedIdentity:()=>pinned?.targetIdentity ? {...pinned.targetIdentity} : null};
 }

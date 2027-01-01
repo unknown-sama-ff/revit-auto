@@ -163,10 +163,13 @@ test('F14: same-name hot host/core are both inspected; a relabelled core cannot 
     New-MetadataFixture host.dll 27
     New-MetadataFixture core.dll 27
     New-MetadataFixture wrong.dll 25
+    $env:REVIT_AUTO_METADATA_FILE='preserve-this-value'
     Assert-V27ApiReferences ${quote(path.join(dir,'host.dll'))} 2027
+    if ($env:REVIT_AUTO_METADATA_FILE -ne 'preserve-this-value') {throw 'metadata path leaked'}
     Assert-V27ApiReferences ${quote(path.join(dir,'core.dll'))} 2027
     try {Assert-V27ApiReferences ${quote(path.join(dir,'wrong.dll'))} 2027;throw 'wrong year accepted'}
     catch {if($_.Exception.Message -notlike 'Plugin must reference RevitAPI*'){throw}}
+    if ($env:REVIT_AUTO_METADATA_FILE -ne 'preserve-this-value') {throw 'metadata path leaked on rejection'}
     exit 0
   `;
   const result=spawnSync('powershell.exe',powershellArgs(script),{cwd:dir,encoding:'utf8',timeout:50000});
