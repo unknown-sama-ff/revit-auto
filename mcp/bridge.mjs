@@ -166,6 +166,7 @@ export function createBridgeSession(runtimeDirectory=runtime) {
     pinnedRevitIdentity:targets.pinnedIdentity,
     async switchRevitTarget(input,signal) {
       const result=await targets.change(input,signal);
+      targets.invalidateCache();
       session.cachedReadOnlyBridgeInfo=undefined;
       session.lastKnownRevitPid=null;
       return result;
@@ -303,7 +304,15 @@ async function dispatch(session,method,params = {},signal,{requiredFeatures=[],p
   if(method==='revit.export.ifc')
     requiredFeatures=[...new Set([...requiredFeatures,...(params.inventoryPset===true?['ifc-native-inventory-pset-v1']:[]),
       ...(params.inventoryIncrementIds!==undefined||params.inventoryProtectedDigest!==undefined?['ifc-protected-increment-v1']:[])])];
-  const selected=await session.targets.resolve(signal);
+  // Explicit safety requirements use fresh host evidence, including when a caller enabled the optional cache.
+  const cacheMs = method !== 'revit.bridge.info' && READONLY_NATIVE_METHODS.has(method) && requiredFeatures.length === 0
+    ? Math.max(0, Math.min(600000, Number(process.env.REVIT_AI_READONLY_BRIDGE_INFO_CACHE_MS) || 0))
+    : 0;
+  if (!cacheMs) {
+    session.cachedReadOnlyBridgeInfo=undefined;
+    session.targets.invalidateCache();
+  }
+  const selected=await session.targets.resolve(signal,{readonlyCacheMs:cacheMs});
   const {route}=selected;
   if (method === 'revit.bridge.info') {
     const info=selected.info??await exchangeReadOnly(route,method,params,signal);
@@ -312,21 +321,20 @@ async function dispatch(session,method,params = {},signal,{requiredFeatures=[],p
     requireFeatures(info,requiredFeatures);
     return info;
   }
-  // Explicit safety requirements use fresh host evidence, including when a caller enabled the optional cache.
-  const cacheMs = READONLY_NATIVE_METHODS.has(method)&&requiredFeatures.length===0
-    ? Math.max(0, Math.min(600000, Number(process.env.REVIT_AI_READONLY_BRIDGE_INFO_CACHE_MS) || 0))
-    : 0;
   const cached=session.cachedReadOnlyBridgeInfo;
   const reuse=cacheMs && !route.targetIdentity && cached && cached.port===route.port &&
     cached.token===route.token && Date.now()<cached.expiresAt;
-  if (!cacheMs) session.cachedReadOnlyBridgeInfo=undefined;
   const info=selected.info??(reuse ? cached.info : await exchangeReadOnly(route,'revit.bridge.info',{},signal));
   session.targets.confirm(selected,info,requestPlanId(params));
   if (Number.isInteger(info?.pid) && info.pid > 0) session.lastKnownRevitPid = info.pid;
   if (cacheMs && !reuse && !route.targetIdentity) {
     session.cachedReadOnlyBridgeInfo={info,port:route.port,token:route.token,expiresAt:Date.now()+cacheMs};
   }
-  if (info.protocol !== 'revit-auto-2027-v2') throw new Error('An old or incompatible Revit add-in is still running. Save your project and restart Revit. Writes are blocked before sending any model operation.');
+  if (info.protocol !== 'revit-auto-2027-v2') {
+    session.cachedReadOnlyBridgeInfo=undefined;
+    session.targets.invalidateCache();
+    throw new Error('An old or incompatible Revit add-in is still running. Save your project and restart Revit. Writes are blocked before sending any model operation.');
+  }
   requireFeatures(info,requiredFeatures);
   const requiredFeature = Object.hasOwn(NATIVE_FEATURE_BY_METHOD, method) ? NATIVE_FEATURE_BY_METHOD[method] : undefined;
   if (requiredFeature) requireFeatures(info,[requiredFeature],() => method==='revit.stairs.connections'
@@ -352,7 +360,14 @@ async function dispatch(session,method,params = {},signal,{requiredFeatures=[],p
   if (method==='revit.audit.run' && params.auditScope===undefined && preferredAuditScope &&
       Array.isArray(info.features) && info.features.includes('scoped-model-audit-v1'))
     params={...params,auditScope:preferredAuditScope};
-  const result=await executeWithStallRecovery(route,method, params, signal, { observedPid: info?.pid ?? session.lastKnownRevitPid, inspectHostState, probeTimeoutMs });
+  let result;
+  try {
+    result=await executeWithStallRecovery(route,method, params, signal, { observedPid: info?.pid ?? session.lastKnownRevitPid, inspectHostState, probeTimeoutMs });
+  } catch (error) {
+    session.cachedReadOnlyBridgeInfo=undefined;
+    session.targets.invalidateCache();
+    throw error;
+  }
   if (method==='revit.audit.run' && params.auditScope!==undefined) {
     const scope=params.auditScope, coverage=result?.auditCoverage;
     const overview=scope!=='completeness', architecture=scope==='architecture'||scope==='full',
@@ -364,9 +379,12 @@ async function dispatch(session,method,params = {},signal,{requiredFeatures=[],p
         (overview && !Number.isSafeInteger(result.warningCount)) || (architecture && !result.architectureGeometryAudit) ||
         (completeness && !result.completenessAudit) ||
         (params.documentIdentity!==undefined && params.documentIdentity!==result.documentIdentity) ||
-        (params.expectedRevision!==undefined && params.expectedRevision!==result.documentRevision))
+        (params.expectedRevision!==undefined && params.expectedRevision!==result.documentRevision)) {
+      session.cachedReadOnlyBridgeInfo=undefined;
+      session.targets.invalidateCache();
       throw Object.assign(new Error('原生审计返回的检查范围、文档或修订与请求不一致，请重新核对当前项目。'),
         {code:'audit_scope_mismatch'});
+    }
   }
   session.targets.remember(route,requestPlanId(result));
   return result;
