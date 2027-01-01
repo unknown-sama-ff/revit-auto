@@ -4,6 +4,7 @@ import path from 'node:path';
 import { z } from 'zod';
 
 const MAX_ENTRIES = 500;
+const RACY_STAT_WINDOW_NS = 2_000_000_000n;
 const PATH_PATTERN = /(?:[A-Za-z]:\\[^\s"'<>|]+|\/(?:Users|home|var|tmp|etc|mnt)\/[^\s"'<>|]+)/g;
 const HEX_TOKEN_PATTERN = /\b[a-f0-9]{32,128}\b/gi;
 const GUID_PATTERN = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
@@ -72,27 +73,76 @@ export const repairMemoryInputShape = {
 export function createRepairMemoryStore(filePath, { idempotencyLedger = null } = {}) {
   let cacheStatKey = null;
   let cacheEntries = [];
+  const quarantinedByFingerprint = new Map();
+
+  function clearCache() {
+    cacheStatKey = null;
+    cacheEntries = [];
+    quarantinedByFingerprint.clear();
+  }
+
+  function rebuildQuarantineIndex(entries) {
+    quarantinedByFingerprint.clear();
+    for (let i = 0; i < entries.length; i += 1) {
+      const entry = entries[i];
+      if (entry?.quarantined !== true || !Array.isArray(entry.callFingerprints)) continue;
+      for (let j = 0; j < entry.callFingerprints.length; j += 1) {
+        const fp = entry.callFingerprints[j];
+        if (typeof fp === 'string' && !quarantinedByFingerprint.has(fp)) {
+          quarantinedByFingerprint.set(fp, entry);
+        }
+      }
+    }
+  }
 
   function readEntriesUnsafe() {
-    if (!fs.existsSync(filePath)) return [];
-    const stat = fs.statSync(filePath);
-    const key = `${filePath}|${stat.size}|${stat.mtimeMs}`;
-    if (key === cacheStatKey) return cacheEntries;
-    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-    if (!parsed || !Array.isArray(parsed.entries)) return [];
-    cacheStatKey = key;
+    let st;
+    try {
+      st = fs.statSync(filePath, { throwIfNoEntry: false, bigint: true });
+    } catch (err) {
+      clearCache();
+      throw err;
+    }
+    if (!st) {
+      clearCache();
+      return [];
+    }
+    const nowNs = BigInt(Date.now()) * 1_000_000n;
+    const canCache = st.isFile()
+      && st.mtimeNs <= nowNs
+      && st.ctimeNs <= nowNs
+      && (nowNs - st.mtimeNs) >= RACY_STAT_WINDOW_NS
+      && (nowNs - st.ctimeNs) >= RACY_STAT_WINDOW_NS;
+    const key = canCache ? `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}` : null;
+    if (canCache && cacheStatKey === key) return cacheEntries;
+
+    let parsed;
+    try {
+      parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    } catch {
+      clearCache();
+      return [];
+    }
+    if (!parsed || !Array.isArray(parsed.entries)) {
+      clearCache();
+      return [];
+    }
     cacheEntries = parsed.entries;
+    rebuildQuarantineIndex(cacheEntries);
+    cacheStatKey = canCache ? key : null;
     return cacheEntries;
   }
 
   function saveEntries(entries) {
     const trimmed = entries.slice(-MAX_ENTRIES);
-    fs.mkdirSync(path.dirname(filePath), { recursive: true });
-    const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify({ schemaVersion: 1, updatedAtUtc: new Date().toISOString(), entries: trimmed }, null, 2), 'utf8');
-    fs.renameSync(tmp, filePath);
-    cacheStatKey = null;
-    cacheEntries = trimmed;
+    try {
+      fs.mkdirSync(path.dirname(filePath), { recursive: true });
+      const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify({ schemaVersion: 1, updatedAtUtc: new Date().toISOString(), entries: trimmed }, null, 2), 'utf8');
+      fs.renameSync(tmp, filePath);
+    } finally {
+      clearCache();
+    }
   }
 
   function loadForWrite() {
@@ -105,15 +155,15 @@ export function createRepairMemoryStore(filePath, { idempotencyLedger = null } =
 
   function checkQuarantine(toolName, args) {
     if (toolName === 'revit_repair_memory' || toolName === 'revit.repair_memory') return null;
-    let entries;
     try {
-      entries = readEntriesUnsafe();
+      readEntriesUnsafe();
     } catch {
       // Fail open on damaged memory file so a corrupt JSON never bricks the bridge.
       return null;
     }
+    if (quarantinedByFingerprint.size === 0) return null;
     const fp = computeCallFingerprint(toolName, args);
-    const hit = entries.find(e => e.quarantined === true && Array.isArray(e.callFingerprints) && e.callFingerprints.includes(fp));
+    const hit = quarantinedByFingerprint.get(fp) ?? null;
     if (!hit) return null;
     return {
       code: 'call_quarantined',
@@ -293,7 +343,7 @@ export function createRepairMemoryStore(filePath, { idempotencyLedger = null } =
   return {
     handle,
     checkQuarantine,
-    resetCache() { cacheStatKey = null; cacheEntries = []; }
+    resetCache: clearCache
   };
 }
 
