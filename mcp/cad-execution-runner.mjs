@@ -644,15 +644,46 @@ export async function runStagedExecution({
             delete op.symbolCode;
           }
         }
-        for (let index = 0; index < operations.length; index++) {
-          const binding = sectionBindings.get(operations[index].id);
-          if (!binding) continue;
+        const matchedStructural = [];
+        if (sectionBindings.size) {
+          for (let index = 0; index < operations.length; index++) {
+            const binding = sectionBindings.get(operations[index].id);
+            if (binding) matchedStructural.push({ index, operation: operations[index], binding });
+          }
+        }
+        if (matchedStructural.length) {
           if (!pinned(await invoke('revit.context.get', {}))) throw new Error('Document changed before structural type read-back.');
-          const committedId = structuralTypeIds.get(binding.section.id);
-          if (!nativeId(committedId)) throw new Error('Apply the standalone structural copy batch before previewing placement; no default fallback.');
-          const inspected = await invoke('revit.inspect', { elementIds: [committedId] });
-          if (!pinned(await invoke('revit.context.get', {}))) throw new Error('Document changed during structural type read-back.');
-          operations[index] = rebindCadStructuralPlacement(operations[index], { ...binding, committedId, inspected: inspected?.items?.[0] });
+          const seenIds = new Set();
+          const uniqueIds = [];
+          for (const entry of matchedStructural) {
+            const committedId = structuralTypeIds.get(entry.binding.section.id);
+            if (!nativeId(committedId)) throw new Error('Apply the standalone structural copy batch before previewing placement; no default fallback.');
+            entry.committedId = committedId;
+            if (!seenIds.has(committedId)) {
+              seenIds.add(committedId);
+              uniqueIds.push(committedId);
+            }
+          }
+          const inspectedById = new Map();
+          for (let start = 0; start < uniqueIds.length; start += 100) {
+            const chunk = uniqueIds.slice(start, start + 100);
+            const chunkIds = new Set(chunk);
+            const inspected = await invoke('revit.inspect', { elementIds: chunk });
+            if (!pinned(await invoke('revit.context.get', {}))) throw new Error('Document changed during structural type read-back.');
+            if (Array.isArray(inspected?.items)) {
+              for (const item of inspected.items) {
+                const id = item?.summary?.id;
+                if (id == null) continue;
+                if (inspectedById.has(id)) {
+                  throw new Error('Duplicate structural type read-back entry for element ID ' + id + '.');
+                }
+                inspectedById.set(id, chunkIds.has(id) && item.exists !== false ? item : undefined);
+              }
+            }
+          }
+          for (const { index, operation, binding, committedId } of matchedStructural) {
+            operations[index] = rebindCadStructuralPlacement(operation, { ...binding, committedId, inspected: inspectedById.get(committedId) });
+          }
         }
         row.status = 'failed_validation';
         validateOperations(operations);
