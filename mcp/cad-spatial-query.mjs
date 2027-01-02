@@ -221,6 +221,9 @@ function inBand(box, grid, {axis,index,total}) {
   return bucket === index;
 }
 
+export const BAND_SINGLE_PASS_MAX_ROWS = 10_000;
+export const BAND_SINGLE_PASS_MAX_CHARS = 2 * 1024 * 1024;
+
 export async function queryCadSpatial(args, signal) {
   const {geometryJsonlPath,bbox,band,limit,cursor,...filters} = cadQuerySchema.parse(args);
   const resume = cursor === undefined ? null : decodeCursor(cursor);
@@ -236,33 +239,75 @@ export async function queryCadSpatial(args, signal) {
   const items = [];
   let totalMatched = 0, pageBytes = 0, full = false, grid = null;
   const offset = resume?.nextOffset ?? 0;
-  const visit = (row,line,length) => {
-    if (typeSet && !typeSet.has(typeOf(row)) && !typeSet.has(effectiveType(row))) return;
-    if (layerSet && !layerSet.has(fold(layerOf(row)))) return;
-    if (blockSet && ![row.effectiveBlockName,row.blockName,row.b].some(n => blockSet.has(fold(n)))) return;
-    if (textQuery && !matchesText(row, textQuery)) return;
-    if (bbox && !intersects(bounds(row),bbox)) return;
-    if (band && !inBand(bounds(row),grid,band)) return;
+  const matchesFilters = row => {
+    if (typeSet && !typeSet.has(typeOf(row)) && !typeSet.has(effectiveType(row))) return false;
+    if (layerSet && !layerSet.has(fold(layerOf(row)))) return false;
+    if (blockSet && ![row.effectiveBlockName,row.blockName,row.b].some(n => blockSet.has(fold(n)))) return false;
+    if (textQuery && !matchesText(row, textQuery)) return false;
+    return true;
+  };
+  const recordMatch = (row, line, length, box) => {
     if (totalMatched++ < offset || full || items.length >= limit) return;
     // Do not return arbitrary-size raw geometry or silently skip a large entity.
     let item = row;
     let size = length > 65536 ? Infinity : Buffer.byteLength(JSON.stringify(item,null,2));
     if (size > 65536) {
       item = { truncated:true, line, t:effectiveType(row).slice(0,64), h:handleOf(row).slice(0,128),
-        l:layerOf(row).slice(0,512), bbox:bounds(row) };
+        l:layerOf(row).slice(0,512), bbox:box !== undefined ? box : bounds(row) };
       size = Buffer.byteLength(JSON.stringify(item,null,2));
     }
     if (pageBytes + size > 512*1024) { full = true; return; }
     pageBytes += size;
     items.push(item);
   };
+  const visit = (row,line,length) => {
+    if (!matchesFilters(row)) return;
+    let box;
+    if (bbox) {
+      box = bounds(row);
+      if (!intersects(box,bbox)) return;
+    } else if (band) {
+      box = bounds(row);
+      if (!inBand(box,grid,band)) return;
+    }
+    recordMatch(row,line,length,box);
+  };
   let snapshotDigest;
   try {
-    // A band uses the full drawing extent, never the filtered result. Half-open
-    // intervals by envelope centre partition every spatial record exactly once.
-    const first = band && await scan(geometryJsonlPath, signal, row => { grid = union(grid,bounds(row)); });
-    snapshotDigest = await scan(geometryJsonlPath, signal, visit);
-    if (first && first.sha256 !== snapshotDigest.sha256) throw changed();
+    if (band) {
+      // A band uses the full drawing extent, never the filtered result. Half-open
+      // intervals by envelope centre partition every spatial record exactly once.
+      // Buffer filtered spatial candidates under strict row/char caps to avoid a
+      // second full-file scan; spill immediately if either cap would be exceeded.
+      let candidates = [];
+      let bufferedChars = 0;
+      const first = await scan(geometryJsonlPath, signal, (row, line, length) => {
+        const box = bounds(row);
+        grid = union(grid, box);
+        if (candidates === null || !box || !matchesFilters(row)) return;
+        if (candidates.length < BAND_SINGLE_PASS_MAX_ROWS && bufferedChars + length <= BAND_SINGLE_PASS_MAX_CHARS) {
+          candidates.push({ row, box, line, length });
+          bufferedChars += length;
+        } else {
+          candidates = null;
+        }
+      });
+      if (candidates !== null) {
+        snapshotDigest = first;
+        for (let i = 0; i < candidates.length; i++) {
+          if ((i & 1023) === 0) signal?.throwIfAborted();
+          const candidate = candidates[i];
+          if (inBand(candidate.box, grid, band)) {
+            recordMatch(candidate.row, candidate.line, candidate.length, candidate.box);
+          }
+        }
+      } else {
+        snapshotDigest = await scan(geometryJsonlPath, signal, visit);
+        if (first.sha256 !== snapshotDigest.sha256) throw changed();
+      }
+    } else {
+      snapshotDigest = await scan(geometryJsonlPath, signal, visit);
+    }
   } catch (e) {
     if (resume && !signal?.aborted) throw stale();
     throw e;
