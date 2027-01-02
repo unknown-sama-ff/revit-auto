@@ -445,7 +445,9 @@ test('runCadModelReview collects per-category BOQ without writes and writes MD +
     const res = await runCadModelReview({ outputDir: tmpDir }, mockCallRevit, undefined, { allowArbitraryOutputDir: true });
     assert.equal(res.readOnly, true);
     assert.ok(calls.every(c => ['revit.context.get', 'revit.boq.extract', 'revit.audit.run'].includes(c.method)));
-    assert.equal(calls.filter(c => c.method === 'revit.boq.extract').length, 7);
+    const boqCalls = calls.filter(c => c.method === 'revit.boq.extract');
+    assert.equal(boqCalls.length, 1);
+    assert.equal(boqCalls[0].params.categories.length, 7);
     assert.ok(res.writtenArtifacts?.reportPath);
     assert.ok(res.writtenArtifacts?.jsonPath);
     assert.ok(res.writtenArtifacts?.xlsxPath);
@@ -521,6 +523,244 @@ test('duplicate split rows and a single oversized level cannot silently pass BOQ
   await assert.rejects(collectFullModelBoq(async () => ({ details: [], documentIdentity: 'doc', documentRevision: 1 }),
     { documentIdentity: 'doc', expectedRevision: 0 }, undefined, [category]), /修订号/);
   await assert.rejects(collectFullModelBoq(async () => ({}), {}, undefined, [category]), /未返回/);
+});
+
+test('collectFullModelBoq consolidates 7 concrete categories into 1 call with ordered buckets and no filters leakage', async () => {
+  const expectedOrder = [
+    'OST_StructuralFoundation',
+    'OST_StructuralColumns',
+    'OST_StructuralFraming',
+    'OST_Floors',
+    'OST_Roofs',
+    'OST_Walls',
+    'OST_Stairs'
+  ];
+  const scrambledRows = [
+    { elementId: 101, category: 'OST_Walls', level: '1F', volumeM3: 2 },
+    { elementId: 201, category: 'OST_StructuralColumns', level: '1F', volumeM3: 1 },
+    { elementId: 102, category: 'OST_Walls', level: '2F', volumeM3: 3 },
+    { elementId: 301, category: 'OST_Floors', level: '2F', volumeM3: 4 }
+  ];
+  const calls = [];
+  const boq = await collectFullModelBoq(async (method, params) => {
+    calls.push({ method, params });
+    return {
+      documentTitle: 'Tower',
+      documentIdentity: 'doc-1',
+      documentRevision: 2,
+      filters: { categories: params.categories, disciplines: null, levels: null },
+      levels: [{ id: 1, name: '1F', elevationMm: 0 }],
+      totals: { elementCount: scrambledRows.length },
+      detailsTruncated: false,
+      detailsReturnedCount: scrambledRows.length,
+      details: scrambledRows
+    };
+  }, { documentIdentity: 'doc-1', expectedRevision: 2 });
+
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].params.categories, expectedOrder);
+  assert.equal('filters' in boq, false);
+  assert.equal(boq.documentTitle, 'Tower');
+  assert.equal(boq.detailsTruncated, false);
+  assert.equal(boq.detailsReturnedCount, 4);
+  assert.equal(boq.totals.elementCount, 4);
+  assert.deepEqual(boq.categoryCounts, [
+    { category: 'OST_StructuralFoundation', total: 0, returned: 0, truncated: false, levelBatches: 0 },
+    { category: 'OST_StructuralColumns', total: 1, returned: 1, truncated: false, levelBatches: 0 },
+    { category: 'OST_StructuralFraming', total: 0, returned: 0, truncated: false, levelBatches: 0 },
+    { category: 'OST_Floors', total: 1, returned: 1, truncated: false, levelBatches: 0 },
+    { category: 'OST_Roofs', total: 0, returned: 0, truncated: false, levelBatches: 0 },
+    { category: 'OST_Walls', total: 2, returned: 2, truncated: false, levelBatches: 0 },
+    { category: 'OST_Stairs', total: 0, returned: 0, truncated: false, levelBatches: 0 }
+  ]);
+  assert.deepEqual(boq.details.map(r => r.elementId), [201, 301, 101, 102]);
+
+  // Empty categories list returns empty without invoking bridge
+  let emptyCalled = 0;
+  const emptyBoq = await collectFullModelBoq(async () => { emptyCalled++; return { details: [] }; }, { documentIdentity: 'doc-1', expectedRevision: 2 }, undefined, []);
+  assert.equal(emptyCalled, 0);
+  assert.deepEqual(emptyBoq.details, []);
+  assert.deepEqual(emptyBoq.categoryCounts, []);
+  assert.equal(emptyBoq.totals.elementCount, 0);
+  assert.equal(emptyBoq.detailsTruncated, false);
+});
+
+test('runCadModelReview with includeOpeningReview uses 2 consolidated BOQ calls (7 concrete + 2 openings)', async () => {
+  const boqCalls = [];
+  const mockCallRevit = async (method, params) => {
+    if (method === 'revit.context.get') {
+      return { document: { title: 'OpeningProj', identity: 'open-1', revision: 3 }, levels: [{ id: 1, name: '1F', elevationMm: 0 }] };
+    }
+    if (method === 'revit.boq.extract') {
+      boqCalls.push(params);
+      const isOpening = params.categories.includes('OST_Doors');
+      const details = isOpening
+        ? [{ elementId: 901, category: 'OST_Doors', level: '1F', typeName: 'M0921' }]
+        : [{ elementId: 101, category: 'OST_Walls', level: '1F', typeName: 'RC_200', material: '现浇混凝土 C30', volumeM3: 2 }];
+      return {
+        documentTitle: 'OpeningProj',
+        documentIdentity: 'open-1',
+        documentRevision: 3,
+        filters: { categories: params.categories },
+        levels: [{ id: 1, name: '1F', elevationMm: 0 }],
+        totals: { elementCount: details.length },
+        detailsTruncated: false,
+        detailsReturnedCount: details.length,
+        details
+      };
+    }
+    throw new Error(`Unexpected method: ${method}`);
+  };
+  const review = await runCadModelReview({ includeOpeningReview: true, includeNativeAudit: false }, mockCallRevit);
+  assert.equal(boqCalls.length, 2);
+  assert.equal(boqCalls[0].categories.length, 7);
+  assert.deepEqual(boqCalls[1].categories, ['OST_Doors', 'OST_Windows']);
+  assert.equal(review.readOnly, true);
+});
+
+test('collectFullModelBoq falls back to per-category reads with levelBatches recovery on consolidated truncation', async () => {
+  const levels = ['1F', '2F', '3F'];
+  const colRows = [{ elementId: 1, category: 'OST_StructuralColumns', level: '1F' }, { elementId: 2, category: 'OST_StructuralColumns', level: '2F' }];
+  const beamRows = Array.from({ length: 5100 }, (_, i) => ({
+    elementId: 100 + i,
+    category: 'OST_StructuralFraming',
+    level: levels[Math.floor(i / 1700)]
+  }));
+  const allRows = [...colRows, ...beamRows];
+  const calls = [];
+  const boq = await collectFullModelBoq(async (_method, params) => {
+    calls.push(params);
+    let subset = allRows.filter(r => params.categories.includes(r.category));
+    if (params.levels) subset = subset.filter(r => params.levels.includes(r.level));
+    const byLevel = levels
+      .map(level => ({ level, count: subset.filter(r => r.level === level).length }))
+      .filter(entry => entry.count > 0);
+    return {
+      documentTitle: 'LargeModel',
+      documentIdentity: 'big-doc',
+      documentRevision: 4,
+      details: subset.slice(0, 5000),
+      byLevel,
+      totals: { elementCount: subset.length },
+      detailsReturnedCount: Math.min(subset.length, 5000),
+      detailsTruncated: subset.length > 5000
+    };
+  }, {}, undefined, ['OST_StructuralColumns', 'OST_StructuralFraming']);
+
+  // Call 0: consolidated (2 cats, truncated) -> Call 1: Columns -> Call 2: Framing (truncated) -> Call 3-4: Framing levelBatches
+  assert.deepEqual(calls[0].categories, ['OST_StructuralColumns', 'OST_StructuralFraming']);
+  assert.deepEqual(calls[1].categories, ['OST_StructuralColumns']);
+  assert.deepEqual(calls[2].categories, ['OST_StructuralFraming']);
+  assert.deepEqual(calls.slice(3).map(c => c.levels), [['1F', '2F'], ['3F']]);
+  assert.ok(calls.slice(1).every(c => c.documentIdentity === 'big-doc' && c.expectedRevision === 4));
+  assert.equal(boq.detailsTruncated, false);
+  assert.equal(boq.details.length, 5102);
+  assert.equal(boq.totals.elementCount, 5102);
+  assert.deepEqual(boq.categoryCounts, [
+    { category: 'OST_StructuralColumns', total: 2, returned: 2, truncated: false, levelBatches: 0 },
+    { category: 'OST_StructuralFraming', total: 5100, returned: 5100, truncated: false, levelBatches: 2 }
+  ]);
+});
+
+test('collectFullModelBoq falls back only on response_too_large and bridge_response_too_large wire errors', async () => {
+  const cats = ['OST_Walls', 'OST_Floors'];
+  for (const code of ['response_too_large', 'bridge_response_too_large']) {
+    const calls = [];
+    const boq = await collectFullModelBoq(async (_method, params) => {
+      calls.push(params.categories);
+      if (params.categories.length > 1) {
+        const err = new Error(`Simulated ${code}`);
+        err.code = code;
+        throw err;
+      }
+      const cat = params.categories[0];
+      return {
+        documentIdentity: 'doc-size',
+        documentRevision: 1,
+        details: [{ elementId: cat === 'OST_Walls' ? 1 : 2, category: cat, level: '1F' }],
+        totals: { elementCount: 1 },
+        detailsTruncated: false
+      };
+    }, {}, undefined, cats);
+    assert.deepEqual(calls, [cats, ['OST_Walls'], ['OST_Floors']]);
+    assert.equal(boq.details.length, 2);
+    assert.equal(boq.detailsTruncated, false);
+  }
+
+  for (const err of [
+    Object.assign(new Error('timeout'), { code: 'bridge_timeout' }),
+    Object.assign(new Error('cancelled'), { code: 'bridge_cancelled' }),
+    Object.assign(new Error('aborted'), { name: 'AbortError' })
+  ]) {
+    let attempts = 0;
+    await assert.rejects(collectFullModelBoq(async () => {
+      attempts++;
+      throw err;
+    }, {}, undefined, cats), e => e === err);
+    assert.equal(attempts, 1);
+  }
+});
+
+test('collectFullModelBoq falls back on out-of-scope categories or count mismatches, but rethrows revision drift and missing details immediately', async () => {
+  const cats = ['OST_Walls', 'OST_Floors'];
+
+  // Out-of-scope / "Unknown" category falls back cleanly
+  for (const badRow of [{ elementId: 9, category: 'Unknown' }, { elementId: 9, category: 'OST_Doors' }, { elementId: 9 }]) {
+    const calls = [];
+    const boq = await collectFullModelBoq(async (_method, params) => {
+      calls.push(params.categories);
+      if (params.categories.length > 1) {
+        return { documentIdentity: 'doc-x', documentRevision: 1, details: [badRow], detailsTruncated: false };
+      }
+      const cat = params.categories[0];
+      return { documentIdentity: 'doc-x', documentRevision: 1, details: [{ elementId: cat === 'OST_Walls' ? 1 : 2, category: cat }], detailsTruncated: false };
+    }, {}, undefined, cats);
+    assert.deepEqual(calls, [cats, ['OST_Walls'], ['OST_Floors']]);
+    assert.deepEqual(boq.details.map(r => r.category), ['OST_Walls', 'OST_Floors']);
+  }
+
+  // totals.elementCount or detailsReturnedCount mismatch falls back cleanly
+  for (const mismatchPayload of [
+    { details: [{ elementId: 1, category: 'OST_Walls' }], totals: { elementCount: 2 }, detailsTruncated: false },
+    { details: [{ elementId: 1, category: 'OST_Walls' }], detailsReturnedCount: 2, detailsTruncated: false }
+  ]) {
+    const calls = [];
+    const boq = await collectFullModelBoq(async (_method, params) => {
+      calls.push(params.categories);
+      if (params.categories.length > 1) return { documentIdentity: 'doc-m', documentRevision: 1, ...mismatchPayload };
+      const cat = params.categories[0];
+      return { documentIdentity: 'doc-m', documentRevision: 1, details: [{ elementId: cat === 'OST_Walls' ? 1 : 2, category: cat }], detailsTruncated: false };
+    }, {}, undefined, cats);
+    assert.deepEqual(calls, [cats, ['OST_Walls'], ['OST_Floors']]);
+    assert.equal(boq.details.length, 2);
+  }
+
+  // Revision drift on consolidated response throws immediately (even if detailsTruncated: true) without fallback
+  let revCalls = 0;
+  await assert.rejects(collectFullModelBoq(async () => {
+    revCalls++;
+    return { documentIdentity: 'doc', documentRevision: 2, details: [], detailsTruncated: true };
+  }, { documentIdentity: 'doc', expectedRevision: 1 }, undefined, cats), /修订号/);
+  assert.equal(revCalls, 1);
+
+  // Missing details array on consolidated response throws immediately without fallback
+  let missingCalls = 0;
+  await assert.rejects(collectFullModelBoq(async () => {
+    missingCalls++;
+    return { documentIdentity: 'doc', documentRevision: 1 };
+  }, { documentIdentity: 'doc', expectedRevision: 1 }, undefined, cats), /未返回/);
+  assert.equal(missingCalls, 1);
+
+  // Deduplicated single category [cat, cat] completely bypasses consolidated fast-path (no response_too_large retry)
+  let singleCalls = 0;
+  await assert.rejects(collectFullModelBoq(async (_method, params) => {
+    singleCalls++;
+    assert.deepEqual(params.categories, ['OST_Walls']);
+    const err = new Error('Too large');
+    err.code = 'response_too_large';
+    throw err;
+  }, {}, undefined, ['OST_Walls', 'OST_Walls']), e => e.code === 'response_too_large');
+  assert.equal(singleCalls, 1);
 });
 
 test('conflict retains geometry but no guessed depth or volume, with candidates and source coordinates in Excel', () => {
