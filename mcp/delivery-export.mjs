@@ -211,8 +211,21 @@ async function coordinationInventory(pins,callRevit,signal,allDisciplines) {
     return {check,rows,codes:new Map(rows.map(r=>[r.elementId,coordinationInventoryCode(r.uniqueId)])),audit};
   }
   const codes=new Map();
-  for(const category of new Set(rows.map(r=>r.category))){
-    const pending=new Set(rows.filter(r=>r.category===category).map(r=>r.elementId));
+  const pendingByCategory=new Map();
+  for(const row of rows){
+    const validId=Number.isSafeInteger(row.elementId)&&row.elementId>0;
+    if(row.uniqueId!==undefined&&row.uniqueId!==null&&row.uniqueId!==''){
+      const code=coordinationInventoryCode(row.uniqueId);
+      if(!validId) throw new Error('Incomplete native identifier inventory.');
+      codes.set(row.elementId,code);
+    }else{
+      if(!validId) throw new Error('Incomplete native identifier inventory.');
+      let pending=pendingByCategory.get(row.category);
+      if(!pending){pending=new Set();pendingByCategory.set(row.category,pending);}
+      pending.add(row.elementId);
+    }
+  }
+  for(const [category,pending] of pendingByCategory){
     for(let offset=0;pending.size && offset<15000;offset+=500){
       const page=await callRevit('revit.search',{...pins,category,types:false,offset,limit:500},signal);
       for(const row of page.items) if(pending.delete(row.id)) codes.set(row.id,coordinationInventoryCode(row.uniqueId));
@@ -220,7 +233,7 @@ async function coordinationInventory(pins,callRevit,signal,allDisciplines) {
     }
     if(pending.size) throw new Error('Incomplete native identifier inventory.');
   }
-  if(new Set(codes.values()).size!==rows.length)throw new Error('Duplicate native identifiers.');
+  if(codes.size!==rows.length||new Set(codes.values()).size!==rows.length)throw new Error('Duplicate native identifiers.');
   await check();
   return {check,rows,codes};
 }

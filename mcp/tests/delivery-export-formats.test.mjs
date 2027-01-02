@@ -223,3 +223,245 @@ test('Native all-discipline Pset schema remains explicit and does not weaken exi
     assert.equal(ifcRequest.safeParse({...args,...change}).success,false);
   assert.ok(ifcRequest.safeParse({...args,inventoryScope:undefined,ifcVersion:'IFC2x3CV2'}).success);
 });
+
+test('coordinationInventory reuses valid BOQ uniqueId with zero revit.search calls', async () => {
+  const rows = [
+    physical(101, 'OST_DuctCurves', { lengthM: 4.5 }),
+    physical(102, 'OST_PipeCurves', { lengthM: 3.2 }),
+    physical(103, 'OST_CableTray', { lengthM: 6.0 })
+  ];
+  const root = path.join(packageRoot, 'exports');
+  await fs.mkdir(root, { recursive: true });
+  const dir = await fs.mkdtemp(path.join(root, 'test-coord-reuse-uid-'));
+  const searchCalls = [];
+  let contextGetCalls = 0;
+  const callRevit = async (method, p) => {
+    if (method === 'revit.context.get') {
+      contextGetCalls++;
+      return { document: { identity: 'doc', revision: 7 }, coordinationMode: { mode: 'coordination' } };
+    }
+    if (method === 'revit.boq.extract') {
+      return { details: rows.filter(r => p.categories.includes(r.category)) };
+    }
+    if (method === 'revit.search') {
+      searchCalls.push(p.category);
+      throw new Error(`Unexpected revit.search call for ${p.category}`);
+    }
+    throw new Error(`Unexpected method ${method}`);
+  };
+  try {
+    const out = await exportDeliveryPackage({
+      documentIdentity: 'doc',
+      expectedRevision: 7,
+      outputDirectory: dir,
+      includeAudit: false,
+      coordinationTakeoff: true
+    }, callRevit);
+    assert.equal(searchCalls.length, 0);
+    assert.equal(contextGetCalls, 3);
+    assert.equal(out.coordinationTakeoff.rowCount, 3);
+    const allCsv = (await Promise.all(out.coordinationTakeoff.files.map(f => fs.readFile(f, 'utf8')))).join('\n');
+    for (const row of rows) {
+      assert.ok(allCsv.includes(coordinationInventoryCode(row.uniqueId)), `missing code for ${row.elementId}`);
+    }
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('coordinationInventory falls back to revit.search only for categories with missing uniqueId', async () => {
+  const duct1 = physical(201, 'OST_DuctCurves');
+  const duct2 = physical(202, 'OST_DuctCurves');
+  const pipeHasUid = physical(203, 'OST_PipeCurves');
+  const pipeUndefUid = physical(204, 'OST_PipeCurves');
+  const pipeNullUid = physical(205, 'OST_PipeCurves');
+  const pipeEmptyUid = physical(206, 'OST_PipeCurves');
+  const tray1 = physical(207, 'OST_CableTray');
+  const boqRows = [
+    duct1,
+    duct2,
+    pipeHasUid,
+    { elementId: pipeUndefUid.elementId, category: pipeUndefUid.category },
+    { elementId: pipeNullUid.elementId, category: pipeNullUid.category, uniqueId: null },
+    { elementId: pipeEmptyUid.elementId, category: pipeEmptyUid.category, uniqueId: '' },
+    tray1
+  ];
+  const root = path.join(packageRoot, 'exports');
+  await fs.mkdir(root, { recursive: true });
+  const dir = await fs.mkdtemp(path.join(root, 'test-coord-mixed-uid-'));
+  const searchCategories = [];
+  const callRevit = async (method, p) => {
+    if (method === 'revit.context.get') return { document: { identity: 'doc', revision: 7 }, coordinationMode: { mode: 'coordination' } };
+    if (method === 'revit.boq.extract') return { details: boqRows.filter(r => p.categories.includes(r.category)) };
+    if (method === 'revit.search') {
+      searchCategories.push(p.category);
+      assert.equal(p.category, 'OST_PipeCurves');
+      return {
+        items: [
+          { id: pipeHasUid.elementId, uniqueId: pipeHasUid.uniqueId },
+          { id: pipeUndefUid.elementId, uniqueId: pipeUndefUid.uniqueId },
+          { id: pipeNullUid.elementId, uniqueId: pipeNullUid.uniqueId },
+          { id: pipeEmptyUid.elementId, uniqueId: pipeEmptyUid.uniqueId }
+        ],
+        hasMore: false
+      };
+    }
+    throw new Error(`Unexpected method ${method}`);
+  };
+  try {
+    const out = await exportDeliveryPackage({
+      documentIdentity: 'doc',
+      expectedRevision: 7,
+      outputDirectory: dir,
+      includeAudit: false,
+      coordinationTakeoff: true
+    }, callRevit);
+    assert.deepEqual(searchCategories, ['OST_PipeCurves']);
+    assert.equal(out.coordinationTakeoff.rowCount, 7);
+    const allCsv = (await Promise.all(out.coordinationTakeoff.files.map(f => fs.readFile(f, 'utf8')))).join('\n');
+    for (const row of [duct1, duct2, pipeHasUid, pipeUndefUid, pipeNullUid, pipeEmptyUid, tray1]) {
+      assert.ok(allCsv.includes(coordinationInventoryCode(row.uniqueId)), `missing code for ${row.elementId}`);
+    }
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('coordinationInventory fails closed on malformed non-empty BOQ uniqueId without revit.search fallback', async () => {
+  const validUid = physical(301, 'OST_DuctCurves').uniqueId;
+  const malformedValues = ['957', 123, '   ', false, 0, `${validUid}!`];
+  const root = path.join(packageRoot, 'exports');
+  await fs.mkdir(root, { recursive: true });
+  const dir = await fs.mkdtemp(path.join(root, 'test-coord-malformed-uid-'));
+  try {
+    for (const badUniqueId of malformedValues) {
+      let searchCalls = 0;
+      const callRevit = async (method, p) => {
+        if (method === 'revit.context.get') return { document: { identity: 'doc', revision: 7 }, coordinationMode: { mode: 'coordination' } };
+        if (method === 'revit.boq.extract') {
+          return { details: p.categories.includes('OST_DuctCurves') ? [{ elementId: 301, category: 'OST_DuctCurves', uniqueId: badUniqueId }] : [] };
+        }
+        if (method === 'revit.search') {
+          searchCalls++;
+          return { items: [{ id: 301, uniqueId: validUid }], hasMore: false };
+        }
+        throw new Error(`Unexpected method ${method}`);
+      };
+      await assert.rejects(
+        exportDeliveryPackage({
+          documentIdentity: 'doc',
+          expectedRevision: 7,
+          outputDirectory: dir,
+          includeAudit: false,
+          coordinationTakeoff: true
+        }, callRevit),
+        /Missing or unsupported native UniqueId/
+      );
+      assert.equal(searchCalls, 0, `revit.search should not be called for malformed uniqueId ${JSON.stringify(badUniqueId)}`);
+    }
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('coordinationInventory rejects invalid elementId even when BOQ uniqueId is valid', async () => {
+  const validUid = physical(401, 'OST_DuctCurves').uniqueId;
+  const root = path.join(packageRoot, 'exports');
+  await fs.mkdir(root, { recursive: true });
+  const dir = await fs.mkdtemp(path.join(root, 'test-coord-invalid-id-'));
+  try {
+    for (const badId of [0, -1, '401', 1.5, null]) {
+      let searchCalls = 0;
+      const callRevit = async (method, p) => {
+        if (method === 'revit.context.get') return { document: { identity: 'doc', revision: 7 }, coordinationMode: { mode: 'coordination' } };
+        if (method === 'revit.boq.extract') {
+          return { details: p.categories.includes('OST_DuctCurves') ? [{ elementId: badId, category: 'OST_DuctCurves', uniqueId: validUid }] : [] };
+        }
+        if (method === 'revit.search') {
+          searchCalls++;
+          return { items: [{ id: badId, uniqueId: validUid }], hasMore: false };
+        }
+        throw new Error(`Unexpected method ${method}`);
+      };
+      await assert.rejects(
+        exportDeliveryPackage({
+          documentIdentity: 'doc',
+          expectedRevision: 7,
+          outputDirectory: dir,
+          includeAudit: false,
+          coordinationTakeoff: true
+        }, callRevit),
+        /Incomplete native identifier inventory/
+      );
+      assert.equal(searchCalls, 0);
+    }
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('coordinationInventory rejects duplicate uniqueId across BOQ and revit.search sources', async () => {
+  const sharedUid = physical(501, 'OST_DuctCurves').uniqueId;
+  const root = path.join(packageRoot, 'exports');
+  await fs.mkdir(root, { recursive: true });
+  const dir = await fs.mkdtemp(path.join(root, 'test-coord-dup-uid-'));
+  try {
+    // Cross-source duplicate: 1 from BOQ row, 1 from revit.search (different case)
+    const callMixed = async (method, p) => {
+      if (method === 'revit.context.get') return { document: { identity: 'doc', revision: 7 }, coordinationMode: { mode: 'coordination' } };
+      if (method === 'revit.boq.extract') {
+        const rows = [
+          { elementId: 501, category: 'OST_DuctCurves', uniqueId: sharedUid },
+          { elementId: 502, category: 'OST_PipeCurves' }
+        ];
+        return { details: rows.filter(r => p.categories.includes(r.category)) };
+      }
+      if (method === 'revit.search') {
+        assert.equal(p.category, 'OST_PipeCurves');
+        return { items: [{ id: 502, uniqueId: sharedUid.toUpperCase() }], hasMore: false };
+      }
+      throw new Error(`Unexpected method ${method}`);
+    };
+    await assert.rejects(
+      exportDeliveryPackage({
+        documentIdentity: 'doc',
+        expectedRevision: 7,
+        outputDirectory: dir,
+        includeAudit: false,
+        coordinationTakeoff: true
+      }, callMixed),
+      /Duplicate native identifiers/
+    );
+
+    // BOQ-only duplicate: both rows carry the same uniqueId directly
+    let searchCalls = 0;
+    const callBoqOnly = async (method, p) => {
+      if (method === 'revit.context.get') return { document: { identity: 'doc', revision: 7 }, coordinationMode: { mode: 'coordination' } };
+      if (method === 'revit.boq.extract') {
+        const rows = [
+          { elementId: 501, category: 'OST_DuctCurves', uniqueId: sharedUid },
+          { elementId: 502, category: 'OST_PipeCurves', uniqueId: sharedUid.toUpperCase() }
+        ];
+        return { details: rows.filter(r => p.categories.includes(r.category)) };
+      }
+      if (method === 'revit.search') {
+        searchCalls++;
+        return { items: [], hasMore: false };
+      }
+      throw new Error(`Unexpected method ${method}`);
+    };
+    await assert.rejects(
+      exportDeliveryPackage({
+        documentIdentity: 'doc',
+        expectedRevision: 7,
+        outputDirectory: dir,
+        includeAudit: false,
+        coordinationTakeoff: true
+      }, callBoqOnly),
+      /Duplicate native identifiers/
+    );
+    assert.equal(searchCalls, 0);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
