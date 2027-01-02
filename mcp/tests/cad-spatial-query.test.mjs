@@ -6,7 +6,13 @@ import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { buildDrawingProfile, queryCadSpatial, clusterCadText } from '../cad-spatial-query.mjs';
+import {
+  BAND_SINGLE_PASS_MAX_CHARS,
+  BAND_SINGLE_PASS_MAX_ROWS,
+  buildDrawingProfile,
+  queryCadSpatial,
+  clusterCadText
+} from '../cad-spatial-query.mjs';
 
 async function fixture(t,rows) {
   const dir = await fs.mkdtemp(path.join(await fs.realpath(tmpdir()),'geometry-'));
@@ -192,4 +198,271 @@ test('real stdio MCP: CAD tools are read-only, strict, and work without a live b
     assert.equal(failed.isError,true);
     assert.equal(JSON.parse(failed.content[0].text).code,'stale_or_invalid_cursor');
   } finally { await client.close(); }
+});
+
+async function countOpensFor(filePath, fn, onOpen) {
+  const target = path.resolve(filePath);
+  const origOpen = fs.open;
+  let opens = 0;
+  fs.open = async function spyOpen(p, ...rest) {
+    if (path.resolve(String(p)) === target) {
+      opens++;
+      if (onOpen) await onOpen(opens);
+    }
+    return origOpen.call(this, p, ...rest);
+  };
+  try {
+    const result = await fn();
+    return { opens, result };
+  } finally {
+    fs.open = origOpen;
+  }
+}
+
+function expectedBandPartition(records, grid, { axis, index, total }) {
+  const low = axis === 'x' ? 'minX' : 'minY';
+  const high = axis === 'x' ? 'maxX' : 'maxY';
+  const span = grid[high] - grid[low];
+  return records.filter(rec => {
+    const mid = rec.box[low] / 2 + rec.box[high] / 2;
+    const bucket = span ? Math.min(total - 1, Math.max(0, Math.floor((mid - grid[low]) / span * total))) : 0;
+    return bucket === index;
+  });
+}
+
+test('band single-pass scans once under caps, preserves full-drawing grid, pagination, and giant-row truncation', async t => {
+  const { source } = await fixture(t, rows);
+  const profile = await buildDrawingProfile(source);
+  // Small file: single pass for unfiltered and filtered band queries
+  for (const axis of ['x', 'y']) {
+    const allItems = [];
+    for (let index = 0; index < 3; index++) {
+      const { opens, result } = await countOpensFor(source.geometryJsonlPath, () =>
+        queryCadSpatial({ ...source, band: { axis, index, total: 3 } })
+      );
+      assert.equal(opens, 1, `expected 1 scan for small ${axis} band ${index}`);
+      assert.deepEqual(result.snapshotDigest, profile.snapshotDigest);
+      allItems.push(...result.items);
+    }
+    assert.equal(allItems.length, 7);
+  }
+
+  // Filtered band on a large file (> MAX_ROWS total, << MAX_ROWS matched) must still use full-drawing grid and 1 scan
+  const largeRows = [
+    { t: 'LINE', h: 'MIN', l: 'FRAME', p1: [0, 0], p2: [10, 0] },
+    { t: 'LINE', h: 'MAX', l: 'FRAME', p1: [1000, 1000], p2: [1000, 1000] },
+  ];
+  const expectedTexts = [];
+  for (let i = 0; i < BAND_SINGLE_PASS_MAX_ROWS + 200; i++) {
+    if (i % 40 === 0) {
+      // Cluster TEXT in [100..400] so filtered bounds differ sharply from full-drawing [0..1000] grid
+      const x = 100 + ((i / 40) % 300);
+      const y = 200 + ((i / 40) % 400);
+      const row = { t: 'TEXT', h: 'T' + i, l: 'NOTE', p: [x, y], ht: 5, v: 'LABEL-' + i };
+      largeRows.push(row);
+      expectedTexts.push({ row, box: { minX: x, minY: y, maxX: x, maxY: y } });
+    } else {
+      largeRows.push({ t: 'LINE', h: 'L' + i, l: 'WALL', p1: [500, 500], p2: [510, 500] });
+    }
+  }
+  const { source: largeSource } = await fixture(t, largeRows);
+  const largeProfile = await buildDrawingProfile(largeSource);
+  assert.deepEqual(largeProfile.boundingBox, { minX: 0, minY: 0, maxX: 1000, maxY: 1000 });
+
+  for (let index = 0; index < 4; index++) {
+    const bandSpec = { axis: 'x', index, total: 4 };
+    const { opens, result } = await countOpensFor(largeSource.geometryJsonlPath, () =>
+      queryCadSpatial({ ...largeSource, types: ['TEXT'], band: bandSpec, limit: 200 })
+    );
+    assert.equal(opens, 1, `filtered band ${index} should scan only once`);
+    const expected = expectedBandPartition(expectedTexts, largeProfile.boundingBox, bandSpec).map(e => e.row);
+    assert.deepEqual(result.snapshotDigest, largeProfile.snapshotDigest);
+    assert.equal(result.totalMatched, expected.length);
+    assert.equal(result.returnedCount, Math.min(200, expected.length));
+    assert.equal(result.truncated, expected.length > 200);
+    assert.deepEqual(result.items, expected.slice(0, 200));
+  }
+
+  // Single-pass band pagination + giant-row truncation preserve exact line numbers and bbox
+  const giantRows = [
+    { t: 'LINE', h: 'BOUND', l: 'FRAME', p1: [0, 0], p2: [100, 100] },
+    { t: 'TEXT', h: 'BIG', l: 'NOTE', p: [10, 10], v: '中'.repeat(70000) },
+    { t: 'TEXT', h: 'SMALL', l: 'NOTE', p: [12, 12], v: 'ok' },
+  ];
+  const { source: giantSource } = await fixture(t, giantRows);
+  const page1 = await countOpensFor(giantSource.geometryJsonlPath, () =>
+    queryCadSpatial({ ...giantSource, types: ['TEXT'], band: { axis: 'x', index: 0, total: 2 }, limit: 1 })
+  );
+  assert.equal(page1.opens, 1);
+  assert.equal(page1.result.totalMatched, 2);
+  assert.equal(page1.result.truncated, true);
+  assert.deepEqual(page1.result.items[0], {
+    truncated: true,
+    line: 2,
+    t: 'TEXT',
+    h: 'BIG',
+    l: 'NOTE',
+    bbox: { minX: 10, minY: 10, maxX: 10, maxY: 10 },
+  });
+  const page2 = await countOpensFor(giantSource.geometryJsonlPath, () =>
+    queryCadSpatial({
+      ...giantSource,
+      types: ['TEXT'],
+      band: { axis: 'x', index: 0, total: 2 },
+      limit: 1,
+      cursor: page1.result.nextCursor,
+    })
+  );
+  assert.equal(page2.opens, 1);
+  assert.equal(page2.result.truncated, false);
+  assert.equal(page2.result.nextCursor, null);
+  assert.deepEqual(page2.result.items, [giantRows[2]]);
+});
+
+test('band spills seamlessly to pass 2 when row or char cap is exceeded and still detects mid-query mutation', async t => {
+  assert.equal(BAND_SINGLE_PASS_MAX_ROWS, 10_000);
+  assert.equal(BAND_SINGLE_PASS_MAX_CHARS, 2 * 1024 * 1024);
+
+  // Exact row cap boundary (MAX_ROWS spatial + non-spatial XREF rows -> 1 scan; MAX_ROWS + 1 spatial -> 2 scans)
+  const exactRows = Array.from({ length: BAND_SINGLE_PASS_MAX_ROWS }, (_, i) => ({
+    t: 'LINE', h: 'R' + i, l: 'WALL', p1: [i, 0], p2: [i, 10],
+  }));
+  exactRows.push({ t: 'XREF', blockName: 'IgnoredNonSpatial', xrefPath: 'x.dwg', flags: 4 });
+  const { source: exactSource } = await fixture(t, exactRows);
+  const atCap = await countOpensFor(exactSource.geometryJsonlPath, () =>
+    queryCadSpatial({ ...exactSource, band: { axis: 'x', index: 0, total: 4 }, limit: 10 })
+  );
+  assert.equal(atCap.opens, 1, 'exact MAX_ROWS spatial + non-spatial rows should stay single-pass');
+  assert.equal(atCap.result.totalMatched, 2500);
+
+  const rowSpillRows = [
+    ...Array.from({ length: BAND_SINGLE_PASS_MAX_ROWS + 40 }, (_, i) => ({
+      t: 'LINE', h: 'S' + i, l: 'WALL', p1: [i, 0], p2: [i, 10],
+    })),
+  ];
+  const { source: rowSpillSource } = await fixture(t, rowSpillRows);
+  const rowSpillProfile = await buildDrawingProfile(rowSpillSource);
+  let rowSpillSum = 0;
+  for (let index = 0; index < 4; index++) {
+    const bandSpec = { axis: 'x', index, total: 4 };
+    const { opens, result } = await countOpensFor(rowSpillSource.geometryJsonlPath, () =>
+      queryCadSpatial({ ...rowSpillSource, band: bandSpec, limit: 20 })
+    );
+    assert.equal(opens, 2, `> MAX_ROWS (${rowSpillRows.length}) must spill to 2 scans`);
+    assert.deepEqual(result.snapshotDigest, rowSpillProfile.snapshotDigest);
+    const expected = expectedBandPartition(
+      rowSpillRows.map((row, i) => ({ row, box: { minX: i, minY: 0, maxX: i, maxY: 10 } })),
+      rowSpillProfile.boundingBox,
+      bandSpec
+    );
+    assert.equal(result.totalMatched, expected.length);
+    assert.equal(result.truncated, expected.length > 20);
+    assert.deepEqual(result.items, expected.slice(0, 20).map(e => e.row));
+    rowSpillSum += result.totalMatched;
+  }
+  assert.equal(rowSpillSum, rowSpillRows.length);
+
+  // Char cap boundary: 36 rows x ~52,000 chars (~1.87 MiB <= 2 MiB) stays single-pass and still honors 512 KiB page cap;
+  // 45 matching rows (~2.34 MiB > 2 MiB, while << 10,000 rows) spills to pass 2.
+  const payload = 'A'.repeat(52_000);
+  const underCharRows = Array.from({ length: 36 }, (_, i) => ({
+    t: 'TEXT', h: 'U' + i, l: 'NOTE', p: [i * 10, i * 10], v: payload + '-' + i,
+  }));
+  const { source: underCharSource } = await fixture(t, underCharRows);
+  const underCharRes = await countOpensFor(underCharSource.geometryJsonlPath, () =>
+    queryCadSpatial({ ...underCharSource, band: { axis: 'y', index: 0, total: 2 }, limit: 50 })
+  );
+  assert.equal(underCharRes.opens, 1, '<= MAX_CHARS (2 MiB) should stay single-pass');
+  assert.equal(underCharRes.result.totalMatched, 18);
+  assert.equal(underCharRes.result.truncated, true, 'single-pass must still honor 512 KiB page byte budget');
+  assert(underCharRes.result.returnedCount > 0 && underCharRes.result.returnedCount < 18);
+
+  const charSpillRows = Array.from({ length: 45 }, (_, i) => ({
+    t: 'TEXT', h: 'C' + i, l: 'NOTE', p: [i * 10, i * 10], v: payload + '-' + i,
+  }));
+  assert(charSpillRows.length < BAND_SINGLE_PASS_MAX_ROWS);
+  const { source: charSpillSource, raw: charSpillRaw } = await fixture(t, charSpillRows);
+  const charSpillProfile = await buildDrawingProfile(charSpillSource);
+  const charBand = { axis: 'y', index: 1, total: 3 };
+  const charRes = await countOpensFor(charSpillSource.geometryJsonlPath, () =>
+    queryCadSpatial({ ...charSpillSource, band: charBand, limit: 50 })
+  );
+  assert.equal(charRes.opens, 2, '> MAX_CHARS (2 MiB) must spill to 2 scans');
+  assert.deepEqual(charRes.result.snapshotDigest, charSpillProfile.snapshotDigest);
+  const expectedChar = expectedBandPartition(
+    charSpillRows.map((row, i) => ({ row, box: { minX: i * 10, minY: i * 10, maxX: i * 10, maxY: i * 10 } })),
+    charSpillProfile.boundingBox,
+    charBand
+  );
+  assert.equal(charRes.result.totalMatched, expectedChar.length);
+  assert.equal(charRes.result.items.length, charRes.result.returnedCount);
+  assert.deepEqual(charRes.result.items, expectedChar.slice(0, charRes.result.returnedCount).map(e => e.row));
+
+  // Mid-query mutation between pass 1 and pass 2 on spilled query must throw cad_snapshot_changed
+  const mutatedRaw = charSpillRaw.replace('AAAA-0', 'BBBB-0');
+  assert.notEqual(mutatedRaw, charSpillRaw);
+  const firstPage = await queryCadSpatial({ ...charSpillSource, band: charBand, limit: 1 });
+  await assert.rejects(
+    countOpensFor(
+      charSpillSource.geometryJsonlPath,
+      () => queryCadSpatial({ ...charSpillSource, band: charBand, limit: 10 }),
+      async openIndex => {
+        if (openIndex === 2) await fs.writeFile(charSpillSource.geometryJsonlPath, mutatedRaw);
+      }
+    ),
+    { code: 'cad_snapshot_changed' }
+  );
+  // Restore original and verify cursor resume translates mid-query mutation to stale_or_invalid_cursor
+  await fs.writeFile(charSpillSource.geometryJsonlPath, charSpillRaw);
+  await assert.rejects(
+    countOpensFor(
+      charSpillSource.geometryJsonlPath,
+      () => queryCadSpatial({ ...charSpillSource, band: charBand, limit: 1, cursor: firstPage.nextCursor }),
+      async openIndex => {
+        if (openIndex === 2) await fs.writeFile(charSpillSource.geometryJsonlPath, mutatedRaw);
+      }
+    ),
+    { code: 'stale_or_invalid_cursor' }
+  );
+});
+
+test('band single-pass candidate iteration respects AbortSignal periodically', async t => {
+  const abortRows = Array.from({ length: 2500 }, (_, i) => ({
+    t: 'TEXT', h: 'A' + i, l: 'NOTE', p: [i, i], v: 'T' + i,
+  }));
+  const { source } = await fixture(t, abortRows);
+  const page1 = await queryCadSpatial({ ...source, band: { axis: 'x', index: 0, total: 2 }, limit: 1 });
+
+  for (const cursor of [undefined, page1.nextCursor]) {
+    const controller = new AbortController();
+    const signal = controller.signal;
+    const abortReason = new Error('aborted during candidate iteration');
+    let checks = 0;
+    signal.throwIfAborted = function patchedThrowIfAborted() {
+      checks++;
+      // Call 1 = scan() entry, Call 2 = candidate i=0, Call 3 = candidate i=1024
+      if (checks === 3) controller.abort(abortReason);
+      AbortSignal.prototype.throwIfAborted.call(this);
+    };
+    let opens = 0;
+    const origOpen = fs.open;
+    const target = path.resolve(source.geometryJsonlPath);
+    fs.open = async function spyOpen(p, ...rest) {
+      if (path.resolve(String(p)) === target) opens++;
+      return origOpen.call(this, p, ...rest);
+    };
+    try {
+      await assert.rejects(
+        queryCadSpatial(
+          { ...source, band: { axis: 'x', index: 0, total: 2 }, limit: 1, ...(cursor ? { cursor } : {}) },
+          signal
+        ),
+        err => err === abortReason
+      );
+    } finally {
+      fs.open = origOpen;
+    }
+    assert.equal(opens, 1, 'should abort inside single-pass candidate loop without opening pass 2');
+    assert.equal(checks, 3, 'should check signal at scan entry, i=0, and i=1024');
+  }
 });
