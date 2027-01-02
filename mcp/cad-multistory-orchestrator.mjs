@@ -1,4 +1,4 @@
-import { readCadText, writeNewArtifact } from './local-files.mjs';
+import { readCadGeometrySource, writeNewArtifact } from './local-files.mjs';
 import { extractCadSemantics, classifyOpeningCode } from './cad-semantic-extractor.mjs';
 import { solveCadTopology } from './cad-topology-solver.mjs';
 import { alignAndSolveStructuralCad, classifyGridAxis, normalizeGridLabel, parseCnNum as parseChineseOrArabicNumber, planCaptionReader, planStoreys, plotBorderBounds } from './cad-structural-solver.mjs';
@@ -1464,20 +1464,17 @@ async function loadAllPrimitives(input) {
   const records = [];
   const sources = [];
   for (const src of paths) {
-    const raw = await readCadText(src.path, '.jsonl');
-    let count = 0;
-    for (const line of raw.split(/\r?\n/)) {
-      const t = line.trim();
-      if (!t) continue;
-      try {
-        const rec = JSON.parse(t);
-        if (rec && typeof rec === 'object') {
-          records.push(rec);
-          count++;
-        }
-      } catch { /* skip malformed line */ }
+    const drawing = await readCadGeometrySource(src.path);
+    for (const rec of drawing.records) {
+      rec.__src = src.label;
+      records.push(rec);
     }
-    sources.push({ label: src.label, path: src.path, count });
+    sources.push({
+      label: src.label,
+      path: src.path,
+      count: drawing.records.length,
+      ...(drawing.partCount ? { sharded: true, partCount: drawing.partCount } : {})
+    });
   }
   return { records, sources };
 }
@@ -1485,23 +1482,21 @@ async function loadAllPrimitives(input) {
 export async function orchestrateMultiStoryCad(input = {}) {
   const { records, sources } = await loadAllPrimitives(input);
 
-  // 1. Semantic extraction across plan files + optional schedule/notes/elevation files
-  const semanticPaths = [];
-  for (const s of sources) {
-    if (s.path) semanticPaths.push({ label: s.label, path: s.path });
-  }
+  // 1. Semantic extraction across loaded plan records + optional schedule/notes/elevation files
+  const schedulePaths = [];
   if (Array.isArray(input.scheduleJsonlPaths)) {
     for (let i = 0; i < input.scheduleJsonlPaths.length; i++) {
       const entry = input.scheduleJsonlPaths[i];
-      if (typeof entry === 'string' && entry.trim()) semanticPaths.push({ label: `schedule_${i + 1}`, path: entry.trim() });
-      else if (entry && typeof entry.path === 'string' && entry.path.trim()) semanticPaths.push({ label: entry.label || `schedule_${i + 1}`, path: entry.path.trim() });
+      if (typeof entry === 'string' && entry.trim()) schedulePaths.push({ label: `schedule_${i + 1}`, path: entry.trim() });
+      else if (entry && typeof entry.path === 'string' && entry.path.trim()) schedulePaths.push({ label: entry.label || `schedule_${i + 1}`, path: entry.path.trim() });
     }
   }
   const semanticReport = (input.semanticReport && typeof input.semanticReport === 'object')
     ? input.semanticReport
-    : (semanticPaths.length > 0
-        ? await extractCadSemantics({ geometryJsonlPaths: semanticPaths })
-        : await extractCadSemantics({ primitives: records }));
+    : await extractCadSemantics({
+        primitives: records,
+        ...(schedulePaths.length > 0 ? { geometryJsonlPaths: schedulePaths } : {})
+      });
 
   // Build default openingSillMap from extracted opening schedule
   const autoSillMap = {};
