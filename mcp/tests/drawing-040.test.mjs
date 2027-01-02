@@ -86,3 +86,141 @@ test('native sheet gate refuses title strip, label overlap, unknown and tight ga
  const strip=auditDrawingArea(n,[0,0,420,297]);assert.equal(strip.pass,true);assert.equal(strip.effectiveRightTitleWidthMm,140);
  n.schedulePlacements[0].titleBlockRevisionSchedule=false;assert.deepEqual(auditDrawingArea(n,[0,0,420,297]).overflow,[25]);
 });
+function tiledElement(id){
+ const n=id%1000,x=(n%20)*150,y=Math.floor(n/20)*150;
+ return {id,categoryId:-1,cornersMm:[[x,y,0],[x+80,y,0],[x,y+80,100],[x+80,y+80,100]]};
+}
+function tiledInput(elementIds,overrides={}){
+ return {documentIdentity:'doc-tiled',expectedRevision:7,elementIds,floorPlanTypeId:8,planLevelId:7,titleBlockId:9,textTypeId:10,scale:100,overlapMm:1000,paddingMm:500,rightTitleWidthMm:95,namePrefix:'Plan',sheetPrefix:'T-',tagRules:[],...overrides};
+}
+function tiledSource(ids,overrides={}){
+ return {readOnly:true,titleBlocks:[{id:9,widthMm:420,heightMm:297}],levels:[{id:7}],floorPlanTypes:[{id:8}],elements:ids.map(tiledElement),...overrides};
+}
+test('tiled_plan batches 501 IDs into K+3 pinned calls, forwards pin per chunk, and preserves merged element order',async()=>{
+ const ids=Array.from({length:501},(_,i)=>1501-i);
+ const mock=new Map(),methods=[],sourcePayloads=[];
+ const call=async(m,p)=>{
+  methods.push(m);
+  if(m==='revit.bridge.info')return {features:['drawing-source-geometry-v1']};
+  if(m==='revit.context.get')return {document:{identity:'doc-tiled',revision:7}};
+  if(m==='revit.drawing.source'){sourcePayloads.push(p);return tiledSource(p.elementIds);}
+  throw Error('Unexpected method: '+m);
+ };
+ registerDrawing040Tools((name,desc,schema,fn)=>mock.set(name,fn),call);
+ const out=await mock.get('revit.drawing.tiled_plan')(tiledInput(ids));
+ assert.deepEqual(methods,['revit.bridge.info','revit.context.get','revit.drawing.source','revit.drawing.source','revit.drawing.source','revit.context.get']);
+ assert.deepEqual(sourcePayloads.map(p=>p.elementIds.length),[250,250,1]);
+ for(const p of sourcePayloads){
+  assert.equal(p.documentIdentity,'doc-tiled');
+  assert.equal(p.expectedRevision,7);
+ }
+ assert.equal(out.readOnly,true);
+ assert.equal(out.batches.length,1);
+ assert.deepEqual(out.review.map(r=>r.elementId),ids);
+});
+test('tiled_plan rejects mid-loop revision drift at trailing pin',async()=>{
+ const ids=Array.from({length:501},(_,i)=>i+1);
+ const mock=new Map(),methods=[];
+ let revision=7,chunkCount=0;
+ const call=async(m,p)=>{
+  methods.push(m);
+  if(m==='revit.bridge.info')return {features:['drawing-source-geometry-v1']};
+  if(m==='revit.context.get')return {document:{identity:'doc-tiled',revision}};
+  if(m==='revit.drawing.source'){
+   chunkCount++;
+   if(chunkCount===1)revision=8;
+   return tiledSource(p.elementIds);
+  }
+  throw Error('Unexpected method: '+m);
+ };
+ registerDrawing040Tools((name,desc,schema,fn)=>mock.set(name,fn),call);
+ await assert.rejects(()=>mock.get('revit.drawing.tiled_plan')(tiledInput(ids)),/identity|revision/i);
+ assert.deepEqual(methods,['revit.bridge.info','revit.context.get','revit.drawing.source','revit.drawing.source','revit.drawing.source','revit.context.get']);
+});
+test('tiled_plan fails immediately when chunk 2 is incomplete, reordered, or non-readOnly without calling chunk 3 or trailing pin',async()=>{
+ const ids=Array.from({length:501},(_,i)=>i+1);
+ const corruptions=[
+  ['incomplete',p=>tiledSource(p.elementIds.slice(0,-1))],
+  ['reordered',p=>tiledSource([p.elementIds[1],p.elementIds[0],...p.elementIds.slice(2)])],
+  ['non-readOnly',p=>tiledSource(p.elementIds,{readOnly:false})]
+ ];
+ for(const [label,makeBad] of corruptions){
+  const mock=new Map(),methods=[];
+  let chunkCount=0;
+  const call=async(m,p)=>{
+   methods.push(m);
+   if(m==='revit.bridge.info')return {features:['drawing-source-geometry-v1']};
+   if(m==='revit.context.get')return {document:{identity:'doc-tiled',revision:7}};
+   if(m==='revit.drawing.source'){
+    chunkCount++;
+    return chunkCount===2?makeBad(p):tiledSource(p.elementIds);
+   }
+   throw Error('Unexpected method: '+m);
+  };
+  registerDrawing040Tools((name,desc,schema,fn)=>mock.set(name,fn),call);
+  await assert.rejects(()=>mock.get('revit.drawing.tiled_plan')(tiledInput(ids)),/Incomplete or reordered native source evidence\./,label);
+  assert.deepEqual(methods,['revit.bridge.info','revit.context.get','revit.drawing.source','revit.drawing.source'],label);
+ }
+});
+test('tiled_plan honors AbortSignal before bridge, between chunks, and before trailing pin',async()=>{
+ const ids=Array.from({length:501},(_,i)=>i+1);
+ const mock=new Map(),methods=[];
+ const ac=new AbortController();
+ const call=async(m,p)=>{
+  methods.push(m);
+  if(m==='revit.bridge.info')return {features:['drawing-source-geometry-v1']};
+  if(m==='revit.context.get')return {document:{identity:'doc-tiled',revision:7}};
+  if(m==='revit.drawing.source'){ac.abort(new Error('stopped between chunks'));return tiledSource(p.elementIds);}
+  throw Error('Unexpected method: '+m);
+ };
+ registerDrawing040Tools((name,desc,schema,fn)=>mock.set(name,fn),call);
+ await assert.rejects(()=>mock.get('revit.drawing.tiled_plan')(tiledInput(ids),ac.signal),/stopped between chunks/);
+ assert.deepEqual(methods,['revit.bridge.info','revit.context.get','revit.drawing.source']);
+
+ const preMethods=[];
+ const preAc=new AbortController();
+ preAc.abort(new Error('already aborted'));
+ const preMock=new Map();
+ registerDrawing040Tools((name,desc,schema,fn)=>preMock.set(name,fn),async m=>{preMethods.push(m);return {};});
+ await assert.rejects(()=>preMock.get('revit.drawing.tiled_plan')(tiledInput([1,2]),preAc.signal),/already aborted/);
+ assert.deepEqual(preMethods,[]);
+
+ const trailMethods=[];
+ const trailAc=new AbortController();
+ const trailMock=new Map();
+ registerDrawing040Tools((name,desc,schema,fn)=>trailMock.set(name,fn),async(m,p)=>{
+  trailMethods.push(m);
+  if(m==='revit.bridge.info')return {features:['drawing-source-geometry-v1']};
+  if(m==='revit.context.get')return {document:{identity:'doc-tiled',revision:7}};
+  if(m==='revit.drawing.source'){trailAc.abort(new Error('aborted before trailing pin'));return tiledSource(p.elementIds);}
+  throw Error('Unexpected method: '+m);
+ });
+ await assert.rejects(()=>trailMock.get('revit.drawing.tiled_plan')(tiledInput([1,2]),trailAc.signal),/aborted before trailing pin/);
+ assert.deepEqual(trailMethods,['revit.bridge.info','revit.context.get','revit.drawing.source']);
+});
+test('tiled_plan rejects empty or duplicate elementIds before any bridge call and snapshots against concurrent mutation',async()=>{
+ const calls=[];
+ const mock=new Map();
+ registerDrawing040Tools((name,desc,schema,fn)=>mock.set(name,fn),async m=>{calls.push(m);return {};});
+ await assert.rejects(()=>mock.get('revit.drawing.tiled_plan')(tiledInput([])),/Missing source elements\./);
+ await assert.rejects(()=>mock.get('revit.drawing.tiled_plan')(tiledInput(undefined)),/Missing source elements\./);
+ await assert.rejects(()=>mock.get('revit.drawing.tiled_plan')(tiledInput([11,22,11])),/Duplicate source IDs\./);
+ assert.deepEqual(calls,[]);
+
+ const mutableIds=Array.from({length:251},(_,i)=>i+1);
+ const snapshotMock=new Map(),chunks=[];
+ registerDrawing040Tools((name,desc,schema,fn)=>snapshotMock.set(name,fn),async(m,p)=>{
+  if(m==='revit.bridge.info')return {features:['drawing-source-geometry-v1']};
+  if(m==='revit.context.get')return {document:{identity:'doc-tiled',revision:7}};
+  if(m==='revit.drawing.source'){
+   chunks.push([...p.elementIds]);
+   if(chunks.length===1)mutableIds.splice(0,mutableIds.length,99999);
+   return tiledSource(p.elementIds);
+  }
+  throw Error('Unexpected method: '+m);
+ });
+ const out=await snapshotMock.get('revit.drawing.tiled_plan')(tiledInput(mutableIds));
+ assert.deepEqual(chunks.map(c=>c.length),[250,1]);
+ assert.equal(chunks[1][0],251);
+ assert.equal(out.review.length,251);
+});
