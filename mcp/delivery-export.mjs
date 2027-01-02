@@ -196,12 +196,50 @@ async function coordinationInventory(pins,callRevit,signal,allDisciplines) {
   };
   await check();
   const groups=allDisciplines?[...legacyGroups,architecture,structure,extraMep]:legacyGroups;
+  const allCategories=groups.flat();
+  const allCategorySet=new Set(allCategories);
+  const groupIndexByCategory=new Map();
+  for(let g=0;g<groups.length;g++){
+    for(const category of groups[g]) groupIndexByCategory.set(category,g);
+  }
+  const verifyNativePin=native=>{
+    if((native?.documentIdentity!=null&&native.documentIdentity!==pins.documentIdentity)||
+       (native?.documentRevision!=null&&native.documentRevision!==pins.expectedRevision))
+      throw new Error('Exact document/revision and deep-coordination mode required.');
+  };
+  const isTruncated=native=>native.detailsTruncated===true||
+    (native.totals?.elementCount!=null&&native.totals.elementCount!==native.details.length)||
+    (native.detailsReturnedCount!=null&&native.detailsReturnedCount!==native.details.length);
   const rows=[];
-  for(const categories of groups){
-    const native=await callRevit('revit.boq.extract',{...pins,includeDetails:true,maxDetailRows:5000,categories},signal);
-    if(!Array.isArray(native.details)||native.detailsTruncated===true)throw new Error('Takeoff detail inventory truncated.');
-    if(native.details.some(row=>!categories.includes(row.category))) throw new Error('Native takeoff category scope drift.');
-    rows.push(...native.details);
+  let fallbackToGroups=false;
+  let consolidated=null;
+  try{
+    consolidated=await callRevit('revit.boq.extract',{...pins,includeDetails:true,maxDetailRows:5000,categories:allCategories},signal);
+  }catch(err){
+    if(err?.code==='response_too_large'||err?.code==='bridge_response_too_large') fallbackToGroups=true;
+    else throw err;
+  }
+  if(!fallbackToGroups){
+    verifyNativePin(consolidated);
+    if(!Array.isArray(consolidated?.details)) throw new Error('Takeoff detail inventory truncated.');
+    if(consolidated.details.some(row=>!allCategorySet.has(row?.category))) throw new Error('Native takeoff category scope drift.');
+    if(isTruncated(consolidated)){
+      fallbackToGroups=true;
+    }else{
+      const groupBuckets=groups.map(()=>[]);
+      for(const row of consolidated.details) groupBuckets[groupIndexByCategory.get(row.category)].push(row);
+      for(const bucket of groupBuckets) for(const row of bucket) rows.push(row);
+    }
+  }
+  if(fallbackToGroups){
+    for(const categories of groups){
+      const native=await callRevit('revit.boq.extract',{...pins,includeDetails:true,maxDetailRows:5000,categories},signal);
+      verifyNativePin(native);
+      if(!Array.isArray(native?.details)||isTruncated(native)) throw new Error('Takeoff detail inventory truncated.');
+      const categorySet=new Set(categories);
+      if(native.details.some(row=>!categorySet.has(row?.category))) throw new Error('Native takeoff category scope drift.');
+      for(const row of native.details) rows.push(row);
+    }
   }
   if(!rows.length||rows.length>15000||new Set(rows.map(x=>x.elementId)).size!==rows.length)
     throw new Error('Takeoff inventory empty or duplicated.');
