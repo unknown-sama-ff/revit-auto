@@ -138,23 +138,42 @@ export async function readCrossingTopologyReview(call,pin,{portKeys,runIds=[]}){
   const runs=[],missingRunIds=[];const p3=x=>[x?.xMm,x?.yMm,x?.zMm];
   const provenance=new Map(survey.ports.filter(p=>p.system).map(p=>[p.owner,p]));
 
-  for(let i=0;i<candidateIds.length;i+=40){
-    const ids=candidateIds.slice(i,i+40);
-    const rr=await call('revit.inspect',{...pin,elementIds:ids});
-    const byId=new Map(rr.items.map(x=>[x.summary?.id,x.summary?.location]));
-    const unresolved=ids.filter(id=>!provenance.has(id));
-    if(unresolved.length){
-      const v=await call("revit.inspect",{...pin,mepCrossingScan:{runIds:unresolved,portKeys:[]}});
-      if(v.documentIdentity!==pin.documentIdentity||v.revision!==pin.expectedRevision||v.readOnly!==true)throw new Error("native_survey_revision_mismatch");
-      for(const row of v.runs??[])provenance.set(row.owner,row);
+  const byId=new Map();
+  let inspectBatchSize=85;
+  for(let i=0;i<candidateIds.length;){
+    const ids=candidateIds.slice(i,i+inspectBatchSize);
+    let rr;
+    try{
+      rr=await call('revit.inspect',{...pin,elementIds:ids,compactMepRead:true});
+    }catch(err){
+      if(inspectBatchSize>40&&ids.length>40&&(err?.code==='response_too_large'||err?.code==='bridge_response_too_large')){
+        inspectBatchSize=40;
+        continue;
+      }
+      throw err;
     }
-    for(const id of ids){
-      const location=byId.get(id);
-      if(location?.curveType!=='Line'){missingRunIds.push(id);continue;}
-      const target=provenance.get(id);
-      if(!target?.system){missingRunIds.push(id);continue;}
-      runs.push({...target,owner:id,startMm:p3(location.start),endMm:p3(location.end)});
-    }
+    if((rr?.documentIdentity!==undefined&&rr.documentIdentity!==pin.documentIdentity)||
+       (rr?.documentRevision!==undefined&&rr.documentRevision!==pin.expectedRevision)||
+       (rr?.revision!==undefined&&rr.revision!==pin.expectedRevision)||
+       (rr?.readOnly!==undefined&&rr.readOnly!==true))
+      throw new Error('native_survey_revision_mismatch');
+    if(!Array.isArray(rr?.items))throw new Error('invalid_native_inspect_response');
+    for(const x of rr.items)if(x?.summary?.id!==undefined)byId.set(x.summary.id,x.summary.location);
+    i+=ids.length;
+  }
+  const unresolved=candidateIds.filter(id=>byId.get(id)?.curveType==='Line'&&!provenance.has(id));
+  for(let i=0;i<unresolved.length;i+=80){
+    const v=await call('revit.inspect',{...pin,mepCrossingScan:{runIds:unresolved.slice(i,i+80),portKeys:[]}});
+    if(v?.documentIdentity!==pin.documentIdentity||v?.revision!==pin.expectedRevision||v?.readOnly!==true)
+      throw new Error('native_survey_revision_mismatch');
+    for(const row of v.runs??[])provenance.set(row.owner,row);
+  }
+  for(const id of candidateIds){
+    const location=byId.get(id);
+    if(location?.curveType!=='Line'){missingRunIds.push(id);continue;}
+    const target=provenance.get(id);
+    if(!target?.system){missingRunIds.push(id);continue;}
+    runs.push({...target,owner:id,startMm:p3(location.start),endMm:p3(location.end)});
   }
   const after=(await call('revit.context.get')).document;
   if(after?.identity!==pin.documentIdentity||after.revision!==pin.expectedRevision)throw new Error('native_survey_revision_mismatch');
