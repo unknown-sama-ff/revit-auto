@@ -255,23 +255,51 @@ export function auditDrawing(sheet,layout,policy={}){
  }
  return {...proposals,scope:'Project-configured checks only; not a blanket standards certification.',sheetId:sheet.id,status:checks.some(c=>c.status==='fail')?'fail':checks.some(c=>c.status==='review')?'review_required':'pass',checks,markdown:checks.map(c=>'- '+c.rule+': '+c.status).join('\n')};
 }
+const DRAWING_SOURCE_CHUNK_SIZE=250;
+async function ensureDrawingSourceBridge(call,signal){
+ const info=await call('revit.bridge.info',{},signal);
+ if(!info?.features?.includes('drawing-source-geometry-v1'))throw Error('drawing-source-geometry-v1 unavailable.');
+}
+async function pinDrawingDocument(args,call,signal){
+ const c=await call('revit.context.get',{},signal);
+ if(c?.document?.identity!==args.documentIdentity||c.document.revision!==args.expectedRevision)throw Error('Document identity/revision changed.');
+}
+async function readDrawingSourceChunk(args,elementIds,call,signal){
+ const src=await call('revit.drawing.source',{documentIdentity:args.documentIdentity,expectedRevision:args.expectedRevision,elementIds,...(args.sheetId?{sheetId:args.sheetId}:{})},signal);
+ if(!src?.readOnly||src.elements?.length!==elementIds.length||!src.elements.every((e,i)=>e?.id===elementIds[i]))throw Error('Incomplete or reordered native source evidence.');
+ return src;
+}
 async function read(args,call,signal){
- const info=await call('revit.bridge.info',{},signal);if(!info?.features?.includes('drawing-source-geometry-v1'))throw Error('drawing-source-geometry-v1 unavailable.');
- const pin=async()=>{const c=await call('revit.context.get',{},signal);if(c?.document?.identity!==args.documentIdentity||c.document.revision!==args.expectedRevision)throw Error('Document identity/revision changed.');};
- await pin();const src=await call('revit.drawing.source',{documentIdentity:args.documentIdentity,expectedRevision:args.expectedRevision,elementIds:args.elementIds,...(args.sheetId?{sheetId:args.sheetId}:{})},signal);
- if(!src.readOnly||src.elements?.length!==args.elementIds.length||!src.elements.every((e,i)=>e.id===args.elementIds[i]))throw Error('Incomplete or reordered native source evidence.');
- await pin();return src;
+ await ensureDrawingSourceBridge(call,signal);
+ await pinDrawingDocument(args,call,signal);
+ const src=await readDrawingSourceChunk(args,args.elementIds,call,signal);
+ await pinDrawingDocument(args,call,signal);
+ return src;
+}
+async function readChunked(args,call,signal,chunkSize=DRAWING_SOURCE_CHUNK_SIZE){
+ const ids=Array.isArray(args?.elementIds)?[...args.elementIds]:[];
+ if(!ids.length)throw Error('Missing source elements.');
+ if(new Set(ids).size!==ids.length)throw Error('Duplicate source IDs.');
+ const pinned={documentIdentity:args.documentIdentity,expectedRevision:args.expectedRevision,...(args.sheetId?{sheetId:args.sheetId}:{})};
+ signal?.throwIfAborted?.();
+ await ensureDrawingSourceBridge(call,signal);
+ signal?.throwIfAborted?.();
+ await pinDrawingDocument(pinned,call,signal);
+ let merged=null;
+ for(let k=0;k<ids.length;k+=chunkSize){
+  signal?.throwIfAborted?.();
+  const chunk=ids.slice(k,k+chunkSize);
+  const src=await readDrawingSourceChunk(pinned,chunk,call,signal);
+  if(!merged)merged={...src,elements:[]};
+  merged.elements.push(...src.elements);
+ }
+ signal?.throwIfAborted?.();
+ await pinDrawingDocument(pinned,call,signal);
+ return merged;
 }
 export function registerDrawing040Tools(register,call){
  register('revit.drawing.sheet_note_plan','Prepare a native sheet note from a measured drawing draft after the created sheet ID is known.',{...common,sheetId:id,note:z.object({textTypeId:id,text:z.string().min(1).max(1000),point:z.object({xMm:z.number().finite(),yMm:z.number().finite(),zMm:z.literal(0)}).strict(),widthMm:z.number().positive()}).strict()},async(a,s)=>{const src=await read(a,call,s);if(src.sheet?.id!==a.sheetId)throw Error('Native sheet mismatch.');return {operations:[sheetNotePlan(a.sheetId,a.note)],readOnly:true,requiresPlanConfirmation:true};});
- register('revit.drawing.tiled_plan','Plan individually auditable native floor-plan sheets with indexed overlaps and category-specific native tags from pinned geometry; no writes.',tileFields,async(a,s)=>{
- let merged=null;
- for(let k=0;k<a.elementIds.length;k+=250){
- const src=await read({...a,elementIds:a.elementIds.slice(k,k+250)},call,s);
- if(!merged)merged={...src,elements:[]};merged.elements.push(...src.elements);
- }
- return tiledPlan(a,merged);
- });
+ register('revit.drawing.tiled_plan','Plan individually auditable native floor-plan sheets with indexed overlaps and category-specific native tags from pinned geometry; no writes.',tileFields,async(a,s)=>tiledPlan(a,await readChunked(a,call,s)));
  register('revit.drawing.source','Inspect native bounds, axes, profiles, face references and connector evidence without modifying the document.',common,(a,s)=>read(a,call,s));
  register('revit.drawing.plan','Prepare measured construction projections or fabrication three-view drawings; native sheet and dimension operations require separate plan approval.',planFields,async(a,s)=>projectionPlan(a,await read(a,call,s)));
  register('revit.drawing.audit','Read placed sheet, native geometry and annotation bounds; missing standards or dimensions require review. Optional layoutViewId + layoutSampleId propose native leaders from a measured same-sheet dual-field tag.',{...common,sheetId:id,layoutViewId:id.optional(),layoutSampleId:id.optional(),rightTitleWidthMm:z.number().positive().max(1000).optional(),dimensionBindings:z.array(dimensionBinding).max(1000).optional(),technicalNotes:z.array(noteRequirement).max(200).optional(),manufacturingTolerance:z.array(noteRequirement).max(200).optional(),templateIds:z.array(id).max(50).optional(),requiredTitleFields:z.array(z.enum(["drawnBy","checkedBy","issueDate"])).max(3).optional(),textTypeIds:z.array(id).max(50).optional(),scales:z.array(z.number().int().positive()).max(100).optional(),textSizesMm:z.array(z.number().positive()).max(50).optional()},async(a,s)=>{
