@@ -465,3 +465,351 @@ test('coordinationInventory rejects duplicate uniqueId across BOQ and revit.sear
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
+
+test('coordinationInventory consolidates revit.boq.extract into 1 call for default MEP and allDisciplines', async () => {
+  const mepRows = [
+    physical(601, 'OST_DuctCurves', { lengthM: 5.0 }),
+    physical(602, 'OST_PipeCurves', { lengthM: 4.0 }),
+    physical(603, 'OST_CableTray', { lengthM: 3.0 }),
+    physical(604, 'OST_GenericModel', { volumeM3: 1.0 })
+  ];
+  const allRows = [
+    ...mepRows,
+    physical(605, 'OST_Walls', { areaM2: 12.0 }),
+    physical(606, 'OST_StructuralColumns', { volumeM3: 2.5 }),
+    physical(607, 'OST_FlexDuctCurves', { lengthM: 2.0 })
+  ];
+  const root = path.join(packageRoot, 'exports');
+  await fs.mkdir(root, { recursive: true });
+  const dir = await fs.mkdtemp(path.join(root, 'test-coord-consolidated-'));
+  try {
+    // Default MEP coordination mode: 1 revit.boq.extract call (18 categories) instead of 4
+    const mepBoqCalls = [];
+    let mepContextCalls = 0;
+    const outMep = await exportDeliveryPackage({
+      documentIdentity: 'doc',
+      expectedRevision: 7,
+      outputDirectory: path.join(dir, 'mep'),
+      includeAudit: false,
+      coordinationTakeoff: true
+    }, async (method, p) => {
+      if (method === 'revit.context.get') {
+        mepContextCalls++;
+        return { document: { identity: 'doc', revision: 7 }, coordinationMode: { mode: 'coordination' } };
+      }
+      if (method === 'revit.boq.extract') {
+        mepBoqCalls.push(p.categories);
+        const set = new Set(p.categories);
+        const details = mepRows.filter(r => set.has(r.category));
+        return {
+          documentIdentity: 'doc',
+          documentRevision: 7,
+          detailsTruncated: false,
+          detailsReturnedCount: details.length,
+          totals: { elementCount: details.length },
+          details
+        };
+      }
+      throw new Error(`Unexpected method ${method}`);
+    });
+    assert.equal(mepBoqCalls.length, 1);
+    assert.equal(mepBoqCalls[0].length, 18);
+    assert.equal(mepContextCalls, 3);
+    assert.equal(outMep.coordinationTakeoff.rowCount, 4);
+
+    // allDisciplines mode: 1 revit.boq.extract call (41 categories) instead of 7
+    const allBoqCalls = [];
+    let allContextCalls = 0;
+    const outAll = await exportDeliveryPackage({
+      documentIdentity: 'doc',
+      expectedRevision: 7,
+      outputDirectory: path.join(dir, 'all'),
+      includeAudit: false,
+      coordinationTakeoff: true,
+      inventoryScope: 'allDisciplines'
+    }, async (method, p) => {
+      if (method === 'revit.context.get') {
+        allContextCalls++;
+        return { document: { identity: 'doc', revision: 7 }, coordinationMode: { mode: 'coordination' } };
+      }
+      if (method === 'revit.boq.extract') {
+        allBoqCalls.push(p.categories);
+        const set = new Set(p.categories);
+        const details = allRows.filter(r => set.has(r.category));
+        return {
+          documentIdentity: 'doc',
+          documentRevision: 7,
+          detailsTruncated: false,
+          detailsReturnedCount: details.length,
+          totals: { elementCount: details.length },
+          details
+        };
+      }
+      throw new Error(`Unexpected method ${method}`);
+    });
+    assert.equal(allBoqCalls.length, 1);
+    assert.equal(allBoqCalls[0].length, 41);
+    assert.equal(allContextCalls, 3);
+    assert.equal(outAll.coordinationTakeoff.rowCount, 7);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('coordinationInventory re-bucketing yields bit-for-bit identical exports and audit on interleaved ElementMulticategoryFilter output', async () => {
+  const flexDuctOwner = physical(701, 'OST_FlexDuctCurves', { categoryName: 'FlexDuct', typeName: 'FD-1', material: 'Alu', lengthM: 1.1 });
+  flexDuctOwner.inventoryValue = coordinationInventoryCode(flexDuctOwner.uniqueId);
+  const wallOwner = physical(702, 'OST_Walls', { categoryName: 'Walls', typeName: 'W-200', material: 'Concrete', areaM2: 14.3 });
+  wallOwner.inventoryValue = coordinationInventoryCode(wallOwner.uniqueId);
+
+  // Interleave extraMep, structure, and architecture BEFORE legacyGroups to simulate Revit ElementMulticategoryFilter
+  const interleavedRows = [
+    flexDuctOwner,
+    physical(703, 'OST_FlexPipeCurves', { categoryName: 'FlexPipe', typeName: 'FP-1', material: 'PEX', lengthM: 2.3 }),
+    physical(704, 'OST_Conduit', { categoryName: 'Conduit', typeName: 'C-25', material: 'PVC', lengthM: 3.7, inventoryValue: wallOwner.inventoryValue }),
+    physical(705, 'OST_StructuralFraming', { categoryName: 'Framing', typeName: 'B-300', material: 'Concrete', lengthM: 6.2, volumeM3: 1.8 }),
+    wallOwner,
+    physical(706, 'OST_Doors', { categoryName: 'Doors', typeName: 'D-900', material: 'Wood', hostId: null }),
+    physical(707, 'OST_GenericModel', { categoryName: 'Generic', typeName: 'GM-1', material: 'Steel', volumeM3: 0.4 }),
+    physical(708, 'OST_CableTray', { categoryName: 'CableTray', typeName: 'CT-200', material: 'Steel', lengthM: 5.5, inventoryValue: flexDuctOwner.inventoryValue }),
+    physical(709, 'OST_PipeCurves', { categoryName: 'Pipe', typeName: 'DN100', material: 'Steel', lengthM: 8.1 }),
+    physical(710, 'OST_DuctCurves', { categoryName: 'Duct', typeName: 'D-400', material: 'Galv', lengthM: 9.4 }),
+    physical(711, 'OST_Windows', { categoryName: 'Windows', typeName: 'Win-1', material: 'Glass', hostId: null }),
+    physical(712, 'OST_ElectricalFixtures', { categoryName: 'ElecFix', typeName: 'Socket', material: 'Plastic', areaM2: 0.1 })
+  ];
+
+  const root = path.join(packageRoot, 'exports');
+  await fs.mkdir(root, { recursive: true });
+  const dir = await fs.mkdtemp(path.join(root, 'test-coord-determinism-'));
+  try {
+    let singleBoqCalls = 0;
+    const singleOut = await exportDeliveryPackage({
+      documentIdentity: 'doc-det',
+      expectedRevision: 9,
+      outputDirectory: path.join(dir, 'single'),
+      includeAudit: false,
+      coordinationTakeoff: true,
+      inventoryScope: 'allDisciplines'
+    }, async (method, p) => {
+      if (method === 'revit.context.get') return { document: { identity: 'doc-det', revision: 9 }, coordinationMode: { mode: 'coordination' } };
+      if (method === 'revit.boq.extract') {
+        singleBoqCalls++;
+        const set = new Set(p.categories);
+        const details = interleavedRows.filter(r => set.has(r.category));
+        return { documentIdentity: 'doc-det', documentRevision: 9, detailsTruncated: false, detailsReturnedCount: details.length, totals: { elementCount: details.length }, details };
+      }
+      throw new Error(`Unexpected method ${method}`);
+    });
+
+    let fallbackBoqCalls = 0;
+    const fallbackOut = await exportDeliveryPackage({
+      documentIdentity: 'doc-det',
+      expectedRevision: 9,
+      outputDirectory: path.join(dir, 'fallback'),
+      includeAudit: false,
+      coordinationTakeoff: true,
+      inventoryScope: 'allDisciplines'
+    }, async (method, p) => {
+      if (method === 'revit.context.get') return { document: { identity: 'doc-det', revision: 9 }, coordinationMode: { mode: 'coordination' } };
+      if (method === 'revit.boq.extract') {
+        fallbackBoqCalls++;
+        const set = new Set(p.categories);
+        const details = interleavedRows.filter(r => set.has(r.category));
+        if (fallbackBoqCalls === 1) {
+          return { documentIdentity: 'doc-det', documentRevision: 9, detailsTruncated: true, detailsReturnedCount: details.length, totals: { elementCount: details.length + 1 }, details };
+        }
+        return { documentIdentity: 'doc-det', documentRevision: 9, detailsTruncated: false, detailsReturnedCount: details.length, totals: { elementCount: details.length }, details };
+      }
+      throw new Error(`Unexpected method ${method}`);
+    });
+
+    assert.equal(singleBoqCalls, 1);
+    assert.equal(fallbackBoqCalls, 8); // 1 truncated consolidated + 7 per-group
+    assert.equal(singleOut.coordinationTakeoff.rowCount, fallbackOut.coordinationTakeoff.rowCount);
+    assert.deepEqual(singleOut.coordinationTakeoff.inventoryAudit, fallbackOut.coordinationTakeoff.inventoryAudit);
+    assert.deepEqual(singleOut.coordinationTakeoff.checksums, fallbackOut.coordinationTakeoff.checksums);
+
+    const xlsxSingle = await fs.readFile(singleOut.coordinationTakeoff.spreadsheet);
+    const xlsxFallback = await fs.readFile(fallbackOut.coordinationTakeoff.spreadsheet);
+    assert.equal(Buffer.compare(xlsxSingle, xlsxFallback), 0, 'XLSX bytes must be bit-for-bit identical');
+
+    assert.equal(singleOut.coordinationTakeoff.files.length, fallbackOut.coordinationTakeoff.files.length);
+    for (let i = 0; i < singleOut.coordinationTakeoff.files.length; i++) {
+      const csvSingle = await fs.readFile(singleOut.coordinationTakeoff.files[i]);
+      const csvFallback = await fs.readFile(fallbackOut.coordinationTakeoff.files[i]);
+      assert.equal(Buffer.compare(csvSingle, csvFallback), 0, `CSV #${i + 1} bytes must be bit-for-bit identical`);
+    }
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('coordinationInventory falls back to per-group queries on truncation, count mismatch, and oversized-response errors', async () => {
+  const rows = [
+    physical(801, 'OST_DuctCurves', { lengthM: 2 }),
+    physical(802, 'OST_PipeCurves', { lengthM: 3 }),
+    physical(803, 'OST_CableTray', { lengthM: 4 }),
+    physical(804, 'OST_GenericModel', { volumeM3: 1 }),
+    physical(805, 'OST_Walls', { areaM2: 10 }),
+    physical(806, 'OST_StructuralColumns', { volumeM3: 2 }),
+    physical(807, 'OST_FlexDuctCurves', { lengthM: 1 })
+  ];
+  const root = path.join(packageRoot, 'exports');
+  await fs.mkdir(root, { recursive: true });
+  const dir = await fs.mkdtemp(path.join(root, 'test-coord-fallback-'));
+  try {
+    const scenarios = [
+      {
+        name: 'mep-detailsTruncated',
+        allDisciplines: false,
+        expectedGroupCalls: 4,
+        expectedRows: 4,
+        firstResponse: details => ({ details, detailsTruncated: true })
+      },
+      {
+        name: 'mep-totalsMismatch',
+        allDisciplines: false,
+        expectedGroupCalls: 4,
+        expectedRows: 4,
+        firstResponse: details => ({ details, detailsTruncated: false, totals: { elementCount: details.length + 1 } })
+      },
+      {
+        name: 'mep-returnedCountMismatch',
+        allDisciplines: false,
+        expectedGroupCalls: 4,
+        expectedRows: 4,
+        firstResponse: details => ({ details, detailsTruncated: false, detailsReturnedCount: details.length - 1 })
+      },
+      {
+        name: 'mep-response_too_large',
+        allDisciplines: false,
+        expectedGroupCalls: 4,
+        expectedRows: 4,
+        firstError: Object.assign(new Error('Response exceeds budget'), { code: 'response_too_large' })
+      },
+      {
+        name: 'mep-bridge_response_too_large',
+        allDisciplines: false,
+        expectedGroupCalls: 4,
+        expectedRows: 4,
+        firstError: Object.assign(new Error('Bridge response exceeds 16 MB'), { code: 'bridge_response_too_large' })
+      },
+      {
+        name: 'all-detailsTruncated',
+        allDisciplines: true,
+        expectedGroupCalls: 7,
+        expectedRows: 7,
+        firstResponse: details => ({ details, detailsTruncated: true })
+      },
+      {
+        name: 'all-bridge_response_too_large',
+        allDisciplines: true,
+        expectedGroupCalls: 7,
+        expectedRows: 7,
+        firstError: Object.assign(new Error('Bridge response exceeds 16 MB'), { code: 'bridge_response_too_large' })
+      }
+    ];
+
+    for (const sc of scenarios) {
+      let boqCalls = 0;
+      const out = await exportDeliveryPackage({
+        documentIdentity: 'doc',
+        expectedRevision: 7,
+        outputDirectory: path.join(dir, sc.name),
+        includeAudit: false,
+        coordinationTakeoff: true,
+        ...(sc.allDisciplines ? { inventoryScope: 'allDisciplines' } : {})
+      }, async (method, p) => {
+        if (method === 'revit.context.get') return { document: { identity: 'doc', revision: 7 }, coordinationMode: { mode: 'coordination' } };
+        if (method === 'revit.boq.extract') {
+          boqCalls++;
+          const set = new Set(p.categories);
+          const details = rows.filter(r => set.has(r.category));
+          if (boqCalls === 1) {
+            if (sc.firstError) throw sc.firstError;
+            return sc.firstResponse(details);
+          }
+          return {
+            documentIdentity: 'doc',
+            documentRevision: 7,
+            detailsTruncated: false,
+            detailsReturnedCount: details.length,
+            totals: { elementCount: details.length },
+            details
+          };
+        }
+        throw new Error(`Unexpected method ${method}`);
+      });
+      assert.equal(boqCalls, 1 + sc.expectedGroupCalls, `${sc.name} should execute 1 consolidated + ${sc.expectedGroupCalls} fallback calls`);
+      assert.equal(out.coordinationTakeoff.rowCount, sc.expectedRows, `${sc.name} row count`);
+    }
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('coordinationInventory throws immediately without fallback on non-array details, scope drift, pin drift, and non-oversized errors', async () => {
+  const validRow = physical(901, 'OST_DuctCurves', { lengthM: 2 });
+  const root = path.join(packageRoot, 'exports');
+  await fs.mkdir(root, { recursive: true });
+  const dir = await fs.mkdtemp(path.join(root, 'test-coord-nofallback-'));
+  try {
+    const cases = [
+      {
+        name: 'non-array-details',
+        handler: async () => ({ details: null, detailsTruncated: true }),
+        pattern: /Takeoff detail inventory truncated/
+      },
+      {
+        name: 'scope-drift',
+        handler: async () => ({ details: [validRow, physical(902, 'OST_Rooms')], detailsTruncated: true }),
+        pattern: /Native takeoff category scope drift/
+      },
+      {
+        name: 'pin-drift-revision',
+        handler: async () => ({ documentIdentity: 'doc', documentRevision: 8, details: [validRow], detailsTruncated: true }),
+        pattern: /Exact document\/revision/
+      },
+      {
+        name: 'pin-drift-identity',
+        handler: async () => ({ documentIdentity: 'other-doc', documentRevision: 7, details: [validRow] }),
+        pattern: /Exact document\/revision/
+      },
+      {
+        name: 'bridge-cancelled',
+        handler: async () => { throw Object.assign(new Error('Cancelled'), { code: 'bridge_cancelled' }); },
+        pattern: /Cancelled/
+      },
+      {
+        name: 'bridge-timeout',
+        handler: async () => { throw Object.assign(new Error('Timed out'), { code: 'bridge_timeout' }); },
+        pattern: /Timed out/
+      }
+    ];
+
+    for (const c of cases) {
+      let boqCalls = 0;
+      await assert.rejects(
+        exportDeliveryPackage({
+          documentIdentity: 'doc',
+          expectedRevision: 7,
+          outputDirectory: path.join(dir, c.name),
+          includeAudit: false,
+          coordinationTakeoff: true
+        }, async (method) => {
+          if (method === 'revit.context.get') return { document: { identity: 'doc', revision: 7 }, coordinationMode: { mode: 'coordination' } };
+          if (method === 'revit.boq.extract') {
+            boqCalls++;
+            return c.handler();
+          }
+          throw new Error(`Unexpected method ${method}`);
+        }),
+        c.pattern,
+        c.name
+      );
+      assert.equal(boqCalls, 1, `${c.name} must throw immediately without falling back to per-group calls`);
+    }
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
