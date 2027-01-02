@@ -2941,18 +2941,21 @@ function levelBatches(byLevel, total, limit) {
   return sum === total && batches.length > 1 ? batches : [];
 }
 
+const CONSOLIDATED_BOQ_FALLBACK_CODES = new Set(['response_too_large', 'bridge_response_too_large']);
+
 export async function collectFullModelBoq(callRevit, documentPin = {}, signal, categories = CONCRETE_CATEGORIES) {
   const details = [];
   const categoryCounts = [];
   const limit = 5000;
   const pin = { ...documentPin };
+  const uniqueCats = [...new Set(categories)];
   let baseMeta = null;
-  const read = async (cat, levels) => {
+  const read = async (cats, levels) => {
     const res = await callRevit('revit.boq.extract', {
-      ...pin, categories: [cat], includeDetails: true, maxDetailRows: limit,
+      ...pin, categories: [...cats], includeDetails: true, maxDetailRows: limit,
       ...(levels ? { levels } : {})
     }, signal);
-    if (!Array.isArray(res?.details)) throw new Error(`BOQ 未返回 ${cat} 明细，不能视为零工程量`);
+    if (!Array.isArray(res?.details)) throw new Error(`BOQ 未返回 ${cats.join(',')} 明细，不能视为零工程量`);
     pin.documentIdentity ??= res.documentIdentity;
     pin.expectedRevision ??= res.documentRevision;
     if ((pin.documentIdentity != null && res.documentIdentity !== pin.documentIdentity) ||
@@ -2961,38 +2964,77 @@ export async function collectFullModelBoq(callRevit, documentPin = {}, signal, c
     }
     return res;
   };
-  for (const cat of new Set(categories)) {
-    const res = await read(cat);
-    baseMeta ??= res;
-    const total = res.totals?.elementCount ?? (res.detailsTruncated ? null : res.details.length);
-    let rows = res.details;
-    let truncated = res.detailsTruncated === true || total !== rows.length;
-    const batches = truncated ? levelBatches(res.byLevel, total, limit) : [];
-    if (batches.length) {
-      const ids = new Set();
-      const recovered = [];
-      let complete = true;
-      for (const batch of batches) {
-        const batchLevelSet = new Set(batch.levels);
-        const part = await read(cat, batch.levels);
-        if (part.detailsTruncated || part.details.length !== batch.count ||
-            (part.totals?.elementCount != null && part.totals.elementCount !== batch.count)) complete = false;
-        for (const row of part.details) {
-          if (row.elementId == null || ids.has(row.elementId) || row.category !== cat || !batchLevelSet.has(row.level)) {
+  let consolidatedComplete = false;
+  if (uniqueCats.length > 1) {
+    let consolidated = null;
+    try {
+      consolidated = await read(uniqueCats);
+    } catch (err) {
+      if (!CONSOLIDATED_BOQ_FALLBACK_CODES.has(err?.code)) throw err;
+    }
+    if (consolidated) {
+      const rows = consolidated.details;
+      const totalCount = consolidated.totals?.elementCount;
+      const returnedCount = consolidated.detailsReturnedCount;
+      const buckets = new Map(uniqueCats.map(cat => [cat, []]));
+      let complete = consolidated.detailsTruncated !== true &&
+        (totalCount == null || totalCount === rows.length) &&
+        (returnedCount == null || returnedCount === rows.length);
+      if (complete) {
+        for (const row of rows) {
+          const bucket = row && typeof row === 'object' ? buckets.get(row.category) : undefined;
+          if (!bucket) {
             complete = false;
-            continue;
+            break;
           }
-          ids.add(row.elementId);
-          recovered.push(row);
+          bucket.push(row);
         }
       }
-      if (recovered.length >= rows.length && recovered.length <= total && rows.every(row => ids.has(row.elementId))) {
-        rows = recovered;
-        truncated = !complete || recovered.length !== total;
+      if (complete) {
+        baseMeta = consolidated;
+        for (const cat of uniqueCats) {
+          const catRows = buckets.get(cat);
+          categoryCounts.push({ category: cat, total: catRows.length, returned: catRows.length, truncated: false, levelBatches: 0 });
+          for (const row of catRows) details.push(row);
+        }
+        consolidatedComplete = true;
       }
     }
-    categoryCounts.push({ category: cat, total, returned: rows.length, truncated, levelBatches: batches.length });
-    for (const row of rows) details.push(row);
+  }
+  if (!consolidatedComplete) {
+    for (const cat of uniqueCats) {
+      const res = await read([cat]);
+      baseMeta ??= res;
+      const total = res.totals?.elementCount ?? (res.detailsTruncated ? null : res.details.length);
+      let rows = res.details;
+      let truncated = res.detailsTruncated === true || total !== rows.length;
+      const batches = truncated ? levelBatches(res.byLevel, total, limit) : [];
+      if (batches.length) {
+        const ids = new Set();
+        const recovered = [];
+        let complete = true;
+        for (const batch of batches) {
+          const batchLevelSet = new Set(batch.levels);
+          const part = await read([cat], batch.levels);
+          if (part.detailsTruncated || part.details.length !== batch.count ||
+              (part.totals?.elementCount != null && part.totals.elementCount !== batch.count)) complete = false;
+          for (const row of part.details) {
+            if (row.elementId == null || ids.has(row.elementId) || row.category !== cat || !batchLevelSet.has(row.level)) {
+              complete = false;
+              continue;
+            }
+            ids.add(row.elementId);
+            recovered.push(row);
+          }
+        }
+        if (recovered.length >= rows.length && recovered.length <= total && rows.every(row => ids.has(row.elementId))) {
+          rows = recovered;
+          truncated = !complete || recovered.length !== total;
+        }
+      }
+      categoryCounts.push({ category: cat, total, returned: rows.length, truncated, levelBatches: batches.length });
+      for (const row of rows) details.push(row);
+    }
   }
   return {
     documentTitle: baseMeta?.documentTitle ?? null,
