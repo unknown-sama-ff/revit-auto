@@ -325,3 +325,341 @@ test('explicit type catalog fallback requires pinned additive named types', asyn
   assert.throws(() => familyLoadOperations(input, [{ ...pinned, requiredTypes: [] }], catalog.catalogSha256));
   assert.throws(() => familyLoadOperations({ families: [{ ...input.families[0], conflictPolicy: 'replace' }] }, [pinned], catalog.catalogSha256));
 });
+
+async function multiStructuralPlacementFixture(t, {
+  sectionCount = 3,
+  placementCount = 25,
+  includeBindings = true,
+  bindPlacements = true,
+  createdSectionCount = sectionCount,
+  onContextGet,
+  onInspect
+} = {}) {
+  const fs = await import('node:fs/promises');
+  const { default: os } = await import('node:os');
+  const { default: path } = await import('node:path');
+  const { createHash } = await import('node:crypto');
+  const { createCadStructuralTypeCopy } = await import('../cad-structural-solver.mjs');
+  const { runStagedExecution } = await import('../cad-execution-runner.mjs');
+
+  const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'batch-struct-inspect-')));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  await fs.mkdir(path.join(dir, 'stages'));
+
+  const dims = ['b', 'h'].map((name, i) => ({ name, id: 30 + i, storageType: 'Double', readOnly: false }));
+  const sections = [];
+  const sectionOps = [];
+  const createdStructuralTypes = {};
+  const inspectedById = new Map();
+
+  for (let s = 0; s < sectionCount; s++) {
+    const isColumn = s % 2 === 1;
+    const widthMm = 200 + s * 10;
+    const depthMm = 400 + s * 10;
+    const sourceId = 1000 + s;
+    const committedId = 5000 + s;
+    const source = {
+      id: sourceId,
+      categoryId: isColumn ? -2001330 : -2001320,
+      placement: isColumn ? 'TwoLevelsBased' : 'CurveDrivenStructural',
+      family: isColumn ? 'Concrete Column' : 'Concrete Beam',
+      className: 'FamilySymbol'
+    };
+    const { operation, binding } = createCadStructuralTypeCopy({
+      kind: isColumn ? 'column' : 'beam',
+      widthMm,
+      depthMm,
+      source,
+      dimensions: dims
+    });
+    sections.push({ source, operation, binding, committedId, isColumn });
+    sectionOps.push(operation);
+    if (includeBindings && s < createdSectionCount) createdStructuralTypes[operation.id] = committedId;
+    inspectedById.set(committedId, {
+      summary: { ...source, id: committedId, name: binding.name, type: null },
+      parameters: dims.map((p, idx) => ({ ...p, value: (idx ? depthMm : widthMm) / 304.8, valueSupported: true }))
+    });
+  }
+
+  const placements = [];
+  const structuralBindings = [];
+  const expectedSymbolIds = [];
+  for (let i = 0; i < placementCount; i++) {
+    const sec = sections[i % sectionCount];
+    const id = `placement_${i + 1}`;
+    placements.push(sec.isColumn
+      ? {
+          id,
+          symbolId: sec.source.id,
+          operationType: 'create_structural_column',
+          baseLevelId: 101,
+          topLevelId: 102,
+          baseOffsetMm: 0,
+          topOffsetMm: 0,
+          point: { xMm: i * 1000, yMm: 0 }
+        }
+      : {
+          id,
+          symbolId: sec.source.id,
+          operationType: 'create_structural_beam',
+          levelId: 101,
+          start: { xMm: i * 1000, yMm: 0, zMm: 0 },
+          end: { xMm: i * 1000 + 900, yMm: 0, zMm: 0 }
+        });
+    expectedSymbolIds.push(sec.committedId);
+    if (includeBindings) {
+      structuralBindings.push({ placementId: bindPlacements ? id : `other_batch_placement_${i + 1}`, section: sec.binding });
+    }
+  }
+
+  const rows = [
+    ['02_structure', '02_structure_batch_00_struct_types', sectionOps],
+    ['03_architecture', '03_architecture_batch_01', placements]
+  ];
+  const stages = rows.map(([stageKey, batchId, operations]) => ({
+    stageKey,
+    batches: [{ batchId, valid: true, operationCount: operations.length }],
+    batchCount: 1,
+    allBatchesValid: true
+  }));
+
+  const manifest = {
+    catalogBinding: { catalogMode: 'live_revit_catalog', boundLevels: [], boundLevelCount: 0, documentIdentity: 'fixture-batch' },
+    executionPlan: { summary: { allValid: true }, stages },
+    structuralBindings
+  };
+
+  const digest = createHash('sha256');
+  const save = async (relFile, value) => {
+    const data = JSON.stringify(value);
+    digest.update(JSON.stringify([relFile, data]));
+    await fs.writeFile(path.join(dir, relFile), data);
+  };
+  await save('manifest.json', manifest);
+  for (const [stageKey, batchId, operations] of rows) {
+    await save(path.join('stages', batchId + '.json'), {
+      stageKey,
+      batchId,
+      valid: true,
+      operationCount: operations.length,
+      operations
+    });
+  }
+
+  const allowDocumentPath = path.join(dir, 'FixtureBatch.rvt');
+  await fs.writeFile(path.join(dir, 'execution-checkpoint.json'), JSON.stringify({
+    version: 1,
+    mode: 'dry-run-preview',
+    documentIdentity: 'fixture-batch',
+    artifactDigest: digest.digest('hex'),
+    finalRevision: 2,
+    remappedLevelIds: {},
+    createdOpeningTypes: {},
+    createdStructuralTypes,
+    batches: [{
+      batchId: '02_structure_batch_00_struct_types',
+      stageKey: '02_structure',
+      status: 'committed',
+      planId: 'plan_struct_types',
+      expectedRevision: 1
+    }]
+  }));
+
+  const calls = [];
+  const inspectChunks = [];
+  let contextGetIndex = 0;
+  let inspectIndex = 0;
+  let previewOperations = null;
+
+  const callRevitImpl = async (method, params) => {
+    calls.push(method);
+    if (method === 'revit.context.get') {
+      contextGetIndex++;
+      const defaultCtx = { active: true, document: { identity: 'fixture-batch', revision: 2, path: allowDocumentPath } };
+      return onContextGet ? onContextGet(contextGetIndex, defaultCtx) : defaultCtx;
+    }
+    if (method === 'revit.inspect') {
+      inspectIndex++;
+      inspectChunks.push([...params.elementIds]);
+      const defaultResponse = { items: params.elementIds.map(id => inspectedById.get(id) ?? { id, exists: false }) };
+      return onInspect ? onInspect(inspectIndex, params.elementIds, defaultResponse, inspectedById) : defaultResponse;
+    }
+    if (method === 'revit.plan.create') {
+      previewOperations = params.operations;
+      return { status: 'pending', planId: 'plan_preview', documentIdentity: 'fixture-batch', documentRevision: 2 };
+    }
+    if (method === 'revit.plan.cancel') {
+      return { status: 'cancelled' };
+    }
+    throw new Error('Unexpected method: ' + method);
+  };
+
+  const result = await runStagedExecution({
+    artifactDir: dir,
+    mode: 'dry-run-preview',
+    allowDocumentPath,
+    stagesFilter: ['03_architecture'],
+    resume: true,
+    auditAfter: false,
+    callRevitImpl
+  });
+
+  return {
+    result,
+    calls,
+    inspectChunks,
+    sections,
+    expectedSymbolIds,
+    previewOperations
+  };
+}
+
+test('batched structural placement read-back deduplicates shared sections into one inspect and two context pins', async t => {
+  const { result, calls, inspectChunks, sections, expectedSymbolIds, previewOperations } =
+    await multiStructuralPlacementFixture(t, { sectionCount: 3, placementCount: 25 });
+
+  assert.equal(result.status, 'completed', JSON.stringify(result));
+  // 1 initial runner context.get + 3 read-back calls (context.get, inspect, context.get) + plan.create + plan.cancel
+  assert.deepEqual(calls, [
+    'revit.context.get',
+    'revit.context.get',
+    'revit.inspect',
+    'revit.context.get',
+    'revit.plan.create',
+    'revit.plan.cancel'
+  ]);
+  assert.deepEqual(inspectChunks, [sections.map(s => s.committedId)]);
+  assert.deepEqual(previewOperations.map(op => op.symbolId), expectedSymbolIds);
+});
+
+test('batched structural placement read-back handles out-of-order items and fails closed on missing or exists=false entries', async t => {
+  const reordered = await multiStructuralPlacementFixture(t, {
+    sectionCount: 3,
+    placementCount: 9,
+    onInspect: (_n, _ids, response) => ({ items: [...response.items].reverse() })
+  });
+  assert.equal(reordered.result.status, 'completed', JSON.stringify(reordered.result));
+  assert.deepEqual(reordered.previewOperations.map(op => op.symbolId), reordered.expectedSymbolIds);
+
+  const missingNoSummary = await multiStructuralPlacementFixture(t, {
+    sectionCount: 3,
+    placementCount: 6,
+    onInspect: (_n, ids, response) => ({
+      items: response.items.map((item, idx) => (idx === 1 ? { id: ids[1], exists: false } : item))
+    })
+  });
+  assert.equal(missingNoSummary.result.batchesFailed, 1);
+  assert.match(missingNoSummary.result.batches[0].error, /Missing verified structural section type; refusing source-type fallback/);
+  assert.equal(missingNoSummary.previewOperations, null);
+
+  const existsFalseWithSummary = await multiStructuralPlacementFixture(t, {
+    sectionCount: 3,
+    placementCount: 6,
+    onInspect: (_n, _ids, response) => ({
+      items: response.items.map((item, idx) => (idx === 2 ? { ...item, exists: false } : item))
+    })
+  });
+  assert.equal(existsFalseWithSummary.result.batchesFailed, 1);
+  assert.match(existsFalseWithSummary.result.batches[0].error, /Missing verified structural section type; refusing source-type fallback/);
+  assert.equal(existsFalseWithSummary.previewOperations, null);
+});
+
+test('batched structural placement read-back chunks >100 unique section IDs with a pinned context check after every chunk', async t => {
+  const { result, calls, inspectChunks, sections, expectedSymbolIds, previewOperations } =
+    await multiStructuralPlacementFixture(t, { sectionCount: 105, placementCount: 120 });
+
+  assert.equal(result.status, 'completed', JSON.stringify(result));
+  assert.equal(inspectChunks.length, 2);
+  assert.equal(inspectChunks[0].length, 100);
+  assert.equal(inspectChunks[1].length, 5);
+  assert.deepEqual(inspectChunks.flat(), sections.map(s => s.committedId));
+  assert.deepEqual(calls, [
+    'revit.context.get',
+    'revit.context.get',
+    'revit.inspect',
+    'revit.context.get',
+    'revit.inspect',
+    'revit.context.get',
+    'revit.plan.create',
+    'revit.plan.cancel'
+  ]);
+  assert.deepEqual(previewOperations.map(op => op.symbolId), expectedSymbolIds);
+});
+
+test('batched structural placement read-back fails closed on duplicate summary.id within or across chunks', async t => {
+  const sameChunkDup = await multiStructuralPlacementFixture(t, {
+    sectionCount: 3,
+    placementCount: 6,
+    onInspect: (_n, _ids, response) => ({ items: [response.items[0], response.items[1], response.items[1], response.items[2]] })
+  });
+  assert.equal(sameChunkDup.result.batchesFailed, 1);
+  assert.match(sameChunkDup.result.batches[0].error, /Duplicate structural type read-back entry/);
+  assert.equal(sameChunkDup.previewOperations, null);
+
+  const crossChunkDup = await multiStructuralPlacementFixture(t, {
+    sectionCount: 102,
+    placementCount: 102,
+    onInspect: (chunkIndex, _ids, response, inspectedById) =>
+      chunkIndex === 2
+        ? { items: [...response.items, inspectedById.get(5000)] }
+        : response
+  });
+  assert.equal(crossChunkDup.result.batchesFailed, 1);
+  assert.match(crossChunkDup.result.batches[0].error, /Duplicate structural type read-back entry/);
+  assert.equal(crossChunkDup.previewOperations, null);
+});
+
+test('batched structural placement read-back fails closed on mid-chunk revision drift and preserves pre-check error ordering', async t => {
+  // Drift detected on post-chunk-1 pin check stops before chunk 2 is inspected
+  const midChunkDrift = await multiStructuralPlacementFixture(t, {
+    sectionCount: 105,
+    placementCount: 105,
+    onContextGet: (n, ctx) => (n === 3 ? { ...ctx, document: { ...ctx.document, revision: 3 } } : ctx)
+  });
+  assert.equal(midChunkDrift.result.batchesFailed, 1);
+  assert.match(midChunkDrift.result.batches[0].error, /Document changed during structural type read-back/);
+  assert.equal(midChunkDrift.inspectChunks.length, 1);
+  assert.equal(midChunkDrift.previewOperations, null);
+
+  // Pre-check context.get runs BEFORE checking nativeId(committedId)
+  const driftBeforeMissingId = await multiStructuralPlacementFixture(t, {
+    sectionCount: 2,
+    placementCount: 2,
+    createdSectionCount: 0,
+    onContextGet: (n, ctx) => (n === 2 ? { ...ctx, document: { ...ctx.document, revision: 3 } } : ctx)
+  });
+  assert.equal(driftBeforeMissingId.result.batchesFailed, 1);
+  assert.match(driftBeforeMissingId.result.batches[0].error, /Document changed before structural type read-back/);
+  assert.equal(driftBeforeMissingId.inspectChunks.length, 0);
+
+  // When pinned and committedId is missing, fails with standalone copy message and 0 inspect calls
+  const missingCommittedId = await multiStructuralPlacementFixture(t, {
+    sectionCount: 2,
+    placementCount: 2,
+    createdSectionCount: 0
+  });
+  assert.equal(missingCommittedId.result.batchesFailed, 1);
+  assert.match(missingCommittedId.result.batches[0].error, /Apply the standalone structural copy batch before previewing placement/);
+  assert.equal(missingCommittedId.inspectChunks.length, 0);
+});
+
+test('batched structural placement read-back makes zero context.get or inspect calls when no operations match sectionBindings', async t => {
+  const noBindings = await multiStructuralPlacementFixture(t, {
+    sectionCount: 2,
+    placementCount: 5,
+    includeBindings: false
+  });
+  assert.equal(noBindings.result.status, 'completed', JSON.stringify(noBindings.result));
+  assert.deepEqual(noBindings.calls, ['revit.context.get', 'revit.plan.create', 'revit.plan.cancel']);
+  assert.equal(noBindings.inspectChunks.length, 0);
+
+  const unmatchedBatch = await multiStructuralPlacementFixture(t, {
+    sectionCount: 2,
+    placementCount: 5,
+    includeBindings: true,
+    bindPlacements: false
+  });
+  assert.equal(unmatchedBatch.result.status, 'completed', JSON.stringify(unmatchedBatch.result));
+  assert.deepEqual(unmatchedBatch.calls, ['revit.context.get', 'revit.plan.create', 'revit.plan.cancel']);
+  assert.equal(unmatchedBatch.inspectChunks.length, 0);
+});
